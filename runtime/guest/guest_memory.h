@@ -5,8 +5,11 @@
 #include <stdexcept>
 #include <sys/mman.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <mach/mach.h>
+#if !TARGET_OS_IPHONE
 #include <mach/mach_vm.h>
+#endif
 #endif
 #include <unistd.h>
 #include <map>
@@ -47,11 +50,22 @@ public:
 #ifdef __APPLE__
         // Darwin may ignore mmap's address hint. A fixed Mach allocation fails
         // if any part is occupied; unlike MAP_FIXED it never replaces a mapping.
+#if TARGET_OS_IPHONE
+        // iPhoneOS exposes vm_map, not mach_vm_map. On its 64-bit ABI both
+        // address and length retain the entire 4 GiB reservation.
+        static_assert(sizeof(vm_address_t)==8 && sizeof(vm_size_t)==8);
+        vm_address_t address = reinterpret_cast<uintptr_t>(want);
+        const kern_return_t status = vm_map(mach_task_self(), &address, size,
+#else
         mach_vm_address_t address = reinterpret_cast<uintptr_t>(want);
         const kern_return_t status = mach_vm_map(mach_task_self(), &address, size,
+#endif
             0, VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE,
             VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
         base_ = status == KERN_SUCCESS ? reinterpret_cast<void*>(address) : MAP_FAILED;
+        if(status!=KERN_SUCCESS)throw std::runtime_error(
+            std::string("Guest 4 GiB fixed reservation failed at ")+std::to_string(reinterpret_cast<uintptr_t>(want))+
+            ": "+mach_error_string(status));
 #else
         base_ = mmap(want, size_t(size), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 #endif
@@ -134,4 +148,12 @@ inline void testGuestMemory() {
     try { mem.address(uint32_t(GuestMemory::size-1), 2); } catch (const std::out_of_range&) { rejected = true; }
     if (!rejected) throw std::runtime_error("Guest wraparound was accepted");
     if(mem.readable(0,1)||mem.readable(0x30000000,1)||!mem.readable(0x400000,4)||mem.readable(uint32_t(GuestMemory::size-1),2))throw std::runtime_error("Guest committed range validation failed");
+#ifdef NFS_FIXED_GUEST_BASE
+    // A fixed reservation must fail without replacing any live mapping.
+    rejected=false;
+    try { GuestMemory occupied; } catch(const std::runtime_error&) { rejected=true; }
+    uint32_t retained=0;std::memcpy(&retained,mem.address(0x00400000u,4),4);
+    if(!rejected||retained!=(0x00400000u^0x12345678u))
+        throw std::runtime_error("Guest reservation replaced an existing mapping");
+#endif
 }

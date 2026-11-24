@@ -1,0 +1,4 @@
+#pragma once
+// Call on UIKit's main thread before the app enters the background. Returning
+// from false means prior Metal work completed and further GPU calls are gated.
+void fo2MetalSetAppActive(bool active);
