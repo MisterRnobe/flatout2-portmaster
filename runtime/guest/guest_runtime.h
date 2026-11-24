@@ -6,6 +6,7 @@
 std::string connectGuestRuntime(const char* executable, bool checkOnly = false);
 void requestGuestRuntimeStop();
 void quiesceGuestFilesForExit(int timeoutMs);  // flush saves before quitting (see guest_runtime.cpp)
+void flushGuestFiles(); // fsync open guest files without waiting or system-wide sync
 void setGuestPaused(bool paused);
 void setGuestDisplaySize(unsigned width,unsigned height);
 void setGuestKey(unsigned scan,bool down);

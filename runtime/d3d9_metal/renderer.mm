@@ -17,15 +17,21 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#if !__has_feature(objc_arc)
+#error "The native Metal renderer requires Objective-C ARC"
+#endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_metal.h>
 #include <atomic>
+#include "app_activity.h"
+#include "../render/activity_gate.h"
 #include <chrono>
 #include <time.h>
 #include <cstring>
 #include <dispatch/dispatch.h>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -74,6 +80,24 @@ void fo2MetalDestroyWindow() {
   }
 }
 extern bool fo2TestSceneCurtain();
+namespace {
+#ifdef FO2_IOS
+fo2render::ActivityGate appActivity;
+std::set<fo2render::Renderer*> appRenderers;
+#endif
+}
+void fo2MetalSetAppActive(bool active) {
+#ifdef FO2_IOS
+  appActivity.setActive(active,[]{for(auto renderer:appRenderers)renderer->wait();});
+#else
+  (void)active;
+#endif
+}
+#ifdef FO2_IOS
+#define FO2_GPU_ACTIVITY auto appActivityLease=appActivity.enter()
+#else
+#define FO2_GPU_ACTIVITY ((void)0)
+#endif
 namespace fo2render {
 namespace {
 std::filesystem::path traceCaptureDirectory(){
@@ -828,14 +852,25 @@ struct Renderer::Impl {
     endPass();
   }
 };
-Renderer::Renderer() : impl(std::make_unique<Impl>()) {}
+Renderer::Renderer() {
+  FO2_GPU_ACTIVITY;
+  impl=std::make_unique<Impl>();
+#ifdef FO2_IOS
+  appRenderers.insert(this);
+#endif
+}
 Renderer::~Renderer() {
+  FO2_GPU_ACTIVITY;
+#ifdef FO2_IOS
+  appRenderers.erase(this);
+#endif
   try {
     wait();
   } catch (...) {
   }
 }
 void Renderer::attach(void *window) {
+  FO2_GPU_ACTIVITY;
   if (window) {
     if (!metalView)
       throw error("Metal view not prepared on main thread");
@@ -849,6 +884,7 @@ void Renderer::attach(void *window) {
   }
 }
 void Renderer::resize(uint32_t w, uint32_t h) {
+  FO2_GPU_ACTIVITY;
   impl->waterTraceScene.reset();impl->waterTrace.reset();
   impl->liveTrace.reset();if(impl->traceUpdates)impl->traceUpdates->invalidate();
   impl->width = w;
@@ -863,6 +899,7 @@ void Renderer::clear(const std::shared_ptr<Image> &color,
                      const std::shared_ptr<Image> &depth, uint32_t flags,
                      const float *rgba, float z, uint32_t stencil,
                      const uint32_t *rect) {
+  FO2_GPU_ACTIVITY;
   if(impl->debugEnabled&&(((flags&2)&&impl->debugSource==depth)||((flags&1)&&impl->debugCaptureColor&&impl->debugColorSource==color)))impl->saveDebugDepth();
   // Preserve geometry together with the selected depth/color snapshot before
   // discarding the live target's old segment, including partial clears.
@@ -939,11 +976,13 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
   }
 }
 void Renderer::validateShader(const std::shared_ptr<Shader> &s) {
+  FO2_GPU_ACTIVITY;
   @autoreleasepool {
     impl->shader(s);
   }
 }
 void Renderer::draw(const Draw &input) {
+  FO2_GPU_ACTIVITY;
   if(input.rayOnly){
     try{
       if(impl->waterTraceScene.collecting()&&fo2MetalRaceActive()&&input.captureMaterial&&impl->sceneDraw(input)&&
@@ -1228,6 +1267,7 @@ extern "C" void d3d9AddNotice(const char *text, uint32_t color, int seconds) {
 
 void Renderer::overlay(const std::shared_ptr<Image> &target,
                        const char *label) {
+  FO2_GPU_ACTIVITY;
   if ((!label || !*label) && !vkbd::state().visible.load() && !noticesActive.load())
     return;
   if (!impl->font) {
@@ -1374,6 +1414,7 @@ struct O{float4 p [[position]];float2 uv;float4 c;};fragment float4 overlayPS(O 
 void Renderer::copy(const std::shared_ptr<Image> &from,
                     const std::shared_ptr<Image> &to, const uint32_t *sr,
                     const uint32_t *dr, bool linear) {
+  FO2_GPU_ACTIVITY;
   @autoreleasepool {
     if (from == to)
       throw error("Overlapping Metal copy");
@@ -1381,6 +1422,7 @@ void Renderer::copy(const std::shared_ptr<Image> &from,
   }
 }
 Bytes Renderer::read(const std::shared_ptr<Image> &image) {
+  FO2_GPU_ACTIVITY;
   @autoreleasepool {
     auto texture = impl->image(image);
     wait();
@@ -1395,9 +1437,11 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
   }
 }
 void Renderer::setDebugCapture(bool enabled,bool color,bool materials){
+  FO2_GPU_ACTIVITY;
   if(impl->debugEnabled!=enabled||impl->debugCaptureColor!=color||impl->debugCaptureMaterials!=materials){impl->resetDebugFrame();impl->debugEnabled=enabled;impl->debugCaptureColor=color;impl->debugCaptureMaterials=materials;}
 }
 std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
+  FO2_GPU_ACTIVITY;
   if(mode==DebugView::Off||!impl->debugEnabled)return {};
   impl->saveDebugDepth();
   if(!impl->debugValid)return {};
@@ -1425,6 +1469,7 @@ std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
   return impl->debugOutput;
 }
 std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>& base,bool mask,bool enabled){
+  FO2_GPU_ACTIVITY;
   waterViewReady=false;
   if(impl->rtWaterOn)waterTraceState=1;
   if(!impl->debugEnabled||!impl->debugCaptureColor)return {};
@@ -1530,6 +1575,7 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
   return impl->debugOutput;
 }
 bool Renderer::captureReflectionDiagnostics(const std::string& directory,const std::shared_ptr<Image>& base){
+  FO2_GPU_ACTIVITY;
   if(!impl->debugEnabled||!impl->debugValid||!impl->debugScene||!impl->ssrPS)return false;
   if(base&&(base->width!=impl->width||base->height!=impl->height))return false;
   try{
@@ -1783,6 +1829,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 SSR INSPECT] Diagnostic failed: %s\n",error.what());return false;}
 }
 void Renderer::present(const std::shared_ptr<Image> &image) {
+  FO2_GPU_ACTIVITY;
   auto threadCpuNs=[](){timespec time{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time)==0?uint64_t(time.tv_sec)*1000000000ull+uint64_t(time.tv_nsec):0ull;};
   if(!impl->frames){impl->cpuReportNs=threadCpuNs();impl->cpuReportFrame=0;}
   if(!impl->frames)std::printf("[FO2 STARTUP] first Metal present %.3f seconds after renderer initialization\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-impl->lastReport).count());
@@ -1846,6 +1893,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
   }
 }
 void Renderer::wait() {
+  FO2_GPU_ACTIVITY;
   impl->submit(true);
   dispatch_semaphore_wait(impl->slots, DISPATCH_TIME_FOREVER);
   dispatch_semaphore_wait(impl->slots, DISPATCH_TIME_FOREVER);

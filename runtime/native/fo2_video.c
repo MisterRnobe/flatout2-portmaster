@@ -37,6 +37,13 @@ static ffmpeg_api ff;
 static int ff_state;   /* 0 not tried, 1 loaded, -1 not available */
 
 int fo2_video_available(void) {
+#ifdef FO2_IOS
+    /* No desktop dlopen search on iOS. A separately built, bundled iOS codec
+     * can be integrated after the baseline runtime and race are accepted. */
+    if(!ff_state)fprintf(stderr,"[FO2 VIDEO] iOS baseline: native VP3 disabled\n");
+    ff_state=-1;
+    return 0;
+#else
     static const char* const pairs[][2] = {
 #ifdef __APPLE__
         {"@executable_path/../Frameworks/libavcodec.62.dylib", "@executable_path/../Frameworks/libavutil.60.dylib"},
@@ -77,6 +84,7 @@ int fo2_video_available(void) {
     }
     if (ff_state < 0) fprintf(stderr, "[FO2 VIDEO] no usable FFmpeg: videos stay off\n");
     return ff_state > 0;
+#endif
 }
 
 typedef struct { uint32_t player; void* ctx; void* frame; void* packet; int width, height; } video_slot;

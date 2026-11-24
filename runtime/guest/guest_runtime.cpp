@@ -1632,6 +1632,13 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
     }
 }
 void requestGuestRuntimeStop() {stopRequested=true;}
+void flushGuestFiles(){
+    std::unique_lock<MachineMutex> lock(machine);
+    for(auto& entry:fileHandles){
+        const int flags=::fcntl(entry.second,F_GETFL);
+        if(flags>=0&&(flags&O_ACCMODE)!=O_RDONLY)::fsync(entry.second);
+    }
+}
 // Quitting (Select+Start, the window closing): wait until the game has no file open for writing (a save or
 // profile being written), at most timeoutMs, then fsync whatever is open and sync the whole card. The guest
 // is held at a runtime call while the handles are inspected (machine lock), so no write is half done; ending
