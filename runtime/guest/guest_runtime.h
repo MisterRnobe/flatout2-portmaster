@@ -19,6 +19,7 @@ bool fo2TestSceneChecked();
 bool fo2TestSceneReady(); // Read-only eight-car scene placement audit.
 bool fo2RaceStepping(); // A recent physics tick, including online play under a menu.
 bool fo2RaceSceneVisible(); // Race rendering can continue while single-player physics is paused.
+bool fo2StuntEvent(); // Current physics sample has GR_STUNT; false in menus/pause.
 // Physical gamepad seen by the game as a DirectInput joystick: axes X, Y, Z
 // (triggers), Rx, Ry, Rz in -1..1; buttons A B X Y LB RB Back Start LS RS as bits.
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY);

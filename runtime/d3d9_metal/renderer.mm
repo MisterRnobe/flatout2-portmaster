@@ -25,6 +25,7 @@
 #include <atomic>
 #include "app_activity.h"
 #include "../render/activity_gate.h"
+#include "../render/presentation_fit.h"
 #include <chrono>
 #include <time.h>
 #include <cstring>
@@ -776,15 +777,16 @@ struct Renderer::Impl {
     return pipelines.emplace(key, state).first->second;
   }
   id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, id<MTLTexture> depth,
-                                   bool stencil, id<MTLTexture> material=nil) {
+                                   bool stencil, id<MTLTexture> material=nil, bool clearColor=false) {
     begin();
     if (encoder && passColor == color && passDepth == depth &&
-        passStencil == stencil && passMaterial == material)
+        passStencil == stencil && passMaterial == material && !clearColor)
       return encoder;
     endPass();
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
     p.colorAttachments[0].texture = color;
-    p.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    p.colorAttachments[0].loadAction = clearColor?MTLLoadActionClear:MTLLoadActionLoad;
+    if(clearColor)p.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
     p.colorAttachments[0].storeAction = MTLStoreActionStore;
     if(material){p.colorAttachments[1].texture=material;p.colorAttachments[1].loadAction=MTLLoadActionLoad;
       p.colorAttachments[1].storeAction=MTLStoreActionStore;}
@@ -808,7 +810,7 @@ struct Renderer::Impl {
   }
   void blit(id<MTLTexture> source, id<MTLTexture> target,
             const uint32_t *sr = nullptr, const uint32_t *dr = nullptr,
-            bool linear = true) {
+            bool linear = true, bool clearOutside = false) {
     endPass();
     begin();
     uint32_t key = uint32_t(target.pixelFormat);
@@ -827,7 +829,7 @@ struct Renderer::Impl {
         throw error("Blit pipeline", e);
       blitPipelines[key] = pipeline;
     }
-    auto encoder = pass(target, nil, false);
+    auto encoder = pass(target, nil, false, nil, clearOutside);
     [encoder setRenderPipelineState:pipeline];
     [encoder setFragmentTexture:source atIndex:0];
     float uv[4] = {0, 0, 1, 1};
@@ -1845,7 +1847,14 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
             impl->sceneCurtain->rgba={Bytes{12,18,24,255}};}
           shown=impl->sceneCurtain;
         }
+#ifdef FO2_IOS
+        auto source=impl->image(shown);
+        auto fitted=fitPresentation(source.width,source.height,drawable.texture.width,drawable.texture.height);
+        uint32_t rect[]={fitted.x,fitted.y,fitted.width,fitted.height};
+        impl->blit(source,drawable.texture,nullptr,rect,true,true);
+#else
         impl->blit(impl->image(shown), drawable.texture);
+#endif
         [impl->command presentDrawable:drawable];
       }
     }
