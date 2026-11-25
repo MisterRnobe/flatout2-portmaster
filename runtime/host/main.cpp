@@ -28,6 +28,9 @@ extern "C" int __llvm_profile_write_file(void) FO2_WEAK_IMPORT;  // clang profil
 #include "test_scenario.h"
 
 #include "guest_runtime.h"
+#ifdef FO2_IOS
+#include "ios_host.h"
+#endif
 #include "guest_memory.h"
 #include "d3d9_bridge.h"
 #ifdef FO2_METAL
@@ -84,7 +87,13 @@ struct R36SHostConfig {
 // Gamepad (see sdl_gamepad.h; same model as the Android port)
 // -----------------------------------------------------------------------------
 static SdlGamepad g_gamepad;
-static void padSetKey(unsigned scan, bool down) { setGuestKey(scan, down); }
+static void padSetKey(unsigned scan, bool down) {
+#ifdef FO2_IOS
+    fo2IOSPadKey(scan,down);
+#else
+    setGuestKey(scan,down);
+#endif
+}
 static void publishGamepad() {
     float axes[6];
     uint32_t buttons;
@@ -435,7 +444,12 @@ extern "C" void nfsInstallCrashHandler();   // guest_runtime.cpp
 #ifdef FO2_METAL
 extern int fo2CheckMetalMemoryCPU();
 #endif
+#ifdef FO2_IOS
+#include "ios_host.h"
+int fo2HostMain(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
 #ifdef FO2_METAL
     try {
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-water")==0)return fo2render::checkMetalWaterTrace();
@@ -497,7 +511,13 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,"Water test level may only run with a per-session copy of gamedata\n");return 2;
         }
     }
+#ifdef FO2_IOS
+    // Include track confirmation and bounded retries for START RACE after cold
+    // loading. RaceScenario stops all menu input as soon as physics is observed.
+    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",14);
+#else
     fo2test::RaceScenario autoScenario(scenarioName=="auto-race");
+#endif
     if(autoScenario.enabled())config.autoAdvance=false;
     int scenarioExitCode=0;
     auto writeScenario=[&](const char* state,uint32_t frame,double elapsed){
@@ -647,6 +667,10 @@ int main(int argc, char** argv) {
 #endif
 
     setD3D9HostWindow(static_cast<void*>(g_window));
+#ifdef FO2_IOS
+    // SDL creates the CAMetalLayer view during the host-window handover.
+    fo2IOSAttachControls(g_window);
+#endif
     setD3D9RenderSize(config.targetWidth, config.targetHeight);
     acknowledgeD3D9Surface(true);
 
@@ -712,7 +736,7 @@ int main(int argc, char** argv) {
             if(update.release>=0){g_gamepad.button(button(update.release),false,fo2InRace(),padSetKey);publishGamepad();}
             if(update.press>=0){
                 g_gamepad.button(button(update.press),true,false,padSetKey);publishGamepad();
-                std::printf("[FO2 SCENARIO] step %u/8: %s\n",autoScenario.step(),update.press==1?"right":"confirm");
+                std::printf("[FO2 SCENARIO] step %u/%u: %s\n",autoScenario.step(),autoScenario.maxSteps(),update.press==1?"right":"confirm");
             }
             if(update.capture)requestD3D9Screenshot();
             if(update.ready)writeScenario("ready",getD3D9PresentCount(),seconds);
@@ -908,6 +932,9 @@ int main(int argc, char** argv) {
             }
         }
 
+#ifdef FO2_IOS
+        fo2IOSTick();
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             switch (event.type) {

@@ -1,6 +1,6 @@
 # iOS port handoff
 
-This is the current macOS Metal source checkpoint, prepared for a separate iOS agent. It is **not an iOS application yet**: there is no iOS Xcode target or signing configuration. Develop the iOS target on `ios-port`; keep shared fixes reviewable against `macos-metal` so later macOS commits can be rebased or cherry-picked.
+This records the original macOS Metal checkpoint prepared for the iOS port. The implemented native iOS target, build/signing commands and current acceptance notes are now in [`ios/README.md`](ios/README.md). Develop on `ios-port`; keep shared fixes reviewable against `macos-metal` so later macOS commits can be rebased or cherry-picked.
 
 ## Starting point
 

@@ -1,0 +1,221 @@
+# Native iOS port
+
+Work in this checkout on `ios-port`. The sibling macOS checkout is not a build
+dependency and must not be modified. The original architecture and desktop
+acceptance history remain in `IOS_HANDOFF.md` and `MACOS.md`.
+
+## Build
+
+The build requires full Xcode, CMake, the locally prepared `work/gen/`, portable
+generated headers in `work/macos/include/`, and user-owned `gamedata/`. That
+header directory contains platform-neutral C declarations; none of its desktop
+objects or libraries are linked. SDL2 release-2.32.10 is built from pinned commit
+`5d249570393f7a37e037abf22cd6012a4cc56a71` separately for each SDK. The script
+fetches public dependencies only and never uploads game files.
+
+```sh
+python3 scripts/build_ios.py --team YOUR_TEAM_ID --sign
+python3 scripts/check_ios_build.py
+```
+
+The generated Xcode project is `work/ios/iphoneos/FlatOut2IOS.xcodeproj`, scheme
+`FlatOut2`. The device app is
+`work/ios/iphoneos/Release-iphoneos/FlatOut2.app`. Open the generated project to
+select your team and physical phone in Xcode. The minimum OS is iOS 17; the
+current build uses the installed iPhoneOS 27.2 SDK and ARM64 throughout.
+
+An unsigned build is available by omitting `--sign`. **Compilation, signing and
+installation are not runtime acceptance.** The audit checks the platform of
+the executable and every compiled object, plus its linked dependencies.
+
+The simulator has a completely separate object/library tree:
+
+```sh
+python3 scripts/build_ios.py --sdk iphonesimulator
+python3 scripts/check_ios_build.py --sdk iphonesimulator
+```
+
+The renderer is native Metal. SDL's OpenGL/OpenGL ES backends are disabled. The
+host and renderer must compile with Objective-C ARC; the renderer rejects a
+non-ARC build. `UIScene` owns application activation and window association,
+including with SDK 27's required scene lifecycle. The gameplay host uses SDL's
+UIKit integration and its `CAMetalLayer` window.
+
+## Guest memory and signing
+
+The complete 32-bit guest address space remains **4 GiB**, initially inaccessible
+and committed on demand. iOS uses public 64-bit `vm_map`, without
+`VM_FLAGS_OVERWRITE` or native executable permissions for x86 memory.
+`NFS_FIXED_GUEST_BASE` is identical in all host and lifted translation units.
+Changing `--guest-base` rebuilds those units in the SDK-specific tree.
+
+The current iOS base is `0x7000000000`. A small native device probe found this
+range with `VM_FLAGS_ANYWHERE` after low fixed addresses failed; it checks
+low/high/final-page access and rejection of a second overlapping reservation.
+The probe also tests the selected address explicitly as a fixed window. This
+is device/OS evidence, not a guarantee for other iPhones or OS versions. A
+failed reservation produces an explicit runtime error, never a smaller guest
+space or replacement of an existing mapping.
+
+```sh
+python3 scripts/build_ios.py --target FlatOut2MemoryProbe --team YOUR_TEAM_ID --sign
+python3 scripts/ios_device.py probe --device YOUR_PHONE_UDID
+```
+
+The probe and game share the same bundle ID and occupy one free-signing slot;
+installing the game replaces the diagnostic executable while preserving its
+sandbox. The default bundle ID is `com.misterrnobe.flatout2.ios`; override it
+consistently with `--bundle-id` in build and device commands.
+
+Standard signing requests no special memory capability. Optional
+`--extended-memory` selects `FlatOut2.entitlements` for a team/profile that
+supports [Extended Virtual Addressing](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.extended-virtual-addressing)
+and Increased Memory Limit. The available Personal Team was actually rejected
+when requesting Extended Virtual Addressing; its error is retained in
+`work/ios/iphoneos/signing-personal-extended.log`. Do not infer that this optional
+profile is necessary merely from that signing error.
+
+## Device checks, import and launch
+
+Enable Developer Mode, unlock/trust the iPhone, and connect it over USB or trusted
+Wi-Fi. A Personal Team may require freeing an installed development-app slot.
+Updating an app with the same bundle ID preserves its data; uninstalling it
+removes that sandbox, so preserve saves before removing an older app.
+
+Use the same `--device` value for these commands:
+
+```sh
+python3 scripts/ios_device.py devices
+python3 scripts/ios_device.py install --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py import --runtime-only --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py runtime --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py resources --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py metal --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py import --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py play --device YOUR_PHONE_UDID
+```
+
+`checks` runs runtime, resource and GPU checks sequentially and stops on failure
+or unavailability. The app also exposes those modes in its native launch screen.
+Test results include a fresh run ID, physical/simulator distinction, mode and
+exit status. Exit 77 is unavailable, **not a pass**. Relaunch between modes;
+the helper replaces a previously running test process. Do not use that helper
+to restart an ongoing manual game during a save.
+
+The import path is `Documents/gamedata` through Finder/Files or CoreDevice. The
+helper transfers only EXE/DLL/`filesystem`/BFS assets and merges directories
+without deleting destination content. It never copies over the device's
+`gamedata/Savegame`. Imported assets are treated as read-only and excluded from
+backup; saves remain writable and survive app updates. No assets are bundled
+into the source repository or downloaded from third parties.
+
+For the existing automated menu-navigation scenario:
+
+```sh
+python3 scripts/ios_device.py seed-race --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py race --device YOUR_PHONE_UDID
+python3 scripts/ios_device.py logs --device YOUR_PHONE_UDID
+```
+
+The local profile is copied to `Documents/scenario-seed`, then each automated
+race receives a separate save copy in `Documents/scenarios/<session>/gamedata`.
+Immutable imported assets are hard-linked within the sandbox. Player saves in
+the ordinary game folder are not used by automation. `scenario.json` records
+whether race physics and advancing presentations were observed; a successful
+launch command alone does not establish a rendered menu or race.
+
+## Baseline controls and lifecycle
+
+The initial graphics baseline is 960×540 / 30 FPS with SSR, RT water, diagnostic
+RT updates and off-camera car population explicitly disabled. The lifted entry
+observers remain compiled only in the three required units so runtime ABI
+fixtures can exercise them; gameplay population stays disabled. VP3 menu/video
+decoding uses a static FFmpeg n8.0.1 build from pinned source revision
+`894da5ca7d742e4429ffb2af534fcda0103ef593`. Only the VP3 decoder and required
+avcodec/avutil dependencies are enabled; desktop dylib discovery is excluded.
+`scripts/build_video_ios.py` maintains separate device/Simulator objects and
+SDK signatures. The app includes the FFmpeg LGPLv2.1 notice; matching source
+and relinkable build objects remain locally under `work/ios/`. All codec objects
+are included in the Mach-O platform audit.
+
+Touch layouts follow the existing pause flags as well as recent race physics,
+so an online race continuing behind the pause menu still gets menu controls.
+Menus/pause expose four arrows, OK and Back. Race/derby layouts expose steering,
+throttle/brake, nitro, reset and pause. Stunts expose four arrows, throttle/brake
+and the game's Nitro / Eject action, labelled Launch. A separate Skip button
+sends Enter during stunts, including their replay/results where physics keeps
+stepping. It never aliases launch/nitro. Detection samples the
+GameFlow rule on the guest thread (root `0x8E8410`, rule `+0x4AC`, GR_STUNT=2)
+and publishes it atomically. This offset is for the prepared compatible EXE.
+The airborne-only layout/nudge action is not yet implemented: no reliable
+phase observation has been accepted. Do not substitute ordinary-race ejection.
+Saved keyboard action maps are decoded as virtual keys and converted to scans;
+the verified local WASD profile therefore drives correctly. Separate touch
+identities sharing a key are ORed, and layout replacement releases old touches.
+Touch cancellation and inactive transitions clear held keys. SDL gamepads route
+through the same saved-binding mapping; physical controller acceptance is pending.
+
+The app uses the existing SDL float-stereo DirectSound mixer with an
+`AVAudioSession` playback session and interruption handling.
+
+Before backgrounding, the guest cooperatively pauses and the Metal activity gate
+waits for encoded GPU work to complete, then blocks further GPU entry. Open
+writable guest files are fsynced without a global sync. Foregrounding reopens
+the GPU gate and resumes the guest/audio session. These mechanisms need actual
+background/resume, interruption and controller/touch acceptance on the phone;
+their existence and CPU tests alone do not prove those behaviors.
+
+## Logs and acceptance
+
+All game-relative diagnostic paths run beneath a sandbox session directory.
+`Documents/logs/<session>/session.log`, `result.json` and `scenario.json` are
+retrievable via the helper. A stable `Documents/ios-last-result.json` supports
+automated checks without confusing a previous run with the current one.
+
+Local evidence remains ignored under `work/ios/`:
+
+- `iphoneos/` and `iphonesimulator/`: configure/build logs, timestamped build
+  histories, Xcode projects, apps, symbols and `platform-audit.json`.
+- `device/`: installation/launch/import logs, probe results and downloaded logs.
+- `simulator/`: launch history, copied logs and screenshots for the isolated sim.
+- `tests/`: native memory and activity-gate checks, including ASan/UBSan logs.
+
+The native CPU memory/activity, saved-binding and aspect-fit checks passed on
+the Mac, including ASan/UBSan. Simulator runtime, resource and Metal GPU/readback
+fixtures passed. Background/foreground retained the same Simulator process and
+continued presenting; physical lifecycle and audio interruptions need separate
+acceptance.
+
+Physical iPhone 15 Pro / Apple A17 Pro / iOS 27.2.1 evidence:
+
+- Full 4 GiB reservation at fixed base `0x7000000000`, low/high/final-page
+  roundtrips and overlapping-reservation rejection passed without extended
+  addressing entitlements (Personal Team).
+- Full lifted runtime, Metal resource and GPU/readback/stress fixtures passed.
+  The last complete pre-layout checks are sessions `1795547228-4979`,
+  `1795547274-4982`, `1795547347-4983` respectively.
+- The initial race reached actual physics and advancing Metal presentation.
+  After saved-WASD mapping, Back and aspect-fit fixes, the user played a race
+  and confirmed control and picture correctness on 2026-11-25. The user also
+  reported successfully playing online; the agent did not observe the peer.
+- The contextual-layout update passed physical runtime in `1795600374-5985`
+  and race startup in `1795600427-5988` (frame 1141, 65.55 s, 10 menu steps).
+  The user confirmed the new buttons work. Stunt completion exposed a missing
+  Enter/Skip action, now added; acceptance of that addition is pending.
+- Audible audio, ordinary-save relaunch persistence, physical background/resume,
+  external controller and stunt airborne/nudge behavior are not independently
+  accepted. Mixer PCM activity alone does not establish audible output.
+- The user reported missing menu background video. The initial iOS build
+  deliberately disabled the desktop VP3 decoder; an iOS-native codec build is
+  now implemented using the SDK-specific static decoder. Simulator session
+  `1795630116-24682` opened and decoded 1024×576 and 320×240 VP3 streams,
+  then reached race physics/presentation at frame 1148. Updated phone
+  installation and visual menu/Skip acceptance are pending Wi-Fi connectivity;
+  CoreDevice currently reports the paired phone unavailable (error 4016).
+
+Private logs, saves and captures stay under ignored `work/ios/`. A successful
+compile is never substituted for these device results.
+
+Keep iOS host/build commits separate from shared runtime/renderer fixes when
+rebasing onto `origin/macos-metal`. Never commit `work/`, game assets, generated
+C, saves, backups, captures or build caches.

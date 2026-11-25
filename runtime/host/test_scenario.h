@@ -13,12 +13,14 @@ class RaceScenario {
   uint32_t lastFrame_ = 0, raceFrame_ = 0;
   int held_ = -1;
   unsigned step_ = 0;
+  unsigned maxSteps_ = 8;
   bool cancel_ = false;
 public:
-  explicit RaceScenario(bool enabled) : enabled_(enabled) {}
+  explicit RaceScenario(bool enabled, unsigned maxSteps=8) : enabled_(enabled),maxSteps_(maxSteps) {}
   bool enabled() const { return enabled_; }
   ScenarioState state() const { return state_; }
   unsigned step() const { return step_; }
+  unsigned maxSteps() const { return maxSteps_; }
   void cancel() { cancel_ = true; }
   ScenarioUpdate tick(double seconds, uint32_t frame, bool racing, bool viewReady=true) {
     ScenarioUpdate out;
@@ -48,7 +50,7 @@ public:
     }
     if (frame && firstFrame_ < 0) firstFrame_ = seconds;
     if (firstFrame_ < 0 || frame < 60 || seconds - firstFrame_ < 1) return out;
-    if (step_ >= 8) { state_ = ScenarioState::AwaitingRace;return out; }
+    if (step_ >= maxSteps_) { state_ = ScenarioState::AwaitingRace;return out; }
     if (seconds < next_ || (step_ && uint32_t(frame - lastFrame_) < 5)) return out;
     held_ = step_ == 6 ? 1 : 0;
     ++step_;pressed_ = seconds;next_ = seconds + 4;lastFrame_ = frame;
