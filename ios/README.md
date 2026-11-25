@@ -165,6 +165,29 @@ the GPU gate and resumes the guest/audio session. These mechanisms need actual
 background/resume, interruption and controller/touch acceptance on the phone;
 their existence and CPU tests alone do not prove those behaviors.
 
+## Simulator UI regression
+
+After building the simulator app, boot the owned Simulator and run:
+
+```sh
+python3 scripts/check_ios_ui.py --device SIMULATOR_UDID
+```
+
+This installs/prepares private inputs, builds a separate XCTest runner and taps
+actual UIKit buttons through the guest: race controls, pause/Back and home/resume.
+Results, logs and attachment screenshots stay under `work/ios/ui-tests/<stamp>`.
+Assertions about available buttons do not establish image correctness or audible
+sound. Inspect the saved screenshots too, especially after orientation changes.
+
+`--interactive` exposes a bounded exploratory XCTest loop. Write JSON atomically
+to `commands/command-<sequence>.json` in the printed run directory, for example
+`{"id":"01-pause","button":"Пауза","wait":2}`. Optional `duration` holds a
+button; `action` supports `home`, `activate`, `stop`; an omitted action captures
+only. Each response records visible button labels/app state and a PNG using its
+`id`. It uses the real app and never patches guest event state. The loop times
+out after 800 seconds and starts from an isolated automatic race; cold-loading
+navigation failures must be diagnosed rather than treated as a pass.
+
 ## Logs and acceptance
 
 All game-relative diagnostic paths run beneath a sandbox session directory.
@@ -186,6 +209,15 @@ fixtures passed. Background/foreground retained the same Simulator process and
 continued presenting; physical lifecycle and audio interruptions need separate
 acceptance.
 
+The latest Simulator checks (sessions `1795631473-29742`, `1795631475-29795`,
+`1795631477-29829`) passed runtime/resources/GPU with static VP3 linked. A real
+XCTest UI run, `work/ios/ui-tests/race-pause.xcresult`, passed gas/steering taps,
+pause layout/Back and home/activate button assertions. Visual acceptance after
+resume is separate: Duo changed screen geometry under the UI runner and
+subsequent screenshots clipped the view. An isolated iPhone 15 Pro / iOS 18.2
+Simulator was prepared for further UI exploration; its cold automatic navigation
+exhausted menu retries at START RACE, so that attempt is not a passing race test.
+
 Physical iPhone 15 Pro / Apple A17 Pro / iOS 27.2.1 evidence:
 
 - Full 4 GiB reservation at fixed base `0x7000000000`, low/high/final-page
@@ -201,7 +233,8 @@ Physical iPhone 15 Pro / Apple A17 Pro / iOS 27.2.1 evidence:
 - The contextual-layout update passed physical runtime in `1795600374-5985`
   and race startup in `1795600427-5988` (frame 1141, 65.55 s, 10 menu steps).
   The user confirmed the new buttons work. Stunt completion exposed a missing
-  Enter/Skip action, now added; acceptance of that addition is pending.
+  Enter/Skip action, now added and installed over USB; user acceptance of that
+  action is pending.
 - Audible audio, ordinary-save relaunch persistence, physical background/resume,
   external controller and stunt airborne/nudge behavior are not independently
   accepted. Mixer PCM activity alone does not establish audible output.
@@ -209,9 +242,12 @@ Physical iPhone 15 Pro / Apple A17 Pro / iOS 27.2.1 evidence:
   deliberately disabled the desktop VP3 decoder; an iOS-native codec build is
   now implemented using the SDK-specific static decoder. Simulator session
   `1795630116-24682` opened and decoded 1024×576 and 320×240 VP3 streams,
-  then reached race physics/presentation at frame 1148. Updated phone
-  installation and visual menu/Skip acceptance are pending Wi-Fi connectivity;
-  CoreDevice currently reports the paired phone unavailable (error 4016).
+  then reached race physics/presentation at frame 1148. The same decoder was
+  subsequently installed over USB and accepted on the physical phone in session
+  `1795633690-6943`: both VP3 streams decoded; frame 310 visibly contains the
+  menu video background; race reached physics and presentation at frame 1146,
+  65.79 s / 11 navigation steps. Wi-Fi tunnel attempts had timed out; USB
+  installation and launch succeeded without changing signing or entitlements.
 
 Private logs, saves and captures stay under ignored `work/ios/`. A successful
 compile is never substituted for these device results.
