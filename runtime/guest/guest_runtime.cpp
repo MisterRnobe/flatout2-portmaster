@@ -1553,6 +1553,7 @@ static const int cpuidMaskInit=[]{
 // config/hooks.txt: 0x56C850 is FlatOut 2's physics step, which runs only while a race is on (not in the menus,
 // nor in the race's pause menu). The pad's buttons mean different keys there (host/sdl_gamepad.h).
 std::atomic<int64_t> lastRacePhysics{0};
+static std::atomic<uint32_t> raceRule{0};
 extern "C" int fo2_video_available(void);      // native/fo2_video.c
 extern "C" void fo2_video_close(uint32_t player);
 static uint32_t fo2ModeWidth=0,fo2ModeHeight=0;   // the adapter mode being filtered (recomp_hook, 0x5B06FA / 0x5B0716)
@@ -1666,6 +1667,11 @@ static void fo2WaterSemanticTrace(){
 extern "C" void recomp_hook(uint32_t va){
     if(va==0x0056C850u){
         fo2WaterSemanticTrace();
+        // GameFlow: 0x425575/0x436B14 load the root at 0x8E8410 and
+        // compare root+0x4AC with GR_STUNT (2). Sample on the guest thread,
+        // where allocation/lifetime changes are serialized by machine.
+        uint32_t flow=memory&&memory->readable(0x008E8410u,4)?read32(0x008E8410u):0;
+        raceRule.store(flow&&flow<=UINT32_MAX-0x4ACu&&memory->readable(flow+0x4ACu,4)?read32(flow+0x4ACu):0,std::memory_order_relaxed);
         lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count(),std::memory_order_relaxed);physicsSteps.fetch_add(1,std::memory_order_relaxed);
         // FO2_PHYSICS_HALF=1: the game runs a tick every 10 ms and steps its physics world in each. The world step takes
         // its time step as an argument ([esp+8], 0.01) and its forces are computed inside it: here it runs one tick in
@@ -1752,6 +1758,7 @@ bool fo2InRace(){
     const bool stepping=last&&std::chrono::steady_clock::now().time_since_epoch().count()-last<int64_t(std::chrono::nanoseconds(std::chrono::milliseconds(300)).count());
     return stepping&&!fo2PauseMenuOpen();
 }
+bool fo2StuntEvent(){return fo2InRace()&&raceRule.load(std::memory_order_relaxed)==2;}
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){
     std::lock_guard<std::mutex> lock(inputMutex);
     for(unsigned i=0;i<6;++i)inputPad.axis[i]=std::max(-1.f,std::min(1.f,axes[i]));
