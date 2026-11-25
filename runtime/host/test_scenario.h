@@ -15,10 +15,11 @@ class RaceScenario {
   uint32_t lastFrame_ = 0, raceFrame_ = 0;
   int held_ = -1;
   unsigned step_ = 0;
+  unsigned maxSteps_;
   bool cancel_ = false;
 public:
-  explicit RaceScenario(bool enabled,bool directRace=false,bool sceneBootstrap=false) : enabled_(enabled),directRace_(directRace),sceneBootstrap_(sceneBootstrap) {}
-  unsigned steps()const{return sceneBootstrap_?1:directRace_?5:8;}
+  explicit RaceScenario(bool enabled,bool directRace=false,bool sceneBootstrap=false,unsigned maxSteps=8) : enabled_(enabled),directRace_(directRace),sceneBootstrap_(sceneBootstrap),maxSteps_(maxSteps) {}
+  unsigned steps()const{return sceneBootstrap_?1:directRace_?5:maxSteps_;}
   bool enabled() const { return enabled_; }
   ScenarioState state() const { return state_; }
   unsigned step() const { return step_; }

@@ -30,6 +30,9 @@ extern "C" int __llvm_profile_write_file(void) FO2_WEAK_IMPORT;  // clang profil
 #include "test_scenario.h"
 
 #include "guest_runtime.h"
+#ifdef FO2_IOS
+#include "ios_host.h"
+#endif
 #include "guest_memory.h"
 #include "d3d9_bridge.h"
 #ifdef FO2_METAL
@@ -89,7 +92,13 @@ struct R36SHostConfig {
 // Gamepad (see sdl_gamepad.h; same model as the Android port)
 // -----------------------------------------------------------------------------
 static SdlGamepad g_gamepad;
-static void padSetKey(unsigned scan, bool down) { setGuestKey(scan, down); }
+static void padSetKey(unsigned scan, bool down) {
+#ifdef FO2_IOS
+    fo2IOSPadKey(scan,down);
+#else
+    setGuestKey(scan,down);
+#endif
+}
 static void publishGamepad() {
     float axes[6];
     uint32_t buttons;
@@ -441,7 +450,12 @@ extern "C" void d3d9AddNotice(const char* text, uint32_t rgba, int seconds);   /
 #ifdef FO2_METAL
 extern int fo2CheckMetalMemoryCPU();
 #endif
+#ifdef FO2_IOS
+#include "ios_host.h"
+int fo2HostMain(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     // The port's version: "--version" prints it (the launcher's update check), and the game shows it for its first
     // seconds, with the update the launcher found (FO2_UPDATE_AVAILABLE=<tag>). FO2_PORT_VERSION_TEST replaces it (tests).
     const char* versionTest = std::getenv("FO2_PORT_VERSION_TEST");
@@ -532,7 +546,11 @@ int main(int argc, char** argv) {
     if(stuntLevel!=stuntScene||(sceneEnv&&*sceneEnv&&!stuntScene&&(!sceneMode||testLevel!="water-derby"))){
         std::fprintf(stderr,"Test scene and isolated level do not match\n");return 2;
     }
-    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene);
+    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene
+#ifdef FO2_IOS
+        ,14
+#endif
+    );
     if(autoScenario.enabled())config.autoAdvance=false;
     int scenarioExitCode=0;
     auto writeScenario=[&](const char* state,uint32_t frame,double elapsed){
@@ -688,6 +706,10 @@ int main(int argc, char** argv) {
 #endif
 
     setD3D9HostWindow(static_cast<void*>(g_window));
+#ifdef FO2_IOS
+    // SDL creates the CAMetalLayer view during the host-window handover.
+    fo2IOSAttachControls(g_window);
+#endif
     setD3D9RenderSize(config.targetWidth, config.targetHeight);
     acknowledgeD3D9Surface(true);
 
@@ -975,6 +997,9 @@ int main(int argc, char** argv) {
             }
         }
 
+#ifdef FO2_IOS
+        fo2IOSTick();
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             switch (event.type) {
