@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--device', default=None)
     parser.add_argument('--mode', choices=('runtime', 'resources', 'metal', 'checks', 'play', 'race'), default='checks')
     parser.add_argument('--wait', type=int, default=180)
+    parser.add_argument('--prepare-only', action='store_true', help='Install/copy private inputs without launching (for XCTest)')
     args = parser.parse_args()
     device = args.device or (ROOT / 'work/ios/simulator-udid.txt').read_text().strip()
     app = ROOT / 'work/ios/iphonesimulator/Release-iphonesimulator/FlatOut2.app'
@@ -46,6 +47,9 @@ def main():
             copy_asset(ROOT / 'gamedata' / name, game / name)
     if args.mode == 'race' and not (documents / 'scenario-seed').exists():
         shutil.copytree(ROOT / 'gamedata/Savegame', documents / 'scenario-seed')
+    if args.prepare_only:
+        print(f'Prepared private Simulator inputs: {documents}')
+        return
     modes = ('runtime', 'resources', 'metal') if args.mode == 'checks' else (args.mode,)
     for mode in modes:
         token = str(uuid.uuid4())

@@ -1,0 +1,67 @@
+import XCTest
+final class Controls: XCTestCase {
+    func testRacePauseResume() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
+        app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-race-\(UUID().uuidString)"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        XCTAssertTrue(app.buttons["Нитро"].waitForExistence(timeout: 150))
+        XCTAssertTrue(app.buttons["Газ"].exists)
+        XCTAssertTrue(app.buttons["Тормоз"].exists)
+        app.buttons["Газ"].press(forDuration: 2)
+        app.buttons["◀"].press(forDuration: 0.5)
+        attach(app, "race-controls")
+        app.buttons["Пауза"].tap()
+        XCTAssertTrue(app.buttons["Назад"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["ОК"].exists)
+        XCTAssertFalse(app.buttons["Газ"].exists)
+        attach(app, "pause-controls")
+        app.buttons["Назад"].tap()
+        XCTAssertTrue(app.buttons["Газ"].waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.activate()
+        XCTAssertTrue(app.buttons["Газ"].waitForExistence(timeout: 15))
+        attach(app, "resumed-controls")
+    }
+    func testInteractiveControls() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 900
+        let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-stunt-\(UUID().uuidString)"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Нитро"].waitForExistence(timeout: 150))
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("commands")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let deadline = Date().addingTimeInterval(800)
+        while Date() < deadline {
+            let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("command-") }.sorted { $0.path < $1.path }
+            guard let file = files.first else { Thread.sleep(forTimeInterval: 0.25); continue }
+            let data = try Data(contentsOf: file)
+            let command = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            let id = command["id"] as! String
+            try FileManager.default.removeItem(at: file)
+            if command["action"] as? String == "stop" { return }
+            if let label = command["button"] as? String {
+                let b = app.buttons[label]
+                XCTAssertTrue(b.waitForExistence(timeout: 5), "Missing button: " + label)
+                if let duration = command["duration"] as? Double { b.press(forDuration: duration) } else { b.tap() }
+            }
+            if command["action"] as? String == "home" { XCUIDevice.shared.press(.home) }
+            if command["action"] as? String == "activate" { app.activate() }
+            Thread.sleep(forTimeInterval: command["wait"] as? Double ?? 1)
+            let screenshot = app.screenshot()
+            try screenshot.pngRepresentation.write(to: folder.appendingPathComponent(id + ".png"))
+            let response: [String: Any] = ["id": id, "buttons": app.buttons.allElementsBoundByIndex.map { $0.label }, "state": app.state.rawValue]
+            try JSONSerialization.data(withJSONObject: response, options: .prettyPrinted).write(to: folder.appendingPathComponent(id + ".json"))
+        }
+        XCTFail("Interactive UI test timed out")
+    }
+    func attach(_ app: XCUIApplication, _ name: String) {
+        let a = XCTAttachment(screenshot: app.screenshot())
+        a.name = name; a.lifetime = .keepAlways; add(a)
+    }
+}
