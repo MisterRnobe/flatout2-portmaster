@@ -34,6 +34,7 @@ std::array<bool,256> sentKeys{};
 fo2ios::KeyboardBindings bindings;
 UIView* controlsView;
 NSMutableArray<UIButton*>* touchButtons;
+UIButton* stuntSkipButton;
 int controlsMode=-1;
 CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
@@ -203,6 +204,7 @@ void fo2IOSTick() {
         publishKeys();
         for(UIButton* old in touchButtons)[old removeFromSuperview];
         [touchButtons removeAllObjects];
+        stuntSkipButton = nil;
         controlsMode=mode;controlsSize=size;controlsInsets=safe;
         const CGFloat left=MAX(20,safe.left+10),right=size.width-MAX(20,safe.right+10);
         const CGFloat bottom=size.height-MAX(18,safe.bottom+8),top=MAX(12,safe.top+8);
@@ -210,6 +212,7 @@ void fo2IOSTick() {
         auto add=[&](NSString* title,unsigned scan,CGFloat x,CGFloat y){
             UIButton* control=button(title,scan,CGRectMake(x,y,bw,bh),true);
             [controlsView addSubview:control];[touchButtons addObject:control];
+            return control;
         };
         add(@"◀",0xcb,left,bottom-bh);
         add(@"▶",0xcd,left+2*(bw+gap),bottom-bh);
@@ -228,11 +231,18 @@ void fo2IOSTick() {
             add(mode==2?@"Вылет":@"Нитро",0x1d,right-2*bw-gap,bottom-bh);
             add(@"Вернуть",0x13,left,top);
             add(@"Пауза",0x01,right-bw,top);
-            // Physics continues through stunt replays/results. Keep the game's
-            // explicit Enter prompt reachable without guessing a finish flag.
-            if(mode==2)add(@"Пропуск",0x1c,(size.width-bw)/2,top);
+            if (mode == 2) {
+                stuntSkipButton = add(@"Пропуск", 0x1c, right-2*bw-gap, top);
+                stuntSkipButton.hidden = YES;
+            }
         }
         std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",mode==0?"menu/pause":mode==1?"race":"stunt",size.width,size.height);
+    }
+    const bool showSkip = mode == 2 && fo2StuntSkipPromptVisible();
+    if (stuntSkipButton && stuntSkipButton.hidden == showSkip) {
+        stuntSkipButton.hidden = !showSkip;
+        if (!showSkip) inputKey(touchKeys, 0x1c, false);
+        std::printf("[FO2 IOS CONTROLS] stunt skip prompt=%d\n", int(showSkip));
     }
     // SDL pumps UIKit on this thread. Guest scheduler cooperatively pauses its workers.
     if(inactive.load())SDL_Delay(20);
