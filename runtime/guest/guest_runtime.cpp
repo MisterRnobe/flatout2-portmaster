@@ -1667,7 +1667,17 @@ void quiesceGuestFilesForExit(int timeoutMs){
 void setGuestPaused(bool paused) {guestPaused=paused;}
 bool guestDrivingControls() {return inputDrivingMode.load();}
 extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
-extern "C" void nfsGuestFramePresented(){guestFramePresented();}
+#ifdef FO2_IOS
+static thread_local bool drewStuntSkipPrompt = false;
+static std::atomic<bool> presentedStuntSkipPrompt{false};
+#endif
+extern "C" void nfsGuestFramePresented(){
+#ifdef FO2_IOS
+    presentedStuntSkipPrompt.store(drewStuntSkipPrompt, std::memory_order_relaxed);
+    drewStuntSkipPrompt = false;
+#endif
+    guestFramePresented();
+}
 // FO2_CPUID_EDX_OFF=<hex>: CPUID leaf 1 EDX bits the guest does not see (26 = SSE2: its video decoder then
 // takes another IDCT path). g_cpuid_edx1 is the lifted code's mask (recomp_types.h, constant-initialized).
 extern "C" uint32_t g_cpuid_edx1;
@@ -1804,6 +1814,24 @@ static void fo2WaterSemanticTrace(){
     }catch(const std::exception& e){disabled=true;physicalWaterAsset.store(0,std::memory_order_release);std::fprintf(stderr,"[FO2 WATER SEMANTIC] Diagnostic disabled: %s\n",e.what());}
 }
 extern "C" void recomp_hook(uint32_t va){
+#ifdef FO2_IOS
+    if (va == 0x004B99C8u) {
+        // The HUD submits PRESS_TO_END (localization ID 2093) at this call.
+        drewStuntSkipPrompt = true;
+        return;
+    }
+    if (va == 0x004BF54Du) {
+        // At this call, four arguments sit above the HUD's local string ID.
+        // Other IDs here are Launch and Nudge, which use different actions.
+        constexpr uint32_t idOffset = 0x78 + 16;
+        if (memory && g_esp <= UINT32_MAX - idOffset &&
+            memory->readable(g_esp + idOffset, 4) &&
+            read32(g_esp + idOffset) == 1903u) { // STUNT_SKIP
+            drewStuntSkipPrompt = true;
+        }
+        return;
+    }
+#endif
     if(va==0x0056C850u){
         fo2WaterSemanticTrace();
         fo2ScenePlacementTick();
@@ -1932,6 +1960,11 @@ static void testPausedRaceRendering(){
     std::puts("[FO2 SCENE CHECK] paused race retains render eligibility; frontend, unload, resume and input checks passed");
 }
 bool fo2StuntEvent(){return fo2InRace()&&raceRule.load(std::memory_order_relaxed)==2;}
+#ifdef FO2_IOS
+bool fo2StuntSkipPromptVisible() {
+    return presentedStuntSkipPrompt.load(std::memory_order_relaxed);
+}
+#endif
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){
     std::lock_guard<std::mutex> lock(inputMutex);
     for(unsigned i=0;i<6;++i)inputPad.axis[i]=std::max(-1.f,std::min(1.f,axes[i]));
