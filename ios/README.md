@@ -143,8 +143,8 @@ so an online race continuing behind the pause menu still gets menu controls.
 Menus/pause expose four arrows, OK and Back. Race/derby layouts expose steering,
 throttle/brake, nitro, reset and pause. Stunts expose four arrows, throttle/brake
 and the game's Nitro / Eject action, labelled Launch. A separate Skip button
-sends Enter during stunts, including their replay/results where physics keeps
-stepping. It never aliases launch/nitro. Detection samples the
+sends Enter when the stunt HUD draws its skip/end prompt. It sits next to Pause
+and disappears when the prompt does. Detection samples the
 GameFlow rule on the guest thread (root `0x8E8410`, rule `+0x4AC`, GR_STUNT=2)
 and publishes it atomically. This offset is for the prepared compatible EXE.
 The airborne-only layout/nudge action is not yet implemented: no reliable
@@ -233,8 +233,10 @@ Physical iPhone 15 Pro / Apple A17 Pro / iOS 27.2.1 evidence:
 - The contextual-layout update passed physical runtime in `1795600374-5985`
   and race startup in `1795600427-5988` (frame 1141, 65.55 s, 10 menu steps).
   The user confirmed the new buttons work. Stunt completion exposed a missing
-  Enter/Skip action, now added and installed over USB; user acceptance of that
-  action is pending.
+  Enter/Skip action, which the user confirmed after the USB update. A later
+  update limits the button to the game's skip/end prompt. Both SDK builds and
+  Simulator runtime, resources and Metal checks passed for that update. It
+  was installed on the phone on 2026-11-28; stunt timing acceptance is pending.
 - Audible audio, ordinary-save relaunch persistence, physical background/resume,
   external controller and stunt airborne/nudge behavior are not independently
   accepted. Mixer PCM activity alone does not establish audible output.

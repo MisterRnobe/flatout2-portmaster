@@ -35,6 +35,17 @@ file(GLOB GUEST CONFIGURE_DEPENDS "${GEN}/*recomp_*.c")
 if(NOT GUEST)
   message(FATAL_ERROR "Private generated guest C is missing")
 endif()
+# Keep the prepared lifted sources intact. Add observers only to the iOS copy.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(STUNT_HUD_INPUT "${GEN}/recomp_0010.c")
+set(STUNT_HUD_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0010.c")
+set(STUNT_HUD_SCRIPT "${ROOT}/scripts/observe_ios_stunt_hud.py")
+add_custom_command(OUTPUT "${STUNT_HUD_OUTPUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${STUNT_HUD_SCRIPT}" "${STUNT_HUD_INPUT}" "${STUNT_HUD_OUTPUT}"
+  DEPENDS "${STUNT_HUD_SCRIPT}" "${STUNT_HUD_INPUT}"
+  VERBATIM)
+list(REMOVE_ITEM GUEST "${STUNT_HUD_INPUT}")
+list(APPEND GUEST "${STUNT_HUD_OUTPUT}")
 add_library(fo2_guest STATIC ${GUEST})
 target_compile_definitions(fo2_guest PRIVATE ${COMMON_DEFINES} RECOMP_LOCAL_REGS
     RECOMP_MEM_QUAL= NFS_X87_LOCAL)
