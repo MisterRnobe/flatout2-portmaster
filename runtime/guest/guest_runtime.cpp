@@ -1721,6 +1721,47 @@ static void fo2TestLevelRead(){
     if(!menu.empty()){std::memcpy(ptr(buffer,menu.size()),menu.data(),menu.size());g_eax=menu.size();
       std::puts("[FO2 SCENARIO] Direct single-race startup installed (FO2_TEST_LEVEL); Career selection disabled");}
 }
+#ifdef FO2_IOS
+// The Lua callback carries an iOS request through the numeric GetPaletteColor
+// binding. Its argument is narrowed to float before conversion to an index,
+// so use an integer representable exactly in binary32. The hook consumes the
+// reserved argument before the array lookup.
+static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
+static std::atomic<bool> touchLayoutRequested{false};
+bool fo2TakeTouchLayoutRequest() {
+    return touchLayoutRequested.exchange(false, std::memory_order_relaxed);
+}
+static void fo2IOSOptionsScriptRead() {
+    static constexpr char script[] = R"lua(
+if PC then
+  local create = menu_options.create
+  function menu_options.create(self)
+    create(self)
+    table.insert(self.defaultitems, MENUITEM(ConvertToWString("Touch Layout"),
+      function() GetPaletteColor(4607794) end, ICON(self,"icon_controller_options")))
+  end
+end
+)lua";
+    static_assert(sizeof(script) - 1 <= 512);
+    static thread_local uint32_t optionsBuffer = 0, optionsFile = 0;
+    const uint32_t buffer = g_esi, count = g_eax;
+    if (buffer < 4 || count > 512) return;
+    if (count) {
+        const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
+        if (chunk.find("--// OptionsMenu.bed") != std::string_view::npos) {
+            optionsBuffer = buffer;
+            optionsFile = read32(buffer - 4);
+        }
+        return;
+    }
+    if (buffer != optionsBuffer) return;
+    optionsBuffer = 0;
+    if (read32(buffer - 4) != optionsFile) return;
+    std::memcpy(ptr(buffer, sizeof(script) - 1), script, sizeof(script) - 1);
+    g_eax = sizeof(script) - 1;
+    std::printf("[FO2 IOS OPTIONS] Touch Layout added\n");
+}
+#endif
 static void fo2CameraScriptRead(){
     static const bool on=[]{const char* e=std::getenv("FO2_CAM4");return !e||e[0]!='0';}();
     if(!on)return;
@@ -1814,6 +1855,13 @@ static void fo2WaterSemanticTrace(){
 }
 extern "C" void recomp_hook(uint32_t va){
 #ifdef FO2_IOS
+    if (va == 0x004622DAu) {
+        if (g_eax == touchLayoutPaletteRequest) {
+            g_eax = 34;
+            touchLayoutRequested.store(true, std::memory_order_relaxed);
+        }
+        return;
+    }
     if (va == 0x004BF19Bu) {
         // EDX contains the local stunt player's phase (player + 0x4F0).
         // The next comparison selects either Launch or Aerobatics/Nudge.
@@ -1863,7 +1911,12 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
-    else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
+    else if(va==0x00524276u){
+#ifdef FO2_IOS
+        fo2IOSOptionsScriptRead();
+#endif
+        fo2CameraScriptRead();fo2TestLevelRead();
+    }
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){
         static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();
@@ -1918,7 +1971,7 @@ extern "C" void recomp_hook(uint32_t va){
 // stayed on its race mapping and the confirm button sent accelerate (the quit confirmation could not be validated).
 // Memory snapshots of a single race, pause opened and closed twice (docs/NOTES.md): 0x8DA4EC, 0x8DA4F8, 0x8DA514 and
 // the menu layer's 0x8DBE34 are 1 exactly while it is open, 0 otherwise. Either one counts. FO2_PAUSE_FLAG=0: physics only.
-static bool fo2PauseMenuOpen(){
+bool fo2PauseMenuOpen(){
     return memory&&(read32(0x008DBE34u)==1u||read32(0x008DA4ECu)==1u);
 }
 bool fo2RaceStepping(){
