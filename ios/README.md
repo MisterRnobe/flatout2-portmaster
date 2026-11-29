@@ -218,6 +218,11 @@ of Metal presentation intervals. It writes FPS, p95 frame interval, mean
 GPU time per completed timed submission and end thermal state. Each run
 also collects a capture from the starting grid and the session log. Results
 are under `work/ios/simulator/benchmarks/` or `work/ios/device/benchmarks/`.
+The 60 FPS setting uses three Metal drawables. The 30 FPS setting uses two.
+For an A/B run, pass `--drawables 2` or `--drawables 3` with `--benchmark`.
+On an iPhone 15 Pro at 1280×720 and a 60 FPS cap, two drawables averaged
+30 FPS with a 22.2 ms drawable wait. Three averaged 60 FPS with an 8.0 ms
+drawable wait. GPU time stayed near 6.6 ms per submission in both runs.
 All six combinations reached the race in Simulator. Timings there reflect
 the host Mac. Physical comparisons and power measurements require the iPhone.
 For the physical comparison, use two runs per selected mode under similar

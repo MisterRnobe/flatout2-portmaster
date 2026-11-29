@@ -443,10 +443,11 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
         setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
-        unsetenv("FO2_IOS_DRAWABLE_COUNT");
+        // Two display buffers can stall Present for an extra refresh on iPhone.
+        const char* drawables = fpsLimits[fpsIndex] == "60" ? "3" : "2";
+        if (!benchmarkDrawables.empty()) drawables = benchmarkDrawables.c_str();
+        setenv("FO2_IOS_DRAWABLE_COUNT", drawables, 1);
         if (benchmark) {
-            if (!benchmarkDrawables.empty())
-                setenv("FO2_IOS_DRAWABLE_COUNT", benchmarkDrawables.c_str(), 1);
             setenv("FO2_IOS_BENCHMARK", "1", 1);
             setenv("FO2_SCREENSHOT_DIR", (sessionPath + "/captures").c_str(), 1);
         }
