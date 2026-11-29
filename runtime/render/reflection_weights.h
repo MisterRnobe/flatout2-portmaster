@@ -17,10 +17,10 @@ inline std::string reflectionWeightSource(std::string source,unsigned mode){
     "float3 result=mix(original.rgb,hit.rgb,weight);\n"
     "float4 fo2TraceWeights=float4(hit.a,0.0,0.0,0.0);\n"
     "float4 fo2BlendWeights=float4(overlay,0.0,weight,water?1.0:0.0);");
-  replace("result=mix(result,original.rgb+desired-authored,confidence*agreement*overlay);",
+  replace("result=original.rgb+(desired-authored)*(confidence*agreement*overlay);",
     "fo2TraceWeights.y=confidence;fo2TraceWeights.z=legacy.a;fo2TraceWeights.w=agreement;\n"
-    "fo2BlendWeights.y=confidence*agreement*overlay;\n"
-    "result=mix(result,original.rgb+desired-authored,confidence*agreement*overlay);");
+    "fo2BlendWeights.y=confidence*agreement*overlay;fo2BlendWeights.z=0.0;\n"
+    "result=original.rgb+(desired-authored)*(confidence*agreement*overlay);");
   replace("return float4(result,original.a);",mode==0?"return fo2TraceWeights;":"return fo2BlendWeights;");
   return source;
 }

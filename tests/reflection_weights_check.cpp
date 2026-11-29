@@ -9,7 +9,7 @@ int main(){
     auto derived=reflectionWeightSource(original,mode);
     assert(derived.find("fragment float4 ssrCompositeWeightsPS(")!=std::string::npos);
     assert(derived.find(mode?"return fo2BlendWeights;":"return fo2TraceWeights;")!=std::string::npos);
-    assert(derived.find("fo2BlendWeights.y=confidence*agreement*overlay;")!=std::string::npos);
+    assert(derived.find("fo2BlendWeights.y=confidence*agreement*overlay;fo2BlendWeights.z=0.0;")!=std::string::npos);
   }
   assert(original==ssrSource);
   for(auto input:{std::string(),original+original}){

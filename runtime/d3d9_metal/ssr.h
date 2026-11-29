@@ -195,7 +195,10 @@ fragment float4 ssrCompositePS(float4 pixel [[position]],texture2d<float> base [
                 float3 change=abs(reference-authored);
                 float agreement=1-smoothstep(.08,.25,max(max(change.r,change.g),change.b));
                 float3 desired=clamp(neutral+hit.rgb*legacy.a,0.0,1.0);
-                result=mix(result,original.rgb+desired-authored,confidence*agreement*overlay);
+                // This is an alternative to the Fresnel overlay above, not a
+                // second layer over it. Partial agreement/confidence must
+                // retain the original water, never a dark radiance overlay.
+                result=original.rgb+(desired-authored)*(confidence*agreement*overlay);
             }
         }
     }

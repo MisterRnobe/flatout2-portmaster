@@ -578,16 +578,23 @@ static void checkHybridWaterComposite(Renderer& renderer,const Draw& fixture){
   solid(rt,{255,0,0,0});solid(ssr,{0,255,0,0});nearPixel(render(),8,8,{128,128,128,255},"Replacement removed original environment on an RT miss");
   solid(rt,{255,0,0,128});solid(base,{255,255,0,255});nearPixel(render(),8,8,{255,255,0,255},"Replacement overwrote a HUD overlay");
   solid(base,{128,128,128,255});solid(authored,{0,0,0,255});
-  nearPixel(render(),8,8,{192,64,64,255},"Replacement ignored authored/late-scene mismatch");
+  nearPixel(render(),8,8,{128,128,128,255},"Rejected replacement retained a dark Fresnel overlay");
+  // A partially accepted replacement must retain original water for the
+  // rejected fraction, independent of the diagnostic Fresnel overlay gain.
+  solid(authored,{96,96,96,255});
+  auto partial=render();c[5]=8;auto amplified=render();
+  require(partial==amplified,"Partial authored replacement retained Fresnel overlay gain");
+  nearPixel(partial,8,8,{180,74,74,255},"Partial replacement darkened untouched water twice");
+  c[5]=1;
   solid(authored,{128,128,128,255});solid(normals,{128,128,255,0});
   nearPixel(render(),8,8,{128,128,128,255},"Replacement leaked onto nonwater");
   solid(normals,{128,128,255,255});solid(ssr,{0,255,0,128});
   for(unsigned mode=0;mode<2;++mode){
     d.ps=sourceShader(reflectionWeightSource(std::string(debugViewSource)+ssrSource,mode),"ssrCompositeWeightsPS");d.ps->samplerMask=2047;
     solid(authored,{128,128,128,255});solid(base,{128,128,128,255});
-    nearPixel(render(),8,8,mode?std::array<int,4>{255,255,128,255}:std::array<int,4>{128,255,128,255},"Reflection inspection weights disagree with compositor");
+    nearPixel(render(),8,8,mode?std::array<int,4>{255,255,0,255}:std::array<int,4>{128,255,128,255},"Reflection inspection weights disagree with compositor");
     solid(authored,{0,0,0,255});
-    nearPixel(render(),8,8,mode?std::array<int,4>{255,0,128,255}:std::array<int,4>{128,255,128,0},"Reflection inspection lost color agreement gate");
+    nearPixel(render(),8,8,mode?std::array<int,4>{255,0,0,255}:std::array<int,4>{128,255,128,0},"Reflection inspection lost color agreement gate");
     if(mode){solid(base,{255,255,0,255});nearPixel(render(),8,8,{0,0,0,255},"Reflection inspection lost HUD gate");}
   }
   d.color=image(4,4);d.raster.viewport[2]=d.raster.viewport[3]=4;
