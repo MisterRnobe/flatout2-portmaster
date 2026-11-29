@@ -129,8 +129,12 @@ launch command alone does not establish a rendered menu or race.
 
 ## Baseline controls and lifecycle
 
-The initial graphics baseline is 960×540 / 30 FPS with SSR, RT water, diagnostic
-RT updates and off-camera car population explicitly disabled. The lifted entry
+Before **Play**, select 960×540, 1280×720 or 1920×1080 and a 30 or 60 FPS cap.
+Play remembers both choices in the iOS sandbox. The first launch defaults to
+960×540 at 30 FPS. All three render sizes keep the 16:9 Metal presentation.
+Automated play and race use the default unless passed `--ios-render=1280x720`
+and/or `--ios-fps=60`; these overrides leave the saved launcher choices intact.
+SSR, RT and off-camera car population are disabled. The lifted entry
 observers remain compiled only in the three required units so runtime ABI
 fixtures can exercise them; gameplay population stays disabled. VP3 menu/video
 decoding uses a static FFmpeg n8.0.1 build from pinned source revision
@@ -199,12 +203,35 @@ waits for encoded GPU work to complete, then blocks further GPU entry. Open
 writable guest files are fsynced without a global sync. Foregrounding reopens
 the GPU gate and resumes the guest.
 
+## Graphics benchmark
+
+Use the existing isolated race seed and pass `--benchmark`:
+
+```sh
+SIMCTL_CHILD_SDL_AUDIODRIVER=dummy python3 scripts/ios_simulator.py --device SIMULATOR_UDID --mode race --render 1280x720 --fps 60 --benchmark --wait 210
+python3 scripts/ios_device.py race --device IPHONE_UDID --render 1280x720 --fps 60 --benchmark --wait 210
+```
+
+The benchmark applies the same throttle and brake timing after the automatic
+race starts. It skips five seconds from race-ready, then samples 20 seconds
+of Metal presentation intervals. It writes FPS, p95 frame interval, mean
+GPU time per completed timed submission and end thermal state. Each run
+also collects a capture from the starting grid and the session log. Results
+are under `work/ios/simulator/benchmarks/` or `work/ios/device/benchmarks/`.
+All six combinations reached the race in Simulator. Timings there reflect
+the host Mac. Physical comparisons and power measurements require the iPhone.
+For the physical comparison, use two runs per selected mode under similar
+thermal conditions and fixed brightness. Record power separately with
+Instruments Power Profiler while repeating the same scenario and use identical
+start and stop points for the compared traces.
+
 ## Simulator UI regression
 
 After building the simulator app, boot the owned Simulator and run:
 
 ```sh
 python3 scripts/check_ios_ui.py --device SIMULATOR_UDID
+python3 scripts/check_ios_ui.py --device SIMULATOR_UDID --launcher
 ```
 
 This installs/prepares private inputs, builds a separate XCTest runner and taps

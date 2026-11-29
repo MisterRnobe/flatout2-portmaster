@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from ios_graphics_options import add_graphics_options, graphics_arguments
 from prepare_test_scenario import copy_asset
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,9 @@ def main():
     parser.add_argument('--mode', choices=('runtime', 'resources', 'metal', 'checks', 'play', 'race'), default='checks')
     parser.add_argument('--wait', type=int, default=180)
     parser.add_argument('--prepare-only', action='store_true', help='Install/copy private inputs without launching (for XCTest)')
+    add_graphics_options(parser)
     args = parser.parse_args()
+    args.graphics = graphics_arguments(parser, args, args.mode)
     device = args.device or (ROOT / 'work/ios/simulator-udid.txt').read_text().strip()
     app = ROOT / 'work/ios/iphonesimulator/Release-iphonesimulator/FlatOut2.app'
     bundle = plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier']
@@ -55,7 +58,7 @@ def main():
         token = str(uuid.uuid4())
         print(f'Simulator: launching {mode} ({token})', flush=True)
         sim('launch', '--terminate-running-process', device, bundle,
-            f'--ios-mode={mode}', f'--ios-run-id={token}')
+            f'--ios-mode={mode}', f'--ios-run-id={token}', *args.graphics)
         if mode == 'play':
             print('Launched. Inspect screenshot/logs; this is not physical iPhone acceptance.')
             return
@@ -71,7 +74,15 @@ def main():
             if mode == 'race':
                 scenario = Path(report['session']) / 'scenario.json'
                 if scenario.exists():
-                    status = json.loads(scenario.read_text())
+                    try:
+                        status = json.loads(scenario.read_text())
+                    except ValueError:
+                        continue
+                    if args.benchmark and status.get('state') == 'ready':
+                        benchmark = Path(report['session']) / 'benchmark.json'
+                        if not benchmark.exists():
+                            continue
+                        status['benchmark'] = json.loads(benchmark.read_text())
                     if status.get('state') in ('ready', 'failed', 'cancelled'):
                         print(json.dumps(status, indent=2), flush=True)
                         break
@@ -80,8 +91,13 @@ def main():
                 break
         else:
             raise SystemExit(f'Simulator {mode} did not complete; inspect {documents / "logs"}')
-        shutil.copytree(documents / 'logs', OUT / 'logs', dirs_exist_ok=True)
-        sim('io', device, 'screenshot', '--display=1', OUT / f'{mode}.png')
+        if args.benchmark:
+            destination = OUT / 'benchmarks' / token
+            shutil.copytree(Path(report['session']), destination)
+            print(f'Benchmark artifacts: {destination}', flush=True)
+        else:
+            shutil.copytree(documents / 'logs', OUT / 'logs', dirs_exist_ok=True)
+            sim('io', device, 'screenshot', '--display=1', OUT / f'{mode}.png')
         if mode == 'race' and status.get('state') != 'ready':
             raise SystemExit(f'Simulator race scenario {status.get("state")}')
         if mode != 'race' and report.get('exit_code') != 0:

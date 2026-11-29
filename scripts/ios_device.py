@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from ios_graphics_options import add_graphics_options, graphics_arguments
 from prepare_test_scenario import copy_asset
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,7 +73,7 @@ def check(args, mode):
 def race(args):
     token = str(uuid.uuid4())
     command(['device', 'process', 'launch', '--device', args.device, '--terminate-existing',
-             args.bundle_id, '--', '--ios-mode=race', f'--ios-run-id={token}'], 'launch-race')
+             args.bundle_id, '--', '--ios-mode=race', f'--ios-run-id={token}', *args.graphics], 'launch-race')
     deadline = time.monotonic() + args.wait
     report_path = OUT / f'race-{token}.json'
     scenario_path = OUT / f'race-{token}-scenario.json'
@@ -94,7 +95,18 @@ def race(args):
             continue
         if scenario.get('state') not in ('ready', 'failed', 'cancelled'):
             continue
-        copy_from(args, 'Documents/logs', OUT / 'logs', 'collect-race-logs')
+        if args.benchmark and scenario['state'] == 'ready':
+            destination = OUT / 'benchmarks' / token
+            destination.mkdir(parents=True, exist_ok=True)
+            metrics = destination / 'benchmark.json'
+            if copy_from(args, f'Documents/logs/{session}/benchmark.json', metrics, 'poll-benchmark', True):
+                continue
+            scenario['benchmark'] = json.loads(metrics.read_text())
+            for artifact in ('session.log', 'scenario.json', 'captures'):
+                copy_from(args, f'Documents/logs/{session}/{artifact}', destination / artifact, 'collect-benchmark')
+            print(f'Benchmark artifacts: {destination}', flush=True)
+        else:
+            copy_from(args, 'Documents/logs', OUT / 'logs', 'collect-race-logs')
         print(json.dumps(dict(physical=True, run_id=token, session=session, scenario=scenario), indent=2), flush=True)
         if scenario['state'] != 'ready':
             raise SystemExit(f'Physical race scenario {scenario["state"]}')
@@ -113,7 +125,9 @@ def main():
     parser.add_argument('--game', type=Path, default=ROOT / 'gamedata')
     parser.add_argument('--wait', type=int, default=180)
     parser.add_argument('--runtime-only', action='store_true', help='Import only EXE/DLL/filesystem for headless tests')
+    add_graphics_options(parser)
     args = parser.parse_args()
+    args.graphics = graphics_arguments(parser, args, args.action)
     if args.action == 'devices':
         command(['list', 'devices', '--json-output', OUT / 'devices.json'], 'devices')
         print((OUT / 'devices.log').read_text())
@@ -167,7 +181,7 @@ def main():
         race(args)
     elif args.action == 'play':
         command(['device', 'process', 'launch', '--device', args.device, '--terminate-existing',
-                 args.bundle_id, '--', f'--ios-mode={args.action}'], f'launch-{args.action}')
+                 args.bundle_id, '--', f'--ios-mode={args.action}', *args.graphics], f'launch-{args.action}')
         print('Launched; this is not menu/race acceptance. Inspect the phone and collect logs.')
     elif args.action == 'logs':
         copy_from(args, 'Documents/logs', OUT / 'logs', 'collect-logs')

@@ -9,7 +9,10 @@
 #include "../d3d9_metal/app_activity.h"
 #include <unistd.h>
 #include "../guest/guest_runtime.h"
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <string_view>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +31,25 @@ UIWindow* launcher;
 UIWindowScene* windowScene;
 bool lifecycleReady=false;
 UILabel* statusLabel;
+UIStackView* launcherOptions;
+UISegmentedControl* renderControl;
+UISegmentedControl* fpsControl;
+constexpr std::array<std::string_view, 3> renderSizes{"960x540", "1280x720", "1920x1080"};
+constexpr std::array<std::string_view, 2> fpsLimits{"30", "60"};
+NSString* const renderPreference = @"FO2RenderSize";
+NSString* const fpsPreference = @"FO2FrameLimit";
+
+template <size_t Size>
+size_t optionIndex(const std::array<std::string_view, Size>& options, std::string_view value) {
+    return std::find(options.begin(), options.end(), value) - options.begin();
+}
+
+template <size_t Size>
+NSInteger savedOption(const std::array<std::string_view, Size>& options, NSString* key) {
+    NSString* saved = [NSUserDefaults.standardUserDefaults stringForKey:key];
+    const auto index = optionIndex(options, saved.UTF8String ?: "");
+    return index < Size ? index : 0;
+}
 std::atomic<int> selection{0};
 std::atomic<bool> inactive{false};
 bool audioInterrupted = false;
@@ -147,23 +169,74 @@ UIButton* button(NSString* title, NSInteger tag, CGRect frame, bool touch) {
     }else [b addTarget:actions action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
+UIStackView* launcherSetting(NSString* name, UISegmentedControl* picker) {
+    UILabel* label = [UILabel new];
+    label.text = name;
+    label.textColor = UIColor.whiteColor;
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[label, picker]];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.spacing = 6;
+    return row;
+}
+
 void showLauncher() {
     while(!windowScene)pump();
-    launcher=[[UIWindow alloc] initWithWindowScene:windowScene];
-    UIViewController* controller=[UIViewController new];launcher.rootViewController=controller;
-    controller.view.backgroundColor=[UIColor colorWithWhite:0.06 alpha:1];
-    statusLabel=[[UILabel alloc] initWithFrame:CGRectInset(controller.view.bounds,36,12)];
-    statusLabel.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    statusLabel.textColor=UIColor.whiteColor;statusLabel.numberOfLines=0;
-    statusLabel.text=@"FlatOut 2 · iOS / Metal\nSSR / RT / hidden cars: OFF\nImport files into Documents/gamedata, then run checks in order.";
-    statusLabel.textAlignment=NSTextAlignmentCenter;[controller.view addSubview:statusLabel];
-    const CGFloat width=controller.view.bounds.size.width;
-    NSArray<NSString*>* titles=@[@"1 Runtime",@"2 Metal resources",@"3 Metal GPU",@"4 Play"];
-    for(int i=0;i<4;++i){
-        UIButton* b=button(titles[i],i+1,CGRectMake(28+i*(width-56)/4,controller.view.bounds.size.height-76,(width-72)/4,48),false);
-        b.autoresizingMask=UIViewAutoresizingFlexibleTopMargin|UIViewAutoresizingFlexibleRightMargin;
-        [controller.view addSubview:b];
+    launcher = [[UIWindow alloc] initWithWindowScene:windowScene];
+    UIViewController* controller = [UIViewController new];
+    launcher.rootViewController = controller;
+    launcher.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    UIView* view = controller.view;
+    view.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1];
+
+    statusLabel = [UILabel new];
+    statusLabel.textColor = UIColor.whiteColor;
+    statusLabel.numberOfLines = 0;
+    statusLabel.text = @"FlatOut 2";
+    statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    statusLabel.textAlignment = NSTextAlignmentCenter;
+
+    renderControl = [[UISegmentedControl alloc] initWithItems:@[@"960×540", @"1280×720", @"1920×1080"]];
+    renderControl.selectedSegmentIndex = savedOption(renderSizes, renderPreference);
+    renderControl.accessibilityIdentifier = @"launcher-resolution";
+    fpsControl = [[UISegmentedControl alloc] initWithItems:@[@"30", @"60"]];
+    fpsControl.selectedSegmentIndex = savedOption(fpsLimits, fpsPreference);
+    fpsControl.accessibilityIdentifier = @"launcher-fps";
+
+    UIButton* play = button(@"Play", 4, CGRectZero, false);
+    play.accessibilityIdentifier = @"launcher-play";
+    [play.heightAnchor constraintEqualToConstant:46].active = YES;
+    NSMutableArray<UIButton*>* diagnostics = [NSMutableArray new];
+    NSArray<NSString*>* titles = @[@"Runtime", @"Metal resources", @"Metal GPU"];
+    for (NSUInteger i = 0; i < titles.count; ++i) {
+        UIButton* check = button(titles[i], i + 1, CGRectZero, false);
+        check.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        [diagnostics addObject:check];
     }
+    UIStackView* checks = [[UIStackView alloc] initWithArrangedSubviews:diagnostics];
+    checks.distribution = UIStackViewDistributionFillEqually;
+    checks.spacing = 8;
+    [checks.heightAnchor constraintEqualToConstant:42].active = YES;
+
+    launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        launcherSetting(@"Разрешение", renderControl), launcherSetting(@"Лимит FPS", fpsControl), play, checks]];
+    launcherOptions.axis = UILayoutConstraintAxisVertical;
+    launcherOptions.spacing = 12;
+    UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
+    layout.axis = UILayoutConstraintAxisVertical;
+    layout.spacing = 14;
+    layout.translatesAutoresizingMaskIntoConstraints = NO;
+    [view addSubview:layout];
+    UILayoutGuide* safe = view.safeAreaLayoutGuide;
+    NSLayoutConstraint* preferredWidth = [layout.widthAnchor constraintEqualToConstant:490];
+    preferredWidth.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [layout.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:16],
+        [layout.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-16],
+        [layout.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [layout.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        preferredWidth
+    ]];
     [launcher makeKeyAndVisible];
 }
 struct CheckJob {std::vector<std::string> args;std::atomic<bool> done{false};int result=1;};
@@ -290,7 +363,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     for(auto name:{"FO2_RT_WATER","FO2_RT_CAR_SCENE","FO2_SSR_MATERIALS","FO2_RT_UPDATES","FO2_RT_LIVE_DIAGNOSTIC","FO2_RT_GEOMETRY_CAPTURE"})setenv(name,"0",1);
     fo2_rt_scene_enabled=0;
     setenv("FO2_DEBUG_VIEW","off",1);setenv("FO2_SKIP_LOGO","1",1);setenv("FO2_SKIP_INTRO","1",1);
-    setenv("FO2_RENDER","960x540",1);setenv("NFSU2_SCREEN","960x540",1);
+    setenv("NFSU2_SCREEN","960x540",1);
     setenv("FO2_DIRECTINPUT_PAD","0",1);setenv("FO2_METAL_SESSION_DIR",sessionPath.c_str(),1);
     setenv("FO2_SCENARIO_STATUS",(sessionPath+"/scenario.json").c_str(),1);
     lifecycleReady=true;
@@ -309,12 +382,43 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     }];
     showLauncher();
     std::string mode;
+    size_t renderIndex = 0, fpsIndex = 0;
+    bool benchmark = false;
+    bool hasLaunchOptions = false;
     for(int i=1;i<argc;++i){
         const std::string arg=argv[i];
         if(arg.rfind("--ios-mode=",0)==0)mode=arg.substr(11);
         if(arg.rfind("--ios-run-id=",0)==0)runID=arg.substr(13);
+        if (arg.rfind("--ios-render=", 0) == 0) {
+            renderIndex = optionIndex(renderSizes, std::string_view(arg).substr(13));
+            hasLaunchOptions = true;
+        }
+        if (arg.rfind("--ios-fps=", 0) == 0) {
+            fpsIndex = optionIndex(fpsLimits, std::string_view(arg).substr(10));
+            hasLaunchOptions = true;
+        }
+        if (arg == "--ios-benchmark") benchmark = true;
     }
-    if(mode.empty()){while(!selection.load())pump();const char* modes[]={"","runtime","resources","metal","play"};mode=modes[selection.load()];}
+    if (renderIndex >= renderSizes.size() || fpsIndex >= fpsLimits.size() ||
+        (hasLaunchOptions && mode != "play" && mode != "race") || (benchmark && mode != "race")) {
+        std::fprintf(stderr, "[FO2 IOS] Invalid render/FPS arguments or launch mode\n");
+        statusLabel.text = @"Некорректные параметры запуска";
+        launcherOptions.hidden = YES;
+        writeResult(mode, "failed", 2);
+        return 2;
+    }
+    if (mode.empty()) {
+        while (!selection.load()) pump();
+        const char* modes[] = {"", "runtime", "resources", "metal", "play"};
+        mode = modes[selection.load()];
+        if (mode == "play") {
+            renderIndex = renderControl.selectedSegmentIndex;
+            fpsIndex = fpsControl.selectedSegmentIndex;
+            NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+            [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
+            [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
+        }
+    }
     writeResult(mode,"running",-1);
     CheckJob job;
     if(mode=="runtime")job.args={"FlatOut2",gamePath,"--check-runtime"};
@@ -334,14 +438,20 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             gamePath=isolated.string();
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
+        setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
+        if (benchmark) {
+            setenv("FO2_IOS_BENCHMARK", "1", 1);
+            setenv("FO2_SCREENSHOT_DIR", (sessionPath + "/captures").c_str(), 1);
+        }
+        else unsetenv("FO2_IOS_BENCHMARK");
         fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
         loadBindings();launcher.hidden=YES;
-        std::vector<std::string> args={"FlatOut2",gamePath,"--cap30"};std::vector<char*> pointers;
+        std::vector<std::string> args={"FlatOut2",gamePath,"--cap=" + std::string(fpsLimits[fpsIndex])};std::vector<char*> pointers;
         for(auto& arg:args)pointers.push_back(arg.data());pointers.push_back(nullptr);
         const int result=fo2HostMain(int(args.size()),pointers.data());writeResult(mode,"finished",result);return result;
     }else{statusLabel.text=@"Unknown --ios-mode. Use runtime, resources, metal, play or race.";return 2;}
     statusLabel.text=[NSString stringWithFormat:@"Running %s…\nLogs: Documents/logs/%@",mode.c_str(),stamp];
-    for(UIView* view in launcher.rootViewController.view.subviews)if([view isKindOfClass:UIButton.class])view.hidden=YES;
+    launcherOptions.hidden = YES;
     pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,64u<<20);
     pthread_t thread;int error=pthread_create(&thread,&attr,checkWorker,&job);pthread_attr_destroy(&attr);
     if(!error){while(!job.done.load())pump();pthread_join(thread,nullptr);}
