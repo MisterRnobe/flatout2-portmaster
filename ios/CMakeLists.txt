@@ -37,15 +37,17 @@ if(NOT GUEST)
 endif()
 # Keep the prepared lifted sources intact. Add observers only to the iOS copy.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(STUNT_HUD_INPUT "${GEN}/recomp_0010.c")
-set(STUNT_HUD_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0010.c")
-set(STUNT_HUD_SCRIPT "${ROOT}/scripts/observe_ios_stunt_hud.py")
-add_custom_command(OUTPUT "${STUNT_HUD_OUTPUT}"
-  COMMAND "${Python3_EXECUTABLE}" "${STUNT_HUD_SCRIPT}" "${STUNT_HUD_INPUT}" "${STUNT_HUD_OUTPUT}"
-  DEPENDS "${STUNT_HUD_SCRIPT}" "${STUNT_HUD_INPUT}"
-  VERBATIM)
-list(REMOVE_ITEM GUEST "${STUNT_HUD_INPUT}")
-list(APPEND GUEST "${STUNT_HUD_OUTPUT}")
+set(GUEST_HOOK_SCRIPT "${ROOT}/scripts/observe_ios_guest.py")
+foreach(UNIT recomp_0004.c recomp_0010.c)
+  set(INPUT "${GEN}/${UNIT}")
+  set(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/${UNIT}")
+  add_custom_command(OUTPUT "${OUTPUT}"
+    COMMAND "${Python3_EXECUTABLE}" "${GUEST_HOOK_SCRIPT}" "${INPUT}" "${OUTPUT}"
+    DEPENDS "${GUEST_HOOK_SCRIPT}" "${INPUT}"
+    VERBATIM)
+  list(REMOVE_ITEM GUEST "${INPUT}")
+  list(APPEND GUEST "${OUTPUT}")
+endforeach()
 add_library(fo2_guest STATIC ${GUEST})
 target_compile_definitions(fo2_guest PRIVATE ${COMMON_DEFINES} RECOMP_LOCAL_REGS
     RECOMP_MEM_QUAL= NFS_X87_LOCAL)
