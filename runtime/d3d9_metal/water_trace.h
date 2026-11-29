@@ -1,9 +1,10 @@
 #pragma once
 #include "../render/live_trace_scene.h"
+#include "../render/reflection_mode.h"
 #include "trace_car_shading.h"
 #include "trace_car_fixture.h"
 namespace fo2render {
-inline bool waterTraceEnabled(){const char* s=std::getenv("FO2_RT_WATER");return s&&std::strcmp(s,"1")==0;}
+inline bool waterTraceEnabled(){return reflectionRTEnabled();}
 // Screen radiance is gated by the current opaque depth. The verified car-body
 // family can instead evaluate its actual textures at the triangle hit, without
 // the primary screen's visibility requirement. Unknown materials keep fallback.

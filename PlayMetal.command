@@ -52,6 +52,8 @@ printf 'profile=%s\nbinary=%s\napi_validation=%s\nshader_validation=%s\nparticle
     "${FO2_TEST_SCENARIO:-manual}" "${FO2_DEBUG_VIEW:-off}" > "$FO2_METAL_SESSION_DIR/run-info.txt"
 printf 'test_scene=%s\n' "${FO2_TEST_SCENE:-off}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"
 printf 'test_level=%s\n' "${FO2_TEST_LEVEL:-default}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"
+printf 'water_legacy_cube=%s\n' "${FO2_WATER_LEGACY_CUBE:-1}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"
+printf 'reflection_mode=%s\n' "${FO2_REFLECTION_MODE:-legacy-config}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"
 printf 'ssr_materials=%s\n' "${FO2_SSR_MATERIALS:-1}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"
 printf 'water_legacy_replacement=%s\n' "${FO2_WATER_REPLACE_REFLECTION:-0}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"
 printf 'water_reflection_gain=%s\n' "${FO2_WATER_REFLECTION_GAIN:-1}" >> "$FO2_METAL_SESSION_DIR/run-info.txt"

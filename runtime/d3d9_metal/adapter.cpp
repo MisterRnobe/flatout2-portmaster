@@ -1,5 +1,6 @@
 #include "../guest/dxt_decode.h"
 #include "../render/backend.h"
+#include "../render/reflection_mode.h"
 #include "../render/commands.h"
 #include "../render/diagnostic_mark.h"
 #include "../render/material_shader.h"
@@ -1610,7 +1611,8 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
     start = now;
   }
   std::string overlay=showFps.load()?label:"";
-  if(debugMode()!=DebugView::Off)overlay += std::string(" | ")+(debugMode()==DebugView::Depth?"DEPTH":debugMode()==DebugView::Normals?"GEOMETRIC NORMALS":debugMode()==DebugView::SSRMask?(debugMaterials()?"SSR MATERIAL MASK":"SSR GEOMETRIC MASK"):frameSSR?"SSR ON [F8]":"SSR OFF [F8]")+
+  if(reflectionMode()!=ReflectionMode::Legacy)overlay+=" | MODE "+std::string(reflectionModeName());
+  if(debugMode()!=DebugView::Off)overlay += std::string(" | ")+(debugMode()==DebugView::Depth?"DEPTH":debugMode()==DebugView::Normals?"GEOMETRIC NORMALS":debugMode()==DebugView::SSRMask?(debugMaterials()?"SSR MATERIAL MASK":"SSR GEOMETRIC MASK"):frameSSR?(reflectionSSRPassEnabled()?"SSR ON [F8]":"RT MODE / SSR OFF [F8]"):"REFLECTIONS OFF [F8]")+
     (debugReady?"":(fo2MetalRaceActive()?" WAITING FOR DEPTH":" WAITING FOR RACE"));
   const std::string frameRTStatus=fo2MetalWaterTraceLabel();
   if(debugMode()==DebugView::SSR&&frameSSR)overlay+=frameRTStatus;

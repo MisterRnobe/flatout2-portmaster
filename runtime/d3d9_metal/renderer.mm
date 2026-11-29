@@ -7,6 +7,7 @@
 #include "../render/validate.h"
 #include "debug_views.h"
 #include "ssr.h"
+#include "../render/reflection_mode.h"
 #include "../render/material_shader.h"
 #include "../render/water.h"
 #include "../render/water_replacement.h"
@@ -41,13 +42,13 @@ bool fo2MetalWaterReady(){return waterViewReady.load();}
 void fo2MetalSetDebugReady(bool ready){debugViewReady=ready;}
 static std::atomic<bool> ssrEnabled{true},waterTraceRequested{true};
 static std::atomic<int> waterTraceState{1};
-void fo2MetalToggleWaterTrace(){if(!fo2render::waterTraceEnabled())return;waterTraceRequested=!waterTraceRequested.load();std::printf("[FO2 RT WATER] F7: %s\n",waterTraceRequested.load()?"on":"off (SSR only)");}
+void fo2MetalToggleWaterTrace(){if(!fo2render::waterTraceEnabled())return;waterTraceRequested=!waterTraceRequested.load();std::printf("[FO2 RT WATER] F7: %s\n",waterTraceRequested.load()?"on":(fo2render::reflectionSSRPassEnabled()?"off (SSR only)":"off (native base)"));}
 const char* fo2MetalWaterTraceLabel(){if(!fo2render::waterTraceEnabled())return "";
-  if(waterTraceState.load()==3)return " | RT WATER FAILED (SSR)";
+  if(waterTraceState.load()==3)return fo2render::reflectionSSRPassEnabled()?" | RT WATER FAILED (SSR)":" | RT WATER FAILED (NO SSR)";
   if(!waterTraceRequested.load())return " | RT WATER OFF [F7]";
   return waterTraceState.load()==2?" | RT WATER ACTIVE [F7]":" | RT WATER WAITING [F7]";}
 
-void fo2MetalToggleSSR(){ssrEnabled=!ssrEnabled.load();std::printf("[FO2 SSR] F8: %s\n",ssrEnabled.load()?"on":"off");}
+void fo2MetalToggleSSR(){ssrEnabled=!ssrEnabled.load();std::printf("[FO2 REFLECTIONS] F8: %s (mode=%s)\n",ssrEnabled.load()?"on":"off",fo2render::reflectionModeName());}
 bool fo2MetalSSREnabled(){return ssrEnabled.load();}
 static SDL_MetalView metalView = nullptr;
 void fo2MetalPrepareWindow(void *window) {
@@ -258,7 +259,7 @@ struct Renderer::Impl {
   }
   uint64_t waterCubeRemovedDraws=0,waterCubeRemovalErrors=0;
   std::shared_ptr<Image> selectedColorSource,selectedDepthSource;
-  uint64_t waterDraws=0,waterDropped=0;
+  uint64_t waterDraws=0,waterDropped=0,liveSSRDraws=0;
   std::shared_ptr<Shader> materialShader(const std::shared_ptr<Shader>& original){
     if(original->materialVariant)return original->materialVariant;
     auto key=pipelineShaderIdentity(*original);key+=original->terrainSpecularMask?":terrain":":uniform";auto found=materialShaders.find(key);
@@ -1334,7 +1335,9 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
   Draw d;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
   d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=w;d.raster.viewport[3]=h;
   d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;
-  d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);draw(d);
+  d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);
+  if(reflectionSSRPassEnabled()||mask){draw(d);++impl->liveSSRDraws;}
+  else {float zero[4]{};clear(impl->ssrHalf,{},1,zero,1,0);}
   std::shared_ptr<Image> rtWater;
   if(impl->rtWaterOn&&impl->frames%300==0)std::printf("[FO2 RT WATER GATE] frame=%llu requested=%d water=%d scene=%d parts=%zu shift=(%.9g,%.9g) raster-compatible=%d\n",
     (unsigned long long)impl->frames,int(waterTraceRequested.load()),int(water!=nullptr),int(impl->selectedWaterTrace.has_value()),
@@ -1354,13 +1357,13 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
       auto gpu=std::make_shared<GPUImage>();gpu->value=texture;gpu->version=rtWater->version;rtWater->gpu=gpu;waterTraceState=2;}
     }
   }catch(const std::exception& e){impl->rtWaterOn=false;waterTraceState=3;impl->waterTraceScene.disable();impl->waterTrace.reset();
-    std::fprintf(stderr,"[FO2 RT WATER] Disabled: %s; continuing with SSR\n",e.what());}
+    std::fprintf(stderr,"[FO2 RT WATER] Disabled: %s; fallback=%s\n",e.what(),reflectionSSRPassEnabled()?"SSR":"native base (SSR disabled)");}
   impl->currentWaterTrace=rtWater;impl->currentWaterTraceFrame=impl->frames;
   constants[4]=rtWater?1:0;std::memcpy(d.psConstants.data(),constants,sizeof constants);d.textures[8]=rtWater;d.textures[9]=waterReplacementEnabled()&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;
   d.color=impl->debugOutput;d.ps=impl->ssrCompositePS;d.raster.viewport[2]=impl->width;d.raster.viewport[3]=impl->height;
   d.textures[0]=base;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->ssrHalf;d.textures[3]=impl->materialSaved;d.textures[4]=water?water->normals:nullptr;d.textures[5]=impl->lateSceneReady?impl->lateScene:(water?water->color:impl->debugScene);d.textures[6]=impl->debugDepth;d.textures[7]=water?water->depth:impl->debugDepth;draw(d);
   if(impl->frames%300==0){
-    std::printf("[FO2 SSR] %s %ux%u 48 steps, %s receiver mask; confidence-weighted surface resolve\n",mask?"mask":"on",w,h,impl->debugCaptureMaterials?"material":"geometric");
+    std::printf("[FO2 SSR] %s %ux%u 48 steps, %s receiver mask; confidence-weighted surface resolve\n",!reflectionSSRPassEnabled()?"disabled (RT-only)":mask?"mask":"on",w,h,impl->debugCaptureMaterials?"material":"geometric");
     if(impl->debugCaptureMaterials){std::printf("[FO2 MATERIALS] draws: unknown=%llu environment-cube=%llu fixed-specular=%llu water=%llu terrain-specular=%llu\n",(unsigned long long)impl->materialDraws[0],(unsigned long long)impl->materialDraws[1],(unsigned long long)impl->materialDraws[2],(unsigned long long)impl->materialDraws[3],(unsigned long long)impl->materialDraws[4]);impl->materialDraws={};}
     std::printf("[FO2 WATER] matched=%d captured=%llu dropped=%llu\n",water?1:0,(unsigned long long)impl->waterDraws,(unsigned long long)impl->waterDropped);impl->waterDraws=impl->waterDropped=0;
   }
@@ -1416,7 +1419,13 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
       c[8]=target->width;c[9]=target->height;c[10]=receiverMask?1:0;
       d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);draw(d);return read(target);
     };
-    auto receivers=render(mask,true),reflections=render(hits,false);
+    auto receivers=render(mask,true);Bytes reflections;
+    if(reflectionSSRPassEnabled())reflections=render(hits,false);
+    else {
+      float zero[4]{};clear(hits,{},1,zero,1,0);reflections=read(hits);
+      c[8]=hits->width;c[9]=hits->height;c[10]=0;
+      d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);
+    }
     auto save=[&](const char* name,const Bytes& bytes,unsigned w,unsigned h){
       std::ofstream f(folder/name,std::ios::binary);f.exceptions(std::ios::badbit|std::ios::failbit);f<<"P6\n"<<w<<' '<<h<<"\n255\n";
       for(size_t i=0;i<bytes.size();i+=4)f.write(reinterpret_cast<const char*>(bytes.data()+i),3);
@@ -1523,18 +1532,18 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
           save(mode?"water-composite-gates.ppm":"rt-water-weights.ppm",values,impl->width,impl->height);
           saveRGBA(mode?"water-composite-gates.rgba8":"rt-water-weights.rgba8",values);
         }
-        std::printf("[FO2 RT WATER INSPECT] frame=%llu same-frame RT vs SSR: changed=%llu water>=3=%llu nonwater=%llu max-delta=%u; %s\n",
-          (unsigned long long)impl->frames,(unsigned long long)rtChanged,(unsigned long long)rtWaterSignificant,
+        std::printf("[FO2 RT WATER INSPECT] frame=%llu same-frame RT vs %s: changed=%llu water>=3=%llu nonwater=%llu max-delta=%u; %s\n",
+          (unsigned long long)impl->frames,reflectionSSRPassEnabled()?"SSR":"native base",(unsigned long long)rtChanged,(unsigned long long)rtWaterSignificant,
           (unsigned long long)rtNonwaterChanged,rtMaxDelta,folder.c_str());
       }
 
     }
-    NSDictionary* report=@{@"frame":@(impl->frames),@"ssr_display_enabled":@(fo2MetalSSREnabled()),@"water_layer_matched":@(water!=nullptr),
+    NSDictionary* report=@{@"reflection_mode":@(reflectionModeName()),@"ssr_trace_enabled":@(reflectionSSRPassEnabled()),@"live_ssr_draws_total":@(impl->liveSSRDraws),@"frame":@(impl->frames),@"ssr_display_enabled":@(fo2MetalSSREnabled()),@"water_layer_matched":@(water!=nullptr),
       @"depth_encoding":@"little-endian-float32",@"ssr_resolve":@"confidence-weighted-surface-bilinear-v1",@"projection":@[@(c[0]),@(c[1]),@(c[2]),@(c[3])],
       @"late_scene_reference":@(impl->lateSceneReady),@"receiver_pixels":@(receiverPixels),@"visible_water_receiver_pixels":@(waterPixels),@"half_resolution_nonzero_confidence_pixels":@(hitPixels),
       @"half_resolution_water_nonzero_confidence_pixels":@(waterHitPixels),@"opaque_unknown_pixels":@(cues[0]),@"opaque_cube_pixels":@(cues[1]),
       @"opaque_fixed_specular_pixels":@(cues[2]),@"opaque_water_cue_pixels":@(cues[3]),@"opaque_terrain_specular_pixels":@(cues[4]),
-      @"rt_same_frame_compared":@(rtCompared),@"rt_source_frame":@(impl->currentWaterTraceFrame),
+      @"ssr_reference_computed":@(reflectionSSRPassEnabled()),@"rt_reference":reflectionSSRPassEnabled()?@"ssr":@"native-base",@"rt_same_frame_compared":@(rtCompared),@"rt_source_frame":@(impl->currentWaterTraceFrame),
       @"weight_inspection_passes":@(rtCompared?2:0),
       @"weight_encoding":@"row-major RGBA8 UNORM; raw RT is quantized from float texture",
       @"rt_water_weights_channels":@[@"resolved hit alpha",@"replacement confidence",@"authored environment coefficient",@"authored/late agreement"],

@@ -826,3 +826,19 @@ F6 inspection JSON records the requested mode, successful removal draw count and
 CPU corpus validation generates the removal shader from the real captured cube-sampler program and checks its entry/evaluation shape. GPU regression compares the actual subtractive pass against an independent black-cube render over a colored background with straight-alpha blending and alpha testing, including preservation of destination alpha (2/255 rounding tolerance). GPU execution remains pending desktop device access.
 
 Validation: normal/ASan host builds, lifted runtime checks and 87/87 CPU shader corpora pass; the sanitizer blend/mode/source rejection fixture and launcher shell syntax pass. Logs: `work/metal/water-cube-off-*.log`. Desktop Metal oracle/visual execution is still pending.
+
+### Prelaunch reflection modes (2026-11-29)
+
+Open `Launch.command` for a native AppKit mode picker, or use `./Launch.command --mode standard|ssr|rt` to select without the dialog. All three use the same native Metal executable and ordinary manual game menus/saves; no compilation of the engine is required when changing modes. The small picker is compiled separately on first use if needed. Cancel does not start the engine. Selection is recorded in session `run-info.txt`, the HUD and F6 inspection metadata.
+
+- `standard`: original game materials/reflections, reflection capture disabled, no SSR and no RT. The native renderer remains Metal.
+- `ssr`: SSR enabled; RT scene/trace disabled even if inherited `FO2_RT_WATER=1`. The verified puddle cubemap is removed before late lighting, as in the clean baseline.
+- `rt`: experimental RT, with the SSR ray-marching pass skipped and its fallback image cleared. F7 disables RT to native base, not SSR. F8 toggles the reflection composite. RT support/fixture failure before launching stops this mode instead of silently selecting SSR. Runtime RT failure also retains native base without enabling SSR.
+
+The `rt` menu item intentionally does not say “full RT”: intersections are ray traced, but unsupported hit materials still depend on visible screen radiance; only supported car families shade offscreen hits independently. It is a reflection mode, not full ray-traced scene lighting. Legacy reflection removal is still limited to verified puddle materials; coverage of other water/surfaces is unfinished.
+
+`FO2_REFLECTION_MODE` enforces exclusive SSR/RT decisions inside the engine, not just via shell defaults. With it unset, existing developer launchers preserve their previous hybrid behavior. RT-only F6 inspections also skip the diagnostic SSR reference: `rt_reference=native-base`, `ssr_reference_computed=false`. Older `rt_vs_ssr_*` JSON field names remain for compatibility; use `rt_reference` to interpret their baseline. `live_ssr_draws_total` should remain zero in RT mode. Automatic heavy inspection captures are disabled in the ordinary launcher; F6 marks remain available.
+
+Validation covers conflicting inherited flags, all three launch modes/argument forwarding, cancellation, invalid mode and unavailable RT stopping without fallback. The portable sanitizer policy fixture verifies exclusive runtime decisions and legacy compatibility. The native picker compiles and its headless `--check` enumerates the three choices; its actual desktop dialog and GPU rendering still require user-session verification.
+
+Normal/ASan host builds, both lifted runtime checks and both 87/87 CPU shader corpora pass. Launcher integration tests (3 tests with mode subcases), policy ASan/UBSan fixture, shell syntax and native picker build/headless check pass. Evidence: `work/metal/reflection-modes-*.log`. No desktop GPU/dialog execution was performed by the agent.
