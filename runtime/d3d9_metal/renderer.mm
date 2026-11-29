@@ -249,21 +249,26 @@ struct Renderer::Impl {
   std::shared_ptr<Metrics> metrics = std::make_shared<Metrics>();
   std::shared_ptr<Image> font;
 #ifdef FO2_IOS
-  std::vector<double> benchmarkFrames;
+  std::vector<double> benchmarkFrames, benchmarkDrawableWaits;
+  std::chrono::nanoseconds benchmarkSlotWait{};
+  NSInteger benchmarkThermalStart = 0;
   std::chrono::steady_clock::time_point benchmarkStart, benchmarkLast;
   bool benchmarking = false;
   bool reportBenchmark = false;
 
-  void sampleBenchmark() {
+  void sampleBenchmark(double drawableWaitMs) {
     const auto now = std::chrono::steady_clock::now();
     if (benchmarkRequested.exchange(false)) {
       benchmarkFrames.reserve(1400);
+      benchmarkDrawableWaits.reserve(1400);
+      benchmarkThermalStart = NSProcessInfo.processInfo.thermalState;
       benchmarking = true;
       benchmarkStart = benchmarkLast = now;
       return;
     }
     if (!benchmarking) return;
     benchmarkFrames.push_back(std::chrono::duration<double, std::milli>(now - benchmarkLast).count());
+    benchmarkDrawableWaits.push_back(drawableWaitMs);
     benchmarkLast = now;
     reportBenchmark = now - benchmarkStart >= benchmarkDuration;
   }
@@ -271,6 +276,7 @@ struct Renderer::Impl {
   void finishBenchmark() {
     benchmarking = reportBenchmark = false;
     std::sort(benchmarkFrames.begin(), benchmarkFrames.end());
+    std::sort(benchmarkDrawableWaits.begin(), benchmarkDrawableWaits.end());
     const auto n = benchmarkFrames.size();
     const auto p95 = static_cast<size_t>(std::ceil(n * .95)) - 1;
     const double elapsedMs = std::accumulate(benchmarkFrames.begin(), benchmarkFrames.end(), 0.0);
@@ -280,7 +286,13 @@ struct Renderer::Impl {
       @"frames": @(n), @"duration_s": @(elapsedMs / 1000), @"fps": @(n * 1000 / elapsedMs),
       @"p95_frame_ms": @(benchmarkFrames[p95]), @"gpu_samples": @(samples),
       @"gpu_ms_per_submission": @(gpuMs),
+      @"drawable_count": @(layer.maximumDrawableCount),
+      @"drawable_wait_ms": @(std::accumulate(benchmarkDrawableWaits.begin(), benchmarkDrawableWaits.end(), 0.0) / n),
+      @"p95_drawable_wait_ms": @(benchmarkDrawableWaits[p95]),
+      @"gpu_slot_wait_ms_per_frame": @(std::chrono::duration<double, std::milli>(benchmarkSlotWait).count() / n),
+      @"thermal_state_start": @(benchmarkThermalStart),
       @"thermal_state_end": @(NSProcessInfo.processInfo.thermalState),
+      @"low_power_mode": @(NSProcessInfo.processInfo.lowPowerModeEnabled),
     };
     NSData* json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
     if (![json writeToFile:@"benchmark.json" options:NSDataWritingAtomic error:nil])
@@ -518,9 +530,13 @@ struct Renderer::Impl {
       throw error(
           "A previous Metal GPU submission failed; see GPU validation log");
     if (!command) {
-      auto start=std::chrono::steady_clock::now();
+      const auto slotRequested=std::chrono::steady_clock::now();
       dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
-      slotWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+      const auto slotWait=std::chrono::steady_clock::now()-slotRequested;
+      slotWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(slotWait).count();
+#ifdef FO2_IOS
+      if (benchmarking) benchmarkSlotWait += slotWait;
+#endif
       command = [queue commandBuffer];
       command.label = @"FlatOut 2 frame";
     }
@@ -956,6 +972,10 @@ void Renderer::attach(void *window) {
     // With two command slots, leave a third drawable available while the
     // display compositor still owns the previous frame.
     impl->layer.maximumDrawableCount = reflectionMode()==ReflectionMode::SSR ? 3 : 2;
+#ifdef FO2_IOS
+    const char* drawables = std::getenv("FO2_IOS_DRAWABLE_COUNT");
+    if (drawables && std::strcmp(drawables, "3") == 0) impl->layer.maximumDrawableCount = 3;
+#endif
   }
 }
 void Renderer::resize(uint32_t w, uint32_t h) {
@@ -1910,9 +1930,13 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
   if(!impl->frames)std::printf("[FO2 STARTUP] first Metal present %.3f seconds after renderer initialization\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-impl->lastReport).count());
   @autoreleasepool {
     if (impl->layer) {
-      auto start=std::chrono::steady_clock::now();
+      const auto drawableRequested=std::chrono::steady_clock::now();
       id<CAMetalDrawable> drawable = [impl->layer nextDrawable];
-      impl->drawableWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+      const auto drawableWait=std::chrono::steady_clock::now()-drawableRequested;
+      impl->drawableWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(drawableWait).count();
+#ifdef FO2_IOS
+      const double drawableWaitMs=std::chrono::duration<double, std::milli>(drawableWait).count();
+#endif
       if (drawable) {
         auto shown=image;
         if(fo2TestSceneCurtain()){
@@ -1925,7 +1949,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
         auto fitted=fitPresentation(source.width,source.height,drawable.texture.width,drawable.texture.height);
         uint32_t rect[]={fitted.x,fitted.y,fitted.width,fitted.height};
         impl->blit(source,drawable.texture,nullptr,rect,true,true);
-        impl->sampleBenchmark();
+        impl->sampleBenchmark(drawableWaitMs);
 #else
         impl->blit(impl->image(shown), drawable.texture);
 #endif
