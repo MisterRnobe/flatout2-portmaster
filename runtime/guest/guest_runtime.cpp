@@ -1546,6 +1546,8 @@ extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
 extern "C" void nfsGuestFramePresented(){guestFramePresented();}
 #ifdef FO2_IOS
 static std::atomic<int64_t> lastStuntSkipPromptNs{0};
+static std::atomic<int64_t> lastStuntFlightHudNs{0};
+static constexpr int64_t stuntHudFreshnessNs = 250'000'000;
 static int64_t stuntHudTimeNs() {
     using namespace std::chrono;
     return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
@@ -1673,12 +1675,19 @@ static void fo2WaterSemanticTrace(){
 }
 extern "C" void recomp_hook(uint32_t va){
 #ifdef FO2_IOS
+    if (va == 0x004BF19Bu) {
+        // EDX contains the local stunt player's phase (player + 0x4F0).
+        // The next comparison selects either Launch or Aerobatics/Nudge.
+        lastStuntFlightHudNs.store(g_edx == 3 ? stuntHudTimeNs() : 0,
+                                  std::memory_order_relaxed);
+        return;
+    }
     if (va == 0x004B99C8u) {
         // PRESS_TO_END (localization ID 2093) is drawn repeatedly while active.
         // Publish directly: HUD work and Present can run on different threads.
         const int64_t now = stuntHudTimeNs();
         const int64_t previous = lastStuntSkipPromptNs.exchange(now, std::memory_order_relaxed);
-        if (!previous || now - previous >= 250'000'000)
+        if (!previous || now - previous >= stuntHudFreshnessNs)
             std::printf("[FO2 IOS HUD] stunt end prompt drawn\n");
         return;
     }
@@ -1781,7 +1790,11 @@ bool fo2StuntEvent(){return fo2InRace()&&raceRule.load(std::memory_order_relaxed
 bool fo2StuntSkipPromptVisible() {
     const int64_t last = lastStuntSkipPromptNs.load(std::memory_order_relaxed);
     // Avoid flicker on frames that take longer than the usual 30 FPS budget.
-    return last && stuntHudTimeNs() - last < 250'000'000;
+    return last && stuntHudTimeNs() - last < stuntHudFreshnessNs;
+}
+bool fo2StuntFlightControlsVisible() {
+    const int64_t last = lastStuntFlightHudNs.load(std::memory_order_relaxed);
+    return last && stuntHudTimeNs() - last < stuntHudFreshnessNs;
 }
 #endif
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){

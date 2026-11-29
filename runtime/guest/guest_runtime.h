@@ -15,6 +15,7 @@ bool guestDrivingControls();
 bool fo2InRace();   // FlatOut 2's physics stepped in the last 300 ms (config/hooks.txt 0x56C850)
 bool fo2StuntEvent(); // Current physics sample has GR_STUNT; false in menus/pause.
 #ifdef FO2_IOS
+bool fo2StuntFlightControlsVisible();
 bool fo2StuntSkipPromptVisible(); // The guest HUD recently drew the stunt end hint.
 #endif
 // Physical gamepad seen by the game as a DirectInput joystick: axes X, Y, Z
