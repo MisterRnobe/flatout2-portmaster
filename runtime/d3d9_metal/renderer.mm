@@ -10,6 +10,7 @@
 #include "../render/material_shader.h"
 #include "../render/water.h"
 #include "../render/water_replacement.h"
+#include "../render/reflection_weights.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -221,6 +222,7 @@ struct Renderer::Impl {
   bool rayOnlyInspected=false;
   bool detachedInspected=false;
   std::shared_ptr<Shader> inspectionReflectionPS;
+  std::array<std::shared_ptr<Shader>,2> inspectionWeightPS;
   // Do not create native threads during guest startup/video initialization.
   // The first fully collected racing scene creates the worker lazily.
   std::unique_ptr<TraceUpdates> traceUpdates;
@@ -1394,6 +1396,10 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
       std::ofstream f(folder/name,std::ios::binary);f.exceptions(std::ios::badbit|std::ios::failbit);f<<"P6\n"<<w<<' '<<h<<"\n255\n";
       for(size_t i=0;i<bytes.size();i+=4)f.write(reinterpret_cast<const char*>(bytes.data()+i),3);
     };
+    auto saveRGBA=[&](const char* name,const Bytes& bytes){
+      std::ofstream file(folder/name,std::ios::binary);file.exceptions(std::ios::badbit|std::ios::failbit);
+      file.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    };
     save("receivers.ppm",receivers,mask->width,mask->height);
     save("reflection-radiance.ppm",reflections,hits->width,hits->height);
     save("opaque-scene.ppm",read(impl->debugScene),impl->width,impl->height);
@@ -1418,13 +1424,13 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       file.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
     };
     saveDepth(impl->debugDepth,"opaque-depth.f32");
-    if(water){saveDepth(water->depth,"water-depth.f32");save("water-normals.ppm",read(water->normals),impl->width,impl->height);}
+    if(water){saveDepth(water->depth,"water-depth.f32");auto bytes=read(water->normals);save("water-normals.ppm",bytes,impl->width,impl->height);saveRGBA("water-normal-coverage.rgba8",bytes);}
 
     if(impl->lateSceneReady)save("pre-hud-scene.ppm",read(impl->lateScene),impl->width,impl->height);
     if(water)save("water-pass-scene.ppm",read(water->color),impl->width,impl->height);
     uint64_t replacementPixels=0;
     if(waterReplacementEnabled()&&water&&water->legacy){auto metadata=read(water->legacy);
-      save("water-legacy-delta.ppm",metadata,impl->width,impl->height);
+      save("water-legacy-delta.ppm",metadata,impl->width,impl->height);saveRGBA("water-legacy-metadata.rgba8",metadata);
       for(size_t i=3;i<metadata.size();i+=4)if(metadata[i]>1)++replacementPixels;
     }
     Bytes strength=reflections;uint64_t receiverPixels=0,waterPixels=0,hitPixels=0,waterHitPixels=0;
@@ -1480,6 +1486,18 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
         inspect.textures[0]=impl->currentWaterTrace;draw(inspect);auto bytes=read(raw),strength=bytes;
         for(size_t i=0;i<strength.size();i+=4)strength[i]=strength[i+1]=strength[i+2]=uint8_t(std::min(255u,unsigned(bytes[i+3])*8));
         save("rt-radiance.ppm",bytes,raw->width,raw->height);save("rt-strength-x8.ppm",strength,raw->width,raw->height);
+        saveRGBA("rt-water.rgba8",bytes);
+        for(unsigned mode=0;mode<2;++mode){
+          if(!impl->inspectionWeightPS[mode]){
+            auto shader=std::make_shared<Shader>();shader->source=reflectionWeightSource(impl->ssrCompositePS->source,mode);
+            shader->entry="ssrCompositeWeightsPS";shader->samplerMask=2047;
+            shader->hash=shaderHash(shader->source.data(),shader->source.size());impl->inspectionWeightPS[mode]=shader;
+          }
+          Draw weights=d;weights.color=makeImage(impl->width,impl->height);weights.ps=impl->inspectionWeightPS[mode];
+          draw(weights);auto values=read(weights.color);
+          save(mode?"water-composite-gates.ppm":"rt-water-weights.ppm",values,impl->width,impl->height);
+          saveRGBA(mode?"water-composite-gates.rgba8":"rt-water-weights.rgba8",values);
+        }
         std::printf("[FO2 RT WATER INSPECT] frame=%llu same-frame RT vs SSR: changed=%llu water>=3=%llu nonwater=%llu max-delta=%u; %s\n",
           (unsigned long long)impl->frames,(unsigned long long)rtChanged,(unsigned long long)rtWaterSignificant,
           (unsigned long long)rtNonwaterChanged,rtMaxDelta,folder.c_str());
@@ -1492,6 +1510,10 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"half_resolution_water_nonzero_confidence_pixels":@(waterHitPixels),@"opaque_unknown_pixels":@(cues[0]),@"opaque_cube_pixels":@(cues[1]),
       @"opaque_fixed_specular_pixels":@(cues[2]),@"opaque_water_cue_pixels":@(cues[3]),@"opaque_terrain_specular_pixels":@(cues[4]),
       @"rt_same_frame_compared":@(rtCompared),@"rt_source_frame":@(impl->currentWaterTraceFrame),
+      @"weight_inspection_passes":@(rtCompared?2:0),
+      @"weight_encoding":@"row-major RGBA8 UNORM; raw RT is quantized from float texture",
+      @"rt_water_weights_channels":@[@"resolved hit alpha",@"replacement confidence",@"authored environment coefficient",@"authored/late agreement"],
+      @"water_composite_gates_channels":@[@"HUD allowance",@"replacement mix",@"fallback mix",@"water receiver"],
       @"water_reflection_gain":@(waterReflectionGain()),
       @"water_legacy_replacement_enabled":@(waterReplacementEnabled()),@"water_legacy_replacement_pixels":@(replacementPixels),
       @"water_legacy_draw_audit":water?@{@"physical":@(water->replacement.physical),@"window_family":@(water->replacement.window),
