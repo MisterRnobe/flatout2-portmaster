@@ -5,6 +5,7 @@
 #include <SDL2/SDL_syswm.h>
 #include "ios_host.h"
 #include "ios_bindings.h"
+#include "ios_touch_layout.h"
 #include "../d3d9_metal/app_activity.h"
 #include <unistd.h>
 #include "../guest/guest_runtime.h"
@@ -35,8 +36,10 @@ fo2ios::KeyboardBindings bindings;
 UIView* controlsView;
 NSMutableArray<UIButton*>* touchButtons;
 UIButton* stuntSkipButton;
-enum class ControlsMode { Uninitialized, Menu, Race, StuntDriving, StuntFlight };
-ControlsMode controlsMode = ControlsMode::Uninitialized;
+using ControlsMode = fo2ios::TouchMode;
+ControlsMode controlsMode = ControlsMode::Menu;
+bool controlsDirty = true;
+UIView* layoutEditor;
 CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
 std::string gamePath, sessionPath;
@@ -187,21 +190,36 @@ void fo2IOSAttachControls(SDL_Window* window) {
     UIView* view=nativeWindow.rootViewController.view;
     controlsView=view;
     touchButtons=[NSMutableArray new];
-    controlsMode=ControlsMode::Uninitialized;
+    controlsDirty=true;
     fo2IOSTick();
 }
-void fo2IOSPadKey(unsigned scan,bool down){inputKey(padKeys,scan,down);}
+bool fo2IOSEditingTouchLayout() { return layoutEditor != nil; }
+void fo2IOSPadKey(unsigned scan,bool down){
+    if (!layoutEditor) inputKey(padKeys,scan,down);
+}
 void fo2IOSTick() {
     const bool driving=fo2InRace();
     const bool stunt = driving && fo2StuntEvent();
     const bool flight = stunt && fo2StuntFlightControlsVisible();
-    auto mode = ControlsMode::Menu;
+    if (controlsView && !inactive && fo2TakeTouchLayoutRequest() && !layoutEditor) {
+        releaseTouch();
+        clearGuestInput();
+        layoutEditor = fo2ios::touchLayoutEditor(controlsView.bounds, ^(bool saved) {
+            [layoutEditor removeFromSuperview];
+            layoutEditor = nil;
+            controlsDirty = true;
+            std::printf("[FO2 IOS OPTIONS] Touch Layout %s\n", saved ? "saved" : "cancelled");
+        });
+        [controlsView addSubview:layoutEditor];
+        std::printf("[FO2 IOS OPTIONS] Touch Layout opened\n");
+    }
+    auto mode = fo2PauseMenuOpen() ? ControlsMode::Pause : ControlsMode::Menu;
     if (flight) mode = ControlsMode::StuntFlight;
     else if (stunt) mode = ControlsMode::StuntDriving;
     else if (driving) mode = ControlsMode::Race;
     const CGSize size=controlsView.bounds.size;
     const UIEdgeInsets safe=controlsView.safeAreaInsets;
-    if(controlsView&&(mode!=controlsMode||!CGSizeEqualToSize(size,controlsSize)||!UIEdgeInsetsEqualToEdgeInsets(safe,controlsInsets))){
+    if(controlsView&&!layoutEditor&&(controlsDirty||mode!=controlsMode||!CGSizeEqualToSize(size,controlsSize)||!UIEdgeInsetsEqualToEdgeInsets(safe,controlsInsets))){
         // Release old touches before hiding their views: UIKit may no longer
         // deliver their touch-up. Never carry throttle into menu confirmation.
         touchKeys.clear();
@@ -211,42 +229,22 @@ void fo2IOSTick() {
         for(UIButton* old in touchButtons)[old removeFromSuperview];
         [touchButtons removeAllObjects];
         stuntSkipButton = nil;
-        controlsMode=mode;controlsSize=size;controlsInsets=safe;
-        const CGFloat left=MAX(20,safe.left+10),right=size.width-MAX(20,safe.right+10);
-        const CGFloat bottom=size.height-MAX(18,safe.bottom+8),top=MAX(12,safe.top+8);
-        const CGFloat bw=70,bh=56,gap=8;
-        auto add=[&](NSString* title,unsigned scan,CGFloat x,CGFloat y){
-            UIButton* control=button(title,scan,CGRectMake(x,y,bw,bh),true);
-            [controlsView addSubview:control];[touchButtons addObject:control];
-            return control;
-        };
-        add(@"◀",0xcb,left,bottom-bh);
-        add(@"▶",0xcd,left+2*(bw+gap),bottom-bh);
-        if(!driving || flight){
-            add(@"▲",0xc8,left+bw+gap,bottom-2*bh-gap);
-            add(@"▼",0xd0,left+bw+gap,bottom-bh);
-        }
-        if(!driving){
-            add(@"ОК",0x1c,right-bw,bottom-bh);
-            add(@"Назад",0x01,right-2*bw-gap,bottom-bh);
-        }else{
-            if (flight) {
-                // The guest uses the same bound action for launch and the
-                // airborne nudge (or the bounce in Stone Skipping).
-                add(@"Толчок", 0x1d, right-bw, bottom-bh);
-            } else {
-                add(@"Газ", 0xc8, right-bw, bottom-2*bh-gap);
-                add(@"Тормоз", 0xd0, right-bw, bottom-bh);
-                add(stunt ? @"Вылет" : @"Нитро", 0x1d, right-2*bw-gap, bottom-bh);
-            }
-            add(@"Вернуть",0x13,left,top);
-            add(@"Пауза",0x01,right-bw,top);
-            if (stunt) {
-                stuntSkipButton = add(@"Пропуск", 0x1c, right-2*bw-gap, top);
-                stuntSkipButton.hidden = YES;
+        controlsMode=mode;controlsSize=size;controlsInsets=safe;controlsDirty=false;
+        const CGRect area = fo2ios::touchArea(controlsView.bounds, safe);
+        if (!CGRectIsEmpty(area)) {
+            for (const auto& spec : fo2ios::touchControls(mode, area)) {
+                const CGRect frame = fo2ios::touchFrame(mode, spec, area);
+                UIButton* control=button(spec.title,spec.scan,frame,true);
+                [controlsView addSubview:control];
+                [touchButtons addObject:control];
+                if (stunt && spec.scan == 0x1c) {
+                    stuntSkipButton = control;
+                    stuntSkipButton.hidden = YES;
+                }
             }
         }
-        std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",!driving?"menu/pause":!stunt?"race":flight?"stunt-flight":"stunt-driving",size.width,size.height);
+        std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",
+                    fo2ios::touchModeKey(mode),size.width,size.height);
     }
     const bool showSkip = stunt && fo2StuntSkipPromptVisible();
     if (stuntSkipButton && stuntSkipButton.hidden == showSkip) {

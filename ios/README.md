@@ -162,6 +162,21 @@ identities sharing a key are ORed, and layout replacement releases old touches.
 Touch cancellation and inactive transitions clear held keys. SDL gamepads route
 through the same saved-binding mapping; physical controller acceptance is pending.
 
+Open **Options → Touch Layout** in the main menu to edit the touch controls.
+Select Menu, Pause, Race, Stunt, or Flight, then drag a button in the preview.
+Select a button and use the slider to change its size. The button picker also
+lets you select a button that another button covers. Reset restores the
+selected profile. Save applies the draft and stores it in the iOS sandbox.
+The Race profile also applies to derby. Skip can be positioned in the Stunt
+and Flight previews and appears in play when the game draws its prompt.
+
+On iPhone 15 Pro Simulator, the Options entry opened the editor, drag and resize
+worked in Race, Stunt and Flight, and Reset restored Menu independently. After
+saving and relaunching into a race, the adjusted throttle and pause confirmation
+buttons appeared with their saved frames. The test used throttle and resumed
+from the pause menu. The local captures and XCTest result
+are under `work/ios/touch-layout/`.
+
 The app uses the existing SDL float-stereo DirectSound mixer with an
 `AVAudioSession` playback session and interruption handling.
 

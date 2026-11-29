@@ -76,7 +76,7 @@ add_library(fo2_mojo STATIC "${MOJO}/mojoshader.c" "${MOJO}/mojoshader_common.c"
 target_compile_definitions(fo2_mojo PRIVATE ${MOJO_DEFINES})
 target_include_directories(fo2_mojo PRIVATE "${MOJO}")
 add_executable(FlatOut2 MACOSX_BUNDLE
-    "${RT}/host/ios_host.mm" "${RT}/host/main.cpp"
+    "${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/main.cpp"
     "${RT}/guest/guest_runtime.cpp" "${RT}/guest/d3d9_bridge.cpp"
     "${RT}/native/as2_native.c" "${RT}/native/fo2_video.c"
     "${RT}/d3d9_metal/adapter.cpp" "${RT}/d3d9_metal/shaders.cpp"
@@ -87,7 +87,7 @@ target_compile_options(FlatOut2 PRIVATE -O2 -gline-tables-only -fno-strict-alias
     -D_DARWIN_C_SOURCE -include "${RT}/host/macos_compat.h")
 # Xcode's per-language generator expressions do not reliably emit ARC for .mm
 # sources. These explicit source settings are required by the Metal ownership ABI.
-set_source_files_properties("${RT}/host/ios_host.mm" "${RT}/d3d9_metal/renderer.mm"
+set_source_files_properties("${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/d3d9_metal/renderer.mm"
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(FlatOut2 PRIVATE "${SDK}/dxvk" "${RT}/host" "${RT}/guest"
     "${RT}/native" "${RT}/d3d9_gles" "${ROOT}/work/ios/include" "${ROOT}/work/metal/include"

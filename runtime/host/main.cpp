@@ -998,6 +998,9 @@ int main(int argc, char** argv) {
 
                 case SDL_KEYDOWN:
                 case SDL_KEYUP: {
+#ifdef FO2_IOS
+                    if (fo2IOSEditingTouchLayout()) break;
+#endif
                     bool down = (event.type == SDL_KEYDOWN);
                     unsigned scan = scanFromKeycode(event.key.keysym.sym);
                     if (scan) {
