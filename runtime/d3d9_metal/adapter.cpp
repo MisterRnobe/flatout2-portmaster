@@ -1,6 +1,7 @@
 #include "../guest/dxt_decode.h"
 #include "../render/backend.h"
 #include "../render/commands.h"
+#include "../render/diagnostic_mark.h"
 #include "../render/material_shader.h"
 #include "../render/water.h"
 #include "../render/terrain_specular.h"
@@ -24,6 +25,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
+#include <sstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -47,6 +50,10 @@ static void *hostWindow = nullptr;
 static uint32_t renderWidth = 1280, renderHeight = 800;
 static std::atomic<uint32_t> presentCount{0};
 static std::atomic<bool> showFps{true}, screenshot{false};
+static DiagnosticMarkQueue diagnosticMarks;
+static const auto diagnosticMarkStarted=std::chrono::steady_clock::now();
+static int64_t diagnosticUnixMs(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
+static double diagnosticElapsedMs(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-diagnosticMarkStarted).count();}
 template <class T> class Ref : public T {
   std::atomic<ULONG> refs{1};
 
@@ -1546,12 +1553,41 @@ static void captureMaterial(const Draw& d){
   std::filesystem::create_directories(folder/"material-shaders");
   std::ofstream(folder/"material-shaders"/(std::to_string(d.ps->hash)+".metal"))<<d.ps->source;
 }
+static bool saveDiagnosticMark(const DiagnosticMark& mark,Renderer& renderer,const std::shared_ptr<Image>& shown,
+    const std::shared_ptr<Image>& base,uint32_t frame,int64_t unixMs,double elapsedMs,bool frameSSR,const std::string& frameRTStatus){
+  try{
+    const char* session=std::getenv("FO2_METAL_SESSION_DIR");
+    const auto root=session&&*session?std::filesystem::path(session)/"marks":std::filesystem::path("work/metal/marks");
+    std::filesystem::create_directories(root);const auto slot=DiagnosticMarkQueue::slot(mark);
+    const auto pending=root/(slot+".pending"),destination=root/slot;
+    std::filesystem::remove_all(pending);std::filesystem::create_directory(pending);
+    auto pixels=renderer.read(shown);if(pixels.size()!=size_t(shown->width)*shown->height*4)throw std::runtime_error("Mark screenshot size mismatch");
+    {std::ofstream image(pending/"screen.ppm",std::ios::binary);image<<"P6\n"<<shown->width<<' '<<shown->height<<"\n255\n";
+      for(size_t i=0;i<pixels.size();i+=4)image.write(reinterpret_cast<const char*>(pixels.data()+i),3);
+      image.close();if(!image)throw std::runtime_error("Mark screenshot write failed");}
+    bool reflection=false;if(debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)
+      reflection=renderer.captureReflectionDiagnostics((pending/"reflection").string(),base);
+    std::ostringstream metadata;metadata.imbue(std::locale::classic());metadata<<std::setprecision(12);
+    metadata<<"{\"id\":"<<mark.id<<",\"requested_frame\":"<<mark.requestedFrame<<",\"captured_present_frame\":"<<frame
+      <<",\"captured_renderer_frame\":"<<renderer.frames()<<",\"requested_unix_ms\":"<<mark.requestedUnixMs<<",\"captured_unix_ms\":"<<unixMs
+      <<",\"requested_elapsed_ms\":"<<mark.requestedElapsedMs<<",\"captured_elapsed_ms\":"<<elapsedMs<<",\"completed_unix_ms\":"<<diagnosticUnixMs()
+      <<",\"ssr_enabled\":"<<(frameSSR?"true":"false")<<",\"debug_view\":"<<std::quoted(debugViewName(debugMode()))
+      <<",\"rt_status\":"<<std::quoted(frameRTStatus)<<",\"reflection_ready\":"<<(reflection?"true":"false")
+      <<",\"image\":\"screen.ppm\",\"reflection_directory\":\"reflection\",\"slot\":"<<std::quoted(slot)<<"}";
+    {std::ofstream report(pending/"mark.json");report<<metadata.str()<<'\n';report.close();if(!report)throw std::runtime_error("Mark metadata write failed");}
+    std::filesystem::remove_all(destination);std::filesystem::rename(pending,destination);
+    {std::ofstream index(root/"index.jsonl",std::ios::app);index<<metadata.str()<<'\n';}
+    std::printf("[FO2 MARK] saved id=%llu requested-frame=%u frame=%u renderer-frame=%llu elapsed-ms=%.1f reflection=%d path=%s\n",
+      (unsigned long long)mark.id,mark.requestedFrame,frame,(unsigned long long)renderer.frames(),elapsedMs,int(reflection),destination.c_str());return true;
+  }catch(const std::exception& error){std::fprintf(stderr,"[FO2 MARK] failed id=%llu frame=%u: %s\n",(unsigned long long)mark.id,frame,error.what());return false;}
+}
 HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
+  const bool frameSSR=fo2MetalSSREnabled();
   auto image = surfaceImage(back.get());
   bool debugReady=false;
   if(debugMode()!=DebugView::Off && fo2MetalRaceActive()){
     const bool ssr=debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask;
-    auto view=ssr?renderer->screenReflections(image,debugMode()==DebugView::SSRMask,debugMode()==DebugView::SSRMask||fo2MetalSSREnabled()):renderer->debugView(debugMode());
+    auto view=ssr?renderer->screenReflections(image,debugMode()==DebugView::SSRMask,debugMode()==DebugView::SSRMask||frameSSR):renderer->debugView(debugMode());
     if(view){image=view;debugReady=true;}
   }
   fo2MetalSetDebugReady(debugReady);
@@ -1574,10 +1610,18 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
     start = now;
   }
   std::string overlay=showFps.load()?label:"";
-  if(debugMode()!=DebugView::Off)overlay += std::string(" | ")+(debugMode()==DebugView::Depth?"DEPTH":debugMode()==DebugView::Normals?"GEOMETRIC NORMALS":debugMode()==DebugView::SSRMask?(debugMaterials()?"SSR MATERIAL MASK":"SSR GEOMETRIC MASK"):fo2MetalSSREnabled()?"SSR ON [F8]":"SSR OFF [F8]")+
+  if(debugMode()!=DebugView::Off)overlay += std::string(" | ")+(debugMode()==DebugView::Depth?"DEPTH":debugMode()==DebugView::Normals?"GEOMETRIC NORMALS":debugMode()==DebugView::SSRMask?(debugMaterials()?"SSR MATERIAL MASK":"SSR GEOMETRIC MASK"):frameSSR?"SSR ON [F8]":"SSR OFF [F8]")+
     (debugReady?"":(fo2MetalRaceActive()?" WAITING FOR DEPTH":" WAITING FOR RACE"));
-  if(debugMode()==DebugView::SSR&&fo2MetalSSREnabled())overlay+=fo2MetalWaterTraceLabel();
+  const std::string frameRTStatus=fo2MetalWaterTraceLabel();
+  if(debugMode()==DebugView::SSR&&frameSSR)overlay+=frameRTStatus;
+  const auto mark=diagnosticMarks.take();const auto markUnix=mark?diagnosticUnixMs():0;const auto markElapsed=mark?diagnosticElapsedMs():0;
+  static std::string markLabel;static auto markShownUntil=std::chrono::steady_clock::time_point{};
+  if(mark){markLabel="MARK "+std::to_string(mark->id);markShownUntil=now+std::chrono::seconds(3);}
+  if(!markLabel.empty()&&now<markShownUntil)overlay=markLabel+" | "+overlay;
+  else if(debugMode()!=DebugView::Off)overlay+=" | F6 MARK";
   renderer->overlay(image, overlay.c_str());
+  if(mark){const bool saved=saveDiagnosticMark(*mark,*renderer,image,surfaceImage(back.get()),presentCount.load(),markUnix,markElapsed,frameSSR,frameRTStatus);
+    markLabel="MARK "+std::to_string(mark->id)+(saved?" SAVED":" FAILED");markShownUntil=std::chrono::steady_clock::now()+std::chrono::seconds(3);}
   if (screenshot.exchange(false)) {
     auto pixels = renderer->read(image);
     const char* captureDir=std::getenv("FO2_SCREENSHOT_DIR");
@@ -2672,6 +2716,12 @@ bool toggleD3D9FpsCounter() {
   return fo2metal::showFps = !fo2metal::showFps.load();
 }
 void requestD3D9Screenshot() { fo2metal::screenshot = true; }
+void requestMetalDiagnosticMark(){
+  using namespace fo2metal;
+  auto mark=diagnosticMarks.request(presentCount.load(),diagnosticUnixMs(),diagnosticElapsedMs());
+  if(mark)std::printf("[FO2 MARK] requested id=%llu frame=%u elapsed-ms=%.1f\n",(unsigned long long)mark->id,mark->requestedFrame,mark->requestedElapsedMs);
+  else std::puts("[FO2 MARK] request coalesced: a capture is already pending");
+}
 void backendDeferBufferCreation(bool) {}
 void backendDeferTextureCreation(bool) {}
 bool backendUploadDecodedLevel(IDirect3DTexture9 *texture, uint32_t level,

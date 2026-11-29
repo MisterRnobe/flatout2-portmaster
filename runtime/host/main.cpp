@@ -41,6 +41,7 @@ extern bool fo2MetalWaterReady();
 extern bool fo2TestLevelInjected();
 extern void fo2MetalToggleSSR();
 extern void fo2MetalToggleWaterTrace();
+extern void requestMetalDiagnosticMark();
 #else
 #include "d3d9_gles.h"
 #endif
@@ -1006,6 +1007,7 @@ int main(int argc, char** argv) {
                           std::printf("[FO2 SCENE INPUT] physical scan=%02x down=%u\n",scan,unsigned(down));}
                     }
 #ifdef FO2_METAL
+                    if(event.key.keysym.sym==SDLK_F6 && down && !event.key.repeat)requestMetalDiagnosticMark();
                     if(event.key.keysym.sym==SDLK_F7 && down && !event.key.repeat)fo2MetalToggleWaterTrace();
                     if(event.key.keysym.sym==SDLK_F8 && down && !event.key.repeat && fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"))==fo2render::DebugView::SSR){fo2MetalToggleSSR();const char* capture=std::getenv("FO2_SSR_CAPTURE");if(!capture||std::strcmp(capture,"0"))requestD3D9Screenshot();}
 #endif

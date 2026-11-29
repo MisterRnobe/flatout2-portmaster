@@ -64,5 +64,6 @@ printf 'network_trace=%s\n' "${FO2_NET_TRACE_DIR:-off}" >> "$FO2_METAL_SESSION_D
     echo "Executable: $binary"
     echo "API validation: $MTL_DEBUG_LAYER; GPU validation: $MTL_SHADER_VALIDATION"
     echo "Session logs: $FO2_METAL_SESSION_DIR"
+    echo 'F6: mark this moment (screenshot + RT/SSR diagnostics; latest 8 marks retained).'
     "$binary" "${FO2_GAME_DIR:-$PWD/gamedata}" --windowed --cap60 "$@"
 } 2>&1 | tee work/metal/play.log "$FO2_METAL_SESSION_DIR/play.log"

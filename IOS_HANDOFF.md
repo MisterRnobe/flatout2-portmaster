@@ -108,3 +108,8 @@ Remove the direct GlobalRules assignment from generated scene frontend Lua. Desk
 ### Straight-alpha puddle replacement (2026-11-29)
 
 `water_replacement.h` now classifies supported linear RGB blend states and scales private metadata by original fragment alpha for SrcAlpha/InvSrcAlpha/Add. The paired renderer change sets reserved private effects[59]; take both together. Original alpha tests remain active, with unsupported blends/sRGB retaining fallback. `checks.cpp` adds a blended original-shader/black-cube pixel oracle. No lifted regeneration or composite ABI change is needed. Normal/ASan CPU checks pass; desktop GPU fixture/appearance acceptance is pending. Frozen iOS checkpoints remain unchanged.
+
+
+### Manual desktop frame marks (2026-11-29)
+
+F6 is desktop-host integration in main.cpp, calling requestMetalDiagnosticMark in the Metal adapter. `diagnostic_mark.h` supplies the portable bounded request queue; Present owns screenshot/reflection capture and eight rolling per-session slots. No guest hooks/regeneration are needed. Take the host declaration/handler with the adapter symbol, or omit that handler on iOS. CPU/sanitizer checks pass; real desktop capture acceptance is pending. Nearby-car reflection disappearance remains unresolved despite accepted straight-alpha puddle replacement. Frozen iOS checkpoints remain unchanged.
