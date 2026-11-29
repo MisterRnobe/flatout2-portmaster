@@ -22,7 +22,10 @@
 #endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_metal.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <numeric>
 #include "app_activity.h"
 #include "../render/activity_gate.h"
 #include "../render/presentation_fit.h"
@@ -84,9 +87,14 @@ extern bool fo2TestSceneCurtain();
 namespace {
 #ifdef FO2_IOS
 fo2render::ActivityGate appActivity;
+std::atomic<bool> benchmarkRequested{false};
+constexpr auto benchmarkDuration = std::chrono::seconds(20);
 std::set<fo2render::Renderer*> appRenderers;
 #endif
 }
+#ifdef FO2_IOS
+void fo2MetalBeginRaceBenchmark() { benchmarkRequested.store(true); }
+#endif
 void fo2MetalSetAppActive(bool active) {
 #ifdef FO2_IOS
   appActivity.setActive(active,[]{for(auto renderer:appRenderers)renderer->wait();});
@@ -234,9 +242,53 @@ static_assert(reflectionGrid(5120,2880,false) == std::pair{2560u,1440u});
 struct Renderer::Impl {
   struct Metrics {
     std::atomic<uint64_t> gpuNs{0}, completed{0}, failed{0};
+#ifdef FO2_IOS
+    std::atomic<uint64_t> benchmarkGpuNs{0}, benchmarkGpuSamples{0};
+#endif
   };
   std::shared_ptr<Metrics> metrics = std::make_shared<Metrics>();
   std::shared_ptr<Image> font;
+#ifdef FO2_IOS
+  std::vector<double> benchmarkFrames;
+  std::chrono::steady_clock::time_point benchmarkStart, benchmarkLast;
+  bool benchmarking = false;
+  bool reportBenchmark = false;
+
+  void sampleBenchmark() {
+    const auto now = std::chrono::steady_clock::now();
+    if (benchmarkRequested.exchange(false)) {
+      benchmarkFrames.reserve(1400);
+      benchmarking = true;
+      benchmarkStart = benchmarkLast = now;
+      return;
+    }
+    if (!benchmarking) return;
+    benchmarkFrames.push_back(std::chrono::duration<double, std::milli>(now - benchmarkLast).count());
+    benchmarkLast = now;
+    reportBenchmark = now - benchmarkStart >= benchmarkDuration;
+  }
+
+  void finishBenchmark() {
+    benchmarking = reportBenchmark = false;
+    std::sort(benchmarkFrames.begin(), benchmarkFrames.end());
+    const auto n = benchmarkFrames.size();
+    const auto p95 = static_cast<size_t>(std::ceil(n * .95)) - 1;
+    const double elapsedMs = std::accumulate(benchmarkFrames.begin(), benchmarkFrames.end(), 0.0);
+    const auto samples = metrics->benchmarkGpuSamples.load();
+    const double gpuMs = samples ? metrics->benchmarkGpuNs.load() / (samples * 1e6) : 0;
+    NSDictionary* report = @{
+      @"frames": @(n), @"duration_s": @(elapsedMs / 1000), @"fps": @(n * 1000 / elapsedMs),
+      @"p95_frame_ms": @(benchmarkFrames[p95]), @"gpu_samples": @(samples),
+      @"gpu_ms_per_submission": @(gpuMs),
+      @"thermal_state_end": @(NSProcessInfo.processInfo.thermalState),
+    };
+    NSData* json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
+    if (![json writeToFile:@"benchmark.json" options:NSDataWritingAtomic error:nil])
+      std::fprintf(stderr, "[FO2 BENCHMARK] Cannot write benchmark.json\n");
+    std::printf("[FO2 BENCHMARK] frames=%zu FPS=%.2f p95=%.2f ms GPU=%.3f ms/submission\n",
+                n, n * 1000 / elapsedMs, benchmarkFrames[p95], gpuMs);
+  }
+#endif
   uint64_t draws = 0, encodeNs = 0;
   uint64_t cpuReportNs=0,cpuReportFrame=0,drawableWaitNs=0,slotWaitNs=0;
   std::chrono::steady_clock::time_point lastReport =
@@ -501,14 +553,26 @@ struct Renderer::Impl {
     auto pages = std::move(uniformPages);
     uniformPages.clear();
     auto pool = uniformPool;
+#ifdef FO2_IOS
+    const bool measureGpu = benchmarking;
+    dispatch_semaphore_t benchmarkSubmitted = reportBenchmark ? dispatch_semaphore_create(0) : nullptr;
+#endif
     [submitted addCompletedHandler:^(id<MTLCommandBuffer> b) {
       if (b.status == MTLCommandBufferStatusError) {
         stats->failed.fetch_add(1);
         fprintf(stderr, "[Metal] GPU error: %s\n",
                 b.error.localizedDescription.UTF8String);
       }
-      if (b.GPUEndTime > b.GPUStartTime)
-        stats->gpuNs.fetch_add(uint64_t((b.GPUEndTime - b.GPUStartTime) * 1e9));
+      if (b.GPUEndTime > b.GPUStartTime) {
+        const auto ns = uint64_t((b.GPUEndTime - b.GPUStartTime) * 1e9);
+        stats->gpuNs.fetch_add(ns);
+#ifdef FO2_IOS
+        if (measureGpu && b.status == MTLCommandBufferStatusCompleted) {
+          stats->benchmarkGpuNs.fetch_add(ns);
+          stats->benchmarkGpuSamples.fetch_add(1);
+        }
+#endif
+      }
       stats->completed.fetch_add(1);
       {
         std::lock_guard<std::mutex> lock(pool->mutex);
@@ -516,9 +580,18 @@ struct Renderer::Impl {
           pool->free.push_back(page);
       }
       dispatch_semaphore_signal(sem);
+#ifdef FO2_IOS
+      if (benchmarkSubmitted) dispatch_semaphore_signal(benchmarkSubmitted);
+#endif
     }];
     [submitted commit];
     command = nil;
+#ifdef FO2_IOS
+    if (benchmarkSubmitted) {
+      dispatch_semaphore_wait(benchmarkSubmitted, DISPATCH_TIME_FOREVER);
+      finishBenchmark();
+    }
+#endif
     if (wait) {
       [submitted waitUntilCompleted];
       if (submitted.status == MTLCommandBufferStatusError)
@@ -1852,6 +1925,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
         auto fitted=fitPresentation(source.width,source.height,drawable.texture.width,drawable.texture.height);
         uint32_t rect[]={fitted.x,fitted.y,fitted.width,fitted.height};
         impl->blit(source,drawable.texture,nullptr,rect,true,true);
+        impl->sampleBenchmark();
 #else
         impl->blit(impl->image(shown), drawable.texture);
 #endif
