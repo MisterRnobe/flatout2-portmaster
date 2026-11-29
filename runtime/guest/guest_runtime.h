@@ -22,6 +22,8 @@ bool fo2RaceStepping(); // A recent physics tick, including online play under a 
 bool fo2RaceSceneVisible(); // Race rendering can continue while single-player physics is paused.
 bool fo2StuntEvent(); // Current physics sample has GR_STUNT; false in menus/pause.
 #ifdef FO2_IOS
+void fo2SuspendGuestAudio(bool suspended);
+void fo2ServiceGuestAudio();
 bool fo2TakeTouchLayoutRequest();
 bool fo2StuntFlightControlsVisible();
 bool fo2StuntSkipPromptVisible(); // The guest HUD recently drew the stunt end hint.

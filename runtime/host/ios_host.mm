@@ -30,6 +30,7 @@ bool lifecycleReady=false;
 UILabel* statusLabel;
 std::atomic<int> selection{0};
 std::atomic<bool> inactive{false};
+bool audioInterrupted = false;
 std::map<unsigned,unsigned> touchKeys,padKeys;
 std::array<bool,256> sentKeys{};
 fo2ios::KeyboardBindings bindings;
@@ -86,15 +87,15 @@ void inputKey(std::map<unsigned,unsigned>& source,unsigned scan,bool down){
     publishKeys();
 }
 void releaseTouch() { touchKeys.clear();padKeys.clear();publishKeys(); }
-void audioActive(bool active) {
-    NSError* error=nil;
-    AVAudioSession* audio=AVAudioSession.sharedInstance;
-    if(active)[audio setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&error];
-    [audio setActive:active withOptions:active?0:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&error];
-    if(error)std::fprintf(stderr,"[FO2 IOS AUDIO] %s\n",error.localizedDescription.UTF8String);
+void updateAudioSuspension() {
+    fo2SuspendGuestAudio(inactive || audioInterrupted);
 }
 void suspendHost(bool pause) {
     if(inactive.exchange(pause)==pause)return;
+    // iOS may omit an interruption-ended notification while we're backgrounded.
+    // Returning to the app requests output again; SDL retries if the OS is still busy.
+    if (!pause) audioInterrupted = false;
+    updateAudioSuspension();
     if(pause) {
         setGuestPaused(true);
         fo2MetalSetAppActive(false);
@@ -106,7 +107,6 @@ void suspendHost(bool pause) {
         fo2MetalSetAppActive(true);
         setGuestPaused(false);
     }
-    audioActive(!pause);
     std::printf("[FO2 IOS] app %s\n",pause?"inactive":"active");
 }
 void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
@@ -198,6 +198,8 @@ void fo2IOSPadKey(unsigned scan,bool down){
     if (!layoutEditor) inputKey(padKeys,scan,down);
 }
 void fo2IOSTick() {
+    if (!inactive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+        fo2ServiceGuestAudio();
     const bool driving=fo2InRace();
     const bool stunt = driving && fo2StuntEvent();
     const bool flight = stunt && fo2StuntFlightControlsVisible();
@@ -295,9 +297,15 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     NSNotificationCenter* center=NSNotificationCenter.defaultCenter;
     [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification*){suspendHost(true);}];
     [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification*){suspendHost(false);}];
-    [center addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n){
-        const auto type=[n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
-        suspendHost(type==AVAudioSessionInterruptionTypeBegan||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive);
+    [center addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification* n){
+        NSNumber* type = n.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (!type) return;
+        const bool began = type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan;
+        // Finish delivering the notification to SDL before destroying its queue.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            audioInterrupted = began;
+            updateAudioSuspension();
+        });
     }];
     showLauncher();
     std::string mode;
@@ -327,7 +335,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
         fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
-        loadBindings();audioActive(true);launcher.hidden=YES;
+        loadBindings();launcher.hidden=YES;
         std::vector<std::string> args={"FlatOut2",gamePath,"--cap30"};std::vector<char*> pointers;
         for(auto& arg:args)pointers.push_back(arg.data());pointers.push_back(nullptr);
         const int result=fo2HostMain(int(args.size()),pointers.data());writeResult(mode,"finished",result);return result;
