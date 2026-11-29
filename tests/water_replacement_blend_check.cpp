@@ -3,6 +3,11 @@
 #include <cstdio>
 using namespace fo2render;
 int main(){
+  setenv("FO2_WATER_REPLACE_REFLECTION","1",1);setenv("FO2_WATER_LEGACY_CUBE","1",1);
+  assert(waterReplacementEnabled()&&!waterLegacyCubeDisabled());
+  setenv("FO2_WATER_LEGACY_CUBE","0",1);assert(waterLegacyCubeDisabled()&&!waterReplacementEnabled());
+  unsetenv("FO2_WATER_LEGACY_CUBE");unsetenv("FO2_WATER_REPLACE_REFLECTION");
+  bool rejected=false;try{waterLegacyRemovalSource("unsupported");}catch(const std::runtime_error&){rejected=true;}assert(rejected);
   Raster r;assert(waterLegacyBlend(r,false)==WaterLegacyBlend::Opaque);
   r.blendOn=true;r.src=Blend::SrcAlpha;r.dst=Blend::InvSrcAlpha;
   assert(waterLegacyBlend(r,false)==WaterLegacyBlend::StraightAlpha);

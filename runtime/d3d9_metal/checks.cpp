@@ -370,6 +370,11 @@ int checkMetalShaders(const char *directory, bool gpu) {
             bool rejected=false;try{waterLegacyWindowSource(shader->source);}catch(const std::exception&){rejected=true;}
             require(rejected,"Water replacement accepted a 2D environment sampler");
             auto physical=translateShader(bytes,false,0,2);require(physical->physicalWaterFamily,"Physical water program identity");
+            auto removal=std::make_shared<Shader>(*physical);removal->source=waterLegacyRemovalSource(physical->source);
+            removal->hash=shaderHash(removal->source.data(),removal->source.size());
+            require(removal->source.find("fragment float4 fo2_fragment (")!=std::string::npos&&removal->source.find("max(original-neutral,0.0)*sourceWeight")!=std::string::npos,"Water cube removal lost original shader/alpha evaluation");
+            std::ofstream(output/"water-cube-removal.metal")<<removal->source;
+            if(renderer)renderer->validateShader(removal);
             auto replacement=std::make_shared<Shader>(*physical);replacement->source=waterLegacyWindowSource(physical->source);
             replacement->hash=shaderHash(replacement->source.data(),replacement->source.size());
             std::ofstream(output/"water-replacement.metal")<<replacement->source;
@@ -522,7 +527,12 @@ vertex PuddleOut puddleVS(uint i [[vertex_id]]){return {float4(i==1?3.0:-1.0,i==
         d.textures[1]->rgba.assign(6,Bytes{0,0,0,255});++d.textures[1]->version;
         renderer.clear(d.color,{},1,background,1,0);renderer.draw(d);auto neutral=renderer.read(d.color);
         d.textures[1]->rgba.assign(6,Bytes{128,128,128,255});++d.textures[1]->version;
-        d.raster.blendOn=false;d.ps=replacement;d.materialTarget=metadata;d.effects[59]=1;
+        auto removal=std::make_shared<Shader>(*original);removal->gpu.reset();removal->source=waterLegacyRemovalSource(original->source);removal->hash=shaderHash(removal->source.data(),removal->source.size());
+        d.ps=original;renderer.clear(d.color,{},1,background,1,0);renderer.draw(d);
+        d.ps=removal;d.effects[59]=1;d.raster.src=d.raster.dst=Blend::One;d.raster.blend=BlendOp::ReverseSubtract;d.raster.colorMask=7;
+        renderer.draw(d);auto removed=renderer.read(d.color);
+        for(size_t i=0;i<removed.size();++i)require(std::abs(int(removed[i])-int(neutral[i]))<=2,"Native water cube removal disagrees with black-cube oracle/changed alpha");
+        d.raster=savedRaster;d.raster.blendOn=false;d.ps=replacement;d.materialTarget=metadata;d.effects[59]=1;
         renderer.clear(d.materialTarget,{},1,zero,1,0);renderer.clear(d.color,{},1,zero,1,0);renderer.draw(d);auto packed=renderer.read(metadata);
         size_t pixel=(8*16+8)*4;
         for(unsigned channel=0;channel<3;++channel)

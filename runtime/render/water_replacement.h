@@ -64,5 +64,24 @@ inline std::string waterLegacyWindowSource(std::string source){
 )MSL";
   return source.substr(0,at)+helper+code+wrapper;
 }
-inline bool waterReplacementEnabled(){const char* flag=std::getenv("FO2_WATER_REPLACE_REFLECTION");return flag&&std::string(flag)=="1";}
+// Render the same verified shader twice to measure its environment-only RGB.
+// Reverse-subtract this contribution immediately after the native wet draw,
+// before later lighting/postprocessing; keep the destination alpha untouched.
+inline std::string waterLegacyRemovalSource(std::string source){
+  source=waterLegacyWindowSource(std::move(source));
+  const std::string signature="fragment fo2_fragment_Output fo2_fragment (";
+  auto at=source.find(signature);
+  if(at==std::string::npos)throw std::runtime_error("Water removal entry changed");
+  source.replace(at,signature.size(),"fragment float4 fo2_fragment (");
+  const std::string output=R"MSL( fo2_fragment_Output output;
+ output.oC0=float4(float3(fo2fx[48],fo2fx[49],fo2fx[50])*.5+.5,a.fo2legacy.x);
+ output.fo2legacy=float4((original-neutral)*sourceWeight*.5+.5,a.fo2legacy.w*sourceWeight);
+ return output;)MSL";
+  at=source.find(output);
+  if(at==std::string::npos)throw std::runtime_error("Water removal wrapper changed");
+  source.replace(at,output.size()," return float4(max(original-neutral,0.0)*sourceWeight,0.0);");
+  return source;
+}
+inline bool waterLegacyCubeDisabled(){const char* flag=std::getenv("FO2_WATER_LEGACY_CUBE");return flag&&std::string(flag)=="0";}
+inline bool waterReplacementEnabled(){const char* flag=std::getenv("FO2_WATER_REPLACE_REFLECTION");return !waterLegacyCubeDisabled()&&flag&&std::string(flag)=="1";}
 }

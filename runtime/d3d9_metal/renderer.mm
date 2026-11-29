@@ -248,6 +248,15 @@ struct Renderer::Impl {
     shader->source=replacement?waterLegacyWindowSource(original->source):waterLegacyZeroSource(original->source);
     shader->hash=shaderHash(shader->source.data(),shader->source.size());return legacyWaterShaders.emplace(key,shader).first->second;
   }
+  std::shared_ptr<Shader> waterRemovalShader(const std::shared_ptr<Shader>& original){
+    auto key=pipelineShaderIdentity(*original)+":remove-water-cube";
+    auto found=legacyWaterShaders.find(key);if(found!=legacyWaterShaders.end())return found->second;
+    if(legacyWaterShaders.size()>=32)throw std::runtime_error("Water removal shader budget exceeded");
+    auto shader=std::make_shared<Shader>(*original);shader->gpu.reset();shader->materialVariant.reset();shader->waterVariant.reset();
+    shader->source=waterLegacyRemovalSource(original->source);shader->hash=shaderHash(shader->source.data(),shader->source.size());
+    return legacyWaterShaders.emplace(key,shader).first->second;
+  }
+  uint64_t waterCubeRemovedDraws=0,waterCubeRemovalErrors=0;
   std::shared_ptr<Image> selectedColorSource,selectedDepthSource;
   uint64_t waterDraws=0,waterDropped=0;
   std::shared_ptr<Shader> materialShader(const std::shared_ptr<Shader>& original){
@@ -1044,6 +1053,22 @@ void Renderer::draw(const Draw &input) {
             vertexCount:d.count
           instanceCount:d.instanceCount];
   }
+  if(waterLegacyCubeDisabled()&&physical&&input.ps->physicalWaterFamily==1&&
+      waterLegacyBlend(input.raster,input.colorSrgb)!=WaterLegacyBlend::Unsupported){
+    try{
+      Draw remove=input;remove.ps=impl->waterRemovalShader(input.ps);
+      remove.indices=physicalIndices;remove.indexSize=4;remove.indexStart=0;remove.baseVertex=0;remove.vertexStart=0;
+      remove.primitive=Primitive::Triangles;remove.count=uint32_t(physicalIndices->bytes.size()/4);
+      remove.captureMaterial=false;remove.waterBasisValid=false;remove.debugProjection={};remove.materialTarget.reset();
+      remove.raster.depthWrite=false;remove.raster.depthCompare=Compare::LessEqual;
+      remove.raster.blendOn=true;remove.raster.src=remove.raster.dst=Blend::One;remove.raster.blend=BlendOp::ReverseSubtract;remove.raster.colorMask=7;
+      remove.effects[59]=waterLegacyBlend(input.raster,input.colorSrgb)==WaterLegacyBlend::StraightAlpha?1:0;
+      draw(remove);++impl->waterCubeRemovedDraws;
+      if(impl->waterCubeRemovedDraws==1)std::printf("[FO2 WATER CUBE] verified puddle environment RGB removed before late lighting; alpha retained\n");
+    }catch(const std::exception& error){
+      if(impl->waterCubeRemovalErrors++<8)std::fprintf(stderr,"[FO2 WATER CUBE] removal failed: %s\n",error.what());
+    }
+  }
   impl->noteDebugDraw(input);
   // Replay verified pool surfaces and physics-backed static wet triangles
   // into private depth/normal images; original game draws remain untouched.
@@ -1514,6 +1539,8 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"weight_encoding":@"row-major RGBA8 UNORM; raw RT is quantized from float texture",
       @"rt_water_weights_channels":@[@"resolved hit alpha",@"replacement confidence",@"authored environment coefficient",@"authored/late agreement"],
       @"water_composite_gates_channels":@[@"HUD allowance",@"replacement mix",@"fallback mix",@"water receiver"],
+      @"water_legacy_cube_disabled_requested":@(waterLegacyCubeDisabled()),
+      @"water_cube_removed_draws_total":@(impl->waterCubeRemovedDraws),@"water_cube_removal_errors_total":@(impl->waterCubeRemovalErrors),
       @"water_reflection_gain":@(waterReflectionGain()),
       @"water_legacy_replacement_enabled":@(waterReplacementEnabled()),@"water_legacy_replacement_pixels":@(replacementPixels),
       @"water_legacy_draw_audit":water?@{@"physical":@(water->replacement.physical),@"window_family":@(water->replacement.window),
