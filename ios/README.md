@@ -236,7 +236,13 @@ Physical iPhone 15 Pro / Apple A17 Pro / iOS 27.2.1 evidence:
   Enter/Skip action, which the user confirmed after the USB update. A later
   update limits the button to the game's skip/end prompt. Both SDK builds and
   Simulator runtime, resources and Metal checks passed for that update. It
-  was installed on the phone on 2026-11-28; stunt timing acceptance is pending.
+  was installed on the phone on 2026-11-28. The user reproduced a missing button
+  in High Jump. The iOS 18.2 Simulator reproduced the same mismatch with
+  `PRESS Enter TO END` visible. Publishing the HUD signal directly resolved it
+  in Simulator session `1795942414-52300`: the button was absent at startup,
+  showed alongside the hint, and a real tap sent Enter and opened round
+  results. Evidence is in `work/ios/skip-ui/`. The follow-up build was installed
+  on the phone on 2026-11-29. High Jump on the updated physical phone is pending.
 - Audible audio, ordinary-save relaunch persistence, physical background/resume,
   external controller and stunt airborne/nudge behavior are not independently
   accepted. Mixer PCM activity alone does not establish audible output.

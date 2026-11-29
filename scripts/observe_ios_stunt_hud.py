@@ -7,15 +7,11 @@ import sys
 def main():
     source, output = map(Path, sys.argv[1:])
     code = source.read_text()
-    for address, callee, target in (
-        ("004B99C8", "004A5DC0", "4a5dc0"),  # PRESS_TO_END
-        ("004BF54D", "0054E820", "54e820"),  # Stunt action hint
-    ):
-        call = f"    RECOMP_CALL(sub_{callee}); /* 0x{address}: call 0x{target} */"
-        if call not in code:
-            raise SystemExit(f"Missing lifted stunt HUD call at 0x{address} in {source}")
-        # The lifter can emit the same guest block in multiple dispatch entries.
-        code = code.replace(call, f"    RECOMP_HOOK(0x{address}u);\n" + call)
+    call = "    RECOMP_CALL(sub_004A5DC0); /* 0x004B99C8: call 0x4a5dc0 */"
+    if call not in code:
+        raise SystemExit(f"Missing lifted PRESS_TO_END HUD call in {source}")
+    # The lifter can emit the same guest block in multiple dispatch entries.
+    code = code.replace(call, "    RECOMP_HOOK(0x004B99C8u);\n" + call)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(code)
 
