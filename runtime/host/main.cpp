@@ -563,7 +563,10 @@ int main(int argc, char** argv) {
     }
 
     // Initialize SDL2
-    Uint32 sdlFlags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
+    Uint32 sdlFlags = SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
+#ifndef FO2_IOS
+    sdlFlags |= SDL_INIT_AUDIO;
+#endif
     if (SDL_Init(sdlFlags) < 0) {
         std::fprintf(stderr, "Failed to initialize SDL2: %s\n", SDL_GetError());
         return 1;

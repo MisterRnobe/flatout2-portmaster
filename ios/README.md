@@ -183,15 +183,21 @@ buttons appeared with their saved frames. The test used throttle and resumed
 from the pause menu. The local captures and XCTest result
 are under `work/ios/touch-layout/`.
 
-The app uses the existing SDL float-stereo DirectSound mixer with an
-`AVAudioSession` playback session and interruption handling.
+SDL owns the iOS playback session. On suspension the host closes the native
+audio output and keeps the DirectSound voices and play cursors. Once the app is
+active again, the main thread opens a new CoreAudio queue and retries if iOS
+temporarily denies activation. The session log records each close and open.
+The iOS 18.2 Simulator produced nonzero PCM through CoreAudio after each of
+three background/foreground cycles in a race. The iOS 27.1 Simulator also
+reopened CoreAudio and produced nonzero PCM after one switch to Settings and back.
+Physical listening and system audio interruptions still need separate checks.
+Logs are under
+`work/ios/audio-resume/`.
 
 Before backgrounding, the guest cooperatively pauses and the Metal activity gate
 waits for encoded GPU work to complete, then blocks further GPU entry. Open
 writable guest files are fsynced without a global sync. Foregrounding reopens
-the GPU gate and resumes the guest/audio session. These mechanisms need actual
-background/resume, interruption and controller/touch acceptance on the phone;
-their existence and CPU tests alone do not prove those behaviors.
+the GPU gate and resumes the guest.
 
 ## Simulator UI regression
 

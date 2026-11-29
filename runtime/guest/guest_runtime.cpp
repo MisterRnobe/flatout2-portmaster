@@ -1548,6 +1548,27 @@ bool guestDrivingControls() {return inputDrivingMode.load();}
 extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
 extern "C" void nfsGuestFramePresented(){guestFramePresented();}
 #ifdef FO2_IOS
+void fo2SuspendGuestAudio(bool suspended) {
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    if (sdlAudioSuspended == suspended) return;
+    sdlAudioSuspended = suspended;
+    sdlAudioRetry = {};
+    if (suspended && s_sdlAudioDevice) {
+        closeSDLAudioOutput();
+        std::printf("[FO2 IOS AUDIO] output closed\n");
+    }
+}
+void fo2ServiceGuestAudio() {
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    if (!sdlAudioWanted || sdlAudioSuspended || s_sdlAudioDevice ||
+        std::chrono::steady_clock::now() < sdlAudioRetry) return;
+    if (openSDLAudioOutput()) {
+        std::printf("[FO2 IOS AUDIO] output opened device=%u\n", unsigned(s_sdlAudioDevice));
+    } else {
+        // UIKit can be active before the system grants a playback session.
+        sdlAudioRetry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
+}
 static std::atomic<int64_t> lastStuntSkipPromptNs{0};
 static std::atomic<int64_t> lastStuntFlightHudNs{0};
 static constexpr int64_t stuntHudFreshnessNs = 250'000'000;

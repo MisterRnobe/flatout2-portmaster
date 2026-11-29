@@ -81,6 +81,14 @@ void serviceGuestSound(){
 }
 #elif defined(NFS_SDL_AUDIO)
 static SDL_AudioDeviceID s_sdlAudioDevice = 0;
+#ifdef FO2_IOS
+// The main thread owns the native output during play. The guest can request it
+// or shut it down while the main thread is servicing foreground transitions.
+static std::mutex sdlAudioOutputMutex;
+static bool sdlAudioWanted = false;
+static bool sdlAudioSuspended = false;
+static std::chrono::steady_clock::time_point sdlAudioRetry;
+#endif
 static void sdlAudioCallback(void*, Uint8* stream, int len) {
     unsigned frames = unsigned(len / (sizeof(float) * 2));
     soundMixer.render(reinterpret_cast<float*>(stream), frames);
@@ -120,6 +128,10 @@ bool openSDLAudioOutput() {
     desired.callback = sdlAudioCallback;
     s_sdlAudioDevice = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
     if (!s_sdlAudioDevice) {
+#ifdef FO2_IOS
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "[FO2 IOS AUDIO] SDL audio output unavailable: %s", SDL_GetError());
+        return false;
+#else
         // No sound device (seen on an R50S: "ALSA: Couldn't open audio device"): SDL's dummy driver keeps the callback, and so
         // the play cursors, running in real time. The game then runs silent instead of losing DirectSound and crashing.
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "SDL audio device open failed: %s; trying the silent (dummy) output", SDL_GetError());
@@ -131,6 +143,7 @@ bool openSDLAudioOutput() {
             return false;
         }
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "NO SOUND: the game runs with a silent output");
+#endif
     }
     {
         std::lock_guard<std::mutex> lock(soundMixer.mutex);
@@ -146,7 +159,13 @@ void closeSDLAudioOutput() {
     s_sdlAudioDevice = 0;
 }
 bool startSoundStream() {
+#ifdef FO2_IOS
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    sdlAudioWanted = true;
+    return true; // Logically create DirectSound even if iOS temporarily denies output.
+#else
     return s_sdlAudioDevice || openSDLAudioOutput();
+#endif
 }
 #else
 void serviceGuestSound(){}
@@ -156,7 +175,16 @@ void shutdownGuestSound(){
 #ifdef __ANDROID__
     if(soundStream){AAudioStream_requestStop(soundStream);AAudioStream_close(soundStream);soundStream=nullptr;}
 #elif defined(NFS_SDL_AUDIO)
+#ifdef FO2_IOS
+    {
+        std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+        sdlAudioWanted = false;
+        sdlAudioRetry = {};
+        closeSDLAudioOutput();
+    }
+#else
     closeSDLAudioOutput();
+#endif
 #endif
     for(auto& item:soundObjects){auto& object=item.second;if(object.voice)soundMixer.remove(object.voice);
         if(object.guestSamples)heaps->free(GuestHeaps::process,object.guestSamples);
