@@ -16,10 +16,29 @@ spec.loader.exec_module(module)
 
 
 class PrepareSceneTest(unittest.TestCase):
+    def test_actual_binary_stage_changes_only_eight_pose_records(self):
+        source = ROOT/'gamedata/data.bfs'
+        if not source.exists(): self.skipTest('Needs local reference stage')
+        with source.open('rb') as stream:
+            h=struct.unpack('<6I',stream.read(24));stream.seek(h[5]+3071*24)
+            entry=struct.unpack('<6I',stream.read(24));stream.seek(entry[1]);original=zlib.decompress(stream.read(entry[3]))
+        self.assertEqual(hashlib.sha256(original).hexdigest(), module.COMPILED_REFERENCE_SHA)
+        scene=json.loads((ROOT/'scripts/scenes/derby-puddle.json').read_text())
+        patched=module.compiled_scene_payload(original,scene['spawns'])
+        begin=module.COMPILED_GRID_OFFSET;end=begin+8*48
+        self.assertEqual(patched[:begin],original[:begin]);self.assertEqual(patched[end:],original[end:])
+        for i,spawn in enumerate(scene['spawns']):
+            pose=struct.unpack_from('<12f',patched,begin+i*48)
+            self.assertEqual(list(pose[:3]),spawn['position'])
+            self.assertAlmostEqual(sum(v*v for v in pose[3:6]),1,places=6)
+        self.assertEqual(module.compiled_scene_payload(patched,scene['spawns']),patched)
+        bad=bytearray(original);bad[100]^=1
+        with self.assertRaises(ValueError):module.compiled_scene_payload(bad,scene['spawns'])
+
     def test_native_profile_callback_and_validated_grid(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder)
-            with mock.patch.object(module, 'patch_startpoints', return_value={'index': 4389}):
+            with mock.patch.object(module, 'patch_startpoints', return_value={'index': 4389}), mock.patch.object(module, 'install_compiled_grid', return_value={'index': 3071}):
                 module.prepare_scene(ROOT/'scripts/scenes/derby-puddle.json', target)
             frontend = (target/'fo2-scene-frontend.lua').read_text()
             grid = (target/'fo2-scene-grid.lua').read_text()

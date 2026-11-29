@@ -1688,6 +1688,7 @@ extern "C" void recomp_hook(uint32_t va){
     if(va==0x0056C850u){
         fo2WaterSemanticTrace();
         fo2ScenePlacementTick();
+        fo2SceneInputTick();
         lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count(),std::memory_order_relaxed);physicsSteps.fetch_add(1,std::memory_order_relaxed);
         // FO2_PHYSICS_HALF=1: the game runs a tick every 10 ms and steps its physics world in each. The world step takes
         // its time step as an argument ([esp+8], 0.01) and its forces are computed inside it: here it runs one tick in

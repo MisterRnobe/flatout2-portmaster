@@ -17,6 +17,7 @@
 #include <SDL2/SDL_metal.h>
 #include <atomic>
 #include <chrono>
+#include <time.h>
 #include <cstring>
 #include <dispatch/dispatch.h>
 #include <fstream>
@@ -186,6 +187,7 @@ struct Renderer::Impl {
   std::shared_ptr<Metrics> metrics = std::make_shared<Metrics>();
   std::shared_ptr<Image> font;
   uint64_t draws = 0, encodeNs = 0;
+  uint64_t cpuReportNs=0,cpuReportFrame=0;
   std::chrono::steady_clock::time_point lastReport =
       std::chrono::steady_clock::now();
   id<MTLDevice> device;
@@ -1502,6 +1504,8 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 SSR INSPECT] Diagnostic failed: %s\n",error.what());return false;}
 }
 void Renderer::present(const std::shared_ptr<Image> &image) {
+  auto threadCpuNs=[](){timespec time{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time)==0?uint64_t(time.tv_sec)*1000000000ull+uint64_t(time.tv_nsec):0ull;};
+  if(!impl->frames){impl->cpuReportNs=threadCpuNs();impl->cpuReportFrame=0;}
   if(!impl->frames)std::printf("[FO2 STARTUP] first Metal present %.3f seconds after renderer initialization\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-impl->lastReport).count());
   @autoreleasepool {
     if (impl->layer) {
@@ -1545,6 +1549,11 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
           impl->draws / 300.0, impl->encodeNs / 300e6,
           completed ? ns / (completed * 1e6) : 0, impl->pipelines.size()+impl->blitPipelines.size(),
           impl->passes / 300.0);
+      const auto cpuNow=threadCpuNs();
+      if(impl->cpuReportNs&&cpuNow>=impl->cpuReportNs&&impl->frames>impl->cpuReportFrame)
+        std::printf("[FO2 METAL CPU] render-thread %.3f ms/frame; interval wall %.3f ms/frame (draw encode above measures wall time, including nested water replays)\n",
+          double(cpuNow-impl->cpuReportNs)/double(impl->frames-impl->cpuReportFrame)/1e6,elapsed*1000/300);
+      impl->cpuReportNs=cpuNow;impl->cpuReportFrame=impl->frames;
       impl->lastReport = now;
       impl->draws = impl->encodeNs = impl->passes = 0;
     }

@@ -14,14 +14,17 @@ class RTSceneLauncherTest(unittest.TestCase):
         source = ROOT/'gamedata/data.bfs'
         if not source.exists(): self.skipTest('Scene launcher integration needs the local reference asset')
         with source.open('rb') as stream:
-            h = struct.unpack('<6I', stream.read(24));stream.seek(h[5]+4389*24)
-            entry = list(struct.unpack('<6I', stream.read(24)));stream.seek(entry[1]);payload = stream.read(entry[3])
+            h = struct.unpack('<6I', stream.read(24));assets=[]
+            for index in [3071,4389]:
+                stream.seek(h[5]+index*24)
+                entry = list(struct.unpack('<6I', stream.read(24)));stream.seek(entry[1]);payload = stream.read(entry[3]);assets.append((index,entry,payload))
         offset = (24+4390*24+2047)//2048*2048
-        entry[1] = offset
         with target.open('wb') as stream:
             stream.write(struct.pack('<6I', 0x31736662, h[1], offset, 4390, h[4], 24))
-            stream.seek(24+4389*24);stream.write(struct.pack('<6I', *entry))
-            stream.seek(offset);stream.write(payload)
+            for index,entry,payload in assets:
+                entry[1] = offset
+                stream.seek(24+index*24);stream.write(struct.pack('<6I', *entry))
+                stream.seek(offset);stream.write(payload);offset+=len(payload)
 
     def launch(self, args=(), result=0, snapshot=True, water_result=0, dedicated=False, gain=None, replacement=None, scene=None, bad_scene=False):
         with tempfile.TemporaryDirectory(prefix='fo2-rt-launcher-') as temp:

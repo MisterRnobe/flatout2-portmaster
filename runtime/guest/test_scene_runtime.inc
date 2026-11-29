@@ -24,7 +24,7 @@ static void fo2SceneLoad(){
     for(auto& p:fo2SceneExpected)for(auto& v:p)if(!(positions>>v)||!std::isfinite(v)||std::abs(v)>10000)throw GuestStop("Invalid isolated scene position");
     positions>>std::ws;if(!positions.eof())throw GuestStop("Unexpected isolated scene position data");
     std::ifstream marker(std::filesystem::path(hostGameRoot)/"fo2-scene-grid-installed.txt");std::string magic;unsigned index=0;
-    if(!std::getline(marker,magic)||magic!="FO2_SCENE_GRID_V1"||!(marker>>index)||index!=4389)throw GuestStop("Isolated scene grid was not installed in the archive");
+    if(!std::getline(marker,magic)||magic!="FO2_SCENE_GRID_V2"||!(marker>>index)||index!=3071)throw GuestStop("Isolated compiled scene grid was not installed in the archive");
     std::ifstream ai(std::filesystem::path(hostGameRoot)/"fo2-scene-ai.txt");int park=-1;
     if(!(ai>>park)||(park!=0&&park!=1))throw GuestStop("Invalid scene AI parking option");fo2SceneParkRequested=park==1;
     if(fo2SceneParkRequested&&(!&fo2_scene_ai_hook_version||fo2_scene_ai_hook_version!=1))throw GuestStop("Scene AI hook missing: refresh_scene_ai_hook.py and rebuild guest objects");
@@ -61,8 +61,25 @@ static void testSceneAiLifted(){
       if(fo2SceneParkAi(player))throw GuestStop("Scene AI parking captured a human player");
       write32(player+0x36c,4);write32(list,0);
       if(fo2SceneParkAi(player))throw GuestStop("Scene AI parking captured a nonmember");
-      restore();std::puts("[FO2 SCENE AI CHECK] lifted AI hook, ret4 stack cleanup, five inputs, unchanged physics/guards, human and membership exclusion passed");
+      const uint32_t human=arena+0x480;write32(human+0x36c,1);write32(human+0x33c,car);write32(list,player);write32(list+4,human);
+      if(fo2SceneParkAi(player))throw GuestStop("Scene AI parking captured a human's shared car");write32(list+4,0);
+      write32(list,player);const auto began=std::chrono::steady_clock::now();
+      for(unsigned i=0;i<10000;++i)if(!fo2SceneParkAi(player))throw GuestStop("Scene AI repeated parking failed");
+      const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-began).count()/10000;
+      std::printf("[FO2 SCENE AI CHECK] guarded parking %.3f us/call (10000 calls)\n",us);
+      restore();std::puts("[FO2 SCENE AI CHECK] lifted AI hook, ret4 stack cleanup, five inputs, unchanged physics/guards, human/shared-car and membership exclusion passed");
     }catch(...){restore();throw;}
+}
+static void fo2SceneInputTick(){
+    if(!fo2SceneMode())return;static unsigned ticks=0;if(++ticks%500||ticks>6000)return;
+    auto field=[](uint32_t p,uint32_t offset){return p&&p<=UINT32_MAX-offset-4&&memory->readable(p+offset,4)?read32(p+offset):0u;};
+    const auto race=field(0x696dc8,0),begin=field(race,0x14),end=field(race,0x18);
+    if(!begin||end<begin||end-begin!=32)return;
+    unsigned humans=0;for(unsigned i=0;i<8;++i){const auto player=field(begin,i*4);if(field(player,0x36c)!=1)continue;
+      ++humans;const auto car=field(player,0x33c);float controls[5]{};
+      if(car&&car<=UINT32_MAX-0x1e08&&memory->readable(car+0x1df4,20))std::memcpy(controls,ptr(car+0x1df4,20),20);
+      std::printf("[FO2 SCENE INPUT] tick=%u human=%08x car=%08x gas=%.3f brake=%.3f nitro=%.3f handbrake=%.3f steer=%.3f\n",ticks,player,car,controls[0],controls[1],controls[2],controls[3],controls[4]);}
+    if(humans!=1)std::printf("[FO2 SCENE INPUT] expected one human, found %u\n",humans);
 }
 static void fo2ScenePlacementTick(){
     if(!fo2SceneMode()||!fo2SceneScript)return;

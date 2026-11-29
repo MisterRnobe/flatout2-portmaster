@@ -88,3 +88,8 @@ The desktop `TestMetalRTRace.command` now generates an isolated eight-car puddle
 ### Parked-scene correction (2026-11-29)
 
 This supersedes the no-regeneration/best-effort-parking notes above. Desktop scene preparation now patches only the verified start-grid record in an independent data.bfs clone; it no longer relies on the grid being observed through the Lua read hook. Scene parking uses a new skippable 0x409520 AI-control hook (ret4, eight-byte lifted cleanup) and `scene_ai_park.h`. Take config/hooks.txt, config/skippable.txt, refresh_scene_ai_hook.py and lift_macos.py with the runtime change; regenerate or refresh/rebuild guest unit 0000. Old guest objects are explicitly rejected by a version marker. Human control and physics remain active. The real lifted-hook CPU fixture passes normal/ASan checks; desktop scene placement and parking acceptance remain pending. Frozen iOS checkpoints are unchanged.
+
+
+### Binary stage follow-up (2026-11-29)
+
+The BED-only archive patch did not affect runtime starts. Desktop scene preparation now additionally patches the verified 8x48-byte spawn block at offset 5252 in BFS stage record 3071; surrounding stage bytes and source archive are preserved. V2/3071 marker is required. The host keyboard change uses physical SDL letters/digits regardless of layout; AI parking now rejects any car also referenced by a human player. Take these helpers with the related runtime/main changes if adopting the desktop scene. This follow-up adds no new lifted hook. Latest desktop run reported 15–17 FPS and no keyboard control; these issues are not accepted as resolved by CPU checks. Frozen iOS checkpoints remain unchanged.

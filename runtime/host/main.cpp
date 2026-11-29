@@ -1,5 +1,6 @@
 #include "../host/macos_compat.h"
 #include <SDL2/SDL.h>
+#include "keyboard_physical.h"
 #ifndef FO2_METAL
 #include <SDL2/SDL_opengles2.h>
 #endif
@@ -998,9 +999,11 @@ int main(int argc, char** argv) {
                 case SDL_KEYDOWN:
                 case SDL_KEYUP: {
                     bool down = (event.type == SDL_KEYDOWN);
-                    unsigned scan = scanFromKeycode(event.key.keysym.sym);
+                    unsigned scan = scanFromKeycode(physicalGameKey(event.key.keysym));
                     if (scan) {
                         setGuestKey(scan, down);
+                        if(sceneMode&&!event.key.repeat){static unsigned logged=0;if(logged++<64)
+                          std::printf("[FO2 SCENE INPUT] physical scan=%02x down=%u\n",scan,unsigned(down));}
                     }
 #ifdef FO2_METAL
                     if(event.key.keysym.sym==SDLK_F7 && down && !event.key.repeat)fo2MetalToggleWaterTrace();
