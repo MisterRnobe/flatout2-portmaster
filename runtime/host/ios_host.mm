@@ -35,7 +35,8 @@ fo2ios::KeyboardBindings bindings;
 UIView* controlsView;
 NSMutableArray<UIButton*>* touchButtons;
 UIButton* stuntSkipButton;
-int controlsMode=-1;
+enum class ControlsMode { Uninitialized, Menu, Race, StuntDriving, StuntFlight };
+ControlsMode controlsMode = ControlsMode::Uninitialized;
 CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
 std::string gamePath, sessionPath;
@@ -186,13 +187,18 @@ void fo2IOSAttachControls(SDL_Window* window) {
     UIView* view=nativeWindow.rootViewController.view;
     controlsView=view;
     touchButtons=[NSMutableArray new];
-    controlsMode=-1;
+    controlsMode=ControlsMode::Uninitialized;
     fo2IOSTick();
 }
 void fo2IOSPadKey(unsigned scan,bool down){inputKey(padKeys,scan,down);}
 void fo2IOSTick() {
     const bool driving=fo2InRace();
-    const int mode=driving?(fo2StuntEvent()?2:1):0;
+    const bool stunt = driving && fo2StuntEvent();
+    const bool flight = stunt && fo2StuntFlightControlsVisible();
+    auto mode = ControlsMode::Menu;
+    if (flight) mode = ControlsMode::StuntFlight;
+    else if (stunt) mode = ControlsMode::StuntDriving;
+    else if (driving) mode = ControlsMode::Race;
     const CGSize size=controlsView.bounds.size;
     const UIEdgeInsets safe=controlsView.safeAreaInsets;
     if(controlsView&&(mode!=controlsMode||!CGSizeEqualToSize(size,controlsSize)||!UIEdgeInsetsEqualToEdgeInsets(safe,controlsInsets))){
@@ -216,29 +222,33 @@ void fo2IOSTick() {
         };
         add(@"◀",0xcb,left,bottom-bh);
         add(@"▶",0xcd,left+2*(bw+gap),bottom-bh);
-        if(mode==0||mode==2){
+        if(!driving || flight){
             add(@"▲",0xc8,left+bw+gap,bottom-2*bh-gap);
             add(@"▼",0xd0,left+bw+gap,bottom-bh);
         }
-        if(mode==0){
+        if(!driving){
             add(@"ОК",0x1c,right-bw,bottom-bh);
             add(@"Назад",0x01,right-2*bw-gap,bottom-bh);
         }else{
-            add(@"Газ",0x1c8,right-bw,bottom-2*bh-gap);
-            add(@"Тормоз",0x1d0,right-bw,bottom-bh);
-            // Stunt launch shares the game's Nitro / Eject action (1),
-            // never the ordinary-race ragdoll action (2 / Delete).
-            add(mode==2?@"Вылет":@"Нитро",0x1d,right-2*bw-gap,bottom-bh);
+            if (flight) {
+                // The guest uses the same bound action for launch and the
+                // airborne nudge (or the bounce in Stone Skipping).
+                add(@"Толчок", 0x1d, right-bw, bottom-bh);
+            } else {
+                add(@"Газ", 0xc8, right-bw, bottom-2*bh-gap);
+                add(@"Тормоз", 0xd0, right-bw, bottom-bh);
+                add(stunt ? @"Вылет" : @"Нитро", 0x1d, right-2*bw-gap, bottom-bh);
+            }
             add(@"Вернуть",0x13,left,top);
             add(@"Пауза",0x01,right-bw,top);
-            if (mode == 2) {
+            if (stunt) {
                 stuntSkipButton = add(@"Пропуск", 0x1c, right-2*bw-gap, top);
                 stuntSkipButton.hidden = YES;
             }
         }
-        std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",mode==0?"menu/pause":mode==1?"race":"stunt",size.width,size.height);
+        std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",!driving?"menu/pause":!stunt?"race":flight?"stunt-flight":"stunt-driving",size.width,size.height);
     }
-    const bool showSkip = mode == 2 && fo2StuntSkipPromptVisible();
+    const bool showSkip = stunt && fo2StuntSkipPromptVisible();
     if (stuntSkipButton && stuntSkipButton.hidden == showSkip) {
         stuntSkipButton.hidden = !showSkip;
         if (!showSkip) inputKey(touchKeys, 0x1c, false);
