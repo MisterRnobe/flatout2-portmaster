@@ -103,8 +103,7 @@ static void sdlAudioCallback(void*, Uint8* stream, int len) {
     }
 }
 void serviceGuestSound() {}
-bool startSoundStream() {
-    if (s_sdlAudioDevice) return true;
+bool openSDLAudioOutput() {
     if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
             NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "SDL audio init failed: %s", SDL_GetError());
@@ -133,10 +132,21 @@ bool startSoundStream() {
         }
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "NO SOUND: the game runs with a silent output");
     }
-    soundMixer.rate = unsigned(obtained.freq);
+    {
+        std::lock_guard<std::mutex> lock(soundMixer.mutex);
+        soundMixer.rate = unsigned(obtained.freq);
+    }
     SDL_PauseAudioDevice(s_sdlAudioDevice, 0);
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO, "NFSU2", "SDL2 stereo float audio started: %u Hz", soundMixer.rate);
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO, "NFSU2", "SDL2 stereo float audio started: %u Hz", unsigned(obtained.freq));
     return true;
+}
+void closeSDLAudioOutput() {
+    if (!s_sdlAudioDevice) return;
+    SDL_CloseAudioDevice(s_sdlAudioDevice);
+    s_sdlAudioDevice = 0;
+}
+bool startSoundStream() {
+    return s_sdlAudioDevice || openSDLAudioOutput();
 }
 #else
 void serviceGuestSound(){}
@@ -146,7 +156,7 @@ void shutdownGuestSound(){
 #ifdef __ANDROID__
     if(soundStream){AAudioStream_requestStop(soundStream);AAudioStream_close(soundStream);soundStream=nullptr;}
 #elif defined(NFS_SDL_AUDIO)
-    if(s_sdlAudioDevice){SDL_CloseAudioDevice(s_sdlAudioDevice);s_sdlAudioDevice=0;}
+    closeSDLAudioOutput();
 #endif
     for(auto& item:soundObjects){auto& object=item.second;if(object.voice)soundMixer.remove(object.voice);
         if(object.guestSamples)heaps->free(GuestHeaps::process,object.guestSamples);
