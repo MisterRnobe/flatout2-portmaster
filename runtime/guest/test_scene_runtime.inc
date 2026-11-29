@@ -67,6 +67,15 @@ static void testSceneAiLifted(){
       for(unsigned i=0;i<10000;++i)if(!fo2SceneParkAi(player))throw GuestStop("Scene AI repeated parking failed");
       const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-began).count()/10000;
       std::printf("[FO2 SCENE AI CHECK] guarded parking %.3f us/call (10000 calls)\n",us);
+      // Real derby AI standing-still predicate: one minute stationary triggers
+      // the ordinary 10s threshold but not the scene's maximum signed delay.
+      for(unsigned offset:{0x428u,0x42cu,0x430u,0x6f4u,0x6f8u,0x6fcu})write32(player+offset,0);
+      write32(player+0x700,60000);g_ecx=player;
+      if(callGuest(0x0040b200u,{10000})!=1||callGuest(0x0040b200u,{0x7fffffffu})!=0)
+        throw GuestStop("Lifted derby idle reset threshold fixture failed");
+      write32(player+0x428,0x40000000u);
+      if(callGuest(0x0040b200u,{10000})||read32(player+0x700))throw GuestStop("Lifted derby movement did not clear idle time");
+      std::puts("[FO2 SCENE AI CHECK] real standing-still predicate: 60s idle triggers 10s rule, scene delay suppresses it; movement still clears idle time");
       restore();std::puts("[FO2 SCENE AI CHECK] lifted AI hook, ret4 stack cleanup, five inputs, unchanged physics/guards, human/shared-car and membership exclusion passed");
     }catch(...){restore();throw;}
 }
@@ -83,6 +92,12 @@ static void fo2SceneInputTick(){
 }
 static void fo2ScenePlacementTick(){
     if(!fo2SceneMode()||!fo2SceneScript)return;
+    // Race initialization can reload GlobalRules after the frontend callback.
+    // Keep the verified native setting applied only in this isolated scene.
+    if(fo2SceneParkRequested&&fo2SceneScript->injected()&&read32(0x69c260)!=0x7fffffffu){
+      const auto previous=read32(0x69c260);write32(0x69c260,0x7fffffffu);
+      static unsigned logged=0;if(logged++<4)std::printf("[FO2 SCENE] idle rule applied after initialization: %u -> 2147483647 ms\n",previous);
+    }
     static unsigned ticks=0;static bool done=false;if(done||++ticks<32)return;
     unsigned matched=0;std::array<fo2test::ScenePoint,8> actual{};bool complete=false;
     try{
@@ -94,12 +109,17 @@ static void fo2ScenePlacementTick(){
         std::memcpy(actual[i].data(),ptr(root+0xb0,12),12);for(float v:actual[i])if(!std::isfinite(v)||std::abs(v)>100000)throw GuestStop("Scene transform invalid");}
       complete=true;matched=fo2test::matchedScenePoints(fo2SceneExpected,actual);
     }catch(const std::exception&){}
-    const bool verified=matched==8&&fo2SceneScript->injected();
+    // Registered by 451b70: GlobalRules base 69c128 +138, consumed by
+    // derby AI at 40ae71 and car inactivity logic at 43b7b7.
+    const uint32_t idleResetMs=read32(0x69c260);
+    const bool rulesReady=!fo2SceneParkRequested||idleResetMs==0x7fffffffu;
+    const bool verified=matched==8&&fo2SceneScript->injected()&&rulesReady;
     if(!verified&&ticks<200)return;done=true;fo2SceneVerified.store(verified,std::memory_order_release);fo2SceneChecked.store(true,std::memory_order_release);
     std::printf("[FO2 SCENE] placement %s: %u/8 cars within 3m of distinct authored slots\n",verified?"verified":"unverified",matched);
+    std::printf("[FO2 SCENE] derby standing-still reset delay: %u ms; parked-scene rule %s\n",idleResetMs,rulesReady?"verified":"unverified");
     if(const char* session=std::getenv("FO2_METAL_SESSION_DIR")){
       std::ofstream report(std::filesystem::path(session)/"scene-placement.json");
-      report<<"{\"verified\":"<<(verified?"true":"false")<<",\"parked_ai_controllers\":"<<fo2SceneParkedPlayers.size()<<",\"scripts_injected\":"<<(fo2SceneScript->injected()?"true":"false")<<",\"matched\":"<<matched<<",\"complete\":"<<(complete?"true":"false")<<",\"physics_ticks\":"<<ticks<<",\"actual\":[";
+      report<<"{\"verified\":"<<(verified?"true":"false")<<",\"idle_reset_ms\":"<<idleResetMs<<",\"idle_rule_verified\":"<<(rulesReady?"true":"false")<<",\"parked_ai_controllers\":"<<fo2SceneParkedPlayers.size()<<",\"scripts_injected\":"<<(fo2SceneScript->injected()?"true":"false")<<",\"matched\":"<<matched<<",\"complete\":"<<(complete?"true":"false")<<",\"physics_ticks\":"<<ticks<<",\"actual\":[";
       if(complete)for(unsigned i=0;i<8;++i){if(i)report<<',';report<<'['<<actual[i][0]<<','<<actual[i][1]<<','<<actual[i][2]<<']';}report<<"]}\n";
     }
 }

@@ -93,3 +93,8 @@ This supersedes the no-regeneration/best-effort-parking notes above. Desktop sce
 ### Binary stage follow-up (2026-11-29)
 
 The BED-only archive patch did not affect runtime starts. Desktop scene preparation now additionally patches the verified 8x48-byte spawn block at offset 5252 in BFS stage record 3071; surrounding stage bytes and source archive are preserved. V2/3071 marker is required. The host keyboard change uses physical SDL letters/digits regardless of layout; AI parking now rejects any car also referenced by a human player. Take these helpers with the related runtime/main changes if adopting the desktop scene. This follow-up adds no new lifted hook. Latest desktop run reported 15–17 FPS and no keyboard control; these issues are not accepted as resolved by CPU checks. Frozen iOS checkpoints remain unchanged.
+
+
+### Stationary scene inactivity rule (2026-11-29)
+
+Desktop parked-scene Lua now sets the verified `Settings.GlobalRules.DerbyStandingStillResetTimeMs` property to INT32_MAX; scene readiness reads it back at 0x69c260. No new lifted hook or guest regeneration is required. The normal/ASan fixture exercises the real 0x40b200 idle predicate. The renderer adds frame-local `water_legacy_draw_audit` inspection counters only, with no composition change. Desktop long-term parked-car behavior and diagnostic acceptance are pending. Frozen iOS checkpoints remain unchanged.

@@ -234,7 +234,8 @@ struct Renderer::Impl {
   std::unordered_map<std::string,std::shared_ptr<Shader>> materialShaders;
   std::array<uint64_t,5> materialDraws{};
   std::shared_ptr<Image> sceneCurtain;
-  struct WaterLayer {bool active=false;std::shared_ptr<Image> sourceColor,sourceDepth,normals,depth,color,legacy;};
+  struct WaterReplacementAudit {uint64_t physical=0,window=0,blend=0,alphaTest=0,fill=0,srgb=0,eligible=0;unsigned lastSrc=0,lastDst=0,lastBlend=0;};
+  struct WaterLayer {bool active=false;std::shared_ptr<Image> sourceColor,sourceDepth,normals,depth,color,legacy;WaterReplacementAudit replacement;};
   std::array<WaterLayer,4> waterLayers;
   std::unordered_map<std::string,std::shared_ptr<Shader>> legacyWaterShaders;
   std::shared_ptr<Shader> legacyWaterShader(const std::shared_ptr<Shader>& original,bool replacement){
@@ -1054,6 +1055,7 @@ void Renderer::draw(const Draw &input) {
     if(!selected)for(auto& layer:impl->waterLayers)if(!layer.active){selected=&layer;break;}
     if(selected){auto& layer=*selected;
       if(!layer.active){
+        layer.replacement={};
         if(!layer.normals||layer.normals->width!=impl->width||layer.normals->height!=impl->height){layer.normals=impl->colorImage();layer.color=impl->colorImage();layer.depth.reset();}
         if(!layer.depth||layer.depth->stencil!=input.depth->stencil){layer.depth=std::make_shared<Image>();layer.depth->width=impl->width;layer.depth->height=impl->height;layer.depth->depth=true;layer.depth->stencil=input.depth->stencil;}
         float zero[4]{};clear(layer.normals,{},1,zero,1,0);
@@ -1078,6 +1080,9 @@ void Renderer::draw(const Draw &input) {
       surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
       if(waterReplacementEnabled()&&layer.legacy){
         bool replace=physical&&input.ps->physicalWaterFamily==1&&!input.raster.blendOn&&!input.effects[0]&&!input.raster.fill&&!input.colorSrgb;
+        auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
+          audit.blend+=bool(input.raster.blendOn);audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;
+          audit.lastSrc=unsigned(input.raster.src);audit.lastDst=unsigned(input.raster.dst);audit.lastBlend=unsigned(input.raster.blend);}}
         surface.ps=impl->legacyWaterShader(replace?input.ps:surface.ps,replace);surface.materialTarget=layer.legacy;
       }
       surface.raster.depthWrite=true;if(physical)surface.raster.depthCompare=Compare::LessEqual;surface.raster.blendOn=false;surface.raster.colorMask=15;surface.raster.stencilOn=false;
@@ -1487,6 +1492,9 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"rt_same_frame_compared":@(rtCompared),@"rt_source_frame":@(impl->currentWaterTraceFrame),
       @"water_reflection_gain":@(waterReflectionGain()),
       @"water_legacy_replacement_enabled":@(waterReplacementEnabled()),@"water_legacy_replacement_pixels":@(replacementPixels),
+      @"water_legacy_draw_audit":water?@{@"physical":@(water->replacement.physical),@"window_family":@(water->replacement.window),
+        @"blend_rejected":@(water->replacement.blend),@"alpha_test_rejected":@(water->replacement.alphaTest),@"fill_rejected":@(water->replacement.fill),@"srgb_rejected":@(water->replacement.srgb),
+        @"eligible":@(water->replacement.eligible),@"last_window_src":@(water->replacement.lastSrc),@"last_window_dst":@(water->replacement.lastDst),@"last_window_blend_op":@(water->replacement.lastBlend)}:@{},
       @"rt_near_visible_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->nearVisibleMaterialHitCount():0),
       @"rt_ray_only_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->rayOnlyMaterialHitCount():0),
       @"rt_detached_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->detachedMaterialHitCount():0),
