@@ -235,6 +235,7 @@ void fo2IOSTick() {
             for (const auto& spec : fo2ios::touchControls(mode, area)) {
                 const CGRect frame = fo2ios::touchFrame(mode, spec, area);
                 UIButton* control=button(spec.title,spec.scan,frame,true);
+                fo2ios::applyTouchIcon(control, spec.icon, spec.title);
                 [controlsView addSubview:control];
                 [touchButtons addObject:control];
                 if (stunt && spec.scan == 0x1c) {
@@ -325,6 +326,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             gamePath=isolated.string();
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
+        fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
         loadBindings();audioActive(true);launcher.hidden=YES;
         std::vector<std::string> args={"FlatOut2",gamePath,"--cap30"};std::vector<char*> pointers;
         for(auto& arg:args)pointers.push_back(arg.data());pointers.push_back(nullptr);

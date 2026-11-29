@@ -10,7 +10,7 @@ final class Controls: XCTestCase {
         XCTAssertTrue(app.buttons["Газ"].exists)
         XCTAssertTrue(app.buttons["Тормоз"].exists)
         app.buttons["Газ"].press(forDuration: 2)
-        app.buttons["◀"].press(forDuration: 0.5)
+        app.buttons["Влево"].press(forDuration: 0.5)
         attach(app, "race-controls")
         app.buttons["Пауза"].tap()
         XCTAssertTrue(app.buttons["Назад"].waitForExistence(timeout: 10))

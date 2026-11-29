@@ -1,5 +1,5 @@
 #pragma once
-#import <UIKit/UIKit.h>
+#include "ios_touch_icons.h"
 #include <vector>
 
 namespace fo2ios {
@@ -8,6 +8,7 @@ const char* touchModeKey(TouchMode mode);
 
 struct TouchControl {
     NSString* title;
+    TouchIcon icon;
     unsigned scan;
     CGRect defaultFrame;
 };

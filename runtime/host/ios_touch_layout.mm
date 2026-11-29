@@ -82,29 +82,29 @@ std::vector<TouchControl> touchControls(TouchMode mode, CGRect area) {
     const bool flight = mode == TouchMode::StuntFlight;
     const bool stunt = flight || mode == TouchMode::StuntDriving;
     std::vector<TouchControl> controls;
-    auto add = [&](NSString* title, unsigned scan, CGFloat x, CGFloat y) {
-        controls.push_back({title, scan, CGRectMake(x, y, bw, bh)});
+    auto add = [&](NSString* title, TouchIcon icon, unsigned scan, CGFloat x, CGFloat y) {
+        controls.push_back({title, icon, scan, CGRectMake(x, y, bw, bh)});
     };
-    add(@"◀", 0xcb, left, bottom - bh);
-    add(@"▶", 0xcd, left + 2 * (bw + gap), bottom - bh);
+    add(@"◀", TouchIcon::Left, 0xcb, left, bottom - bh);
+    add(@"▶", TouchIcon::Right, 0xcd, left + 2 * (bw + gap), bottom - bh);
     if (menu || flight) {
-        add(@"▲", 0xc8, left + bw + gap, bottom - 2 * bh - gap);
-        add(@"▼", 0xd0, left + bw + gap, bottom - bh);
+        add(@"▲", TouchIcon::Up, 0xc8, left + bw + gap, bottom - 2 * bh - gap);
+        add(@"▼", TouchIcon::Down, 0xd0, left + bw + gap, bottom - bh);
     }
     if (menu) {
-        add(@"ОК", 0x1c, right - bw, bottom - bh);
-        add(@"Назад", 0x01, right - 2 * bw - gap, bottom - bh);
+        add(@"ОК", TouchIcon::Enter, 0x1c, right - bw, bottom - bh);
+        add(@"Назад", TouchIcon::Escape, 0x01, right - 2 * bw - gap, bottom - bh);
     } else {
         if (flight) {
-            add(@"Толчок", 0x1d, right - bw, bottom - bh);
+            add(@"Толчок", TouchIcon::Ragdoll, 0x1d, right - bw, bottom - bh);
         } else {
-            add(@"Газ", 0xc8, right - bw, bottom - 2 * bh - gap);
-            add(@"Тормоз", 0xd0, right - bw, bottom - bh);
-            add(stunt ? @"Вылет" : @"Нитро", 0x1d, right - 2 * bw - gap, bottom - bh);
+            add(@"Газ", TouchIcon::Up, 0xc8, right - bw, bottom - 2 * bh - gap);
+            add(@"Тормоз", TouchIcon::Down, 0xd0, right - bw, bottom - bh);
+            add(stunt ? @"Вылет" : @"Нитро", stunt ? TouchIcon::Ragdoll : TouchIcon::Nitro, 0x1d, right - 2 * bw - gap, bottom - bh);
         }
-        add(@"Вернуть", 0x13, left, top);
-        add(@"Пауза", 0x01, right - bw, top);
-        if (stunt) add(@"Пропуск", 0x1c, right - 2 * bw - gap, top);
+        add(@"Вернуть", TouchIcon::Reset, 0x13, left, top);
+        add(@"Пауза", TouchIcon::Pause, 0x01, right - bw, top);
+        if (stunt) add(@"Пропуск", TouchIcon::Enter, 0x1c, right - 2 * bw - gap, top);
     }
     return controls;
 }
@@ -233,6 +233,7 @@ using namespace fo2ios;
         button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
         button.titleLabel.adjustsFontSizeToFitWidth = YES;
         button.titleLabel.minimumScaleFactor = 0.65;
+        applyTouchIcon(button, control.icon, control.title);
         button.layer.cornerRadius = 8;
         button.tag = _buttons.count;
         button.accessibilityIdentifier = [@"touch-layout-preview-" stringByAppendingString:controlKey(control.scan)];
@@ -247,14 +248,14 @@ using namespace fo2ios;
 - (void)selectButton:(UIButton*)button {
     _selected = button.tag;
     [_canvas bringSubviewToFront:button];
-    [_choose setTitle:button.currentTitle forState:UIControlStateNormal];
+    [_choose setTitle:button.accessibilityLabel forState:UIControlStateNormal];
     NSMutableArray<UIAction*>* items = [NSMutableArray new];
     __weak FO2TouchEditor* editor = self;
     for (UIButton* candidate in _buttons) {
         const bool selected = candidate == button;
         candidate.backgroundColor = selected ? [UIColor colorWithRed:0.13 green:0.37 blue:0.71 alpha:1]
                                              : [UIColor colorWithWhite:0.31 alpha:1];
-        UIAction* action = [UIAction actionWithTitle:candidate.currentTitle image:nil identifier:nil
+        UIAction* action = [UIAction actionWithTitle:candidate.accessibilityLabel image:nil identifier:nil
                                            handler:^(UIAction*) { [editor selectButton:candidate]; }];
         action.state = selected ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:action];
