@@ -1667,17 +1667,14 @@ void quiesceGuestFilesForExit(int timeoutMs){
 void setGuestPaused(bool paused) {guestPaused=paused;}
 bool guestDrivingControls() {return inputDrivingMode.load();}
 extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
+extern "C" void nfsGuestFramePresented(){guestFramePresented();}
 #ifdef FO2_IOS
-static thread_local bool drewStuntSkipPrompt = false;
-static std::atomic<bool> presentedStuntSkipPrompt{false};
-#endif
-extern "C" void nfsGuestFramePresented(){
-#ifdef FO2_IOS
-    presentedStuntSkipPrompt.store(drewStuntSkipPrompt, std::memory_order_relaxed);
-    drewStuntSkipPrompt = false;
-#endif
-    guestFramePresented();
+static std::atomic<int64_t> lastStuntSkipPromptNs{0};
+static int64_t stuntHudTimeNs() {
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
 }
+#endif
 // FO2_CPUID_EDX_OFF=<hex>: CPUID leaf 1 EDX bits the guest does not see (26 = SSE2: its video decoder then
 // takes another IDCT path). g_cpuid_edx1 is the lifted code's mask (recomp_types.h, constant-initialized).
 extern "C" uint32_t g_cpuid_edx1;
@@ -1816,19 +1813,12 @@ static void fo2WaterSemanticTrace(){
 extern "C" void recomp_hook(uint32_t va){
 #ifdef FO2_IOS
     if (va == 0x004B99C8u) {
-        // The HUD submits PRESS_TO_END (localization ID 2093) at this call.
-        drewStuntSkipPrompt = true;
-        return;
-    }
-    if (va == 0x004BF54Du) {
-        // At this call, four arguments sit above the HUD's local string ID.
-        // Other IDs here are Launch and Nudge, which use different actions.
-        constexpr uint32_t idOffset = 0x78 + 16;
-        if (memory && g_esp <= UINT32_MAX - idOffset &&
-            memory->readable(g_esp + idOffset, 4) &&
-            read32(g_esp + idOffset) == 1903u) { // STUNT_SKIP
-            drewStuntSkipPrompt = true;
-        }
+        // PRESS_TO_END (localization ID 2093) is drawn repeatedly while active.
+        // Publish directly: HUD work and Present can run on different threads.
+        const int64_t now = stuntHudTimeNs();
+        const int64_t previous = lastStuntSkipPromptNs.exchange(now, std::memory_order_relaxed);
+        if (!previous || now - previous >= 250'000'000)
+            std::printf("[FO2 IOS HUD] stunt end prompt drawn\n");
         return;
     }
 #endif
@@ -1962,7 +1952,9 @@ static void testPausedRaceRendering(){
 bool fo2StuntEvent(){return fo2InRace()&&raceRule.load(std::memory_order_relaxed)==2;}
 #ifdef FO2_IOS
 bool fo2StuntSkipPromptVisible() {
-    return presentedStuntSkipPrompt.load(std::memory_order_relaxed);
+    const int64_t last = lastStuntSkipPromptNs.load(std::memory_order_relaxed);
+    // Avoid flicker on frames that take longer than the usual 30 FPS budget.
+    return last && stuntHudTimeNs() - last < 250'000'000;
 }
 #endif
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){

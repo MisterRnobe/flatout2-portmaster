@@ -21,7 +21,7 @@ bool fo2RaceStepping(); // A recent physics tick, including online play under a 
 bool fo2RaceSceneVisible(); // Race rendering can continue while single-player physics is paused.
 bool fo2StuntEvent(); // Current physics sample has GR_STUNT; false in menus/pause.
 #ifdef FO2_IOS
-bool fo2StuntSkipPromptVisible(); // The guest HUD drew a skip/end hint in its latest frame.
+bool fo2StuntSkipPromptVisible(); // The guest HUD recently drew the stunt end hint.
 #endif
 // Physical gamepad seen by the game as a DirectInput joystick: axes X, Y, Z
 // (triggers), Rx, Ry, Rz in -1..1; buttons A B X Y LB RB Back Start LS RS as bits.
