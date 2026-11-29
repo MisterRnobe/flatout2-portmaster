@@ -52,6 +52,9 @@ class RTSceneLauncherTest(unittest.TestCase):
             binary = root/'work/metal/fo2-metal'
             binary.parent.mkdir(parents=True)
             binary.write_text('''#!/bin/bash
+if [[ "$1" == --metal-check ]]; then
+    [[ "${FO2_REFLECTION_MODE:-}" == ssr && "${FO2_RT_WATER:-}" == 0 ]] || exit 10
+fi
 if [[ "${2:-}" == --check-runtime && -n "${FO2_TEST_SCENE:-}" ]]; then exit 8; fi
 if [[ "$1" == --metal-check-raytracing-water ]]; then
     echo "$1" >> "$FO2_FAKE_LOG"
@@ -68,6 +71,7 @@ echo "$1" >> "$FO2_FAKE_LOG"
             play.write_text('#!/bin/bash\necho "play:$FO2_TEST_SCENARIO:$FO2_DEBUG_VIEW" >> "$FO2_FAKE_LOG"\necho "live:$FO2_RT_LIVE_DIAGNOSTIC" >> "$FO2_FAKE_LOG"\necho "water:$FO2_RT_WATER" >> "$FO2_FAKE_LOG"\n'
                             'echo "level:${FO2_TEST_LEVEL:-manual}" >> "$FO2_FAKE_LOG"\n'
                             'echo "replacement:${FO2_WATER_REPLACE_REFLECTION:-0}" >> "$FO2_FAKE_LOG"\n'
+                            'echo "mode:${FO2_REFLECTION_MODE:-legacy}" >> "$FO2_FAKE_LOG"\n'
                             'echo "layout:${FO2_TEST_SCENE:-off}" >> "$FO2_FAKE_LOG"\n'
                             'echo "gain:${FO2_WATER_REFLECTION_GAIN:-1}" >> "$FO2_FAKE_LOG"\n'
                             'if [[ "$FO2_TEST_SCENARIO" == auto-race ]]; then\n'
@@ -102,6 +106,7 @@ echo "$1" >> "$FO2_FAKE_LOG"
                 self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
                 self.assertIn('play:auto-race:'+('off' if mode=='standard' else 'ssr'), calls)
                 self.assertIn('water:'+('1' if mode=='rt' else '0'), calls)
+                self.assertIn('mode:'+mode, calls)
                 self.assertIn('layout:derby-puddle', calls)
 
     def test_dedicated_race_uses_rt_and_isolated_derby(self):

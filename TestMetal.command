@@ -36,7 +36,8 @@ export MTL_SHADER_VALIDATION_REPORT_ALLOCATION_STACK_TRACE=1
 export MTL_SHADER_VALIDATION_ABORT_ON_FAULT=1
 export FO2_SHADER_CAPTURE="$PWD/work/metal/shaders"
 echo 'Checking native Metal rendering and GPU readback…'
-./work/metal/fo2-metal --metal-check
+# The renderer fixture includes an SSR-only red-wall scene. Scope its mode to this process.
+FO2_REFLECTION_MODE=ssr FO2_RT_WATER=0 ./work/metal/fo2-metal --metal-check
 if [[ "${FO2_RT_PREFLIGHT:-0}" == 1 ]]; then
     echo 'Checking the independent Metal ray tracing fixture…'
     if ./work/metal/fo2-metal --metal-check-raytracing; then
