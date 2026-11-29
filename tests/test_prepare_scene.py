@@ -46,7 +46,9 @@ class PrepareSceneTest(unittest.TestCase):
             self.assertIn('originalProfileLoad(slot,function()', frontend)
             self.assertIn('ProfileLoad=originalProfileLoad', frontend)
             self.assertNotIn('Settings.Dev', frontend)
-            self.assertIn('Settings.GlobalRules.DerbyStandingStillResetTimeMs=2147483647', frontend)
+            # Native scene physics applies the idle rule. The frontend Settings
+            # proxy is not safe to write during the profile-loading callback.
+            self.assertNotIn('Settings.GlobalRules', frontend)
             self.assertEqual((target/'fo2-scene-ai.txt').read_text().strip(), '1')
             self.assertIn('PreRace.Level=56', frontend)
             self.assertNotIn('menu_singleplayer', frontend)

@@ -98,3 +98,8 @@ The BED-only archive patch did not affect runtime starts. Desktop scene preparat
 ### Stationary scene inactivity rule (2026-11-29)
 
 Desktop parked-scene Lua now sets the verified `Settings.GlobalRules.DerbyStandingStillResetTimeMs` property to INT32_MAX; scene readiness reads it back at 0x69c260. No new lifted hook or guest regeneration is required. The normal/ASan fixture exercises the real 0x40b200 idle predicate. The renderer adds frame-local `water_legacy_draw_audit` inspection counters only, with no composition change. Desktop long-term parked-car behavior and diagnostic acceptance are pending. Frozen iOS checkpoints remain unchanged.
+
+
+### Frontend Lua-property crash correction (2026-11-29)
+
+Remove the direct GlobalRules assignment from generated scene frontend Lua. Desktop profile loading crashed in the lifted Lua error path after that addition. The existing scoped native physics callback is now the sole idle-rule override at 0x69c260, with readback audit unchanged. This correction changes no binary or lifted ABI. Desktop startup/long-term parking confirmation is pending; frozen iOS checkpoints remain unchanged.

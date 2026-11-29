@@ -117,8 +117,6 @@ return originalProfileLoad(slot,function()
 local cars=CarlistAllUnlocked()
 if not cars or not cars[1] or not cars[1].index then LOG("FO2_SCENE: no unlocked car");return end
 FO2TestSceneStarted=true
--- Native GlobalRules field used by both derby AI and car idle-reset checks.
-%s
 GameFlow.ClearRace()
 db.GameFlow.PreRace.Mode=GM_SINGLE_RACE
 db.GameFlow.PreRace.Car=cars[1].index
@@ -128,7 +126,7 @@ Event:PostEvent(event(EVENT_RACE_BEGIN))
 end,onFailed)
 end
 end
-''' % (scene['profile'], 'Settings.GlobalRules.DerbyStandingStillResetTimeMs=2147483647' if scene['park_ai'] else '')
+''' % scene['profile']
     grid = '\nif Count==8 and Startpoints and Startpoints[8] then\n'
     for i, spawn in enumerate(spawns, 1):
         x, y, z = spawn['position']
