@@ -60,6 +60,35 @@ final class Controls: XCTestCase {
         }
         XCTFail("Interactive UI test timed out")
     }
+    func testLauncherGraphics() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
+        app.launchEnvironment["SDL_AUDIODRIVER"] = "dummy"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        let sizes = app.segmentedControls["launcher-resolution"].buttons
+        let limits = app.segmentedControls["launcher-fps"].buttons
+        let play = app.buttons["launcher-play"]
+        XCTAssertTrue(sizes["1280×720"].waitForExistence(timeout: 10))
+        let resolution = sizes["1280×720"].isSelected ? sizes["1920×1080"] : sizes["1280×720"]
+        let fps = limits["60"].isSelected ? limits["30"] : limits["60"]
+        resolution.tap()
+        fps.tap()
+        XCTAssertTrue(resolution.isSelected)
+        XCTAssertTrue(fps.isSelected)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "graphics-launcher"
+        shot.lifetime = .keepAlways
+        add(shot)
+        play.tap()
+        XCTAssertTrue(app.buttons["ОК"].waitForExistence(timeout: 20))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(resolution.waitForExistence(timeout: 10))
+        XCTAssertTrue(resolution.isSelected)
+        XCTAssertTrue(fps.isSelected)
+        app.terminate()
+    }
     func attach(_ app: XCUIApplication, _ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = name; a.lifetime = .keepAlways; add(a)

@@ -30,6 +30,7 @@ extern "C" int __llvm_profile_write_file(void) FO2_WEAK_IMPORT;  // clang profil
 #include "guest_runtime.h"
 #ifdef FO2_IOS
 #include "ios_host.h"
+#include "../d3d9_metal/app_activity.h"
 #endif
 #include "guest_memory.h"
 #include "d3d9_bridge.h"
@@ -715,6 +716,11 @@ int main(int argc, char** argv) {
     const auto scenarioStarted=std::chrono::steady_clock::now();
     if(autoScenario.enabled())std::puts("[FO2 SCENARIO] auto-race: waiting for frontend; F9 cancels automatic input");
     uint32_t autoTick = 0;
+#ifdef FO2_IOS
+    const bool benchmark = std::getenv("FO2_IOS_BENCHMARK") != nullptr;
+    double benchmarkReady = -1;
+    bool benchmarkStarted = false, benchmarkThrottle = false, benchmarkBrake = false;
+#endif
     while (g_running) {
         if (g_guestWorker.isFinished()) {
             std::printf("[NFSU2] Guest runtime terminated (%s). Exiting main loop.\n", g_guestWorker.status().c_str());
@@ -741,8 +747,31 @@ int main(int argc, char** argv) {
                 g_gamepad.button(button(update.press),true,false,padSetKey);publishGamepad();
                 std::printf("[FO2 SCENARIO] step %u/%u: %s\n",autoScenario.step(),autoScenario.maxSteps(),update.press==1?"right":"confirm");
             }
-            if(update.capture)requestD3D9Screenshot();
-            if(update.ready)writeScenario("ready",getD3D9PresentCount(),seconds);
+#ifdef FO2_IOS
+            if (update.capture && (!benchmark || update.ready)) requestD3D9Screenshot();
+#else
+            if (update.capture) requestD3D9Screenshot();
+#endif
+            if (update.ready) {
+                writeScenario("ready", getD3D9PresentCount(), seconds);
+#ifdef FO2_IOS
+                if (benchmark) benchmarkReady = seconds;
+#endif
+            }
+#ifdef FO2_IOS
+            if (benchmarkReady >= 0) {
+                const double sinceReady = seconds - benchmarkReady;
+                if (!benchmarkStarted && sinceReady >= 5) {
+                    benchmarkStarted = true;
+                    fo2MetalBeginRaceBenchmark();
+                }
+                // Same input timeline at every cap, using the saved bindings.
+                const bool throttle = sinceReady >= 4 && sinceReady < 10;
+                const bool brake = sinceReady >= 11 && sinceReady < 13;
+                if (throttle != benchmarkThrottle) padSetKey(0xc8, benchmarkThrottle = throttle);
+                if (brake != benchmarkBrake) padSetKey(0xd0, benchmarkBrake = brake);
+            }
+#endif
             if(update.cancelled){writeScenario("cancelled",getD3D9PresentCount(),seconds);scenarioExitCode=2;}
             if(update.failed){writeScenario("failed",getD3D9PresentCount(),seconds);scenarioExitCode=2;g_running=false;break;}
         }
