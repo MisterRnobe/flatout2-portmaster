@@ -99,7 +99,7 @@ python3 scripts/ios_device.py play --device YOUR_PHONE_UDID
 ```
 
 `checks` runs runtime, resource and GPU checks sequentially and stops on failure
-or unavailability. The app also exposes those modes in its native launch screen.
+or unavailability. Launch these diagnostics through the device or Simulator helper.
 Test results include a fresh run ID, physical/simulator distinction, mode and
 exit status. Exit 77 is unavailable, **not a pass**. Relaunch between modes;
 the helper replaces a previously running test process. Do not use that helper
@@ -129,12 +129,13 @@ launch command alone does not establish a rendered menu or race.
 
 ## Baseline controls and lifecycle
 
-Before **Play**, select 960×540, 1280×720 or 1920×1080 and a 30 or 60 FPS cap.
-Play remembers both choices in the iOS sandbox. The first launch defaults to
-960×540 at 30 FPS. All three render sizes keep the 16:9 Metal presentation.
+Before **Play**, select 960×540, 1280×720 or 1920×1080, a 30 or 60 FPS cap,
+and whether to enable screen-space reflections (SSR). Play remembers these
+choices. The first launch defaults to 960×540 at 30 FPS with SSR off.
+All three render sizes keep the 16:9 Metal presentation.
 Automated play and race use the default unless passed `--ios-render=1280x720`
 and/or `--ios-fps=60`; these overrides leave the saved launcher choices intact.
-SSR, RT and off-camera car population are disabled. The lifted entry
+RT and off-camera car population are disabled. The lifted entry
 observers remain compiled only in the three required units so runtime ABI
 fixtures can exercise them; gameplay population stays disabled. VP3 menu/video
 decoding uses a static FFmpeg n8.0.1 build from pinned source revision
@@ -174,6 +175,10 @@ Select Menu, Pause, Race, Stunt, or Flight, then drag a button in the preview.
 Select a button and use the slider to change its size. The button picker also
 lets you select a button that another button covers. Reset restores the
 selected profile. Save applies the draft and stores it in the iOS sandbox.
+The editor also has a global switch to hide touch buttons whenever a hardware
+keyboard or a gamepad recognized by SDL is attached. The switch defaults to
+off. With it enabled, disconnecting the last device restores the buttons for
+the current game mode. The editor preview stays available.
 The Race profile also applies to derby. Skip can be positioned in the Stunt
 and Flight previews and appears in play when the game draws its prompt.
 The touch overlay and editor preview use the original icons read from the
@@ -221,7 +226,8 @@ are under `work/ios/simulator/benchmarks/` or `work/ios/device/benchmarks/`.
 The 60 FPS setting uses three Metal drawables. The 30 FPS setting uses two.
 For an A/B run, pass `--drawables 2` or `--drawables 3` with `--benchmark`.
 To test screen-space reflections, repeat the same command with `--ssr`.
-The flag also works in `play` mode. The normal launcher starts with SSR off.
+The flag also works in `play` mode. Automated launches use the flag independently
+of the remembered launcher setting.
 An SSR race capture includes `captures/ssr-inspect/slot-0/inspection.json`,
 with the same frame before and after compositing in `base.ppm` and `composite.ppm`.
 On an iPhone 15 Pro at 1280×720 and a 60 FPS cap, two drawables averaged

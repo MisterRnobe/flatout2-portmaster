@@ -15,5 +15,6 @@ struct TouchControl {
 CGRect touchArea(CGRect bounds, UIEdgeInsets insets);
 std::vector<TouchControl> touchControls(TouchMode mode, CGRect area);
 CGRect touchFrame(TouchMode mode, const TouchControl& control, CGRect area);
+bool autoHideTouchControls();
 UIView* touchLayoutEditor(CGRect frame, void (^close)(bool saved));
 }

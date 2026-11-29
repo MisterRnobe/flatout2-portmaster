@@ -103,7 +103,7 @@ target_include_directories(FlatOut2 BEFORE PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include/SDL2")
 target_link_libraries(FlatOut2 PRIVATE fo2_guest fo2_mojo SDL2::SDL2main SDL2::SDL2-static
     "-framework Metal" "-framework Foundation" "-framework QuartzCore"
-    "-framework UIKit" "-framework AVFoundation" "-framework CoreGraphics" z)
+    "-framework UIKit" "-framework AVFoundation" "-framework CoreGraphics" "-framework GameController" z)
 set(VIDEO "${CMAKE_CURRENT_BINARY_DIR}/video/install")
 target_include_directories(FlatOut2 PRIVATE "${VIDEO}/include")
 target_link_libraries(FlatOut2 PRIVATE "${VIDEO}/lib/libavcodec.a" "${VIDEO}/lib/libavutil.a")

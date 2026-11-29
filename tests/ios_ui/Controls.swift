@@ -69,11 +69,19 @@ final class Controls: XCTestCase {
         let sizes = app.segmentedControls["launcher-resolution"].buttons
         let limits = app.segmentedControls["launcher-fps"].buttons
         let play = app.buttons["launcher-play"]
+        let ssr = app.switches["launcher-ssr"]
         XCTAssertTrue(sizes["1280×720"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Runtime"].exists)
+        XCTAssertFalse(app.buttons["Metal resources"].exists)
+        XCTAssertFalse(app.buttons["Metal GPU"].exists)
         let resolution = sizes["1280×720"].isSelected ? sizes["1920×1080"] : sizes["1280×720"]
         let fps = limits["60"].isSelected ? limits["30"] : limits["60"]
         resolution.tap()
         fps.tap()
+        let priorSSR = ssr.value as? String
+        ssr.tap()
+        let selectedSSR = ssr.value as? String
+        XCTAssertNotEqual(selectedSSR, priorSSR)
         XCTAssertTrue(resolution.isSelected)
         XCTAssertTrue(fps.isSelected)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -87,6 +95,7 @@ final class Controls: XCTestCase {
         XCTAssertTrue(resolution.waitForExistence(timeout: 10))
         XCTAssertTrue(resolution.isSelected)
         XCTAssertTrue(fps.isSelected)
+        XCTAssertEqual(ssr.value as? String, selectedSSR)
         app.terminate()
     }
     func attach(_ app: XCUIApplication, _ name: String) {

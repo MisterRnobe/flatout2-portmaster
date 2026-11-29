@@ -6,6 +6,7 @@
 namespace fo2ios {
 namespace {
 NSString* const preferencesKey = @"FO2TouchLayoutV1";
+NSString* const autoHidePreference = @"FO2AutoHideTouchControls";
 constexpr CGFloat minScale = 0.8;
 constexpr CGFloat maxScale = 1.65;
 constexpr std::array modes{TouchMode::Menu, TouchMode::Pause, TouchMode::Race,
@@ -112,6 +113,10 @@ std::vector<TouchControl> touchControls(TouchMode mode, CGRect area) {
 CGRect touchFrame(TouchMode mode, const TouchControl& control, CGRect area) {
     return fittedFrame(control, area, placement(profile(savedLayouts(), mode), control, area));
 }
+
+bool autoHideTouchControls() {
+    return [NSUserDefaults.standardUserDefaults boolForKey:autoHidePreference];
+}
 }
 
 using namespace fo2ios;
@@ -124,6 +129,8 @@ using namespace fo2ios;
     void (^_close)(bool);
     NSMutableDictionary* _draft;
     UISegmentedControl* _modes;
+    UISwitch* _autoHide;
+    UIStackView* _visibility;
     UIStackView* _toolbar;
     UIButton* _choose;
     UISlider* _size;
@@ -158,6 +165,21 @@ using namespace fo2ios;
     _modes.selectedSegmentIndex = 2;
     [_modes addTarget:self action:@selector(rebuildPreview) forControlEvents:UIControlEventValueChanged];
     [self addSubview:_modes];
+
+    _autoHide = [UISwitch new];
+    _autoHide.on = autoHideTouchControls();
+    _autoHide.accessibilityLabel = @"Скрывать кнопки при подключении клавиатуры или геймпада";
+    _autoHide.accessibilityIdentifier = @"touch-layout-auto-hide";
+    UILabel* visibilityLabel = [UILabel new];
+    visibilityLabel.text = _autoHide.accessibilityLabel;
+    visibilityLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    visibilityLabel.adjustsFontSizeToFitWidth = YES;
+    visibilityLabel.minimumScaleFactor = 0.75;
+    visibilityLabel.isAccessibilityElement = NO;
+    _visibility = [[UIStackView alloc] initWithArrangedSubviews:@[visibilityLabel, _autoHide]];
+    _visibility.alignment = UIStackViewAlignmentCenter;
+    _visibility.spacing = 8;
+    [self addSubview:_visibility];
 
     _canvas = [UIView new];
     _canvas.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1];
@@ -196,9 +218,10 @@ using namespace fo2ios;
     const CGFloat width = CGRectGetWidth(safe) - 24;
     const CGFloat bottom = CGRectGetMaxY(safe) - 4;
     _modes.frame = CGRectMake(x, y, width, 34);
+    _visibility.frame = CGRectMake(x, y + 39, width, 34);
     _toolbar.frame = CGRectMake(x, bottom - 44, width, 44);
     _gameArea = touchArea(self.bounds, self.safeAreaInsets);
-    const CGRect available = CGRectMake(x, y + 42, width, bottom - y - 94);
+    const CGRect available = CGRectMake(x, y + 79, width, bottom - y - 131);
     if (CGRectIsEmpty(_gameArea) || CGRectIsEmpty(available)) return;
     _previewScale = std::min(available.size.width / _gameArea.size.width,
                              available.size.height / _gameArea.size.height);
@@ -309,6 +332,7 @@ using namespace fo2ios;
 
 - (void)save {
     [NSUserDefaults.standardUserDefaults setObject:_draft forKey:preferencesKey];
+    [NSUserDefaults.standardUserDefaults setBool:_autoHide.isOn forKey:autoHidePreference];
     _close(true);
 }
 

@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <GameController/GameController.h>
 #import <Metal/Metal.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
@@ -34,10 +35,12 @@ UILabel* statusLabel;
 UIStackView* launcherOptions;
 UISegmentedControl* renderControl;
 UISegmentedControl* fpsControl;
+UISwitch* ssrControl;
 constexpr std::array<std::string_view, 3> renderSizes{"960x540", "1280x720", "1920x1080"};
 constexpr std::array<std::string_view, 2> fpsLimits{"30", "60"};
 NSString* const renderPreference = @"FO2RenderSize";
 NSString* const fpsPreference = @"FO2FrameLimit";
+NSString* const ssrPreference = @"FO2SSR";
 
 template <size_t Size>
 size_t optionIndex(const std::array<std::string_view, Size>& options, std::string_view value) {
@@ -50,10 +53,11 @@ NSInteger savedOption(const std::array<std::string_view, Size>& options, NSStrin
     const auto index = optionIndex(options, saved.UTF8String ?: "");
     return index < Size ? index : 0;
 }
-std::atomic<int> selection{0};
+bool playSelected = false;
 std::atomic<bool> inactive{false};
 bool audioInterrupted = false;
 std::map<unsigned,unsigned> touchKeys,padKeys;
+std::array<bool,256> keyboardKeys{};
 std::array<bool,256> sentKeys{};
 fo2ios::KeyboardBindings bindings;
 UIView* controlsView;
@@ -62,6 +66,9 @@ UIButton* stuntSkipButton;
 using ControlsMode = fo2ios::TouchMode;
 ControlsMode controlsMode = ControlsMode::Menu;
 bool controlsDirty = true;
+bool autoHideTouch = false;
+bool touchHidden = false;
+bool keyboardConnected = false;
 UIView* layoutEditor;
 CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
@@ -97,7 +104,7 @@ unsigned mappedScan(unsigned scan,bool driving){
     }
 }
 void publishKeys(){
-    std::array<bool,256> desired{};
+    auto desired = keyboardKeys;
     for(auto* source:{&touchKeys,&padKeys})for(auto entry:*source)if(entry.second<256)desired[entry.second]=true;
     for(unsigned scan=0;scan<256;++scan)if(desired[scan]!=sentKeys[scan]){
         setGuestKey(scan,desired[scan]);sentKeys[scan]=desired[scan];
@@ -108,7 +115,12 @@ void inputKey(std::map<unsigned,unsigned>& source,unsigned scan,bool down){
     if(down)source[scan]=mappedScan(scan,fo2InRace());else source.erase(scan);
     publishKeys();
 }
-void releaseTouch() { touchKeys.clear();padKeys.clear();publishKeys(); }
+void releaseControls() {
+    touchKeys.clear();
+    padKeys.clear();
+    keyboardKeys.fill(false);
+    publishKeys();
+}
 void updateAudioSuspension() {
     fo2SuspendGuestAudio(inactive || audioInterrupted);
 }
@@ -121,7 +133,7 @@ void suspendHost(bool pause) {
     if(pause) {
         setGuestPaused(true);
         fo2MetalSetAppActive(false);
-        releaseTouch();
+        releaseControls();
         for(unsigned scan=0;scan<256;++scan)setGuestKey(scan,false);
         // Never wait for a user-level save to finish during UIKit suspension.
         flushGuestFiles();
@@ -137,8 +149,8 @@ void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
 @interface FO2Actions : NSObject
 @end
 @implementation FO2Actions
-- (void)choose:(UIButton*)sender { selection.store(int(sender.tag)); }
-- (void)press:(UIButton*)sender { if(!inactive){unsigned scan=unsigned(sender.tag);inputKey(touchKeys,scan,true);std::printf("[FO2 IOS TOUCH] down logical=%02x mapped=%02x race=%d\n",scan,mappedScan(scan,fo2InRace()),int(fo2InRace()));} }
+- (void)play { playSelected = true; }
+- (void)press:(UIButton*)sender { if(!inactive && !touchHidden && !layoutEditor){unsigned scan=unsigned(sender.tag);inputKey(touchKeys,scan,true);std::printf("[FO2 IOS TOUCH] down logical=%02x mapped=%02x race=%d\n",scan,mappedScan(scan,fo2InRace()),int(fo2InRace()));} }
 - (void)release:(UIButton*)sender { inputKey(touchKeys,unsigned(sender.tag),false); }
 @end
 static FO2Actions* actions;
@@ -166,7 +178,7 @@ UIButton* button(NSString* title, NSInteger tag, CGRect frame, bool touch) {
         b.multipleTouchEnabled=YES;
         [b addTarget:actions action:@selector(press:) forControlEvents:UIControlEventTouchDown|UIControlEventTouchDragEnter];
         [b addTarget:actions action:@selector(release:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel|UIControlEventTouchDragExit];
-    }else [b addTarget:actions action:@selector(choose:) forControlEvents:UIControlEventTouchUpInside];
+    }else [b addTarget:actions action:@selector(play) forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 UIStackView* launcherSetting(NSString* name, UISegmentedControl* picker) {
@@ -203,23 +215,26 @@ void showLauncher() {
     fpsControl.selectedSegmentIndex = savedOption(fpsLimits, fpsPreference);
     fpsControl.accessibilityIdentifier = @"launcher-fps";
 
-    UIButton* play = button(@"Play", 4, CGRectZero, false);
+    ssrControl = [UISwitch new];
+    ssrControl.on = [NSUserDefaults.standardUserDefaults boolForKey:ssrPreference];
+    ssrControl.accessibilityLabel = @"Отражения (SSR)";
+    ssrControl.accessibilityIdentifier = @"launcher-ssr";
+    UILabel* ssrLabel = [UILabel new];
+    ssrLabel.text = ssrControl.accessibilityLabel;
+    ssrLabel.textColor = UIColor.labelColor;
+    ssrLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    ssrLabel.isAccessibilityElement = NO;
+    UIView* spacer = [UIView new];
+    UIStackView* reflections = [[UIStackView alloc] initWithArrangedSubviews:@[ssrLabel, spacer, ssrControl]];
+    reflections.alignment = UIStackViewAlignmentCenter;
+    reflections.spacing = 8;
+
+    UIButton* play = button(@"Play", 0, CGRectZero, false);
     play.accessibilityIdentifier = @"launcher-play";
     [play.heightAnchor constraintEqualToConstant:46].active = YES;
-    NSMutableArray<UIButton*>* diagnostics = [NSMutableArray new];
-    NSArray<NSString*>* titles = @[@"Runtime", @"Metal resources", @"Metal GPU"];
-    for (NSUInteger i = 0; i < titles.count; ++i) {
-        UIButton* check = button(titles[i], i + 1, CGRectZero, false);
-        check.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-        [diagnostics addObject:check];
-    }
-    UIStackView* checks = [[UIStackView alloc] initWithArrangedSubviews:diagnostics];
-    checks.distribution = UIStackViewDistributionFillEqually;
-    checks.spacing = 8;
-    [checks.heightAnchor constraintEqualToConstant:42].active = YES;
 
     launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
-        launcherSetting(@"Разрешение", renderControl), launcherSetting(@"Лимит FPS", fpsControl), play, checks]];
+        launcherSetting(@"Разрешение", renderControl), launcherSetting(@"Лимит FPS", fpsControl), reflections, play]];
     launcherOptions.axis = UILayoutConstraintAxisVertical;
     launcherOptions.spacing = 12;
     UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
@@ -252,7 +267,7 @@ void* checkWorker(void* context) {
 }
 }
 
-void fo2IOSAttachControls(SDL_Window* window) {
+void fo2IOSAttachControls(SDL_Window* window, bool gamepadConnected) {
     SDL_SysWMinfo info{};SDL_VERSION(&info.version);
     if(!SDL_GetWindowWMInfo(window,&info))return;
     UIWindow* nativeWindow=info.info.uikit.window;
@@ -263,25 +278,39 @@ void fo2IOSAttachControls(SDL_Window* window) {
     UIView* view=nativeWindow.rootViewController.view;
     controlsView=view;
     touchButtons=[NSMutableArray new];
+    autoHideTouch = fo2ios::autoHideTouchControls();
     controlsDirty=true;
-    fo2IOSTick();
+    fo2IOSTick(gamepadConnected);
 }
 bool fo2IOSEditingTouchLayout() { return layoutEditor != nil; }
 void fo2IOSPadKey(unsigned scan,bool down){
     if (!layoutEditor) inputKey(padKeys,scan,down);
 }
-void fo2IOSTick() {
+void fo2IOSKeyboardKey(unsigned scan, bool down) {
+    if (scan < keyboardKeys.size() && !inactive && !layoutEditor) {
+        keyboardKeys[scan] = down;
+        publishKeys();
+    }
+}
+void fo2IOSTick(bool gamepadConnected) {
     if (!inactive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         fo2ServiceGuestAudio();
+    const bool hasKeyboard = GCKeyboard.coalescedKeyboard != nil;
+    if (keyboardConnected && !hasKeyboard) {
+        keyboardKeys.fill(false);
+        publishKeys();
+    }
+    keyboardConnected = hasKeyboard;
     const bool driving=fo2InRace();
     const bool stunt = driving && fo2StuntEvent();
     const bool flight = stunt && fo2StuntFlightControlsVisible();
     if (controlsView && !inactive && fo2TakeTouchLayoutRequest() && !layoutEditor) {
-        releaseTouch();
+        releaseControls();
         clearGuestInput();
         layoutEditor = fo2ios::touchLayoutEditor(controlsView.bounds, ^(bool saved) {
             [layoutEditor removeFromSuperview];
             layoutEditor = nil;
+            autoHideTouch = fo2ios::autoHideTouchControls();
             controlsDirty = true;
             std::printf("[FO2 IOS OPTIONS] Touch Layout %s\n", saved ? "saved" : "cancelled");
         });
@@ -292,6 +321,16 @@ void fo2IOSTick() {
     if (flight) mode = ControlsMode::StuntFlight;
     else if (stunt) mode = ControlsMode::StuntDriving;
     else if (driving) mode = ControlsMode::Race;
+    const bool hideTouch = autoHideTouch && (keyboardConnected || gamepadConnected);
+    if (touchHidden != hideTouch) {
+        touchHidden = hideTouch;
+        touchKeys.clear();
+        publishKeys();
+        for (UIButton* control in touchButtons)
+            if (control != stuntSkipButton) control.hidden = touchHidden;
+        std::printf("[FO2 IOS CONTROLS] touch hidden=%d keyboard=%d gamepad=%d\n",
+                    int(touchHidden), int(keyboardConnected), int(gamepadConnected));
+    }
     const CGSize size=controlsView.bounds.size;
     const UIEdgeInsets safe=controlsView.safeAreaInsets;
     if(controlsView&&!layoutEditor&&(controlsDirty||mode!=controlsMode||!CGSizeEqualToSize(size,controlsSize)||!UIEdgeInsetsEqualToEdgeInsets(safe,controlsInsets))){
@@ -310,6 +349,7 @@ void fo2IOSTick() {
             for (const auto& spec : fo2ios::touchControls(mode, area)) {
                 const CGRect frame = fo2ios::touchFrame(mode, spec, area);
                 UIButton* control=button(spec.title,spec.scan,frame,true);
+                control.hidden = touchHidden;
                 fo2ios::applyTouchIcon(control, spec.icon, spec.title);
                 [controlsView addSubview:control];
                 [touchButtons addObject:control];
@@ -322,7 +362,7 @@ void fo2IOSTick() {
         std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",
                     fo2ios::touchModeKey(mode),size.width,size.height);
     }
-    const bool showSkip = stunt && fo2StuntSkipPromptVisible();
+    const bool showSkip = !touchHidden && stunt && fo2StuntSkipPromptVisible();
     if (stuntSkipButton && stuntSkipButton.hidden == showSkip) {
         stuntSkipButton.hidden = !showSkip;
         if (!showSkip) inputKey(touchKeys, 0x1c, false);
@@ -417,16 +457,15 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         return 2;
     }
     if (mode.empty()) {
-        while (!selection.load()) pump();
-        const char* modes[] = {"", "runtime", "resources", "metal", "play"};
-        mode = modes[selection.load()];
-        if (mode == "play") {
-            renderIndex = renderControl.selectedSegmentIndex;
-            fpsIndex = fpsControl.selectedSegmentIndex;
-            NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-            [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
-            [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
-        }
+        while (!playSelected) pump();
+        mode = "play";
+        renderIndex = renderControl.selectedSegmentIndex;
+        fpsIndex = fpsControl.selectedSegmentIndex;
+        ssr = ssrControl.isOn;
+        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+        [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
+        [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
+        [defaults setBool:ssr forKey:ssrPreference];
     }
     writeResult(mode,"running",-1);
     CheckJob job;

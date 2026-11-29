@@ -712,7 +712,7 @@ int main(int argc, char** argv) {
     setD3D9HostWindow(static_cast<void*>(g_window));
 #ifdef FO2_IOS
     // SDL creates the CAMetalLayer view during the host-window handover.
-    fo2IOSAttachControls(g_window);
+    fo2IOSAttachControls(g_window, controller && SDL_GameControllerGetAttached(controller));
 #endif
     setD3D9RenderSize(config.targetWidth, config.targetHeight);
     acknowledgeD3D9Surface(true);
@@ -1030,7 +1030,7 @@ int main(int argc, char** argv) {
         }
 
 #ifdef FO2_IOS
-        fo2IOSTick();
+        fo2IOSTick(controller && SDL_GameControllerGetAttached(controller));
 #endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -1050,6 +1050,10 @@ int main(int argc, char** argv) {
                         g_gamepad.releaseAll(padSetKey);
                         publishGamepad();
                         setGuestPadConnected(false);
+#ifdef FO2_IOS
+                        for (int i = 0; i < SDL_NumJoysticks() && !controller; ++i)
+                            controller = openPad(i);
+#endif
                     }
                     break;
 
@@ -1101,9 +1105,13 @@ int main(int argc, char** argv) {
                     bool down = (event.type == SDL_KEYDOWN);
                     unsigned scan = scanFromKeycode(physicalGameKey(event.key.keysym));
                     if (scan) {
+#ifdef FO2_IOS
+                        fo2IOSKeyboardKey(scan, down);
+#else
                         setGuestKey(scan, down);
                         if(sceneMode&&!event.key.repeat){static unsigned logged=0;if(logged++<64)
                           std::printf("[FO2 SCENE INPUT] physical scan=%02x down=%u\n",scan,unsigned(down));}
+#endif
                     }
 #if defined(FO2_METAL) && !defined(FO2_PRODUCTION)
                     if(event.key.keysym.sym==SDLK_F6 && down && !event.key.repeat)requestMetalDiagnosticMark();
