@@ -1,8 +1,10 @@
 #include "test_level_script.h"
 #include "test_scene_script.h"
+#include "scene_ai_park.h"
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 static void testOffcameraLiftedScope();
+static void testSceneAiLifted();
 #include "../host/macos_compat.h"
 extern "C" void nfsInstallCrashHandler();
 #ifndef __APPLE__
@@ -1465,6 +1467,7 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
             testGuestSocketSelect();
             testLiftedD3DXCompiler();
             testOffcameraLiftedScope();
+            testSceneAiLifted();
             joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
             shutdownD3D9Bridge();
@@ -1704,6 +1707,7 @@ extern "C" void recomp_hook(uint32_t va){
         const char* e=std::getenv("FO2_VIDEOS");
         if(!(e?e[0]=='1':fo2_video_available()!=0))write32(0x8DA61Cu,0);
     }
+    else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}

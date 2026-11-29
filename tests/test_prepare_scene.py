@@ -1,4 +1,9 @@
 import importlib.util
+import hashlib
+import struct
+import zlib
+import os
+from unittest import mock
 import json
 from pathlib import Path
 import tempfile
@@ -14,15 +19,15 @@ class PrepareSceneTest(unittest.TestCase):
     def test_native_profile_callback_and_validated_grid(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder)
-            module.prepare_scene(ROOT/'scripts/scenes/derby-puddle.json', target)
+            with mock.patch.object(module, 'patch_startpoints', return_value={'index': 4389}):
+                module.prepare_scene(ROOT/'scripts/scenes/derby-puddle.json', target)
             frontend = (target/'fo2-scene-frontend.lua').read_text()
             grid = (target/'fo2-scene-grid.lua').read_text()
             self.assertIn('CommandLine["-profilenr"]="1"', frontend)
             self.assertIn('originalProfileLoad(slot,function()', frontend)
             self.assertIn('ProfileLoad=originalProfileLoad', frontend)
-            self.assertIn('Settings.Dev.EnableAI=false', frontend)
-            self.assertIn('Settings.Dev.EnableAI~=nil', frontend)
-            self.assertIn('native AI toggle unavailable', frontend)
+            self.assertNotIn('Settings.Dev', frontend)
+            self.assertEqual((target/'fo2-scene-ai.txt').read_text().strip(), '1')
             self.assertIn('PreRace.Level=56', frontend)
             self.assertNotIn('menu_singleplayer', frontend)
             self.assertNotIn('menu_mainmenu', frontend)
@@ -45,6 +50,43 @@ class PrepareSceneTest(unittest.TestCase):
                 target = Path(folder);config = target/'config.json';config.write_text(json.dumps(data))
                 with self.assertRaises(ValueError):module.prepare_scene(config, target)
                 self.assertEqual(list(target.glob('fo2-*')), [])
+
+
+class ArchivePatchTest(unittest.TestCase):
+    def fixture(self, path, payload):
+        packed = zlib.compress(payload)
+        header = struct.pack('<6I', 0x31736662, 1, 2048, 1, 997, 24)
+        entry = struct.pack('<6I', 1, 2048, len(payload), len(packed), 0, 12345)
+        path.write_bytes(header+entry+bytes(2048-48)+packed)
+
+    def test_bounded_append_preserves_source_and_unrelated_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/'source.bfs';target = Path(folder)/'target.bfs'
+            original = b'Count = 8\nStartpoints = {}\n';self.fixture(source, original)
+            before = source.read_bytes();target.write_bytes(before)
+            new = b'Count = 8\nStartpoints = {[1]={Position={1,2,3}}}\n'
+            result = module.patch_startpoints(target, new, source_archive=source, index=0, reference_sha=hashlib.sha256(original).hexdigest())
+            after = target.read_bytes();record = struct.unpack_from('<6I', after, 24)
+            self.assertEqual(source.read_bytes(), before)
+            self.assertEqual(after[:24], before[:24])
+            self.assertEqual(after[48:len(before)], before[48:])
+            self.assertEqual(record[4:], (0, 12345))
+            self.assertEqual(record[1] % 2048, 0)
+            self.assertEqual(zlib.decompress(after[record[1]:record[1]+record[3]]), new)
+            self.assertEqual(result['installed_sha'], hashlib.sha256(new).hexdigest())
+            size = target.stat().st_size
+            module.patch_startpoints(target, new, index=0, reference_sha=hashlib.sha256(original).hexdigest())
+            self.assertEqual(target.stat().st_size, size)
+
+    def test_unknown_reference_source_alias_and_hardlink_are_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/'source.bfs';self.fixture(source, b'original')
+            before = source.read_bytes()
+            with self.assertRaises(ValueError):module.patch_startpoints(source, b'new', index=0, reference_sha='bad')
+            with self.assertRaises(ValueError):module.patch_startpoints(source, b'new', index=0, source_archive=source)
+            hardlink = Path(folder)/'hardlink.bfs';os.link(source, hardlink)
+            with self.assertRaises(ValueError):module.patch_startpoints(hardlink, b'new', index=0)
+            self.assertEqual(source.read_bytes(), before)
 
 
 if __name__ == '__main__':

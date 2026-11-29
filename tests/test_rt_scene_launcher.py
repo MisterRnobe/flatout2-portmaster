@@ -1,4 +1,5 @@
 import os
+import struct
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +10,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RTSceneLauncherTest(unittest.TestCase):
+    def reference_archive(self, target):
+        source = ROOT/'gamedata/data.bfs'
+        if not source.exists(): self.skipTest('Scene launcher integration needs the local reference asset')
+        with source.open('rb') as stream:
+            h = struct.unpack('<6I', stream.read(24));stream.seek(h[5]+4389*24)
+            entry = list(struct.unpack('<6I', stream.read(24)));stream.seek(entry[1]);payload = stream.read(entry[3])
+        offset = (24+4390*24+2047)//2048*2048
+        entry[1] = offset
+        with target.open('wb') as stream:
+            stream.write(struct.pack('<6I', 0x31736662, h[1], offset, 4390, h[4], 24))
+            stream.seek(24+4389*24);stream.write(struct.pack('<6I', *entry))
+            stream.seek(offset);stream.write(payload)
+
     def launch(self, args=(), result=0, snapshot=True, water_result=0, dedicated=False, gain=None, replacement=None, scene=None, bad_scene=False):
         with tempfile.TemporaryDirectory(prefix='fo2-rt-launcher-') as temp:
             root = Path(temp)
@@ -25,6 +39,8 @@ class RTSceneLauncherTest(unittest.TestCase):
                 (root/'gamedata/Savegame/profile').write_text('original')
                 for name in ['FlatOut2.exe', 'd3dx9_30.dll', 'filesystem', 'data.bfs', 'zoom_platform.bfs']:
                     (root/'gamedata'/name).write_text(name)
+            if dedicated and scene != '' and not bad_scene: self.reference_archive(root/'gamedata/data.bfs')
+            archive_before = (root/'gamedata/data.bfs').read_bytes() if (root/'gamedata/data.bfs').exists() else None
             # The agent sandbox denies /dev/fd process substitution. Capture
             # output with subprocess instead; exercise the actual launch logic.
             common = root/'TestMetal.command'
@@ -73,6 +89,7 @@ echo "$1" >> "$FO2_FAKE_LOG"
             if not bad_scene: self.assertTrue((root/'calls').exists(), run.stdout+run.stderr)
             if dedicated or '--auto-race' in args:
                 self.assertEqual((root/'gamedata/Savegame/profile').read_text(), 'original')
+                self.assertEqual((root/'gamedata/data.bfs').read_bytes(), archive_before)
             return run, (root/'calls').read_text() if (root/'calls').exists() else ''
 
     def test_dedicated_race_uses_rt_and_isolated_derby(self):

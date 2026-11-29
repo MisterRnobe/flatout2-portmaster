@@ -19,6 +19,9 @@ int main(){
   script.read(7,"Count = 8\n\nStartpoints = {\n");std::string repeated;
   for(;;){auto chunk=script.read(7,"");if(chunk.empty())break;repeated+=chunk;}
   assert(repeated==grid); // same map can reload the authored scene
+  SceneScript baked("front", "grid", true);
+  baked.read(8,"--///////////////////////////////////////////////////////////////////////////\n--// main.bed\n");
+  assert(baked.read(8,"")=="front"&&baked.injected());
   std::array<ScenePoint,8> expected{},actual{};
   for(unsigned i=0;i<8;++i)expected[i]={float(i*6),3,10};
   for(unsigned i=0;i<8;++i)actual[7-i]=expected[i];

@@ -64,3 +64,5 @@ run('scripts/lw/analyze.py',gen,info)
 run('scripts/lw/annotate.py','apply',gen,info)
 run('scripts/lw/annotate.py','header',gen,info,gen/'nfs_lw.h')
 run('scripts/x87float.py',gen,info,'config/x87_float.txt')
+
+run('scripts/refresh_scene_ai_hook.py')

@@ -11,7 +11,7 @@ class SceneScript {
   std::string front_,grid_;uint32_t buffer_=0;size_t offset_=0;unsigned kind_=0;
   bool frontDone_=false,gridDone_=false;uint64_t originalHash_=0,gridHash_=0;
 public:
-  SceneScript(std::string front,std::string grid):front_(std::move(front)),grid_(std::move(grid)){
+  SceneScript(std::string front,std::string grid,bool gridInArchive=false):front_(std::move(front)),grid_(std::move(grid)),gridDone_(gridInArchive){
     if(front_.empty()||grid_.empty()||front_.size()>16384||grid_.size()>16384)throw std::runtime_error("Scene script size invalid");
   }
   bool injected()const{return frontDone_&&gridDone_;}

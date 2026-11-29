@@ -60,7 +60,7 @@ if __name__ == '__main__':
         target = prepare(args.source, args.session, args.seed)
         if args.scene:
             from prepare_scene import prepare_scene
-            prepare_scene(args.scene, target)
+            prepare_scene(args.scene, target, source_archive=args.source/'data.bfs')
         print(target)
     except (OSError, ValueError) as error:
         parser.exit(1, f'Scenario preparation failed: {error}\n')

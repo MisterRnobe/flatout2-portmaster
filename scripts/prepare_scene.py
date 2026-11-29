@@ -1,10 +1,56 @@
 """Generate isolated Lua bootstrap/grid assets from a bounded test-scene layout."""
+import hashlib
+import os
+import struct
+import zlib
 import json
 import math
 from pathlib import Path
 
 
-def prepare_scene(config: Path, target: Path):
+GRID_INDEX = 4389
+GRID_REFERENCE_SHA = '4c445b9adc452d2774f8c5e952c814f7f44200290041f888111d92054e328f95'
+
+
+def patch_startpoints(archive, payload, *, source_archive=None, index=GRID_INDEX, reference_sha=GRID_REFERENCE_SHA):
+    """Append one replacement to the independent clone; preserve every other record."""
+    if archive.is_symlink() or archive.stat().st_nlink != 1:
+        raise ValueError('Scene archive must be an independent file, not a link')
+    if source_archive is not None and archive.samefile(source_archive):
+        raise ValueError('Refusing to patch the source game archive')
+    if not 0 < len(payload) < 65536:
+        raise ValueError('Invalid start-grid payload size')
+    with archive.open('r+b') as stream:
+        size = archive.stat().st_size
+        header = stream.read(24)
+        if len(header) != 24: raise ValueError('Truncated BFS header')
+        magic, _, data, count, _, table = struct.unpack('<6I', header)
+        if magic != 0x31736662 or not 0 <= index < count or table < 24 or table+count*24 > data or data > size:
+            raise ValueError('Unsupported scene BFS index')
+        entry = table+index*24
+        stream.seek(entry);record = list(struct.unpack('<6I', stream.read(24)))
+        flags, offset, raw, packed = record[:4]
+        if not 0 < raw < 65536 or not 0 < packed < 65536 or offset < data or offset+packed > size:
+            raise ValueError('Invalid reference start-grid extent')
+        stream.seek(offset);original = stream.read(packed)
+        if flags & 1:
+            decoder = zlib.decompressobj();original = decoder.decompress(original, raw+1)
+            if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+                raise ValueError('Invalid reference start-grid compression')
+        old_sha = hashlib.sha256(original).hexdigest();new_sha = hashlib.sha256(payload).hexdigest()
+        if len(original) != raw or old_sha not in (reference_sha, new_sha):
+            raise ValueError('Scene grid reference differs from the verified Derby Bowl 2 asset')
+        if old_sha != new_sha:
+            replacement = zlib.compress(payload, 9) if flags & 1 else payload
+            appended = (size+2047)//2048*2048
+            if appended+len(replacement) > 0xffffffff: raise ValueError('Scene BFS offset overflow')
+            stream.seek(size);stream.write(bytes(appended-size));stream.write(replacement)
+            record[1:4] = [appended, len(payload), len(replacement)]
+            stream.seek(entry);stream.write(struct.pack('<6I', *record));stream.flush();os.fsync(stream.fileno())
+    return dict(index=index, reference_sha=reference_sha, before_sha=old_sha, installed_sha=new_sha)
+
+
+def prepare_scene(config: Path, target: Path, source_archive=None):
     scene = json.loads(config.read_text())
     if not isinstance(scene, dict): raise ValueError('Scene must be an object')
     if scene.get('level') != 56 or type(scene.get('profile')) is not int or not 1 <= scene['profile'] <= 8:
@@ -40,22 +86,11 @@ db.GameFlow.PreRace.Mode=GM_SINGLE_RACE
 db.GameFlow.PreRace.Car=cars[1].index
 db.GameFlow.PreRace.CarSkin=1
 db.GameFlow.PreRace.Level=56
-local function parkAI()
-if Settings and Settings.Dev and Settings.Dev.EnableAI~=nil then
-Settings.Dev.EnableAI=%s
-return true
-end
-return false
-end
-local ai_ok,ai_applied=false,false
-if pcall then ai_ok,ai_applied=pcall(parkAI) end
-if ai_ok and ai_applied then LOG("FO2_SCENE: native AI toggle applied")
-else LOG("FO2_SCENE: native AI toggle unavailable; cars may drive after the countdown") end
 Event:PostEvent(event(EVENT_RACE_BEGIN))
 end,onFailed)
 end
 end
-''' % (scene['profile'], 'false' if scene['park_ai'] else 'true')
+''' % scene['profile']
     grid = '\nif Count==8 and Startpoints and Startpoints[8] then\n'
     for i, spawn in enumerate(spawns, 1):
         x, y, z = spawn['position']
@@ -63,8 +98,18 @@ end
         grid += ('Startpoints[%d].Position={%.6f,%.6f,%.6f}\n'
                  'Startpoints[%d].Orientation={x={%.8f,0,%.8f},y={0,1,0},z={%.8f,0,%.8f}}\n') % (i, x, y, z, i, c, -s, s, c)
     grid += 'FO2TestSceneGridApplied=true\nend\n'
+    declarative = 'Count = 8\n\nStartpoints = {\n'
+    for i, spawn in enumerate(spawns, 1):
+        x, y, z = spawn['position'];c, sn = math.cos(math.radians(spawn['yaw'])), math.sin(math.radians(spawn['yaw']))
+        declarative += ('[%d]={Position={%.6f,%.6f,%.6f},Orientation={x={%.8f,0,%.8f},y={0,1,0},z={%.8f,0,%.8f}}},\n') % (i,x,y,z,c,-sn,sn,c)
+    declarative += '}\n'
+    installed = patch_startpoints(target/'data.bfs', declarative.encode('ascii'), source_archive=source_archive)
+    (target/'fo2-scene-startpoints.bed').write_text(declarative)
+    (target/'fo2-scene-grid-installed.json').write_text(json.dumps(installed, indent=2)+'\n')
+    (target/'fo2-scene-grid-installed.txt').write_text('FO2_SCENE_GRID_V1\n4389\n')
     # Validate everything before touching the session's generated assets.
     (target/'fo2-scene-frontend.lua').write_text(frontend)
     (target/'fo2-scene-grid.lua').write_text(grid)
+    (target/'fo2-scene-ai.txt').write_text(('1' if scene['park_ai'] else '0')+'\n')
     (target/'fo2-scene-expected.txt').write_text('8\n'+''.join(' '.join(str(v) for v in p['position'])+'\n' for p in spawns))
     (target/'fo2-scene.json').write_text(json.dumps(scene, indent=2)+'\n')
