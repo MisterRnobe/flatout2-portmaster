@@ -141,14 +141,21 @@ are included in the Mach-O platform audit.
 Touch layouts follow the existing pause flags as well as recent race physics,
 so an online race continuing behind the pause menu still gets menu controls.
 Menus/pause expose four arrows, OK and Back. Race/derby layouts expose steering,
-throttle/brake, nitro, reset and pause. Stunts expose four arrows, throttle/brake
-and the game's Nitro / Eject action, labelled Launch. A separate Skip button
+throttle/brake, nitro, reset and pause. Before stunt launch, touch shows two
+steering arrows, throttle/brake and Launch. After release it shows four
+aerobatics arrows and Nudge. Launch and Nudge use the same saved binding.
+A separate Skip button
 sends Enter when the stunt HUD draws its skip/end prompt. It sits next to Pause
 and disappears when the prompt does. Detection samples the
 GameFlow rule on the guest thread (root `0x8E8410`, rule `+0x4AC`, GR_STUNT=2)
 and publishes it atomically. This offset is for the prepared compatible EXE.
-The airborne-only layout/nudge action is not yet implemented: no reliable
-phase observation has been accepted. Do not substitute ordinary-race ejection.
+The flight layout follows the same local player phase as the guest HUD's
+Launch/Aerobatics selection (player +0x4F0, observed at 0x004BF19B).
+The UIKit test on iPhone 15 Pro Simulator ran High Jump and Bowling, checked
+both layouts, used Nudge and a vertical aerobatics arrow, and tapped Skip to
+return to results. Logs and screenshots are under `work/ios/stunt-flight/`.
+The build was installed on the physical iPhone. Stunt flight behavior on the
+updated phone remains unverified.
 Saved keyboard action maps are decoded as virtual keys and converted to scans;
 the verified local WASD profile therefore drives correctly. Separate touch
 identities sharing a key are ORed, and layout replacement releases old touches.
