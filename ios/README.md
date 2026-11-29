@@ -12,6 +12,9 @@ header directory contains platform-neutral C declarations; none of its desktop
 objects or libraries are linked. SDL2 release-2.32.10 is built from pinned commit
 `5d249570393f7a37e037abf22cd6012a4cc56a71` separately for each SDK. The script
 fetches public dependencies only and never uploads game files.
+The build generates the Home Screen icon catalog in `work/ios/` from the
+largest icon in the local Steam `gamedata/FlatOut2.exe`. The artwork stays in
+the generated catalog and signed app.
 
 ```sh
 python3 scripts/build_ios.py --team YOUR_TEAM_ID --sign

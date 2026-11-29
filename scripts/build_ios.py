@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from build_ios_app_icon import build_app_icon
 from build_video_ios import build as build_video
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,13 +55,16 @@ def main():
         run(['python3', 'scripts/generate_metal_interfaces.py'], log)
     build = ios / args.sdk
     build.mkdir(exist_ok=True)
+    icon_catalog = None
     if args.target == 'FlatOut2':
+        icon_catalog = build_app_icon(ROOT / 'gamedata/FlatOut2.exe', build)
         build_video(args.sdk, args.jobs)
     with (build / 'configure.log').open('w') as log:
         run(['cmake', '-S', 'ios', '-B', build, '-G', 'Xcode', '-DCMAKE_SYSTEM_NAME=iOS',
              f'-DCMAKE_OSX_SYSROOT={args.sdk}', '-DCMAKE_OSX_ARCHITECTURES=arm64',
              '-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0', f'-DFO2_TEAM={args.team}',
-             f'-DFO2_BUNDLE_ID={args.bundle_id}', f'-DFO2_GUEST_BASE={hex(guest_base)}',
+             f'-DFO2_BUNDLE_ID={args.bundle_id}', f'-DFO2_APP_ICON_CATALOG={icon_catalog or ""}',
+             f'-DFO2_GUEST_BASE={hex(guest_base)}',
              f'-DFO2_EXTENDED_MEMORY={"ON" if args.extended_memory else "OFF"}'], log)
     if not args.configure_only:
         with (build / 'build.log').open('w') as log:

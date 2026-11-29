@@ -128,9 +128,14 @@ set_target_properties(FlatOut2 PROPERTIES
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_ENABLE_BITCODE NO
     XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks"
-    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME ""
     XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT dwarf-with-dsym)
 set_target_properties(FlatOut2 PROPERTIES XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS YES)
+set(FO2_APP_ICON_CATALOG "" CACHE PATH "Optional local icon catalog generated from the game executable")
+if(FO2_APP_ICON_CATALOG)
+  set_source_files_properties("${FO2_APP_ICON_CATALOG}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  target_sources(FlatOut2 PRIVATE "${FO2_APP_ICON_CATALOG}")
+  set_target_properties(FlatOut2 PROPERTIES XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon)
+endif()
 
 # A small device diagnostic also works with Personal Team provisioning. It
 # establishes whether a full fixed guest window can fit without capabilities.
