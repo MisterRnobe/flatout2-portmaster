@@ -1,6 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ "${1:-}" == --mode ]]; then
+    [[ $# -ge 2 ]] || { echo 'Expected standard, ssr or rt' >&2; exit 2; }
+    source scripts/reflection_mode.sh
+    fo2_apply_reflection_mode "$2"
+    shift 2
+    export FO2_TEST_SCENE=derby-puddle FO2_VIDEOS=0 FO2_DERBY_BENCHMARK=1
+    export FO2_LAUNCH_PROFILE="derby-$FO2_REFLECTION_MODE"
+    exec ./TestMetalWater.command --auto-race "$@"
+fi
 # Reuse the same RT preflight and isolated data. The scene bootstrap loads
 # the profile directly; no frontend menu-key navigator is used.
 export FO2_TEST_SCENE="${FO2_TEST_SCENE-derby-puddle}"

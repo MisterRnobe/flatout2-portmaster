@@ -37,6 +37,7 @@ extern "C" uint32_t getD3D9PresentCount();
 extern void fo2MetalDestroyWindow();
 extern void fo2MetalSetRaceActive(bool);
 extern bool fo2MetalDebugReady();
+extern void fo2MetalStartDerbyBenchmark();
 extern bool fo2MetalWaterReady();
 extern bool fo2TestLevelInjected();
 extern void fo2MetalToggleSSR();
@@ -487,8 +488,10 @@ int main(int argc, char** argv) {
     if(!testLevel.empty()){
 #ifdef FO2_METAL
         auto view=fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"));
-        if((view!=fo2render::DebugView::SSR&&view!=fo2render::DebugView::SSRMask)||
-            (std::getenv("FO2_SSR_MATERIALS")&&std::string(std::getenv("FO2_SSR_MATERIALS"))=="0")){
+        bool standardDerby=testLevel=="water-derby"&&view==fo2render::DebugView::Off&&
+            std::string(std::getenv("FO2_REFLECTION_MODE")?std::getenv("FO2_REFLECTION_MODE"):"")=="standard";
+        if(!standardDerby&&((view!=fo2render::DebugView::SSR&&view!=fo2render::DebugView::SSRMask)||
+            (std::getenv("FO2_SSR_MATERIALS")&&std::string(std::getenv("FO2_SSR_MATERIALS"))=="0"))){
             std::fprintf(stderr,"Water test level requires SSR material capture\n");return 2;
         }
 #else
@@ -739,6 +742,10 @@ int main(int argc, char** argv) {
                 std::printf("[FO2 SCENARIO] step %u/%u: %s\n",autoScenario.step(),autoScenario.steps(),update.press==1?"right":"confirm");
             }
             if(update.capture)requestD3D9Screenshot();
+#ifdef FO2_METAL
+            if(update.ready&&sceneMode&&std::getenv("FO2_DERBY_BENCHMARK")&&std::strcmp(std::getenv("FO2_DERBY_BENCHMARK"),"1")==0)
+                fo2MetalStartDerbyBenchmark();
+#endif
             if(update.ready)writeScenario("ready",getD3D9PresentCount(),seconds);
             if(update.cancelled){writeScenario("cancelled",getD3D9PresentCount(),seconds);scenarioExitCode=2;}
             if(update.failed){

@@ -57,6 +57,7 @@ if [[ "${FO2_RT_WATER:-0}" == 1 ]]; then
     else
         result=$?
         if (( result == 77 )); then
+            [[ "${FO2_REFLECTION_MODE:-}" != rt ]] || { echo "RT unavailable on this device"; exit 77; }
             export FO2_RT_WATER=0
             echo 'RT water unavailable; continuing with SSR.'
         else

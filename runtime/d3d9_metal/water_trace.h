@@ -58,6 +58,7 @@ kernel void waterTrace(primitive_acceleration_structure scene [[buffer(0)]],
  float edge=min(min(uv.x,1-uv.x),min(uv.y,1-uv.y));
  float confidence=receiver*smoothstep(0.0,.08,edge)*(1-hit.distance/61.0)*fresnel;
  output.write(float4(ssrRoughRadiance(radiance,opaque,uv,c[3].z,c),confidence),h);
+ hits[pixel].identity.w=1u;
  atomic_fetch_add_explicit(counts+4,1u,memory_order_relaxed);
 }
 )MSL";
@@ -65,14 +66,30 @@ kernel void waterTrace(primitive_acceleration_structure scene [[buffer(0)]],
 // the asynchronous diagnostic worker's camera-relative AS or mutable buffers.
 class WaterTrace {
  id<MTLDevice> device;id<MTLCommandQueue> queue;id<MTLComputePipelineState> pipeline;
+ id<MTLBuffer> lastHits;
  id<MTLTexture> output;uint64_t completed=0;uint32_t lastWaterRays=0;bool fixture=false;double totalMs=0,maxMs=0;
  TraceCarShading carShading;bool carsEnabled=true;
  uint32_t lastMaterialHits=0,lastOffscreenMaterialHits=0,lastRayOnlyMaterialHits=0,lastDetachedHits=0,lastNearVisibleHits=0;
  uint64_t materialHitsTotal=0,offscreenHitsTotal=0,rayOnlyHitsTotal=0,rayOnlyFrames=0,detachedHitsTotal=0,nearVisibleHitsTotal=0;
- id<MTLAccelerationStructure> build(MTLAccelerationStructureDescriptor* descriptor){@autoreleasepool{
-   return buildTraceStructure(device,queue,descriptor);
- }}
 public:
+ void saveHitSources(const std::filesystem::path& path){
+   if(!lastHits)return;
+   auto copy=[device newBufferWithLength:lastHits.length options:MTLResourceStorageModeShared];
+   traceRequire(copy!=nil,"RT hit inspection allocation failed");
+   auto command=[queue commandBuffer];auto blit=[command blitCommandEncoder];
+   [blit copyFromBuffer:lastHits sourceOffset:0 toBuffer:copy destinationOffset:0 size:lastHits.length];
+   [blit endEncoding];traceWait(command);
+   auto words=static_cast<const uint32_t*>(copy.contents);
+   std::vector<uint8_t> pixels(output.width*output.height);
+   for(size_t i=0;i<pixels.size();++i){
+     auto source=words[i*8+7];
+     pixels[i]=source?source:(words[i*8+4]?3:0);
+   }
+   std::ofstream file(path,std::ios::binary);
+   file.exceptions(std::ios::badbit|std::ios::failbit);
+   file<<"P5\n"<<output.width<<" "<<output.height<<"\n255\n";
+   file.write(reinterpret_cast<const char*>(pixels.data()),pixels.size());
+ }
  uint32_t waterRayCount()const{return lastWaterRays;}
  uint32_t materialHitCount()const{return lastMaterialHits;}
  uint32_t offscreenMaterialHitCount()const{return lastOffscreenMaterialHits;}
@@ -100,7 +117,10 @@ public:
    traceRequire(traceProjectionMatches(s.projection,projection)&&traceRasterShiftMatches(constants[6],constants[7],uint32_t(depth.width),uint32_t(depth.height)),"Water RT camera mismatch");
    traceRequire(depth&&color&&normals&&water&&depth.width==color.width&&depth.height==color.height&&
      normals.width==depth.width&&normals.height==depth.height&&water.width==depth.width&&water.height==depth.height,"Water RT texture dimensions mismatch");
-   NSUInteger w=(depth.width+3)/4,h=(depth.height+3)/4;
+   lastHits=nil;
+   const char* quality=std::getenv("FO2_RT_DIVISOR");
+   unsigned divisor=!fixture&&quality&&std::strcmp(quality,"2")==0?2:4;
+   NSUInteger w=(depth.width+divisor-1)/divisor,h=(depth.height+divisor-1)/divisor;
    traceRequire(w>0&&h>0&&w<=2048&&h<=2048,"Water RT output exceeds limit");
    // All commands using the previous output completed before its replacement.
    if(!output||output.width!=w||output.height!=h){output=nil;
@@ -127,20 +147,28 @@ public:
    size_t resident=vb+ib+hitBytes+carBytes+workBytes+output.allocatedSize+44;
    traceRequire(resident<limit&&ps.accelerationStructureSize<limit-resident&&
       ps.buildScratchBufferSize<limit-resident-ps.accelerationStructureSize,"Water RT BLAS memory budget exceeded");
-   auto primitive=build(pd);
+   auto prepared=std::chrono::steady_clock::now();
+   auto command=[queue commandBuffer];
+   auto primitive=encodeTraceBuild(device,command,pd);
+   auto buildEncoded=std::chrono::steady_clock::now();
    // The merged scene is already in this frame's view space. Trace its BLAS
    // directly: an identity-only TLAS adds no geometry or transform information.
    uint32_t zero[11]{};auto counters=[device newBufferWithBytes:zero length:sizeof zero options:MTLResourceStorageModeShared];
    auto hits=[device newBufferWithLength:hitBytes options:MTLResourceStorageModePrivate];
    traceRequire(counters&&hits,"Water RT hit/counter allocation failed");
-   auto command=[queue commandBuffer];auto encoder=[command computeCommandEncoder];traceRequire(encoder!=nil,"Water RT encoder allocation failed");
+   auto encoder=[command computeCommandEncoder];traceRequire(encoder!=nil,"Water RT encoder allocation failed");
    [encoder setComputePipelineState:pipeline];[encoder setAccelerationStructure:primitive atBufferIndex:0];
    [encoder setBytes:constants length:64 atIndex:1];[encoder setBuffer:counters offset:0 atIndex:2];
    [encoder setBuffer:hits offset:0 atIndex:3];
    [encoder setTexture:depth atIndex:0];[encoder setTexture:color atIndex:1];[encoder setTexture:normals atIndex:2];[encoder setTexture:water atIndex:3];[encoder setTexture:output atIndex:4];
    NSUInteger threads=std::min(NSUInteger(64),pipeline.maxTotalThreadsPerThreadgroup);
    [encoder dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];[encoder endEncoding];
-   auto work=carShading.encode(command,cars,indices,hits,counters,output);traceWait(command);carShading.completed(work,cars.size());
+   auto traceEncoded=std::chrono::steady_clock::now();
+   auto work=carShading.encode(command,cars,indices,hits,counters,output);
+   auto shadeEncoded=std::chrono::steady_clock::now();
+   traceWait(command);
+   auto ready=std::chrono::steady_clock::now();
+   carShading.completed(work,cars.size());lastHits=hits;
    ++completed;auto counts=static_cast<const uint32_t*>(counters.contents);lastWaterRays=counts[0];
    traceRequire(counts[4]<=counts[1]&&counts[1]<=counts[0]&&counts[0]<=w*h,"Water RT invalid counters");
    traceRequire(counts[6]<=counts[5]&&counts[5]<=counts[1],"Water RT invalid material counters");
@@ -153,10 +181,14 @@ public:
    if(!fixture&&(completed==1||completed%300==0)){
      const char* session=std::getenv("FO2_METAL_SESSION_DIR");if(session&&*session){
        auto directory=std::filesystem::path(session)/"rt-water";std::filesystem::create_directories(directory);
-       NSDictionary* report=@{@"mode":@"synchronous-hybrid-car-material",@"status":@"running",@"gpu_executed":@YES,
+       auto ms=[](auto end,auto begin){return std::chrono::duration<double,std::milli>(end-begin).count();};
+       NSDictionary* report=@{@"prepare_cpu_wall_ms":@(ms(prepared,start)),
+         @"encode_build_cpu_wall_ms":@(ms(buildEncoded,prepared)),@"encode_trace_cpu_wall_ms":@(ms(traceEncoded,buildEncoded)),
+         @"encode_shade_cpu_wall_ms":@(ms(shadeEncoded,traceEncoded)),@"submit_and_wait_wall_ms":@(ms(ready,shadeEncoded)),
+         @"mode":@"synchronous-hybrid-car-material",@"status":@"running",@"gpu_executed":@YES,
          @"source_frame":@(snapshot.frame),@"display_frame":@(displayFrame),@"completed_frames":@(completed),
          @"full_scene_coverage":@NO,@"offscreen_radiance_supported":@(!cars.empty()),@"car_material_draws":@(cars.size()),
-         @"acceleration_structure_mode":@"direct-primitive",@"rt_queue_submissions_per_frame":@2,
+         @"acceleration_structure_mode":@"direct-primitive",@"rt_queue_submissions_per_frame":@1,@"gpu_build_trace_shade_ms":@(1000*(command.GPUEndTime-command.GPUStartTime)),
          @"car_worklist_enabled":@(carShading.worklistEnabled()),@"car_worklist_bytes":@(workBytes),
          @"car_shade_candidate_threads":@(carShading.candidateThreads()),@"car_full_grid_candidate_threads":@(carShading.baselineThreads()),
          @"material_budget_drops":@(snapshot.carMaterialBudgetDrops),@"material_evictions":@(snapshot.carMaterialEvictions),@"material_invalid":@(snapshot.carMaterialInvalid),

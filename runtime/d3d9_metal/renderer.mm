@@ -1521,6 +1521,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
         for(size_t i=0;i<strength.size();i+=4)strength[i]=strength[i+1]=strength[i+2]=uint8_t(std::min(255u,unsigned(bytes[i+3])*8));
         save("rt-radiance.ppm",bytes,raw->width,raw->height);save("rt-strength-x8.ppm",strength,raw->width,raw->height);
         saveRGBA("rt-water.rgba8",bytes);
+        impl->waterTrace->saveHitSources(folder/"rt-hit-source.pgm");
         for(unsigned mode=0;mode<2;++mode){
           if(!impl->inspectionWeightPS[mode]){
             auto shader=std::make_shared<Shader>();shader->source=reflectionWeightSource(impl->ssrCompositePS->source,mode);
@@ -1543,6 +1544,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"late_scene_reference":@(impl->lateSceneReady),@"receiver_pixels":@(receiverPixels),@"visible_water_receiver_pixels":@(waterPixels),@"half_resolution_nonzero_confidence_pixels":@(hitPixels),
       @"half_resolution_water_nonzero_confidence_pixels":@(waterHitPixels),@"opaque_unknown_pixels":@(cues[0]),@"opaque_cube_pixels":@(cues[1]),
       @"opaque_fixed_specular_pixels":@(cues[2]),@"opaque_water_cue_pixels":@(cues[3]),@"opaque_terrain_specular_pixels":@(cues[4]),
+      @"rt_hit_source_codes":@[@"miss or no ray",@"screen",@"car material",@"geometry without radiance"],
       @"ssr_reference_computed":@(reflectionSSRPassEnabled()),@"rt_reference":reflectionSSRPassEnabled()?@"ssr":@"native-base",@"rt_same_frame_compared":@(rtCompared),@"rt_source_frame":@(impl->currentWaterTraceFrame),
       @"weight_inspection_passes":@(rtCompared?2:0),
       @"weight_encoding":@"row-major RGBA8 UNORM; raw RT is quantized from float texture",

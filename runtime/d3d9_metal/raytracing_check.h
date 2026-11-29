@@ -42,17 +42,24 @@ inline void traceWait(id<MTLCommandBuffer> command){
     throw std::runtime_error(std::string("RT GPU command failed: ")+
       (command.error?command.error.localizedDescription.UTF8String:"unknown error"));
 }
-inline id<MTLAccelerationStructure> buildTraceStructure(id<MTLDevice> device,id<MTLCommandQueue> queue,
+inline id<MTLAccelerationStructure> encodeTraceBuild(id<MTLDevice> device,id<MTLCommandBuffer> command,
                                                        MTLAccelerationStructureDescriptor* descriptor){
   auto sizes=[device accelerationStructureSizesWithDescriptor:descriptor];
   traceRequire(sizes.accelerationStructureSize>0,"RT acceleration structure has zero size");
   auto structure=[device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
   auto scratch=[device newBufferWithLength:std::max(NSUInteger(1),sizes.buildScratchBufferSize) options:MTLResourceStorageModePrivate];
   traceRequire(structure!=nil&&scratch!=nil,"RT acceleration structure/scratch allocation failed");
-  auto command=[queue commandBuffer];auto encoder=[command accelerationStructureCommandEncoder];
+  auto encoder=[command accelerationStructureCommandEncoder];
   traceRequire(encoder!=nil,"RT acceleration structure encoder allocation failed");
   [encoder buildAccelerationStructure:structure descriptor:descriptor scratchBuffer:scratch scratchBufferOffset:0];
-  [encoder endEncoding];traceWait(command);
+  [encoder endEncoding];
+  return structure;
+}
+inline id<MTLAccelerationStructure> buildTraceStructure(id<MTLDevice> device,id<MTLCommandQueue> queue,
+                                                       MTLAccelerationStructureDescriptor* descriptor){
+  auto command=[queue commandBuffer];
+  auto structure=encodeTraceBuild(device,command,descriptor);
+  traceWait(command);
   return structure;
 }
 int checkMetalRayTracing(bool gpu){

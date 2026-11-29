@@ -32,7 +32,7 @@ class RTSceneLauncherTest(unittest.TestCase):
             for name in ['TestMetalWater.command', 'TestMetal.command', 'TestMetalRTRace.command']:
                 shutil.copy2(ROOT/name, root/name)
             (root/'scripts').mkdir()
-            for name in ['prepare_test_scenario.py', 'prepare_scene.py']:
+            for name in ['reflection_mode.sh', 'prepare_test_scenario.py', 'prepare_scene.py']:
                 shutil.copy2(ROOT/'scripts'/name, root/'scripts'/name)
             (root/'scripts/scenes').mkdir()
             shutil.copy2(ROOT/'scripts/scenes/derby-puddle.json', root/'scripts/scenes/derby-puddle.json')
@@ -94,6 +94,15 @@ echo "$1" >> "$FO2_FAKE_LOG"
                 self.assertEqual((root/'gamedata/Savegame/profile').read_text(), 'original')
                 self.assertEqual((root/'gamedata/data.bfs').read_bytes(), archive_before)
             return run, (root/'calls').read_text() if (root/'calls').exists() else ''
+
+    def test_benchmark_modes(self):
+        for mode in ('standard', 'ssr', 'rt'):
+            with self.subTest(mode=mode):
+                run, calls = self.launch(('--mode', mode), dedicated=True)
+                self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
+                self.assertIn('play:auto-race:'+('off' if mode=='standard' else 'ssr'), calls)
+                self.assertIn('water:'+('1' if mode=='rt' else '0'), calls)
+                self.assertIn('layout:derby-puddle', calls)
 
     def test_dedicated_race_uses_rt_and_isolated_derby(self):
         run, calls = self.launch(dedicated=True)

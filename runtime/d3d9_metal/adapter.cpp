@@ -44,7 +44,33 @@ static thread_local int metalRayOnly=0;
 extern "C" int fo2MetalSetRayOnly(int value){int previous=metalRayOnly;metalRayOnly=value>=0&&value<=2?value:0;return previous;}
 extern const char* fo2MetalWaterTraceLabel();
 extern void fo2MetalSetDebugReady(bool);
+static std::atomic<bool> derbyBenchmarkActive{false};
+void fo2MetalStartDerbyBenchmark(){derbyBenchmarkActive.store(true);}
 namespace fo2metal {
+static void sampleDerbyFrame(bool interrupted){
+  using Clock=std::chrono::steady_clock;
+  static Clock::time_point start,previous;
+  static std::vector<double> samples;
+  const auto now=Clock::now();
+  if(start==Clock::time_point{}||interrupted){
+    start=previous=now;samples.clear();return;
+  }
+  double elapsed=std::chrono::duration<double>(now-start).count();
+  double interval=std::chrono::duration<double,std::milli>(now-previous).count();
+  previous=now;
+  if(elapsed-interval/1000<5)return;
+  samples.push_back(interval);
+  if(elapsed<35)return;
+  derbyBenchmarkActive.store(false);
+  std::sort(samples.begin(),samples.end());
+  const char* session=std::getenv("FO2_METAL_SESSION_DIR");
+  if(!session)return;
+  std::ofstream report(std::filesystem::path(session)/"derby-benchmark.json");
+  report<<"{\"mode\":\""<<fo2render::reflectionModeName()<<"\",\"frames\":"<<samples.size()
+        <<",\"median_frame_ms\":"<<samples[(samples.size()-1)/2]
+        <<",\"p95_frame_ms\":"<<samples[size_t(std::ceil(samples.size()*.95))-1]<<"}\n";
+  std::printf("[FO2 BENCH] %zu frames after warmup, report %s/derby-benchmark.json\n",samples.size(),session);
+}
 using namespace fo2render;
 static IDirect3DDevice9 *currentDevice = nullptr;
 static void *hostWindow = nullptr;
@@ -1624,7 +1650,9 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
   renderer->overlay(image, overlay.c_str());
   if(mark){const bool saved=saveDiagnosticMark(*mark,*renderer,image,surfaceImage(back.get()),presentCount.load(),markUnix,markElapsed,frameSSR,frameRTStatus);
     markLabel="MARK "+std::to_string(mark->id)+(saved?" SAVED":" FAILED");markShownUntil=std::chrono::steady_clock::now()+std::chrono::seconds(3);}
-  if (screenshot.exchange(false)) {
+  const bool captureScreenshot=screenshot.exchange(false);
+  if(derbyBenchmarkActive.load())sampleDerbyFrame(bool(mark)||captureScreenshot);
+  if (captureScreenshot) {
     auto pixels = renderer->read(image);
     const char* captureDir=std::getenv("FO2_SCREENSHOT_DIR");
     const std::string folder=captureDir&&*captureDir?captureDir:"work/metal/captures";

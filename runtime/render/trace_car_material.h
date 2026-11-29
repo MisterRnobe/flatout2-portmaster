@@ -92,7 +92,7 @@ kernel void traceCarVertices(constant fo2_vertex_Uniforms& vu [[buffer(0)]],
 }
 kernel void traceCarShade(constant fo2_fragment_Uniforms& pu [[buffer(1)]],constant float* fx [[buffer(2)]],
  device const CarVaryings* varyings [[buffer(3)]],device const uint* indices [[buffer(4)]],
- device const CarHit* hits [[buffer(5)]],constant uint4& range [[buffer(6)]],device atomic_uint* counts [[buffer(7)]],
+ device CarHit* hits [[buffer(5)]],constant uint4& range [[buffer(6)]],device atomic_uint* counts [[buffer(7)]],
  device const uint* activePixels [[buffer(8)]],device const uint4* workRanges [[buffer(9)]],constant uint& materialIndex [[buffer(10)]],
  texture2d<float> s0_texture [[texture(0)]],sampler s0 [[sampler(0)]],
  texturecube<float> s1_texture [[texture(1)]],sampler s1 [[sampler(1)]],
@@ -121,6 +121,7 @@ kernel void traceCarShade(constant fo2_fragment_Uniforms& pu [[buffer(1)]],const
  // reads its ordinary RGBA8 view rather than an sRGB decoding view.
  if(fx[63]>0)rgb=select(12.92*rgb,1.055*pow(rgb,float3(1.0/2.4))-.055,rgb>float3(.0031308));
  output.write(float4(rgb,h.baryConfidence.z),p);
+ hits[p.y*size.x+p.x].identity.w=2u;
  atomic_fetch_add_explicit(counts+5,1u,memory_order_relaxed);
  if(h.identity.y)atomic_fetch_add_explicit(counts+6,1u,memory_order_relaxed);
  if(h.identity.y==1)atomic_fetch_add_explicit(counts+7,1u,memory_order_relaxed);
