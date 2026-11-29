@@ -54,8 +54,13 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--session', type=Path, required=True)
     parser.add_argument('--seed', type=Path, default=ROOT / 'work/metal/scenarios/auto-race/seed')
+    parser.add_argument('--scene', type=Path)
     args = parser.parse_args()
     try:
-        print(prepare(args.source, args.session, args.seed))
+        target = prepare(args.source, args.session, args.seed)
+        if args.scene:
+            from prepare_scene import prepare_scene
+            prepare_scene(args.scene, target)
+        print(target)
     except (OSError, ValueError) as error:
         parser.exit(1, f'Scenario preparation failed: {error}\n')

@@ -16,7 +16,13 @@ trap 'result=$?; if (( result != 0 )); then echo "Metal check failed ($result). 
 echo "Metal test profile: $FO2_LAUNCH_PROFILE"
 echo "Session logs: $FO2_METAL_SESSION_DIR"
 if (( auto_race )); then
-    export FO2_GAME_DIR="$(python3 scripts/prepare_test_scenario.py --source "$PWD/gamedata" --session "$FO2_METAL_SESSION_DIR" --seed "$PWD/work/metal/scenarios/rt-auto-race/seed")"
+    prepare_args=(python3 scripts/prepare_test_scenario.py --source "$PWD/gamedata" --session "$FO2_METAL_SESSION_DIR" --seed "$PWD/work/metal/scenarios/rt-auto-race/seed")
+    if [[ -n "${FO2_TEST_SCENE:-}" ]]; then
+        [[ "$FO2_TEST_SCENE" == derby-puddle ]] || { echo 'Unknown test scene'; exit 2; }
+        prepare_args+=(--scene "${FO2_TEST_SCENE_FILE:-$PWD/scripts/scenes/derby-puddle.json}")
+    fi
+    FO2_GAME_DIR="$("${prepare_args[@]}")"
+    export FO2_GAME_DIR
     export FO2_TEST_SCENARIO=auto-race FO2_TEST_LEVEL=water-derby
     export FO2_SCENARIO_STATUS="$FO2_METAL_SESSION_DIR/scenario-status.json"
     echo "Automatic Derby Bowl 2 (level 56). Isolated saves: $FO2_GAME_DIR/Savegame"
@@ -84,7 +90,7 @@ PY
     fi
 fi
 echo 'Compiling HLSL fixtures through the lifted D3DX…'
-FO2_TEST_LEVEL= FO2_TEST_SCENARIO=manual ./work/metal/fo2-metal "$PWD/gamedata" --check-runtime
+FO2_TEST_SCENE= FO2_TEST_LEVEL= FO2_TEST_SCENARIO=manual ./work/metal/fo2-metal "$PWD/gamedata" --check-runtime
 echo 'Compiling captured shaders on the Metal device…'
 ./work/metal/fo2-metal --metal-compile-shaders "$FO2_SHADER_CAPTURE"
 # HUD diagnosis is deferred; keep it available as an explicit opt-in.

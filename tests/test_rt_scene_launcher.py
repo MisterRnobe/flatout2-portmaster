@@ -9,13 +9,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RTSceneLauncherTest(unittest.TestCase):
-    def launch(self, args=(), result=0, snapshot=True, water_result=0, dedicated=False, gain=None, replacement=None):
+    def launch(self, args=(), result=0, snapshot=True, water_result=0, dedicated=False, gain=None, replacement=None, scene=None, bad_scene=False):
         with tempfile.TemporaryDirectory(prefix='fo2-rt-launcher-') as temp:
             root = Path(temp)
             for name in ['TestMetalWater.command', 'TestMetal.command', 'TestMetalRTRace.command']:
                 shutil.copy2(ROOT/name, root/name)
             (root/'scripts').mkdir()
-            shutil.copy2(ROOT/'scripts/prepare_test_scenario.py', root/'scripts/prepare_test_scenario.py')
+            for name in ['prepare_test_scenario.py', 'prepare_scene.py']:
+                shutil.copy2(ROOT/'scripts'/name, root/'scripts'/name)
+            (root/'scripts/scenes').mkdir()
+            shutil.copy2(ROOT/'scripts/scenes/derby-puddle.json', root/'scripts/scenes/derby-puddle.json')
+            if bad_scene: (root/'scripts/scenes/derby-puddle.json').write_text('{"level":57}')
             if dedicated or '--auto-race' in args:
                 (root/'gamedata/Savegame').mkdir(parents=True)
                 (root/'gamedata/Savegame/profile').write_text('original')
@@ -29,6 +33,7 @@ class RTSceneLauncherTest(unittest.TestCase):
             binary = root/'work/metal/fo2-metal'
             binary.parent.mkdir(parents=True)
             binary.write_text('''#!/bin/bash
+if [[ "${2:-}" == --check-runtime && -n "${FO2_TEST_SCENE:-}" ]]; then exit 8; fi
 if [[ "$1" == --metal-check-raytracing-water ]]; then
     echo "$1" >> "$FO2_FAKE_LOG"
     exit "$FO2_FAKE_WATER_RESULT"
@@ -44,28 +49,31 @@ echo "$1" >> "$FO2_FAKE_LOG"
             play.write_text('#!/bin/bash\necho "play:$FO2_TEST_SCENARIO:$FO2_DEBUG_VIEW" >> "$FO2_FAKE_LOG"\necho "live:$FO2_RT_LIVE_DIAGNOSTIC" >> "$FO2_FAKE_LOG"\necho "water:$FO2_RT_WATER" >> "$FO2_FAKE_LOG"\n'
                             'echo "level:${FO2_TEST_LEVEL:-manual}" >> "$FO2_FAKE_LOG"\n'
                             'echo "replacement:${FO2_WATER_REPLACE_REFLECTION:-0}" >> "$FO2_FAKE_LOG"\n'
+                            'echo "layout:${FO2_TEST_SCENE:-off}" >> "$FO2_FAKE_LOG"\n'
                             'echo "gain:${FO2_WATER_REFLECTION_GAIN:-1}" >> "$FO2_FAKE_LOG"\n'
                             'if [[ "$FO2_TEST_SCENARIO" == auto-race ]]; then\n'
                             '  [[ "$FO2_GAME_DIR" -ef "$FO2_METAL_SESSION_DIR/gamedata" ]] || exit 9\n'
                             '  echo changed > "$FO2_GAME_DIR/Savegame/profile"\nfi\n')
             play.chmod(0o755)
             if snapshot:
-                scene = root/'work/metal/runs/old run/rt-view-scene'
-                scene.mkdir(parents=True)
-                (scene/'scene.json').write_text('{}')
+                snapshot_scene = root/'work/metal/runs/old run/rt-view-scene'
+                snapshot_scene.mkdir(parents=True)
+                (snapshot_scene/'scene.json').write_text('{}')
             env = dict(os.environ, FO2_FAKE_LOG=str(root/'calls'), FO2_FAKE_RT_RESULT=str(result), FO2_FAKE_WATER_RESULT=str(water_result), FO2_WATER_PHYSICS_TRACE='0')
-            for name in ['FO2_RT_SCENE_DIR', 'FO2_METAL_SESSION_DIR', 'FO2_MEMORY_CHECK']:
+            for name in ['FO2_RT_SCENE_DIR', 'FO2_METAL_SESSION_DIR', 'FO2_MEMORY_CHECK', 'FO2_TEST_SCENE_FILE']:
                 env.pop(name, None)
+            if scene is None: env.pop('FO2_TEST_SCENE', None)
+            else: env['FO2_TEST_SCENE'] = scene
             if replacement is None: env.pop('FO2_WATER_REPLACE_REFLECTION', None)
             else: env['FO2_WATER_REPLACE_REFLECTION'] = str(replacement)
             if gain is None: env.pop('FO2_WATER_REFLECTION_GAIN', None)
             else: env['FO2_WATER_REFLECTION_GAIN'] = str(gain)
             run = subprocess.run(['bash', str(root/('TestMetalRTRace.command' if dedicated else 'TestMetalWater.command')), *args], env=env,
                                  capture_output=True, text=True, timeout=30)
-            self.assertTrue((root/'calls').exists(), run.stdout+run.stderr)
+            if not bad_scene: self.assertTrue((root/'calls').exists(), run.stdout+run.stderr)
             if dedicated or '--auto-race' in args:
                 self.assertEqual((root/'gamedata/Savegame/profile').read_text(), 'original')
-            return run, (root/'calls').read_text()
+            return run, (root/'calls').read_text() if (root/'calls').exists() else ''
 
     def test_dedicated_race_uses_rt_and_isolated_derby(self):
         run, calls = self.launch(dedicated=True)
@@ -75,6 +83,7 @@ echo "$1" >> "$FO2_FAKE_LOG"
         self.assertIn('water:1', calls)
         self.assertIn('gain:1', calls)
         self.assertIn('replacement:1', calls)
+        self.assertIn('layout:derby-puddle', calls)
         self.assertIn('--metal-check-raytracing-water', calls)
 
     def test_dedicated_race_allows_explicit_diagnostic_gain(self):
@@ -90,6 +99,17 @@ echo "$1" >> "$FO2_FAKE_LOG"
             run, calls = self.launch(dedicated=dedicated, replacement=0 if dedicated else None)
             self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
             self.assertIn('replacement:0', calls)
+
+    def test_invalid_scene_stops_before_preflight_or_gameplay(self):
+        run, calls = self.launch(dedicated=True, bad_scene=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(calls, '')
+        self.assertIn('Scene requires Derby Bowl 2', run.stdout+run.stderr)
+
+    def test_scene_bootstrap_can_be_explicitly_disabled(self):
+        run, calls = self.launch(dedicated=True, scene='')
+        self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
+        self.assertIn('layout:off', calls)
 
     def test_automatic_race_preserves_mask_and_rt_fallback(self):
         run, calls = self.launch(('--auto-race', '--rt-water', '--mask'), water_result=77)

@@ -46,5 +46,13 @@ int main() {
   assert(direct.tick(25,1840,false,false,true).press==-1);
   assert(!direct.tick(26,1900,true,false,true).ready);
   assert(direct.tick(27,1960,true,true,true).ready);
+  RaceScenario scene(true,true,true);assert(scene.steps()==1);
+  scene.tick(0,0,false);scene.tick(1,60,false);
+  assert(scene.tick(5,300,false).press==-1&&scene.step()==0); // no frontend input
+  assert(scene.tick(10,600,false,false,true).press==0&&scene.step()==1);
+  assert(scene.tick(10.3,620,false,false,true).release==0);
+  assert(scene.tick(15,900,false,false,true).press==-1); // never repeatedly confirm
+  assert(!scene.tick(16,960,true,false,true).ready); // wait for placement audit
+  assert(scene.tick(17,1020,true,true,true).ready);
   std::puts("Scenario checks passed: finite route, physics-confirmed readiness, frame stalls, timeout, cancellation and input release");
 }

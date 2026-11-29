@@ -1,4 +1,5 @@
 #include "test_level_script.h"
+#include "test_scene_script.h"
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 static void testOffcameraLiftedScope();
@@ -1568,13 +1569,19 @@ extern "C" { uint32_t g_recomp_skip_function=0; } // a skippable function return
 // script 512 bytes at a time; at 0x524276 eax is the count just read and esi the buffer. A car's camera.ini starts with
 // "Cameras=" and has five cameras (the other camera files have another count); at its end this text is read as more of
 // the file. Only the language itself is used: the game does not open every Lua library.
+#include "test_scene_runtime.inc"
 static fo2test::WaterLevelScript waterLevelScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-canal";}());
-static fo2test::AutoRaceMenuScript autoRaceMenuScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&(std::string(level)=="water-canal"||std::string(level)=="water-derby");}(),[]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-derby";}());
+static fo2test::AutoRaceMenuScript autoRaceMenuScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return !fo2SceneMode()&&level&&(std::string(level)=="water-canal"||std::string(level)=="water-derby");}(),[]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-derby";}());
 static std::atomic<bool> waterLevelInjectedReady{false};
 bool fo2TestLevelInjected(){return waterLevelInjectedReady.load(std::memory_order_acquire);}
 static void fo2TestLevelRead(){
     const uint32_t count=g_eax,buffer=g_esi;
     if(count>512)return;
+    if(fo2SceneMode()){
+      fo2SceneLoad();auto scene=fo2SceneScript->read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
+      if(!scene.empty()){std::memcpy(ptr(buffer,scene.size()),scene.data(),scene.size());g_eax=scene.size();
+        std::puts("[FO2 SCENE] Isolated profile/race or start-grid script appended");}return;
+    }
     auto extra=waterLevelScript.read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
     waterLevelInjectedReady.store(waterLevelScript.injected(),std::memory_order_release);
     if(!extra.empty()){std::memcpy(ptr(buffer,extra.size()),extra.data(),extra.size());g_eax=extra.size();
@@ -1677,6 +1684,7 @@ static void fo2WaterSemanticTrace(){
 extern "C" void recomp_hook(uint32_t va){
     if(va==0x0056C850u){
         fo2WaterSemanticTrace();
+        fo2ScenePlacementTick();
         lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count(),std::memory_order_relaxed);physicsSteps.fetch_add(1,std::memory_order_relaxed);
         // FO2_PHYSICS_HALF=1: the game runs a tick every 10 ms and steps its physics world in each. The world step takes
         // its time step as an argument ([esp+8], 0.01) and its forces are computed inside it: here it runs one tick in

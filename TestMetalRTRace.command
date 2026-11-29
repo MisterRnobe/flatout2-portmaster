@@ -1,10 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-# Reuse the same RT preflight, logging and bounded menu navigator as the
-# manual water test. Direct Derby Bowl 2 startup only runs in isolated data.
+# Reuse the same RT preflight and isolated data. The scene bootstrap loads
+# the profile directly; no frontend menu-key navigator is used.
+export FO2_TEST_SCENE="${FO2_TEST_SCENE-derby-puddle}"
+if [[ -n "$FO2_TEST_SCENE" ]]; then export FO2_VIDEOS=0; fi
 export FO2_WATER_REPLACE_REFLECTION="${FO2_WATER_REPLACE_REFLECTION:-1}"
 export FO2_WATER_REFLECTION_GAIN="${FO2_WATER_REFLECTION_GAIN:-1}"
+echo "Scene: ${FO2_TEST_SCENE:-legacy menu route}; loading first, then the prepared scene."
 echo "Puddle environment replacement: $FO2_WATER_REPLACE_REFLECTION (1 = enabled)"
 echo "Puddle reflection visibility gain: $FO2_WATER_REFLECTION_GAIN (1 = original strength)"
 exec ./TestMetalWater.command --rt-water --auto-race "$@"

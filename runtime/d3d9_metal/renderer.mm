@@ -61,6 +61,7 @@ void fo2MetalDestroyWindow() {
     metalView = nullptr;
   }
 }
+extern bool fo2TestSceneCurtain();
 namespace fo2render {
 namespace {
 std::filesystem::path traceCaptureDirectory(){
@@ -230,6 +231,7 @@ struct Renderer::Impl {
   bool lateSceneReady=false;
   std::unordered_map<std::string,std::shared_ptr<Shader>> materialShaders;
   std::array<uint64_t,5> materialDraws{};
+  std::shared_ptr<Image> sceneCurtain;
   struct WaterLayer {bool active=false;std::shared_ptr<Image> sourceColor,sourceDepth,normals,depth,color,legacy;};
   std::array<WaterLayer,4> waterLayers;
   std::unordered_map<std::string,std::shared_ptr<Shader>> legacyWaterShaders;
@@ -1505,7 +1507,13 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
     if (impl->layer) {
       id<CAMetalDrawable> drawable = [impl->layer nextDrawable];
       if (drawable) {
-        impl->blit(impl->image(image), drawable.texture);
+        auto shown=image;
+        if(fo2TestSceneCurtain()){
+          if(!impl->sceneCurtain){impl->sceneCurtain=std::make_shared<Image>();impl->sceneCurtain->width=impl->sceneCurtain->height=1;
+            impl->sceneCurtain->rgba={Bytes{12,18,24,255}};}
+          shown=impl->sceneCurtain;
+        }
+        impl->blit(impl->image(shown), drawable.texture);
         [impl->command presentDrawable:drawable];
       }
     }

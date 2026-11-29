@@ -79,3 +79,7 @@ The macOS race test now opts into `FO2_WATER_REPLACE_REFLECTION=1` with unit dia
 ### Startup timing follow-up
 
 `FO2_STARTUP_TRACE=1` now adds bounded pre-Present surface LockRect/UnlockRect entry/return records (including deferred bridge calls and actual guest return PC). Changes are limited to host/runtime diagnostics, plus `scripts/summarize_startup.py` and automatic summary generation from `PlayMetal.command`. No lift regeneration, rendering equation or iOS checkpoint change is required. Live timing acceptance awaits the next desktop launch.
+
+### Direct scene follow-up (2026-11-29)
+
+The desktop `TestMetalRTRace.command` now generates an isolated eight-car puddle layout and uses the native auto-profile success callback to start level 56 without frontend key navigation. Shared additions are `test_scene_script.h`, `test_scene_runtime.inc`, the guest runtime declarations and a display-only curtain in Metal `present`. Take the runtime functions together with that renderer change (`fo2TestSceneCurtain` is a new host symbol); no lifted ABI/hooks/code regeneration is needed. The editable layout and generator live under `scripts/`. Actual car transforms are read only; native spawn code consumes the generated Startpoints data. Native AI parking is best effort and not release-build accepted. Desktop engine/profile/grid and presentation acceptance is pending; the frozen iOS checkpoint remains unchanged. iOS may omit the desktop launcher/UI integration but should preserve the paired symbol or omit its presentation hook too.

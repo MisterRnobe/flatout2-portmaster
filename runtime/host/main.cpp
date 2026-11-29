@@ -497,7 +497,9 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,"Water test level may only run with a per-session copy of gamedata\n");return 2;
         }
     }
-    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty());
+    const char* sceneEnv=std::getenv("FO2_TEST_SCENE");const bool sceneMode=sceneEnv&&std::string(sceneEnv)=="derby-puddle";
+    if(sceneEnv&&*sceneEnv&&(!sceneMode||testLevel!="water-derby")){std::fprintf(stderr,"Scene requires isolated Derby Bowl 2\n");return 2;}
+    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode);
     if(autoScenario.enabled())config.autoAdvance=false;
     int scenarioExitCode=0;
     auto writeScenario=[&](const char* state,uint32_t frame,double elapsed){
@@ -507,7 +509,8 @@ int main(int argc, char** argv) {
             file << "{\"state\":\"" << state << "\",\"frame\":" << frame
                  << ",\"elapsed\":" << elapsed << ",\"steps\":" << autoScenario.step()
                  << ",\"test_level\":\"" << (testLevel.empty()?"default":testLevel) << "\",\"water_ready\":"
-                 << (testLevel=="water-canal"&&std::strcmp(state,"ready")==0?"true":"false") << "}\n";
+                 << (testLevel=="water-canal"&&std::strcmp(state,"ready")==0?"true":"false")
+                 << ",\"scene_layout_verified\":" << (sceneMode&&fo2TestSceneReady()?"true":"false") << "}\n";
         }
     };
 
@@ -629,6 +632,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    bool sceneAuditFailed=false;unsigned sceneTitleSecond=0;
+    setGuestSceneCurtain(sceneMode);
+    if(sceneMode)SDL_SetWindowTitle(g_window,"FlatOut 2 - preparing puddle scene");
+
     // Alien Shooter 2 presents with D3DSWAPEFFECT_COPY and draws over its previous frame: one back buffer,
     // as it asks for (two in rotation made every other frame start from another picture: black flicker).
     setD3D9Compatibility(true, 1);
@@ -707,7 +714,22 @@ int main(int argc, char** argv) {
             viewReady=fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"))==fo2render::DebugView::Off||fo2MetalDebugReady();
             if(testLevel=="water-canal")viewReady=viewReady&&fo2TestLevelInjected()&&fo2MetalWaterReady();
 #endif
+            if(sceneMode){
+                viewReady=viewReady&&fo2TestSceneReady();
+                if(!sceneAuditFailed&&fo2TestSceneChecked()&&!fo2TestSceneReady()){
+                    sceneAuditFailed=true;autoScenario.cancel();
+                    std::puts("[FO2 SCENE] Placement audit failed; releasing automation and showing the game. See scene-placement.json.");
+                }
+                if(fo2TestSceneCurtain()&&unsigned(seconds)!=sceneTitleSecond){
+                    sceneTitleSecond=unsigned(seconds);auto title="FlatOut 2 - loading puddle scene ("+std::to_string(sceneTitleSecond)+"s)";
+                    SDL_SetWindowTitle(g_window,title.c_str());
+                }
+            }
             auto update=autoScenario.tick(seconds,getD3D9PresentCount(),fo2InRace(),viewReady,fo2RaceStepping());
+            if(sceneMode&&(update.ready||update.failed||update.cancelled)){
+                setGuestSceneCurtain(false);
+                SDL_SetWindowTitle(g_window,"FlatOut 2");
+            }
             auto button=[](int action){return action==1?SDL_CONTROLLER_BUTTON_DPAD_RIGHT:SDL_CONTROLLER_BUTTON_A;};
             if(update.release>=0){g_gamepad.button(button(update.release),false,fo2InRace(),padSetKey);publishGamepad();}
             if(update.press>=0){
