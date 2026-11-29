@@ -169,6 +169,9 @@ lets you select a button that another button covers. Reset restores the
 selected profile. Save applies the draft and stores it in the iOS sandbox.
 The Race profile also applies to derby. Skip can be positioned in the Stunt
 and Flight previews and appears in play when the game draws its prompt.
+The touch overlay and editor preview use the original icons read from the
+imported `data.bfs`. If an atlas is unavailable, its buttons display text.
+The editor's button picker and VoiceOver expose the action names.
 
 On iPhone 15 Pro Simulator, the Options entry opened the editor, drag and resize
 worked in Race, Stunt and Flight, and Reset restored Menu independently. After
