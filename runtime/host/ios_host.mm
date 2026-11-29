@@ -384,6 +384,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     std::string mode;
     size_t renderIndex = 0, fpsIndex = 0;
     bool benchmark = false;
+    bool ssr = false;
     std::string benchmarkDrawables;
     bool hasLaunchOptions = false;
     for(int i=1;i<argc;++i){
@@ -399,13 +400,17 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             hasLaunchOptions = true;
         }
         if (arg == "--ios-benchmark") benchmark = true;
+        if (arg == "--ios-ssr") {
+            ssr = true;
+            hasLaunchOptions = true;
+        }
         if (arg.rfind("--ios-drawables=", 0) == 0) benchmarkDrawables = arg.substr(16);
     }
     if (renderIndex >= renderSizes.size() || fpsIndex >= fpsLimits.size() ||
         (hasLaunchOptions && mode != "play" && mode != "race") || (benchmark && mode != "race") ||
         (!benchmarkDrawables.empty() &&
          (!benchmark || (benchmarkDrawables != "2" && benchmarkDrawables != "3")))) {
-        std::fprintf(stderr, "[FO2 IOS] Invalid render/FPS arguments or launch mode\n");
+        std::fprintf(stderr, "[FO2 IOS] Invalid graphics arguments or launch mode\n");
         statusLabel.text = @"Некорректные параметры запуска";
         launcherOptions.hidden = YES;
         writeResult(mode, "failed", 2);
@@ -443,6 +448,11 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
         setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
+        if (ssr) {
+            setenv("FO2_DEBUG_VIEW", "ssr", 1);
+            setenv("FO2_SSR_MATERIALS", "1", 1);
+        }
+        std::printf("[FO2 IOS] SSR %s\n", ssr ? "enabled for this run" : "off");
         // Two display buffers can stall Present for an extra refresh on iPhone.
         const char* drawables = fpsLimits[fpsIndex] == "60" ? "3" : "2";
         if (!benchmarkDrawables.empty()) drawables = benchmarkDrawables.c_str();
