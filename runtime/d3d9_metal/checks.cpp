@@ -589,6 +589,11 @@ static void checkHybridWaterComposite(Renderer& renderer,const Draw& fixture){
   solid(rt,{255,0,0,128});solid(base,{255,255,0,255});nearPixel(render(),8,8,{255,255,0,255},"Replacement overwrote a HUD overlay");
   solid(base,{128,128,128,255});solid(authored,{0,0,0,255});
   nearPixel(render(),8,8,{128,128,128,255},"Rejected replacement retained a dark Fresnel overlay");
+  c[4]=2;
+  nearPixel(render(),8,8,{255,128,128,255},"Clean water lost its lit base or attenuated authored reflection twice");
+  solid(base,{255,255,0,255});
+  nearPixel(render(),8,8,{255,255,0,255},"Clean puddle reflection leaked onto HUD");
+  solid(base,{128,128,128,255});c[4]=1;
   // A partially accepted replacement must retain original water for the
   // rejected fraction, independent of the diagnostic Fresnel overlay gain.
   solid(authored,{96,96,96,255});

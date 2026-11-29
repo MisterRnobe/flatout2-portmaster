@@ -237,6 +237,9 @@ struct Renderer::Impl {
   std::unordered_map<std::string,std::shared_ptr<Shader>> materialShaders;
   std::array<uint64_t,5> materialDraws{};
   std::shared_ptr<Image> sceneCurtain;
+  static bool cleanRTWater(){
+    return waterLegacyCubeDisabled() && reflectionMode()==ReflectionMode::RT;
+  }
   struct WaterReplacementAudit {uint64_t physical=0,window=0,blend=0,alphaTest=0,fill=0,srgb=0,eligible=0,straightAlpha=0;unsigned lastSrc=0,lastDst=0,lastBlend=0;};
   struct WaterLayer {bool active=false;std::shared_ptr<Image> sourceColor,sourceDepth,normals,depth,color,legacy;WaterReplacementAudit replacement;};
   std::array<WaterLayer,4> waterLayers;
@@ -1054,6 +1057,7 @@ void Renderer::draw(const Draw &input) {
             vertexCount:d.count
           instanceCount:d.instanceCount];
   }
+  bool removedNativeCube=false;
   if(waterLegacyCubeDisabled()&&physical&&input.ps->physicalWaterFamily==1&&
       waterLegacyBlend(input.raster,input.colorSrgb)!=WaterLegacyBlend::Unsupported){
     try{
@@ -1064,7 +1068,7 @@ void Renderer::draw(const Draw &input) {
       remove.raster.depthWrite=false;remove.raster.depthCompare=Compare::LessEqual;
       remove.raster.blendOn=true;remove.raster.src=remove.raster.dst=Blend::One;remove.raster.blend=BlendOp::ReverseSubtract;remove.raster.colorMask=7;
       remove.effects[59]=waterLegacyBlend(input.raster,input.colorSrgb)==WaterLegacyBlend::StraightAlpha?1:0;
-      draw(remove);++impl->waterCubeRemovedDraws;
+      draw(remove);removedNativeCube=true;++impl->waterCubeRemovedDraws;
       if(impl->waterCubeRemovedDraws==1)std::printf("[FO2 WATER CUBE] verified puddle environment RGB removed before late lighting; alpha retained\n");
     }catch(const std::exception& error){
       if(impl->waterCubeRemovalErrors++<8)std::fprintf(stderr,"[FO2 WATER CUBE] removal failed: %s\n",error.what());
@@ -1087,7 +1091,7 @@ void Renderer::draw(const Draw &input) {
         if(!layer.normals||layer.normals->width!=impl->width||layer.normals->height!=impl->height){layer.normals=impl->colorImage();layer.color=impl->colorImage();layer.depth.reset();}
         if(!layer.depth||layer.depth->stencil!=input.depth->stencil){layer.depth=std::make_shared<Image>();layer.depth->width=impl->width;layer.depth->height=impl->height;layer.depth->depth=true;layer.depth->stencil=input.depth->stencil;}
         float zero[4]{};clear(layer.normals,{},1,zero,1,0);
-        if(waterReplacementEnabled()){
+        if((waterReplacementEnabled()||Impl::cleanRTWater())){
           if(!layer.legacy||layer.legacy->width!=impl->width||layer.legacy->height!=impl->height)layer.legacy=impl->colorImage();
           clear(layer.legacy,{},1,zero,1,0);
         }
@@ -1106,9 +1110,10 @@ void Renderer::draw(const Draw &input) {
         surface.ps=input.ps->waterVariant;
       }else surface.ps=input.ps->waterVariant;
       surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
-      if(waterReplacementEnabled()&&layer.legacy){
+      if((waterReplacementEnabled()||Impl::cleanRTWater())&&layer.legacy){
         const auto blendMode=waterLegacyBlend(input.raster,input.colorSrgb);
-        bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported;
+        bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported&&
+                     (!Impl::cleanRTWater()||removedNativeCube);
         surface.effects[59]=replace&&blendMode==WaterLegacyBlend::StraightAlpha?1:0;
         auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
           audit.blend+=bool(input.raster.blendOn)&&blendMode==WaterLegacyBlend::Unsupported;audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;audit.straightAlpha+=replace&&blendMode==WaterLegacyBlend::StraightAlpha;
@@ -1359,7 +1364,7 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
   }catch(const std::exception& e){impl->rtWaterOn=false;waterTraceState=3;impl->waterTraceScene.disable();impl->waterTrace.reset();
     std::fprintf(stderr,"[FO2 RT WATER] Disabled: %s; fallback=%s\n",e.what(),reflectionSSRPassEnabled()?"SSR":"native base (SSR disabled)");}
   impl->currentWaterTrace=rtWater;impl->currentWaterTraceFrame=impl->frames;
-  constants[4]=rtWater?1:0;std::memcpy(d.psConstants.data(),constants,sizeof constants);d.textures[8]=rtWater;d.textures[9]=waterReplacementEnabled()&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;
+  constants[4]=rtWater?(Impl::cleanRTWater()?2:1):0;std::memcpy(d.psConstants.data(),constants,sizeof constants);d.textures[8]=rtWater;d.textures[9]=(waterReplacementEnabled()||Impl::cleanRTWater())&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;
   d.color=impl->debugOutput;d.ps=impl->ssrCompositePS;d.raster.viewport[2]=impl->width;d.raster.viewport[3]=impl->height;
   d.textures[0]=base;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->ssrHalf;d.textures[3]=impl->materialSaved;d.textures[4]=water?water->normals:nullptr;d.textures[5]=impl->lateSceneReady?impl->lateScene:(water?water->color:impl->debugScene);d.textures[6]=impl->debugDepth;d.textures[7]=water?water->depth:impl->debugDepth;draw(d);
   if(impl->frames%300==0){
@@ -1463,7 +1468,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
     if(impl->lateSceneReady)save("pre-hud-scene.ppm",read(impl->lateScene),impl->width,impl->height);
     if(water)save("water-pass-scene.ppm",read(water->color),impl->width,impl->height);
     uint64_t replacementPixels=0;
-    if(waterReplacementEnabled()&&water&&water->legacy){auto metadata=read(water->legacy);
+    if((waterReplacementEnabled()||Impl::cleanRTWater())&&water&&water->legacy){auto metadata=read(water->legacy);
       save("water-legacy-delta.ppm",metadata,impl->width,impl->height);saveRGBA("water-legacy-metadata.rgba8",metadata);
       for(size_t i=3;i<metadata.size();i+=4)if(metadata[i]>1)++replacementPixels;
     }
@@ -1501,8 +1506,8 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       save("base.ppm",before,impl->width,impl->height);save("composite.ppm",after,impl->width,impl->height);
       save("difference-x8.ppm",difference,impl->width,impl->height);
       if(rtCompared){
-        c[4]=1;d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);
-        d.textures[8]=impl->currentWaterTrace;d.textures[9]=waterReplacementEnabled()&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;draw(d);auto hybrid=read(composite),rtDifference=after;
+        c[4]=Impl::cleanRTWater()?2:1;d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);
+        d.textures[8]=impl->currentWaterTrace;d.textures[9]=(waterReplacementEnabled()||Impl::cleanRTWater())&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;draw(d);auto hybrid=read(composite),rtDifference=after;
         for(size_t i=0;i<after.size();i+=4){unsigned maximum=0;
           for(unsigned k=0;k<3;++k){unsigned delta=unsigned(std::abs(int(after[i+k])-int(hybrid[i+k])));
             maximum=std::max(maximum,delta);rtDifference[i+k]=uint8_t(std::min(255u,delta*8));}
@@ -1553,7 +1558,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"water_legacy_cube_disabled_requested":@(waterLegacyCubeDisabled()),
       @"water_cube_removed_draws_total":@(impl->waterCubeRemovedDraws),@"water_cube_removal_errors_total":@(impl->waterCubeRemovalErrors),
       @"water_reflection_gain":@(waterReflectionGain()),
-      @"water_legacy_replacement_enabled":@(waterReplacementEnabled()),@"water_legacy_replacement_pixels":@(replacementPixels),
+      @"clean_rt_authored_weight":@(Impl::cleanRTWater()),@"water_legacy_replacement_enabled":@(waterReplacementEnabled()),@"water_legacy_replacement_pixels":@(replacementPixels),
       @"water_legacy_draw_audit":water?@{@"physical":@(water->replacement.physical),@"window_family":@(water->replacement.window),
         @"blend_rejected":@(water->replacement.blend),@"alpha_test_rejected":@0,@"alpha_test_draws":@(water->replacement.alphaTest),@"straight_alpha_accepted":@(water->replacement.straightAlpha),@"fill_rejected":@(water->replacement.fill),@"srgb_rejected":@(water->replacement.srgb),
         @"eligible":@(water->replacement.eligible),@"last_window_src":@(water->replacement.lastSrc),@"last_window_dst":@(water->replacement.lastDst),@"last_window_blend_op":@(water->replacement.lastBlend)}:@{},
