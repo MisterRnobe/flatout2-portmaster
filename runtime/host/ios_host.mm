@@ -384,6 +384,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     std::string mode;
     size_t renderIndex = 0, fpsIndex = 0;
     bool benchmark = false;
+    std::string benchmarkDrawables;
     bool hasLaunchOptions = false;
     for(int i=1;i<argc;++i){
         const std::string arg=argv[i];
@@ -398,9 +399,12 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             hasLaunchOptions = true;
         }
         if (arg == "--ios-benchmark") benchmark = true;
+        if (arg.rfind("--ios-drawables=", 0) == 0) benchmarkDrawables = arg.substr(16);
     }
     if (renderIndex >= renderSizes.size() || fpsIndex >= fpsLimits.size() ||
-        (hasLaunchOptions && mode != "play" && mode != "race") || (benchmark && mode != "race")) {
+        (hasLaunchOptions && mode != "play" && mode != "race") || (benchmark && mode != "race") ||
+        (!benchmarkDrawables.empty() &&
+         (!benchmark || (benchmarkDrawables != "2" && benchmarkDrawables != "3")))) {
         std::fprintf(stderr, "[FO2 IOS] Invalid render/FPS arguments or launch mode\n");
         statusLabel.text = @"Некорректные параметры запуска";
         launcherOptions.hidden = YES;
@@ -439,7 +443,10 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
         setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
+        unsetenv("FO2_IOS_DRAWABLE_COUNT");
         if (benchmark) {
+            if (!benchmarkDrawables.empty())
+                setenv("FO2_IOS_DRAWABLE_COUNT", benchmarkDrawables.c_str(), 1);
             setenv("FO2_IOS_BENCHMARK", "1", 1);
             setenv("FO2_SCREENSHOT_DIR", (sessionPath + "/captures").c_str(), 1);
         }
