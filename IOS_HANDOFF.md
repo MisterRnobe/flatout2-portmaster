@@ -103,3 +103,8 @@ Desktop parked-scene Lua now sets the verified `Settings.GlobalRules.DerbyStandi
 ### Frontend Lua-property crash correction (2026-11-29)
 
 Remove the direct GlobalRules assignment from generated scene frontend Lua. Desktop profile loading crashed in the lifted Lua error path after that addition. The existing scoped native physics callback is now the sole idle-rule override at 0x69c260, with readback audit unchanged. This correction changes no binary or lifted ABI. Desktop startup/long-term parking confirmation is pending; frozen iOS checkpoints remain unchanged.
+
+
+### Straight-alpha puddle replacement (2026-11-29)
+
+`water_replacement.h` now classifies supported linear RGB blend states and scales private metadata by original fragment alpha for SrcAlpha/InvSrcAlpha/Add. The paired renderer change sets reserved private effects[59]; take both together. Original alpha tests remain active, with unsupported blends/sRGB retaining fallback. `checks.cpp` adds a blended original-shader/black-cube pixel oracle. No lifted regeneration or composite ABI change is needed. Normal/ASan CPU checks pass; desktop GPU fixture/appearance acceptance is pending. Frozen iOS checkpoints remain unchanged.

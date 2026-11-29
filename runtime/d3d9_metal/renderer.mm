@@ -234,7 +234,7 @@ struct Renderer::Impl {
   std::unordered_map<std::string,std::shared_ptr<Shader>> materialShaders;
   std::array<uint64_t,5> materialDraws{};
   std::shared_ptr<Image> sceneCurtain;
-  struct WaterReplacementAudit {uint64_t physical=0,window=0,blend=0,alphaTest=0,fill=0,srgb=0,eligible=0;unsigned lastSrc=0,lastDst=0,lastBlend=0;};
+  struct WaterReplacementAudit {uint64_t physical=0,window=0,blend=0,alphaTest=0,fill=0,srgb=0,eligible=0,straightAlpha=0;unsigned lastSrc=0,lastDst=0,lastBlend=0;};
   struct WaterLayer {bool active=false;std::shared_ptr<Image> sourceColor,sourceDepth,normals,depth,color,legacy;WaterReplacementAudit replacement;};
   std::array<WaterLayer,4> waterLayers;
   std::unordered_map<std::string,std::shared_ptr<Shader>> legacyWaterShaders;
@@ -1079,9 +1079,11 @@ void Renderer::draw(const Draw &input) {
       }else surface.ps=input.ps->waterVariant;
       surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
       if(waterReplacementEnabled()&&layer.legacy){
-        bool replace=physical&&input.ps->physicalWaterFamily==1&&!input.raster.blendOn&&!input.effects[0]&&!input.raster.fill&&!input.colorSrgb;
+        const auto blendMode=waterLegacyBlend(input.raster,input.colorSrgb);
+        bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported;
+        surface.effects[59]=replace&&blendMode==WaterLegacyBlend::StraightAlpha?1:0;
         auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
-          audit.blend+=bool(input.raster.blendOn);audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;
+          audit.blend+=bool(input.raster.blendOn)&&blendMode==WaterLegacyBlend::Unsupported;audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;audit.straightAlpha+=replace&&blendMode==WaterLegacyBlend::StraightAlpha;
           audit.lastSrc=unsigned(input.raster.src);audit.lastDst=unsigned(input.raster.dst);audit.lastBlend=unsigned(input.raster.blend);}}
         surface.ps=impl->legacyWaterShader(replace?input.ps:surface.ps,replace);surface.materialTarget=layer.legacy;
       }
@@ -1493,7 +1495,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"water_reflection_gain":@(waterReflectionGain()),
       @"water_legacy_replacement_enabled":@(waterReplacementEnabled()),@"water_legacy_replacement_pixels":@(replacementPixels),
       @"water_legacy_draw_audit":water?@{@"physical":@(water->replacement.physical),@"window_family":@(water->replacement.window),
-        @"blend_rejected":@(water->replacement.blend),@"alpha_test_rejected":@(water->replacement.alphaTest),@"fill_rejected":@(water->replacement.fill),@"srgb_rejected":@(water->replacement.srgb),
+        @"blend_rejected":@(water->replacement.blend),@"alpha_test_rejected":@0,@"alpha_test_draws":@(water->replacement.alphaTest),@"straight_alpha_accepted":@(water->replacement.straightAlpha),@"fill_rejected":@(water->replacement.fill),@"srgb_rejected":@(water->replacement.srgb),
         @"eligible":@(water->replacement.eligible),@"last_window_src":@(water->replacement.lastSrc),@"last_window_dst":@(water->replacement.lastDst),@"last_window_blend_op":@(water->replacement.lastBlend)}:@{},
       @"rt_near_visible_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->nearVisibleMaterialHitCount():0),
       @"rt_ray_only_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->rayOnlyMaterialHitCount():0),

@@ -1,9 +1,19 @@
 #pragma once
+#include "commands.h"
 #include <cstdlib>
 #include <regex>
 #include <stdexcept>
 #include <string>
 namespace fo2render {
+enum class WaterLegacyBlend { Unsupported, Opaque, StraightAlpha };
+inline WaterLegacyBlend waterLegacyBlend(const Raster& raster,bool srgb){
+  if(srgb||raster.fill||(raster.colorMask&7)!=7)return WaterLegacyBlend::Unsupported;
+  if(!raster.blendOn)return WaterLegacyBlend::Opaque;
+  if(raster.blend!=BlendOp::Add)return WaterLegacyBlend::Unsupported;
+  if(raster.src==Blend::One&&raster.dst==Blend::Zero)return WaterLegacyBlend::Opaque;
+  if(raster.src==Blend::SrcAlpha&&raster.dst==Blend::InvSrcAlpha)return WaterLegacyBlend::StraightAlpha;
+  return WaterLegacyBlend::Unsupported;
+}
 inline std::string waterLegacyAttachment(std::string source){
   auto out=source.find("struct fo2_fragment_Output"),ret=source.rfind("return output;");
   if(out==std::string::npos||ret==std::string::npos||source.find("[[color(1)]]")!=std::string::npos)
@@ -15,7 +25,7 @@ inline std::string waterLegacyZeroSource(std::string source){
   source=waterLegacyAttachment(std::move(source));
   source.insert(source.rfind("return output;"),"output.fo2legacy=float4(.5,.5,.5,0);\n");return source;
 }
-// Only the inspected opaque pro_window_static family: replace its authored
+// Only the inspected pro_window_static family: replace its authored
 // cube-texture mix, preserving the later direct-light term, fog and alpha.
 // The signed stored-color delta is packed into [0,1] with <=1/255 error.
 inline std::string waterLegacyWindowSource(std::string source){
@@ -42,9 +52,13 @@ inline std::string waterLegacyWindowSource(std::string source){
  auto b=fo2_water_evaluate(s0_texture,s0,s1_texture,s1,input,fo2fx,fo2position,true);
  if(a.fo2legacy.x<=1.0/255.0)discard_fragment();
  float3 original=clamp(a.oC0.rgb,0.0,1.0),neutral=clamp(b.oC0.rgb,0.0,1.0);
+ // Slot 59 belongs only to this private replay. For straight-alpha RGB,
+ // the destination term cancels and both the delta and replacement cube
+ // coefficient must be scaled by the ORIGINAL output alpha, not texture alpha.
+ float sourceWeight=fo2fx[59]>.5?clamp(a.oC0.a,0.0,1.0):1.0;
  fo2_fragment_Output output;
  output.oC0=float4(float3(fo2fx[48],fo2fx[49],fo2fx[50])*.5+.5,a.fo2legacy.x);
- output.fo2legacy=float4((original-neutral)*.5+.5,a.fo2legacy.w);
+ output.fo2legacy=float4((original-neutral)*sourceWeight*.5+.5,a.fo2legacy.w*sourceWeight);
  return output;
 }
 )MSL";

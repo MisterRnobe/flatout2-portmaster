@@ -373,7 +373,9 @@ int checkMetalShaders(const char *directory, bool gpu) {
             replacement->hash=shaderHash(replacement->source.data(),replacement->source.size());
             std::ofstream(output/"water-replacement.metal")<<replacement->source;
             require(replacement->source.find("r0.xyz *= 1.0-fo2coverage")!=std::string::npos&&
-                    replacement->source.find("fo2coverage*=clamp(factor,0.0,1.0)")!=std::string::npos,"Water replacement lost authored base/fog attenuation");
+                    replacement->source.find("fo2coverage*=clamp(factor,0.0,1.0)")!=std::string::npos&&
+                    replacement->source.find("clamp(a.oC0.a,0.0,1.0)")!=std::string::npos&&
+                    replacement->source.find("a.fo2legacy.w*sourceWeight")!=std::string::npos,"Water replacement lost authored base/fog/source-alpha attenuation");
             rejected=false;try{waterLegacyWindowSource(replacement->source);}catch(const std::exception&){rejected=true;}
             require(rejected,"Water replacement accepted duplicate metadata attachment");
             if(renderer)renderer->validateShader(replacement);
@@ -505,6 +507,31 @@ vertex PuddleOut puddleVS(uint i [[vertex_id]]){return {float4(i==1?3.0:-1.0,i==
       // retains base*(1-alpha), not the unattenuated base.
       int encoded=int(std::lround((128.0/255*alpha/255*.5+.5)*255));
       nearPixel(renderer.read(d.materialTarget),8,8,alpha?std::array<int,4>{encoded,encoded,encoded,int(alpha)}:std::array<int,4>{0,0,0,0},"Water authored environment delta/coverage");
+      if(alpha==128){
+        // Independent oracle: original shader blended over a colored background
+        // versus the SAME shader with a black cube (identical cube alpha).
+        // This removes only the authored environment RGB, retaining destination,
+        // diffuse/direct light, output alpha and the original alpha test.
+        auto savedRaster=d.raster;auto savedEffects=d.effects;auto metadata=d.materialTarget;
+        d.textures[0]->rgba[0][3]=64;++d.textures[0]->version;
+        d.effects[0]=1;d.effects[1]=5;d.effects[2]=64.f/255;
+        d.ps=original;d.materialTarget.reset();d.raster.blendOn=true;d.raster.src=Blend::SrcAlpha;d.raster.dst=Blend::InvSrcAlpha;
+        require(waterLegacyBlend(d.raster,false)==WaterLegacyBlend::StraightAlpha,"Real puddle blend was rejected");
+        float background[]={.25f,.5f,.75f,1};renderer.clear(d.color,{},1,background,1,0);renderer.draw(d);auto blended=renderer.read(d.color);
+        d.textures[1]->rgba.assign(6,Bytes{0,0,0,255});++d.textures[1]->version;
+        renderer.clear(d.color,{},1,background,1,0);renderer.draw(d);auto neutral=renderer.read(d.color);
+        d.textures[1]->rgba.assign(6,Bytes{128,128,128,255});++d.textures[1]->version;
+        d.raster.blendOn=false;d.ps=replacement;d.materialTarget=metadata;d.effects[59]=1;
+        renderer.clear(d.materialTarget,{},1,zero,1,0);renderer.clear(d.color,{},1,zero,1,0);renderer.draw(d);auto packed=renderer.read(metadata);
+        size_t pixel=(8*16+8)*4;
+        for(unsigned channel=0;channel<3;++channel)
+          require(std::abs((int(packed[pixel+channel])*2-255)-(int(blended[pixel+channel])-int(neutral[pixel+channel])))<=3,"Straight-alpha water delta disagrees with original blended shader/black-cube oracle");
+        require(std::abs(int(packed[pixel+3])-32)<=2,"Straight-alpha replacement coefficient missed original output alpha");
+        d.effects[2]=192.f/255;renderer.clear(metadata,{},1,zero,1,0);renderer.clear(d.color,{},1,zero,1,0);renderer.draw(d);
+        nearPixel(renderer.read(metadata),8,8,{0,0,0,0},"Water metadata ignored failing original alpha test");
+        nearPixel(renderer.read(d.color),8,8,{0,0,0,0},"Rejected water fragment wrote a private normal");
+        d.effects=savedEffects;d.raster=savedRaster;d.textures[0]->rgba[0][3]=128;++d.textures[0]->version;
+      }
       if(alpha==255){
         d.effects[3]=1;d.effects[4]=3;d.effects[5]=0;d.effects[6]=2;d.effects[8]=d.effects[9]=d.effects[10]=.2f;
         renderer.draw(d);nearPixel(renderer.read(d.materialTarget),8,8,{160,160,160,128},"Water replacement lost fog attenuation/direct light");d.effects[3]=0;
