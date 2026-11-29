@@ -160,6 +160,7 @@ std::vector<uint32_t> freeThreadEntries;
 // in one race, against 2 and 1 in parallel. NFSU2_PARALLEL_THREADS= (empty) puts them back under the machine.
 #define NFS_SOUND_THREAD_ENTRY "61db85,617a65"
 std::unique_ptr<GuestMemory> memory;
+std::atomic<bool> guestImageMapped{false};
 std::unique_ptr<GuestHeaps> heaps;
 // The guest machine lock: FIFO by ticket and recursive per thread, with the
 // std::recursive_mutex interface the scheduler code already uses.
@@ -1387,6 +1388,8 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
         configureD3D9Bridge(memory->base(),allocate,freeD3DGuest);
 #endif
         loadImage(executable);
+        // The host can poll pause controls before the lifted guest starts.
+        guestImageMapped.store(true, std::memory_order_release);
         if(guestWidescreen){
             nfs_widescreen_init(hostGameRoot.c_str());
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Widescreen: %d HUD offsets loaded",nfs_widescreen_hud_entries());
@@ -1830,7 +1833,7 @@ extern "C" void recomp_hook(uint32_t va){
 // the menu layer's 0x8DBE34 are 1 exactly while it is open, 0 otherwise. Either one counts. FO2_PAUSE_FLAG=0: physics only.
 bool fo2PauseMenuOpen(){
     static const bool on=[]{const char* e=std::getenv("FO2_PAUSE_FLAG");return !(e&&e[0]=='0');}();
-    if(!on||!memory)return false;
+    if(!on||!guestImageMapped.load(std::memory_order_acquire))return false;
     return read32(0x008DBE34u)==1u||read32(0x008DA4ECu)==1u;
 }
 bool fo2InRace(){
