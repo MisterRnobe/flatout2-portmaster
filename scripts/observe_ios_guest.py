@@ -13,6 +13,7 @@ def main():
             "004622DA": "edi = MEM32(eax * 4 + 0x8DD040); /* 0x004622DA: mov edi, dword ptr [eax*4 + 0x8dd040] */",
         },
         "recomp_0010.c": {
+            "004C9B80": "esp = esp - 0x10u; /* 0x004C9B80: sub esp, 0x10 */",
             "004B99C8": "RECOMP_CALL(sub_004A5DC0); /* 0x004B99C8: call 0x4a5dc0 */",
             "004BF19B": "eax = MEM32(eax); /* 0x004BF19B: mov eax, dword ptr [eax] */",
         },

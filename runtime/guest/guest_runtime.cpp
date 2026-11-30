@@ -1889,6 +1889,21 @@ static void fo2WaterSemanticTrace(){
 }
 extern "C" void recomp_hook(uint32_t va){
 #ifdef FO2_IOS
+    if (va == 0x004C9B80u) {
+        // RenderViews(context, camera, viewIndex). Capture only the main single-player view.
+        static const bool probe = fo2render::carProbeRequested();
+        if (probe && memory && g_esp <= UINT32_MAX-16 && memory->readable(g_esp+4,12) && read32(g_esp+12)==0) {
+            const uint32_t context=read32(g_esp+4), camera=read32(g_esp+8);
+            if(context<=UINT32_MAX-0x1c0 && camera<=UINT32_MAX-0xc0 &&
+               memory->readable(context+0x1bc,4) && read32(context+0x1bc)==1 &&
+               memory->readable(camera+0x80,64)){
+                std::array<float,16> matrix;
+                std::memcpy(matrix.data(),ptr(camera+0x80,64),64);
+                d3d9QueueCarProbeCamera(fo2render::carProbeCameraFromGuest(matrix.data()));
+            }
+        }
+        return;
+    }
     if (va == 0x004622DAu) {
         if (g_eax == touchLayoutPaletteRequest) {
             g_eax = 34;

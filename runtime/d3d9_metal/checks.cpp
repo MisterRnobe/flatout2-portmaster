@@ -10,6 +10,7 @@
 #include "../render/reflection_weights.h"
 #include "../render/terrain_specular.h"
 #include "debug_views.h"
+#include "car_probe.h"
 #include "ssr.h"
 #include "trace_car_fixture.h"
 #include <algorithm>

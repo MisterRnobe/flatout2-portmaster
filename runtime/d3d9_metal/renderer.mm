@@ -7,6 +7,7 @@
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
 #include "debug_views.h"
+#include "car_probe.h"
 #include "ssr.h"
 #include "../render/reflection_mode.h"
 #include "../render/material_shader.h"
@@ -108,6 +109,10 @@ void fo2MetalSetAppActive(bool active) {
 #define FO2_GPU_ACTIVITY ((void)0)
 #endif
 namespace fo2render {
+#ifdef FO2_IOS
+static thread_local CarProbeCamera pendingProbeCamera;
+void setCarProbeCamera(const CarProbeCamera& camera) { pendingProbeCamera=camera; }
+#endif
 namespace {
 std::filesystem::path traceCaptureDirectory(){
   const char* enabled=std::getenv("FO2_RT_GEOMETRY_CAPTURE");
@@ -346,6 +351,12 @@ struct Renderer::Impl {
   bool debugEnabled=false,debugValid=false,debugCaptureColor=false,debugCaptureMaterials=false;
   std::shared_ptr<Image> debugSource,debugDepth,debugOutput,debugColorSource,debugScene,ssrHalf,materialLive,materialSaved;
   std::shared_ptr<Shader> debugVS,debugPS,ssrPS,ssrCompositePS;
+#ifdef FO2_IOS
+  std::unique_ptr<CarReflectionProbe> carProbe;
+  bool carProbeFailed=false;
+#endif
+  std::shared_ptr<Image> carProbeAtlas;
+  std::array<float,16> activeProbeConstants{};
   std::shared_ptr<Image> lateScene,lateSceneColorSource,lateSceneDepthSource;
   bool lateSceneReady=false;
   std::unordered_map<std::string,std::shared_ptr<Shader>> materialShaders;
@@ -1533,7 +1544,12 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
 }
 void Renderer::setDebugCapture(bool enabled,bool color,bool materials){
   FO2_GPU_ACTIVITY;
-  if(impl->debugEnabled!=enabled||impl->debugCaptureColor!=color||impl->debugCaptureMaterials!=materials){impl->resetDebugFrame();impl->debugEnabled=enabled;impl->debugCaptureColor=color;impl->debugCaptureMaterials=materials;}
+  if(impl->debugEnabled!=enabled||impl->debugCaptureColor!=color||impl->debugCaptureMaterials!=materials){
+    impl->resetDebugFrame();impl->debugEnabled=enabled;impl->debugCaptureColor=color;impl->debugCaptureMaterials=materials;
+#ifdef FO2_IOS
+    impl->carProbe.reset();
+#endif
+  }
 }
 std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
   FO2_GPU_ACTIVITY;
@@ -1565,6 +1581,11 @@ std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
 }
 std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>& base,bool mask,bool enabled){
   FO2_GPU_ACTIVITY;
+#ifdef FO2_IOS
+  const auto camera=pendingProbeCamera;
+  pendingProbeCamera={};
+#endif
+  impl->activeProbeConstants={};
   waterViewReady=false;
   if(impl->rtWaterOn)waterTraceState=1;
   if(!impl->debugEnabled||!impl->debugCaptureColor)return {};
@@ -1582,16 +1603,35 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
     auto source=std::string(debugViewSource)+ssrSource;
     auto shader=[&](const char* entry,bool vertex,uint32_t samplers){auto s=std::make_shared<Shader>();s->source=source;s->hash=shaderHash(source.data(),source.size());s->entry=entry;s->vertex=vertex;s->samplerMask=samplers;return s;};
     // Use a separate VS because the debug-view library may not yet exist.
-    impl->ssrPS=shader("ssrPS",false,31);impl->ssrCompositePS=shader("ssrCompositePS",false,32767);
+    impl->ssrPS=shader("ssrPS",false,63);impl->ssrCompositePS=shader("ssrCompositePS",false,32767);
     if(!impl->debugVS)impl->debugVS=shader("debugVS",true,0);
   }
-  float constants[16]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),constants);
+  float constants[32]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),constants);
   constants[5]=waterReflectionGain();
   constants[12]=water?1:0;constants[13]=worldWaterMaterial().reflectivity;constants[14]=worldWaterMaterial().roughness;constants[15]=float(unsigned(MaterialCue::WorldWater));
   constants[6]=impl->selectedShift[0];constants[7]=impl->selectedShift[1];constants[8]=w;constants[9]=h;constants[10]=mask?1:0;constants[11]=impl->debugCaptureMaterials?1:0;
+#ifdef FO2_IOS
+  if(!mask&&camera.valid&&impl->debugCaptureMaterials&&impl->materialSaved&&!impl->carProbeFailed)try{
+    if(!impl->carProbeAtlas)impl->carProbeAtlas=makeImage(carProbeWidth,carProbeHeight);
+    auto atlas=impl->image(impl->carProbeAtlas);
+    if(!impl->carProbe){
+      impl->carProbe=std::make_unique<CarReflectionProbe>(impl->device,atlas.pixelFormat);
+      std::puts("[FO2 CAR REFLECTION] local probe enabled");
+    }
+    for(unsigned row=0;row<4;++row)std::copy(camera.rows[row].begin(),camera.rows[row].end(),constants+16+row*4);
+    impl->endPass();impl->begin();
+    impl->carProbe->update(impl->command,impl->frames,constants,impl->image(impl->debugDepth),
+      impl->image(impl->lateSceneReady?impl->lateScene:impl->debugScene),impl->image(impl->materialSaved),atlas);
+    constants[19]=1;
+    std::copy_n(constants+16,16,impl->activeProbeConstants.begin());
+  }catch(const std::exception& error){
+    impl->carProbeFailed=true;
+    std::fprintf(stderr,"[FO2 CAR REFLECTION] %s; retaining the original reflection\n",error.what());
+  }
+#endif
   Draw d;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
   d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=w;d.raster.viewport[3]=h;
-  d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;
+  d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;
   d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);
   if(reflectionSSRPassEnabled()||mask){draw(d);++impl->liveSSRDraws;}
   else {float zero[4]{};clear(impl->ssrHalf,{},1,zero,1,0);}
@@ -1684,13 +1724,14 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
     // cached reflection image may be overwritten by screenshot diagnostics.
     const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
     auto mask=makeImage(impl->width,impl->height),hits=makeImage(w,h);
-    float c[16]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),c);
+    float c[32]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),c);
+    std::copy(impl->activeProbeConstants.begin(),impl->activeProbeConstants.end(),c+16);
     c[5]=waterReflectionGain();
     c[6]=impl->selectedShift[0];c[7]=impl->selectedShift[1];c[11]=impl->debugCaptureMaterials?1:0;
     c[12]=water?1:0;c[13]=worldWaterMaterial().reflectivity;c[14]=worldWaterMaterial().roughness;c[15]=float(unsigned(MaterialCue::WorldWater));
     Draw d;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;d.raster.depthOn=d.raster.depthWrite=false;
     d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;
-    d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;
+    d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;
     auto render=[&](const std::shared_ptr<Image>& target,bool receiverMask){
       d.color=target;d.raster.viewport[2]=target->width;d.raster.viewport[3]=target->height;
       c[8]=target->width;c[9]=target->height;c[10]=receiverMask?1:0;
@@ -1713,6 +1754,17 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
     };
     save("receivers.ppm",receivers,mask->width,mask->height);
     save("reflection-radiance.ppm",reflections,hits->width,hits->height);
+    uint64_t probeTexels=0,probeOnlyHits=0;
+    if(c[19]>0&&impl->carProbeAtlas){
+      auto atlas=read(impl->carProbeAtlas);
+      for(size_t i=3;i<atlas.size();i+=4)if(atlas[i])++probeTexels;
+      save("car-probe.ppm",atlas,impl->carProbeAtlas->width,impl->carProbeAtlas->height);
+      c[19]=0;
+      auto screenOnly=render(makeImage(hits->width,hits->height),false);
+      for(size_t i=3;i<screenOnly.size();i+=4)if(!screenOnly[i]&&reflections[i])++probeOnlyHits;
+      c[19]=1;
+      std::memcpy(d.psConstants.data(),c,sizeof c);
+    }
     save("opaque-scene.ppm",read(impl->debugScene),impl->width,impl->height);
     if(!impl->inspectionDepthPS){
       impl->inspectionDepthPS=std::make_shared<Shader>();auto& shader=*impl->inspectionDepthPS;
@@ -1912,6 +1964,9 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"rt_detached_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->detachedMaterialHitCount():0),
       @"rt_vs_ssr_changed_pixels":@(rtChanged),@"rt_vs_ssr_changed_pixels_at_least_3_levels":@(rtSignificant),
       @"rt_vs_ssr_water_changed_pixels_at_least_3_levels":@(rtWaterSignificant),@"rt_vs_ssr_nonwater_changed_pixels":@(rtNonwaterChanged),@"rt_vs_ssr_max_channel_delta":@(rtMaxDelta),
+      @"car_body_pixels":@(cues[unsigned(MaterialCue::CarBody)]),@"car_probe_covered_texels":@(probeTexels),@"car_probe_only_hits":@(probeOnlyHits),
+      @"car_probe_camera":@[@(c[28]),@(c[29]),@(c[30])],
+      @"car_probe_camera_forward":@[@(-c[24]),@(-c[25]),@(-c[26])],
       @"fresh_inspection_even_when_ssr_off":@YES,@"composite_compared":@(base!=nullptr),
       @"changed_pixels":@(changedPixels),@"changed_pixels_at_least_3_levels":@(significantPixels),@"water_changed_pixels_at_least_3_levels":@(waterChangedPixels),@"width":@(impl->width),@"height":@(impl->height)};
     NSError* error=nil;NSData* json=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:&error];

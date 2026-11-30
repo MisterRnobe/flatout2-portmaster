@@ -757,6 +757,7 @@ int main(int argc, char** argv) {
     uint32_t autoTick = 0;
 #ifdef FO2_IOS
     const bool benchmark = std::getenv("FO2_IOS_BENCHMARK") != nullptr;
+    bool benchmarkMotionCapture = benchmark && std::getenv("FO2_CAR_PROBE_MOTION_CAPTURE");
     double benchmarkReady = -1;
     bool benchmarkStarted = false, benchmarkThrottle = false, benchmarkBrake = false;
 #endif
@@ -822,6 +823,10 @@ int main(int argc, char** argv) {
 #ifdef FO2_IOS
             if (benchmarkReady >= 0) {
                 const double sinceReady = seconds - benchmarkReady;
+                if (benchmarkMotionCapture && sinceReady >= 9) {
+                    requestD3D9Screenshot();
+                    benchmarkMotionCapture = false;
+                }
                 if (!benchmarkStarted && sinceReady >= 5) {
                     benchmarkStarted = true;
                     fo2MetalBeginRaceBenchmark();

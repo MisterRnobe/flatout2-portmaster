@@ -263,6 +263,14 @@ For an A/B run, pass `--drawables 2` or `--drawables 3` with `--benchmark`.
 To test screen-space reflections, repeat the same command with `--ssr`.
 The flag also works in `play` mode. Automated launches use the flag independently
 of the remembered launcher setting.
+On iOS, SSR can use an experimental 192×96 environment map for the verified
+car-body shader. It reprojects a short history of opaque scenery around the
+visible car using the recorded game-camera pose. Current-screen hits take
+priority. Directions with no captured scenery retain the game's reflection.
+Use `SIMCTL_CHILD_FO2_CAR_PROBE=0` or `DEVICECTL_CHILD_FO2_CAR_PROBE=0`
+for the SSR-only baseline. For an extra diagnostic capture while driving, set
+`FO2_CAR_PROBE_MOTION_CAPTURE=1` with the applicable launch environment prefix.
+Run timing comparisons without that capture, which performs GPU readbacks.
 An SSR race capture includes `captures/ssr-inspect/slot-0/inspection.json`,
 with the same frame before and after compositing in `base.ppm` and `composite.ppm`.
 On an iPhone 15 Pro at 1280×720 and a 60 FPS cap, two drawables averaged

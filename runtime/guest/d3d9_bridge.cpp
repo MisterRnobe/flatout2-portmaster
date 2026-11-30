@@ -484,6 +484,18 @@ static uint32_t dispatchGuestD3D9Inner(uint32_t token,const uint32_t* args,uint3
 }
 
 #include "d3d9_render_thread.inc"
+#ifdef FO2_IOS
+void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
+    if (!rt::enabled) {
+        fo2render::setCarProbeCamera(camera);
+        return;
+    }
+    rt::Cmd command{};
+    command.op = rt::OpCarProbeCamera;
+    command.p0 = rt::copyData(&camera, sizeof(camera));
+    rt::push(command);
+}
+#endif
 #ifdef FO2_METAL
 // Exercise the real hold/ref-delta/retirement queue without creating a device.
 // The mock models a surface owned by a binding and by its texture container.
