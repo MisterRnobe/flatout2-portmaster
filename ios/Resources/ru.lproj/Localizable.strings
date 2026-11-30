@@ -3,7 +3,7 @@
 "FPS limit" = "Лимит FPS";
 "Reflections (SSR)" = "Отражения (SSR)";
 "Invalid launch options" = "Некорректные параметры запуска";
-"Missing game files. Import your game into Documents/gamedata and relaunch." = "Не найдены файлы игры. Помести их в Documents/gamedata и перезапусти игру.";
+"The app is missing its bundled game files. Install a full build." = "В приложении нет встроенных файлов игры. Установи полную сборку.";
 "Startup failed: %@" = "Не удалось запустить игру: %@";
 "Menu" = "Меню";
 "Pause" = "Пауза";
@@ -30,4 +30,3 @@
 "Right" = "Вправо";
 "Up" = "Вверх";
 "Down" = "Вниз";
-"Preparing bundled game files…" = "Подготовка встроенных игровых файлов…";

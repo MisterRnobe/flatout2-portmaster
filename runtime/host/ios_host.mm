@@ -15,10 +15,8 @@
 #include <atomic>
 #include <string_view>
 #include <cstdio>
-#include <copyfile.h>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <sys/stat.h>
 #include <os/proc.h>
 #include <pthread.h>
@@ -89,9 +87,10 @@ UIView* layoutEditor;
 CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
 std::string gamePath, sessionPath;
+std::filesystem::path savePath;
 std::string resultPath,runID;
 namespace fs = std::filesystem;
-NSString* const missingGameFiles = @"Missing game files. Import your game into Documents/gamedata and relaunch.";
+NSString* const missingGameFiles = @"The app is missing its bundled game files. Install a full build.";
 
 std::vector<std::string> gameFileNames(const fs::path& directory) {
     std::ifstream manifest(directory / "filesystem");
@@ -124,37 +123,23 @@ bool hasGameFiles(const fs::path& directory, const std::vector<std::string>& nam
     });
 }
 
-void installBundledGameFiles(const fs::path& bundle, const fs::path& documents) {
-    const auto names = gameFileNames(bundle);
-    if (!hasGameFiles(bundle, names)) throw std::runtime_error("Incomplete bundled game files");
-    if (fs::exists(documents / "filesystem") && gameFileNames(documents) != names) return;
-    // Publish the manifest last. Each completed copy can be reused after an interrupted launch.
-    auto installOrder = names;
-    std::rotate(installOrder.begin() + 2, installOrder.begin() + 3, installOrder.end());
-    const fs::path staging = documents / ".flatout2-import";
-    // There is one app process. Discard a partial copy left by a terminated launch.
-    unlink(staging.c_str());
-    for (const auto& name : installOrder) {
-        const auto destination = documents / name;
-        if (fs::exists(destination)) continue;
-        if (!copyfile((bundle / name).c_str(), staging.c_str(), nullptr, COPYFILE_DATA | COPYFILE_CLONE) &&
-            !renamex_np(staging.c_str(), destination.c_str(), RENAME_EXCL)) continue;
-        const int error = errno;
-        std::error_code ignored;
-        fs::remove(staging, ignored);
-        if (error != EEXIST) throw std::system_error(error, std::generic_category(), name);
+fs::path prepareSaveDirectory(const fs::path& documents) {
+    const fs::path saves = documents / "Savegame";
+    const fs::path legacy = documents / "gamedata" / "Savegame";
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    NSString* const migrationKey = @"FO2DocumentsSavegameMigrated";
+    if (fs::is_symlink(fs::symlink_status(saves))) throw std::runtime_error("Savegame must be a folder");
+    if (![defaults boolForKey:migrationKey] && fs::is_directory(fs::symlink_status(legacy))) {
+        if (!fs::exists(saves)) fs::rename(legacy, saves);
+        else {
+            // Preserve a profile the player already imported, and leave conflicting older files in place.
+            fs::copy(legacy, saves, fs::copy_options::recursive | fs::copy_options::skip_existing |
+                                   fs::copy_options::skip_symlinks);
+        }
     }
-}
-
-void protectGameFiles(const fs::path& directory, const std::vector<std::string>& names) {
-    for (const auto& name : names) {
-        const auto path = directory / name;
-        std::error_code error;
-        if (!fs::is_regular_file(fs::symlink_status(path, error))) continue;
-        chmod(path.c_str(), 0444);
-        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
-        [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    }
+    fs::create_directories(saves);
+    [defaults setBool:YES forKey:migrationKey];
+    return saves;
 }
 
 void writeResult(const std::string& mode,const char* state,int result) {
@@ -170,7 +155,7 @@ void writeResult(const std::string& mode,const char* state,int result) {
 }
 void loadBindings(){
     bindings=fo2ios::KeyboardBindings{};
-    std::ifstream file(std::filesystem::path(gamePath)/"Savegame/am00000000000000000000000000000000.dat",std::ios::binary);
+    std::ifstream file(savePath / "am00000000000000000000000000000000.dat", std::ios::binary);
     bool loaded=bindings.load(file);
     std::printf("[FO2 IOS INPUT] saved keyboard bindings=%d gas=%02x brake=%02x left=%02x right=%02x\n",
         loaded,bindings.scan(10,0xc8),bindings.scan(11,0xd0),bindings.scan(12,0xcb),bindings.scan(13,0xcd));
@@ -458,16 +443,13 @@ void fo2IOSTick(bool gamepadConnected) {
 extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     UIApplication.sharedApplication.idleTimerDisabled=YES;
     actions=[FO2Actions new];
-    NSString* documents=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
-    gamePath=std::string(documents.fileSystemRepresentation)+"/gamedata";
-    resultPath=std::string(documents.fileSystemRepresentation)+"/ios-last-result.json";
+    const fs::path documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject.fileSystemRepresentation;
+    gamePath = (fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata").string();
+    resultPath = (documents / "ios-last-result.json").string();
     NSString* stamp=[NSString stringWithFormat:@"%lld-%d",(long long)NSDate.date.timeIntervalSince1970,getpid()];
-    sessionPath=std::string(documents.fileSystemRepresentation)+"/logs/"+stamp.UTF8String;
+    sessionPath = (documents / "logs" / stamp.UTF8String).string();
     std::filesystem::create_directories(sessionPath);
     if(chdir(sessionPath.c_str()))throw std::runtime_error("Cannot enter sandbox log directory");
-    std::filesystem::create_directories(gamePath+"/Savegame");
-    const fs::path bundled = fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata";
-    const bool hasBundle = fs::is_directory(bundled);
     std::freopen((sessionPath+"/session.log").c_str(),"a",stdout);dup2(fileno(stdout),fileno(stderr));
     setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
@@ -497,6 +479,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         });
     }];
     showLauncher();
+    savePath = prepareSaveDirectory(documents);
     std::string mode;
     size_t renderIndex = 0, fpsIndex = 0;
     bool benchmark = false;
@@ -532,32 +515,16 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         writeResult(mode, "failed", 2);
         return 2;
     }
-    auto names = gameFileNames(gamePath);
-    const auto prepareGameFiles = [&] {
-        names = gameFileNames(gamePath);
-        if (hasGameFiles(gamePath, names)) return true;
-        if (!hasBundle) return false;
-        statusLabel.text = NSLocalizedString(@"Preparing bundled game files…", nil);
-        const fs::path destination = gamePath;
-        auto install = std::async(std::launch::async, [bundled, destination] {
-            installBundledGameFiles(bundled, destination);
-        });
-        while (install.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            pump();
-            SDL_Delay(16);
-        }
-        install.get();
-        names = gameFileNames(gamePath);
-        return hasGameFiles(gamePath, names);
-    };
+    const bool needsGame = mode.empty() || mode == "play" || mode == "race" || mode == "runtime";
+    if (needsGame && !hasGameFiles(gamePath, gameFileNames(gamePath))) {
+        statusLabel.text = NSLocalizedString(missingGameFiles, nil);
+        launcherOptions.hidden = YES;
+        writeResult(mode, "failed", 2);
+        while (mode.empty()) pump();
+        return 2;
+    }
     if (mode.empty()) {
-        if (!hasBundle && !hasGameFiles(gamePath, names)) statusLabel.text = NSLocalizedString(missingGameFiles, nil);
-        for (;;) {
-            while (!playSelected) pump();
-            if (prepareGameFiles()) break;
-            statusLabel.text = NSLocalizedString(missingGameFiles, nil);
-            playSelected = false;
-        }
+        while (!playSelected) pump();
         mode = "play";
         renderIndex = renderControl.selectedSegmentIndex;
         fpsIndex = fpsControl.selectedSegmentIndex;
@@ -570,29 +537,22 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     writeResult(mode,"running",-1);
     CheckJob job;
     if(mode=="runtime"){
-        protectGameFiles(gamePath, {"FlatOut2.exe", "d3dx9_30.dll", "filesystem"});
+        setGuestSaveDirectory(savePath.string());
         job.args={"FlatOut2",gamePath,"--check-runtime"};
     }
     else if(mode=="resources")job.args={"FlatOut2","--metal-check-memory"};
     else if(mode=="metal")job.args={"FlatOut2","--metal-check"};
     else if(mode=="play"||mode=="race"){
-        if (!hasGameFiles(gamePath, names) && !prepareGameFiles()) {
-            statusLabel.text = NSLocalizedString(missingGameFiles, nil);
-            writeResult(mode, "failed", 2);
-            return 2;
-        }
-        protectGameFiles(gamePath, names);
         if(mode=="race"){
             // Keep automation and its seed completely separate from player saves.
-            fs::path seed=fs::path(documents.fileSystemRepresentation)/"scenario-seed";
+            fs::path seed=documents/"scenario-seed";
             if(!fs::is_directory(seed)){statusLabel.text=@"Import a local test profile into Documents/scenario-seed first.";writeResult(mode,"failed",2);return 2;}
-            fs::path isolated=fs::path(documents.fileSystemRepresentation)/"scenarios"/stamp.UTF8String/"gamedata";
-            fs::create_directories(isolated);
-            for (const auto& name : names) fs::create_hard_link(fs::path(gamePath) / name, isolated / name);
-            fs::copy(seed,isolated/"Savegame",fs::copy_options::recursive);
-            gamePath=isolated.string();
+            savePath = documents / "scenarios" / stamp.UTF8String / "Savegame";
+            fs::create_directories(savePath.parent_path());
+            fs::copy(seed, savePath, fs::copy_options::recursive);
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
+        setGuestSaveDirectory(savePath.string());
         setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
         if (ssr) {
             setenv("FO2_DEBUG_VIEW", "ssr", 1);

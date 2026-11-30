@@ -3,7 +3,7 @@
 "FPS limit" = "帧率限制";
 "Reflections (SSR)" = "屏幕空间反射 (SSR)";
 "Invalid launch options" = "启动选项无效";
-"Missing game files. Import your game into Documents/gamedata and relaunch." = "缺少游戏文件。请将它们导入 Documents/gamedata，然后重新启动游戏。";
+"The app is missing its bundled game files. Install a full build." = "应用缺少内置游戏文件。请安装完整版本。";
 "Startup failed: %@" = "启动失败：%@";
 "Menu" = "菜单";
 "Pause" = "暂停";
@@ -30,4 +30,3 @@
 "Right" = "右";
 "Up" = "上";
 "Down" = "下";
-"Preparing bundled game files…" = "正在准备内置游戏文件…";

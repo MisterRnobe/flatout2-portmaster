@@ -59,10 +59,8 @@ and signing team to keep its saves when updating.
 
 `work/ios/dist/FlatOut2-full.ipa` is a development-signed package for registered
 devices. It contains the EXE, DLL, manifest, listed BFS archives and game icon.
-The first press of Play prepares the bundled files in `Documents/gamedata`,
-using APFS clones when available. If cloning is unavailable, allow enough free
-space for a second copy of the game files. Existing complete imports and saves
-take precedence when updating the app.
+The game reads those files directly from the signed app bundle. The normal
+Xcode and Simulator app builds also include the local game files.
 
 Packaging checks the bundle contents and verifies its development signature
 before archiving. Keep the IPA with your own copy of the game.
@@ -101,7 +99,7 @@ when requesting Extended Virtual Addressing; its error is retained in
 `work/ios/iphoneos/signing-personal-extended.log`. Do not infer that this optional
 profile is necessary merely from that signing error.
 
-## Device checks, import and launch
+## Device checks and launch
 
 Enable Developer Mode, unlock/trust the iPhone, and connect it over USB or trusted
 Wi-Fi. A Personal Team may require freeing an installed development-app slot.
@@ -113,11 +111,9 @@ Use the same `--device` value for these commands:
 ```sh
 python3 scripts/ios_device.py devices
 python3 scripts/ios_device.py install --device YOUR_PHONE_UDID
-python3 scripts/ios_device.py import --runtime-only --device YOUR_PHONE_UDID
 python3 scripts/ios_device.py runtime --device YOUR_PHONE_UDID
 python3 scripts/ios_device.py resources --device YOUR_PHONE_UDID
 python3 scripts/ios_device.py metal --device YOUR_PHONE_UDID
-python3 scripts/ios_device.py import --device YOUR_PHONE_UDID
 python3 scripts/ios_device.py play --device YOUR_PHONE_UDID
 ```
 
@@ -128,16 +124,18 @@ exit status. Exit 77 is unavailable, **not a pass**. Relaunch between modes;
 the helper replaces a previously running test process. Do not use that helper
 to restart an ongoing manual game during a save.
 
-After opening the app once, copy `FlatOut2.exe`, `d3dx9_30.dll`, `filesystem`
-and every `.bfs` named in that manifest from your compatible game installation
-into **Files → On My iPhone → FlatOut 2 → gamedata**. Finder File Sharing exposes
-the same app Documents folder. Keep the original filenames and place the files
-directly inside `gamedata`. Return to the launcher and tap Play.
+## Copy or restore saves
 
-The CoreDevice helper copies the same files, including a language archive
-when present, without replacing `gamedata/Savegame`. Imported assets are
-read-only and excluded from backup; saves remain writable and survive app
-updates. Game assets stay outside the source repository.
+Open the app once to create **Files → On My iPhone → FlatOut 2 → Savegame**.
+In Finder, select the connected iPhone and open **Files → FlatOut 2** to
+access the same folder. Close the game before copying or replacing saves.
+For a backup, copy the entire `Savegame` folder. To restore a backup, place
+its contents directly inside `Savegame` and then reopen the game.
+
+On first launch after an update, existing saves move from
+`Documents/gamedata/Savegame` to `Documents/Savegame`. If a save with the
+same name already exists at the new location, it takes precedence and the
+older copy stays in the legacy folder.
 
 For the existing automated menu-navigation scenario:
 
@@ -148,9 +146,8 @@ python3 scripts/ios_device.py logs --device YOUR_PHONE_UDID
 ```
 
 The local profile is copied to `Documents/scenario-seed`, then each automated
-race receives a separate save copy in `Documents/scenarios/<session>/gamedata`.
-Immutable imported assets are hard-linked within the sandbox. Player saves in
-the ordinary game folder are not used by automation. `scenario.json` records
+race receives a separate save copy in `Documents/scenarios/<session>/Savegame`.
+It reads the bundled game assets and uses only the scenario profile. `scenario.json` records
 whether race physics and advancing presentations were observed; a successful
 launch command alone does not establish a rendered menu or race.
 
@@ -162,7 +159,7 @@ the main Settings list. Without an app-specific choice, iOS selects a language
 from the phone's preferences. Reopen FlatOut 2 after changing the language.
 The launcher, touch layout editor and touch button accessibility labels use
 the same app language.
-The game uses translations from the imported archives. The current Steam/Zoom
+The game uses translations from the bundled archives. The current Steam/Zoom
 language table includes English, French, German, Italian, Spanish, Czech,
 Hungarian, Polish, Russian, and Simplified and Traditional Chinese. Game
 distributions with fewer entries use their own default for unavailable languages.
@@ -220,7 +217,7 @@ the current game mode. The editor preview stays available.
 The Race profile also applies to derby. Skip can be positioned in the Stunt
 and Flight previews and appears in play when the game draws its prompt.
 The touch overlay and editor preview use the original icons read from the
-imported `data.bfs`. If an atlas is unavailable, its buttons display text.
+bundled `data.bfs`. If an atlas is unavailable, its buttons display text.
 The editor's button picker and VoiceOver expose the action names.
 
 On iPhone 15 Pro Simulator, the Options entry opened the editor, drag and resize
@@ -313,7 +310,7 @@ Local evidence remains ignored under `work/ios/`:
 
 - `iphoneos/` and `iphonesimulator/`: configure/build logs, timestamped build
   histories, Xcode projects, apps, symbols and `platform-audit.json`.
-- `device/`: installation/launch/import logs, probe results and downloaded logs.
+- `device/`: installation and launch logs, probe results and downloaded logs.
 - `simulator/`: launch history, copied logs and screenshots for the isolated sim.
 - `tests/`: native memory and activity-gate checks, including ASan/UBSan logs.
 

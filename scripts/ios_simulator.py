@@ -8,9 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from ios_game_files import game_files
 from ios_graphics_options import add_graphics_options, graphics_arguments
-from prepare_test_scenario import copy_asset
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'work/ios/simulator'
@@ -41,23 +39,7 @@ def main():
     sim('install', device, app)
     container = Path(sim('get_app_container', device, bundle, 'data'))
     documents = container / 'Documents'
-    game = documents / 'gamedata'
-    game.mkdir(parents=True, exist_ok=True)
-    source = ROOT / 'gamedata'
-    try:
-        assets = game_files(source, runtime_only=args.mode not in ('play', 'race'))
-    except (OSError, ValueError) as error:
-        raise SystemExit(str(error))
-    for name in assets:
-        destination = game / name
-        if name != 'filesystem' and not destination.exists():
-            copy_asset(source / name, destination)
-    # Replace the app's read-only manifest after its archives are present.
-    manifest = game / 'filesystem'
-    if not manifest.exists() or manifest.read_bytes() != (source / manifest.name).read_bytes():
-        incoming = manifest.with_name('.filesystem.incoming')
-        shutil.copyfile(source / manifest.name, incoming)
-        incoming.replace(manifest)
+    documents.mkdir(parents=True, exist_ok=True)
     if args.mode == 'race' and not (documents / 'scenario-seed').exists():
         shutil.copytree(ROOT / 'gamedata/Savegame', documents / 'scenario-seed')
     if args.prepare_only:

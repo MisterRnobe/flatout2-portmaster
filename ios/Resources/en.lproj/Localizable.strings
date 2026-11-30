@@ -3,7 +3,7 @@
 "FPS limit" = "FPS limit";
 "Reflections (SSR)" = "Reflections (SSR)";
 "Invalid launch options" = "Invalid launch options";
-"Missing game files. Import your game into Documents/gamedata and relaunch." = "Missing game files. Import your game into Documents/gamedata and relaunch.";
+"The app is missing its bundled game files. Install a full build." = "The app is missing its bundled game files. Install a full build.";
 "Startup failed: %@" = "Startup failed: %@";
 "Menu" = "Menu";
 "Pause" = "Pause";
@@ -30,4 +30,3 @@
 "Right" = "Right";
 "Up" = "Up";
 "Down" = "Down";
-"Preparing bundled game files…" = "Preparing bundled game files…";

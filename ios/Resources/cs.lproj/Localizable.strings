@@ -3,7 +3,7 @@
 "FPS limit" = "Limit FPS";
 "Reflections (SSR)" = "Odrazy (SSR)";
 "Invalid launch options" = "Neplatné možnosti spuštění";
-"Missing game files. Import your game into Documents/gamedata and relaunch." = "Chybí herní soubory. Importujte je do Documents/gamedata a znovu spusťte hru.";
+"The app is missing its bundled game files. Install a full build." = "V aplikaci chybí přibalené soubory hry. Nainstalujte plnou verzi.";
 "Startup failed: %@" = "Spuštění se nezdařilo: %@";
 "Menu" = "Nabídka";
 "Pause" = "Pauza";
@@ -30,4 +30,3 @@
 "Right" = "Vpravo";
 "Up" = "Nahoru";
 "Down" = "Dolů";
-"Preparing bundled game files…" = "Připravuji přibalené soubory hry…";

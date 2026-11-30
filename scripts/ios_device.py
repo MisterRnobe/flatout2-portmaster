@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Install/import/check on a physical iPhone, retaining private acceptance logs."""
+"""Install and check on a physical iPhone, retaining private acceptance logs."""
 import argparse
 import json
 from pathlib import Path
 import subprocess
-import tempfile
 import time
 import uuid
-from ios_game_files import game_files
 from ios_graphics_options import add_graphics_options, graphics_arguments
-from prepare_test_scenario import copy_asset
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'work/ios/device'
@@ -117,14 +114,13 @@ def race(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('devices', 'probe', 'install', 'import', 'seed-race', 'runtime',
+    parser.add_argument('action', choices=('devices', 'probe', 'install', 'seed-race', 'runtime',
                                          'resources', 'metal', 'checks', 'play', 'race', 'logs'))
     parser.add_argument('--device')
     parser.add_argument('--bundle-id', default='com.misterrnobe.flatout2.ios')
     parser.add_argument('--app', type=Path, default=ROOT / 'work/ios/iphoneos/Release-iphoneos/FlatOut2.app')
     parser.add_argument('--game', type=Path, default=ROOT / 'gamedata')
     parser.add_argument('--wait', type=int, default=180)
-    parser.add_argument('--runtime-only', action='store_true', help='Import only EXE/DLL/filesystem for headless tests')
     add_graphics_options(parser)
     args = parser.parse_args()
     args.graphics = graphics_arguments(parser, args, args.action)
@@ -155,20 +151,8 @@ def main():
         raise SystemExit('No fresh fixed-base memory-probe result')
     elif args.action == 'install':
         command(['device', 'install', 'app', '--device', args.device, args.app], 'install', 180)
-    elif args.action == 'import':
-        # Merge only immutable inputs; never copy/delete an existing device save.
-        try:
-            assets = game_files(args.game, args.runtime_only)
-        except (OSError, ValueError) as error:
-            raise SystemExit(str(error))
-        OUT.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='asset-import-', dir=OUT) as temporary:
-            for name in assets:
-                print(f'Staging {name}', flush=True)
-                copy_asset(args.game / name, Path(temporary) / name)
-            copy_to(args, temporary, 'Documents/gamedata', 'import-assets', 1800)
     elif args.action == 'seed-race':
-        # Only the isolated automation seed; never Documents/gamedata/Savegame.
+        # Only the isolated automation seed; never Documents/Savegame.
         if not (args.game / 'Savegame').is_dir():
             raise SystemExit('Local Savegame is required for an isolated auto-race seed')
         copy_to(args, args.game / 'Savegame', 'Documents/scenario-seed', 'import-race-seed')

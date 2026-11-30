@@ -57,16 +57,10 @@ work/venv/bin/python scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign 
 ```
 
 The signed package is `work/ios/dist/FlatOut2-full.ipa`. Keep it for local use.
-For development with separately imported game files, use:
+Omit `--ipa full` to build the full app bundle directly for Xcode instead of
+creating an archive.
 
-```sh
-work/venv/bin/python scripts/build_ios.py --team YOUR_TEAM_ID --sign
-work/venv/bin/python scripts/ios_device.py devices
-work/venv/bin/python scripts/ios_device.py install --device YOUR_IPHONE_UDID
-work/venv/bin/python scripts/ios_device.py import --device YOUR_IPHONE_UDID
-```
-
-Open **FlatOut 2** on the phone. The launcher lets you choose the render resolution, a 30 or 60 FPS cap, and SSR. In the game's **Options → Touch Layout** menu, you can resize and move the touch buttons and enable automatic hiding when a keyboard or gamepad is connected. Game files and saves live in the app sandbox. The [iOS guide](ios/README.md) covers signing, updates, device checks and the Simulator.
+Open **FlatOut 2** on the phone. The launcher lets you choose the render resolution, a 30 or 60 FPS cap, and SSR. In the game's **Options → Touch Layout** menu, you can resize and move the touch buttons and enable automatic hiding when a keyboard or gamepad is connected. Copy or restore saves through **Files → On My iPhone → FlatOut 2 → Savegame**. The [iOS guide](ios/README.md) covers signing, updates, backups, device checks and the Simulator.
 
 ## Validation
 

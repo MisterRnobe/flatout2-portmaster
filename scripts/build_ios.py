@@ -73,7 +73,7 @@ def main():
         parser.error('--ipa full requires a signed FlatOut2 device build (--team YOUR_TEAM_ID --sign)')
     assets = ()
     game = ROOT / 'gamedata'
-    if args.ipa:
+    if args.target == 'FlatOut2':
         try:
             assets = game_files(game)
         except ValueError as error:

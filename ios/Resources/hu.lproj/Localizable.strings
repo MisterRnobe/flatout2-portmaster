@@ -3,7 +3,7 @@
 "FPS limit" = "FPS-korlát";
 "Reflections (SSR)" = "Tükröződések (SSR)";
 "Invalid launch options" = "Érvénytelen indítási beállítások";
-"Missing game files. Import your game into Documents/gamedata and relaunch." = "Hiányoznak a játékfájlok. Importáld őket a Documents/gamedata mappába, majd indítsd újra a játékot.";
+"The app is missing its bundled game files. Install a full build." = "Hiányoznak a mellékelt játékfájlok. Telepítsd a teljes verziót.";
 "Startup failed: %@" = "Sikertelen indítás: %@";
 "Menu" = "Menü";
 "Pause" = "Szünet";
@@ -30,4 +30,3 @@
 "Right" = "Jobbra";
 "Up" = "Fel";
 "Down" = "Le";
-"Preparing bundled game files…" = "A mellékelt játékfájlok előkészítése…";
