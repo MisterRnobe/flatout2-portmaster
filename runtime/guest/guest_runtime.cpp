@@ -262,6 +262,7 @@ uint32_t resourceRva{},resourceSize{};
 thread_local uint32_t lastImport{};
 std::string hostGameRoot;
 std::string guestLanguage="Spanish";
+uint16_t guestUserLanguageID = 0x0409;
 bool guestWidescreen=true;
 std::atomic<bool> stopRequested{false};
 std::atomic<bool> guestPaused{false};
@@ -2111,6 +2112,10 @@ void setGuestRightButton(bool down){
 void typeGuestText(const std::vector<uint32_t>& characters){enqueueGuestText(characters);}
 void setGuestOnlineServer(const std::string& host){std::lock_guard<MachineMutex> lock(machine);if(!memory&&!host.empty())onlineServer=host;}
 void setGuestWidescreen(bool enabled){std::lock_guard<MachineMutex> lock(machine);if(!memory)guestWidescreen=enabled;}
+void setGuestUserLanguageID(uint16_t languageID) {
+    std::lock_guard<MachineMutex> lock(machine);
+    if (!memory) guestUserLanguageID = languageID;
+}
 void setGuestLanguage(const char* language){
     std::lock_guard<MachineMutex> lock(machine);if(memory)return;
     if(language){

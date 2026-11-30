@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 // Maps the owner's PE data, binds imports, tests lifted code and attempts CRT
@@ -50,5 +51,6 @@ bool guestCursorIsCrosshair();
 /** Posts WM_CHAR messages (the game's text fields read those); 8 is backspace. */
 void typeGuestText(const std::vector<uint32_t>& characters);
 void setGuestLanguage(const char* language);
+void setGuestUserLanguageID(uint16_t languageID);
 void setGuestResolution(unsigned width,unsigned height);
 void setGuestFrameLimit(unsigned framesPerSecond);
