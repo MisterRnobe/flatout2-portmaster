@@ -44,6 +44,32 @@ non-ARC build. `UIScene` owns application activation and window association,
 including with SDK 27's required scene lifecycle. The gameplay host uses SDL's
 UIKit integration and its `CAMetalLayer` window.
 
+## IPA packages
+
+```sh
+python3 scripts/build_ios.py --ipa files
+python3 scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign
+```
+
+- `work/ios/dist/FlatOut2-files.ipa` is an unsigned device package for
+  re-signing. It contains the ARM64 port and its runtime, with no provisioning
+  profile, original game files or artwork extracted from the game. See the
+  import instructions below. Add `--team YOUR_TEAM_ID --sign` to create a
+  signed `FlatOut2-files-development.ipa` for registered devices.
+- `work/ios/dist/FlatOut2-full.ipa` is the local development-signed package
+  with the EXE, DLL, manifest, listed BFS archives and game icon. The first
+  press of Play prepares the bundled files in `Documents/gamedata`, using
+  APFS clones when available. If cloning is unavailable, allow enough free
+  space for a second copy of the game files. Existing complete imports and
+  saves take precedence when updating the app.
+
+Packaging checks the contents of each app bundle against its expected file
+list and verifies development signatures before archiving. Keep the full
+package with your own copy of the game. The files-only package still contains
+statically recompiled game machine code. Check the rights to distribute that
+code and the license obligations for the statically linked FFmpeg build before
+publishing the IPA. [FFmpeg license guidance](https://ffmpeg.org/legal.html)
+
 ## Guest memory and signing
 
 The complete 32-bit guest address space remains **4 GiB**, initially inaccessible
@@ -105,13 +131,16 @@ exit status. Exit 77 is unavailable, **not a pass**. Relaunch between modes;
 the helper replaces a previously running test process. Do not use that helper
 to restart an ongoing manual game during a save.
 
-The import path is `Documents/gamedata` through Finder/Files or CoreDevice. The
-helper transfers the EXE, DLL, `filesystem` and the BFS archives listed in that
-manifest, including a language archive when present, and merges directories
-without deleting destination content. It never copies over the device's
-`gamedata/Savegame`. Imported assets are treated as read-only and excluded from
-backup; saves remain writable and survive app updates. No assets are bundled
-into the source repository or downloaded from third parties.
+After opening the app once, copy `FlatOut2.exe`, `d3dx9_30.dll`, `filesystem`
+and every `.bfs` named in that manifest from your compatible game installation
+into **Files → On My iPhone → FlatOut 2 → gamedata**. Finder File Sharing exposes
+the same app Documents folder. Keep the original filenames and place the files
+directly inside `gamedata`. Return to the launcher and tap Play.
+
+The CoreDevice helper copies the same files, including a language archive
+when present, without replacing `gamedata/Savegame`. Imported assets are
+read-only and excluded from backup; saves remain writable and survive app
+updates. Game assets stay outside the source repository.
 
 For the existing automated menu-navigation scenario:
 

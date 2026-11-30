@@ -15,8 +15,10 @@
 #include <atomic>
 #include <string_view>
 #include <cstdio>
+#include <copyfile.h>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sys/stat.h>
 #include <os/proc.h>
 #include <pthread.h>
@@ -88,6 +90,73 @@ CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
 std::string gamePath, sessionPath;
 std::string resultPath,runID;
+namespace fs = std::filesystem;
+NSString* const missingGameFiles = @"Missing game files. Import your game into Documents/gamedata and relaunch.";
+
+std::vector<std::string> gameFileNames(const fs::path& directory) {
+    std::ifstream manifest(directory / "filesystem");
+    std::vector<std::string> names{"FlatOut2.exe", "d3dx9_30.dll", "filesystem"};
+    std::string line;
+    bool first = true;
+    while (std::getline(manifest, line)) {
+        if (first && line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
+        first = false;
+        const auto start = line.find_first_not_of(" \t\r");
+        if (start == std::string::npos) continue;
+        std::string name = line.substr(start, line.find_last_not_of(" \t\r") - start + 1);
+        if (name.find_first_of("/\\:") != std::string::npos || name.find('\0') != std::string::npos)
+            return {};
+        std::string extension = fs::path(name).extension().string();
+        for (char& c : extension) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (extension != ".bfs") return {};
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    }
+    if (manifest.bad() || names.size() == 3) return {};
+    return names;
+}
+
+bool hasGameFiles(const fs::path& directory, const std::vector<std::string>& names) {
+    if (names.empty()) return false;
+    return std::all_of(names.begin(), names.end(), [&](const std::string& name) {
+        std::error_code error;
+        return fs::is_regular_file(fs::symlink_status(directory / name, error)) &&
+               fs::file_size(directory / name, error) > 0 && !error;
+    });
+}
+
+void installBundledGameFiles(const fs::path& bundle, const fs::path& documents) {
+    const auto names = gameFileNames(bundle);
+    if (!hasGameFiles(bundle, names)) throw std::runtime_error("Incomplete bundled game files");
+    if (fs::exists(documents / "filesystem") && gameFileNames(documents) != names) return;
+    // Publish the manifest last. Each completed copy can be reused after an interrupted launch.
+    auto installOrder = names;
+    std::rotate(installOrder.begin() + 2, installOrder.begin() + 3, installOrder.end());
+    const fs::path staging = documents / ".flatout2-import";
+    // There is one app process. Discard a partial copy left by a terminated launch.
+    unlink(staging.c_str());
+    for (const auto& name : installOrder) {
+        const auto destination = documents / name;
+        if (fs::exists(destination)) continue;
+        if (!copyfile((bundle / name).c_str(), staging.c_str(), nullptr, COPYFILE_DATA | COPYFILE_CLONE) &&
+            !renamex_np(staging.c_str(), destination.c_str(), RENAME_EXCL)) continue;
+        const int error = errno;
+        std::error_code ignored;
+        fs::remove(staging, ignored);
+        if (error != EEXIST) throw std::system_error(error, std::generic_category(), name);
+    }
+}
+
+void protectGameFiles(const fs::path& directory, const std::vector<std::string>& names) {
+    for (const auto& name : names) {
+        const auto path = directory / name;
+        std::error_code error;
+        if (!fs::is_regular_file(fs::symlink_status(path, error))) continue;
+        chmod(path.c_str(), 0444);
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+        [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    }
+}
+
 void writeResult(const std::string& mode,const char* state,int result) {
     NSString* path=[NSString stringWithUTF8String:resultPath.c_str()];
     NSDictionary* report=@{@"mode":[NSString stringWithUTF8String:mode.c_str()],
@@ -397,15 +466,8 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     std::filesystem::create_directories(sessionPath);
     if(chdir(sessionPath.c_str()))throw std::runtime_error("Cannot enter sandbox log directory");
     std::filesystem::create_directories(gamePath+"/Savegame");
-    for(const auto& entry:std::filesystem::directory_iterator(gamePath)) {
-        if(!entry.is_regular_file())continue;
-        const std::string name=entry.path().filename().string();
-        if(name=="FlatOut2.exe"||name=="d3dx9_30.dll"||name=="filesystem"||entry.path().extension()==".bfs") {
-            chmod(entry.path().c_str(),0444);
-            NSURL* url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:entry.path().c_str()]];
-            [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-        }
-    }
+    const fs::path bundled = fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata";
+    const bool hasBundle = fs::is_directory(bundled);
     std::freopen((sessionPath+"/session.log").c_str(),"a",stdout);dup2(fileno(stdout),fileno(stderr));
     setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
@@ -470,8 +532,32 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         writeResult(mode, "failed", 2);
         return 2;
     }
+    auto names = gameFileNames(gamePath);
+    const auto prepareGameFiles = [&] {
+        names = gameFileNames(gamePath);
+        if (hasGameFiles(gamePath, names)) return true;
+        if (!hasBundle) return false;
+        statusLabel.text = NSLocalizedString(@"Preparing bundled game files…", nil);
+        const fs::path destination = gamePath;
+        auto install = std::async(std::launch::async, [bundled, destination] {
+            installBundledGameFiles(bundled, destination);
+        });
+        while (install.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            pump();
+            SDL_Delay(16);
+        }
+        install.get();
+        names = gameFileNames(gamePath);
+        return hasGameFiles(gamePath, names);
+    };
     if (mode.empty()) {
-        while (!playSelected) pump();
+        if (!hasBundle && !hasGameFiles(gamePath, names)) statusLabel.text = NSLocalizedString(missingGameFiles, nil);
+        for (;;) {
+            while (!playSelected) pump();
+            if (prepareGameFiles()) break;
+            statusLabel.text = NSLocalizedString(missingGameFiles, nil);
+            playSelected = false;
+        }
         mode = "play";
         renderIndex = renderControl.selectedSegmentIndex;
         fpsIndex = fpsControl.selectedSegmentIndex;
@@ -483,19 +569,26 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     }
     writeResult(mode,"running",-1);
     CheckJob job;
-    if(mode=="runtime")job.args={"FlatOut2",gamePath,"--check-runtime"};
+    if(mode=="runtime"){
+        protectGameFiles(gamePath, {"FlatOut2.exe", "d3dx9_30.dll", "filesystem"});
+        job.args={"FlatOut2",gamePath,"--check-runtime"};
+    }
     else if(mode=="resources")job.args={"FlatOut2","--metal-check-memory"};
     else if(mode=="metal")job.args={"FlatOut2","--metal-check"};
     else if(mode=="play"||mode=="race"){
-        if(!std::filesystem::exists(gamePath+"/FlatOut2.exe")){statusLabel.text=NSLocalizedString(@"Missing game files. Import your game into Documents/gamedata and relaunch.", nil);writeResult(mode,"failed",2);return 2;}
+        if (!hasGameFiles(gamePath, names) && !prepareGameFiles()) {
+            statusLabel.text = NSLocalizedString(missingGameFiles, nil);
+            writeResult(mode, "failed", 2);
+            return 2;
+        }
+        protectGameFiles(gamePath, names);
         if(mode=="race"){
             // Keep automation and its seed completely separate from player saves.
-            namespace fs=std::filesystem;
             fs::path seed=fs::path(documents.fileSystemRepresentation)/"scenario-seed";
             if(!fs::is_directory(seed)){statusLabel.text=@"Import a local test profile into Documents/scenario-seed first.";writeResult(mode,"failed",2);return 2;}
             fs::path isolated=fs::path(documents.fileSystemRepresentation)/"scenarios"/stamp.UTF8String/"gamedata";
             fs::create_directories(isolated);
-            for(const auto& entry:fs::directory_iterator(gamePath))if(entry.is_regular_file())fs::create_hard_link(entry.path(),isolated/entry.path().filename());
+            for (const auto& name : names) fs::create_hard_link(fs::path(gamePath) / name, isolated / name);
             fs::copy(seed,isolated/"Savegame",fs::copy_options::recursive);
             gamePath=isolated.string();
             setenv("FO2_TEST_SCENARIO","auto-race",1);
