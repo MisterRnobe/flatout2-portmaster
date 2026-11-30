@@ -1,8 +1,8 @@
 # Native iOS port
 
-Work in this checkout on `ios-port`. The sibling macOS checkout is not a build
-dependency and must not be modified. The original architecture and desktop
-acceptance history remain in `IOS_HANDOFF.md` and `MACOS.md`.
+Use the [shared source setup](../README.md#prepare-the-source-build) to import
+your game files and generate the lifted C. The [macOS guide](../MACOS.md) and
+[developer handoff](../IOS_HANDOFF.md) describe the shared runtime and renderer.
 
 ## Build
 
