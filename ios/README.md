@@ -44,31 +44,28 @@ non-ARC build. `UIScene` owns application activation and window association,
 including with SDK 27's required scene lifecycle. The gameplay host uses SDL's
 UIKit integration and its `CAMetalLayer` window.
 
-## IPA packages
+## Full IPA
+
+After preparing your own game files and generating the lifted C as described in
+the [source setup](../README.md#prepare-the-source-build), run:
 
 ```sh
-python3 scripts/build_ios.py --ipa files
-python3 scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign
+python3 scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign \
+    --bundle-id com.example.flatout2.ios
 ```
 
-- `work/ios/dist/FlatOut2-files.ipa` is an unsigned device package for
-  re-signing. It contains the ARM64 port and its runtime, with no provisioning
-  profile, original game files or artwork extracted from the game. See the
-  import instructions below. Add `--team YOUR_TEAM_ID --sign` to create a
-  signed `FlatOut2-files-development.ipa` for registered devices.
-- `work/ios/dist/FlatOut2-full.ipa` is the local development-signed package
-  with the EXE, DLL, manifest, listed BFS archives and game icon. The first
-  press of Play prepares the bundled files in `Documents/gamedata`, using
-  APFS clones when available. If cloning is unavailable, allow enough free
-  space for a second copy of the game files. Existing complete imports and
-  saves take precedence when updating the app.
+Choose a bundle ID available to your team. Reuse the installed app's bundle ID
+and signing team to keep its saves when updating.
 
-Packaging checks the contents of each app bundle against its expected file
-list and verifies development signatures before archiving. Keep the full
-package with your own copy of the game. The files-only package still contains
-statically recompiled game machine code. Check the rights to distribute that
-code and the license obligations for the statically linked FFmpeg build before
-publishing the IPA. [FFmpeg license guidance](https://ffmpeg.org/legal.html)
+`work/ios/dist/FlatOut2-full.ipa` is a development-signed package for registered
+devices. It contains the EXE, DLL, manifest, listed BFS archives and game icon.
+The first press of Play prepares the bundled files in `Documents/gamedata`,
+using APFS clones when available. If cloning is unavailable, allow enough free
+space for a second copy of the game files. Existing complete imports and saves
+take precedence when updating the app.
+
+Packaging checks the bundle contents and verifies its development signature
+before archiving. Keep the IPA with your own copy of the game.
 
 ## Guest memory and signing
 

@@ -48,6 +48,17 @@ work/venv/bin/python scripts/lift_macos.py
 
 These steps import your files into `gamedata/` and generate the ARM64 build inputs under `work/`. The first lift can take a while. Both Apple targets use the generated C and build their own objects.
 
+After the [source setup](#prepare-the-ios-build), build a full IPA from your
+own copy of the game. Choose a bundle ID available to your signing team.
+
+```sh
+work/venv/bin/python scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign \
+    --bundle-id com.example.flatout2.ios
+```
+
+The signed package is `work/ios/dist/FlatOut2-full.ipa`. Keep it for local use.
+For development with separately imported game files, use:
+
 ```sh
 work/venv/bin/python scripts/build_ios.py --team YOUR_TEAM_ID --sign
 work/venv/bin/python scripts/ios_device.py devices

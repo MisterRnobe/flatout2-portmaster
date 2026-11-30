@@ -23,17 +23,16 @@ def run(command, log):
         raise SystemExit(f'Command failed ({result.returncode}); see {log.name}')
 
 
-def package_ipa(app: Path, destination: Path, assets: tuple[str, ...], signed: bool):
+def package_ipa(app: Path, destination: Path, assets: tuple[str, ...]):
     files = {file.relative_to(app).as_posix(): file for file in app.rglob('*') if file.is_file()}
     required = {'FlatOut2', 'Info.plist', 'PkgInfo', 'licenses/Port-license.txt', 'licenses/THIRD_PARTY_NOTICES.md',
-                'licenses/SDL2-license.txt', 'licenses/MojoShader-license.txt', 'licenses/FFmpeg-license.txt'}
-    if signed:
-        required.update({'_CodeSignature/CodeResources', 'embedded.mobileprovision'})
+                'licenses/SDL2-license.txt', 'licenses/MojoShader-license.txt', 'licenses/FFmpeg-license.txt',
+                '_CodeSignature/CodeResources', 'embedded.mobileprovision'}
     required.update(path.relative_to(ROOT / 'ios/Resources').as_posix()
                     for path in (ROOT / 'ios/Resources').glob('*.lproj/Localizable.strings'))
     game_entries = {f'gamedata/{name}' for name in assets}
     required.update(game_entries)
-    optional = {'Assets.car', 'AppIcon60x60@2x.png', 'AppIcon76x76@2x~ipad.png'} if assets else set()
+    optional = {'Assets.car', 'AppIcon60x60@2x.png', 'AppIcon76x76@2x~ipad.png'}
     if unexpected := files.keys() - required - optional:
         raise SystemExit(f'Unexpected files in {app}: {sorted(unexpected)}')
     if missing := required - files.keys():
@@ -66,16 +65,15 @@ def main():
     parser.add_argument('--target', choices=('FlatOut2', 'FlatOut2MemoryProbe'), default='FlatOut2')
     parser.add_argument('--guest-base', default='0x7000000000')
     parser.add_argument('--extended-memory', action='store_true')
-    parser.add_argument('--ipa', choices=('files', 'full'),
-                        help='Package a device IPA with imported or bundled game files')
+    parser.add_argument('--ipa', choices=('full',), help='Package a signed iPhone IPA with bundled game files')
     args = parser.parse_args()
     if args.sign and not args.team:
         parser.error('--sign requires --team')
-    if args.ipa and (args.sdk != 'iphoneos' or args.target != 'FlatOut2' or args.configure_only):
-        parser.error('--ipa requires a FlatOut2 device build')
+    if args.ipa and (args.sdk != 'iphoneos' or args.target != 'FlatOut2' or args.configure_only or not args.sign):
+        parser.error('--ipa full requires a signed FlatOut2 device build (--team YOUR_TEAM_ID --sign)')
     assets = ()
     game = ROOT / 'gamedata'
-    if args.ipa == 'full':
+    if args.ipa:
         try:
             assets = game_files(game)
         except ValueError as error:
@@ -105,16 +103,10 @@ def main():
         run(['python3', 'scripts/generate_metal_interfaces.py'], log)
     build = ios / args.sdk
     build.mkdir(exist_ok=True)
-    variant = args.ipa
-    if variant == 'files' and args.sign:
-        variant = 'files-development'
-    elif variant == 'full' and not args.sign:
-        variant = 'full-unsigned'
-    ipa_build = build / f'ipa-{variant}' if variant else None
+    ipa_build = build / 'ipa-full' if args.ipa else None
     icon_catalog = None
     if args.target == 'FlatOut2':
-        if args.ipa != 'files':
-            icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)
+        icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)
         build_video(args.sdk, args.jobs)
     with (build / 'configure.log').open('w') as log:
         run(['cmake', '-S', 'ios', '-B', build, '-G', 'Xcode', '-DCMAKE_SYSTEM_NAME=iOS',
@@ -141,10 +133,9 @@ def main():
                 shutil.copy2(build / 'build.log', build / f'build-{stamp}.log')
     if ipa_build:
         app = ipa_build / 'FlatOut2.app'
-        if args.sign:
-            with (ipa_build / 'signature.log').open('w') as log:
-                run(['codesign', '--verify', '--strict', '--verbose=2', app], log)
-        package_ipa(app, ios / 'dist' / f'FlatOut2-{variant}.ipa', assets, args.sign)
+        with (ipa_build / 'signature.log').open('w') as log:
+            run(['codesign', '--verify', '--strict', '--verbose=2', app], log)
+        package_ipa(app, ios / 'dist' / 'FlatOut2-full.ipa', assets)
     print(f'Project: {build}/FlatOut2IOS.xcodeproj\nLogs: {build}')
 
 
