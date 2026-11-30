@@ -3,7 +3,8 @@ final class Controls: XCTestCase {
     func testRacePauseResume() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
-        app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-race-\(UUID().uuidString)"]
+        app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-race-\(UUID().uuidString)",
+                               "-FO2AutoHideTouchControls", "NO"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         XCTAssertTrue(app.buttons["Нитро"].waitForExistence(timeout: 150))
@@ -31,7 +32,8 @@ final class Controls: XCTestCase {
         executionTimeAllowance = 900
         let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
         XCUIDevice.shared.orientation = .landscapeLeft
-        app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-stunt-\(UUID().uuidString)"]
+        app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-stunt-\(UUID().uuidString)",
+                               "-FO2AutoHideTouchControls", "NO"]
         app.launch()
         XCTAssertTrue(app.buttons["Нитро"].waitForExistence(timeout: 150))
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("commands")
@@ -63,6 +65,7 @@ final class Controls: XCTestCase {
     func testLauncherGraphics() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
+        app.launchArguments = ["-FO2AutoHideTouchControls", "NO"]
         app.launchEnvironment["SDL_AUDIODRIVER"] = "dummy"
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
