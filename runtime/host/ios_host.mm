@@ -231,7 +231,7 @@ void showLauncher() {
 
     ssrControl = [UISwitch new];
     ssrControl.on = [NSUserDefaults.standardUserDefaults boolForKey:ssrPreference];
-    ssrControl.accessibilityLabel = @"Отражения (SSR)";
+    ssrControl.accessibilityLabel = NSLocalizedString(@"Reflections (SSR)", nil);
     ssrControl.accessibilityIdentifier = @"launcher-ssr";
     UILabel* ssrLabel = [UILabel new];
     ssrLabel.text = ssrControl.accessibilityLabel;
@@ -243,12 +243,12 @@ void showLauncher() {
     reflections.alignment = UIStackViewAlignmentCenter;
     reflections.spacing = 8;
 
-    UIButton* play = button(@"Play", 0, CGRectZero, false);
+    UIButton* play = button(NSLocalizedString(@"Play", nil), 0, CGRectZero, false);
     play.accessibilityIdentifier = @"launcher-play";
     [play.heightAnchor constraintEqualToConstant:46].active = YES;
 
     launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
-        launcherSetting(@"Разрешение", renderControl), launcherSetting(@"Лимит FPS", fpsControl), reflections, play]];
+        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl), reflections, play]];
     launcherOptions.axis = UILayoutConstraintAxisVertical;
     launcherOptions.spacing = 12;
     UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
@@ -465,7 +465,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         (!benchmarkDrawables.empty() &&
          (!benchmark || (benchmarkDrawables != "2" && benchmarkDrawables != "3")))) {
         std::fprintf(stderr, "[FO2 IOS] Invalid graphics arguments or launch mode\n");
-        statusLabel.text = @"Некорректные параметры запуска";
+        statusLabel.text = NSLocalizedString(@"Invalid launch options", nil);
         launcherOptions.hidden = YES;
         writeResult(mode, "failed", 2);
         return 2;
@@ -487,7 +487,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     else if(mode=="resources")job.args={"FlatOut2","--metal-check-memory"};
     else if(mode=="metal")job.args={"FlatOut2","--metal-check"};
     else if(mode=="play"||mode=="race"){
-        if(!std::filesystem::exists(gamePath+"/FlatOut2.exe")){statusLabel.text=@"Missing game files. Import your game into Documents/gamedata and relaunch.";writeResult(mode,"failed",2);return 2;}
+        if(!std::filesystem::exists(gamePath+"/FlatOut2.exe")){statusLabel.text=NSLocalizedString(@"Missing game files. Import your game into Documents/gamedata and relaunch.", nil);writeResult(mode,"failed",2);return 2;}
         if(mode=="race"){
             // Keep automation and its seed completely separate from player saves.
             namespace fs=std::filesystem;
@@ -535,6 +535,6 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
 }catch(const std::exception& error){
     std::fprintf(stderr,"[FO2 IOS] startup failed: %s\n",error.what());
     if(!resultPath.empty())writeResult("host","failed",1);
-    if(statusLabel)statusLabel.text=[NSString stringWithFormat:@"Startup failed: %s",error.what()];
+    if(statusLabel)statusLabel.text=[NSString stringWithFormat:NSLocalizedString(@"Startup failed: %@", nil), [NSString stringWithUTF8String:error.what()]];
     return 1;
 } } }

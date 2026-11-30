@@ -134,6 +134,8 @@ On iPhone, choose the game language in **Settings → Apps → FlatOut 2 →
 Language**. On older iOS versions, open the FlatOut 2 settings directly from
 the main Settings list. Without an app-specific choice, iOS selects a language
 from the phone's preferences. Reopen FlatOut 2 after changing the language.
+The launcher, touch layout editor and touch button accessibility labels use
+the same app language.
 The game uses translations from the imported archives. The current Steam/Zoom
 language table includes English, French, German, Italian, Spanish, Czech,
 Hungarian, Polish, Russian, and Simplified and Traditional Chinese. Game

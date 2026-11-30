@@ -145,10 +145,10 @@ void loadTouchIcons(const char* archivePath) {
 
 void applyTouchIcon(UIButton* button, TouchIcon icon, NSString* title) {
     button.accessibilityLabel = title;
-    if ([title isEqualToString:@"◀"]) button.accessibilityLabel = @"Влево";
-    else if ([title isEqualToString:@"▶"]) button.accessibilityLabel = @"Вправо";
-    else if ([title isEqualToString:@"▲"]) button.accessibilityLabel = @"Вверх";
-    else if ([title isEqualToString:@"▼"]) button.accessibilityLabel = @"Вниз";
+    if ([title isEqualToString:@"◀"]) button.accessibilityLabel = NSLocalizedString(@"Left", nil);
+    else if ([title isEqualToString:@"▶"]) button.accessibilityLabel = NSLocalizedString(@"Right", nil);
+    else if ([title isEqualToString:@"▲"]) button.accessibilityLabel = NSLocalizedString(@"Up", nil);
+    else if ([title isEqualToString:@"▼"]) button.accessibilityLabel = NSLocalizedString(@"Down", nil);
 
     UIImage* image = icons[static_cast<size_t>(icon)];
     if (!image) return;

@@ -93,19 +93,19 @@ std::vector<TouchControl> touchControls(TouchMode mode, CGRect area) {
         add(@"▼", TouchIcon::Down, 0xd0, left + bw + gap, bottom - bh);
     }
     if (menu) {
-        add(@"ОК", TouchIcon::Enter, 0x1c, right - bw, bottom - bh);
-        add(@"Назад", TouchIcon::Escape, 0x01, right - 2 * bw - gap, bottom - bh);
+        add(NSLocalizedString(@"OK", nil), TouchIcon::Enter, 0x1c, right - bw, bottom - bh);
+        add(NSLocalizedString(@"Back", nil), TouchIcon::Escape, 0x01, right - 2 * bw - gap, bottom - bh);
     } else {
         if (flight) {
-            add(@"Толчок", TouchIcon::Ragdoll, 0x1d, right - bw, bottom - bh);
+            add(NSLocalizedString(@"Nudge", nil), TouchIcon::Ragdoll, 0x1d, right - bw, bottom - bh);
         } else {
-            add(@"Газ", TouchIcon::Up, 0xc8, right - bw, bottom - 2 * bh - gap);
-            add(@"Тормоз", TouchIcon::Down, 0xd0, right - bw, bottom - bh);
-            add(stunt ? @"Вылет" : @"Нитро", stunt ? TouchIcon::Ragdoll : TouchIcon::Nitro, 0x1d, right - 2 * bw - gap, bottom - bh);
+            add(NSLocalizedString(@"Accelerate", nil), TouchIcon::Up, 0xc8, right - bw, bottom - 2 * bh - gap);
+            add(NSLocalizedString(@"Brake", nil), TouchIcon::Down, 0xd0, right - bw, bottom - bh);
+            add(stunt ? NSLocalizedString(@"Eject", nil) : NSLocalizedString(@"Nitro", nil), stunt ? TouchIcon::Ragdoll : TouchIcon::Nitro, 0x1d, right - 2 * bw - gap, bottom - bh);
         }
-        add(@"Вернуть", TouchIcon::Reset, 0x13, left, top);
-        add(@"Пауза", TouchIcon::Pause, 0x01, right - bw, top);
-        if (stunt) add(@"Пропуск", TouchIcon::Enter, 0x1c, right - 2 * bw - gap, top);
+        add(NSLocalizedString(@"Reset car", nil), TouchIcon::Reset, 0x13, left, top);
+        add(NSLocalizedString(@"Pause", nil), TouchIcon::Pause, 0x01, right - bw, top);
+        if (stunt) add(NSLocalizedString(@"Skip", nil), TouchIcon::Enter, 0x1c, right - 2 * bw - gap, top);
     }
     return controls;
 }
@@ -160,7 +160,7 @@ using namespace fo2ios;
     self.accessibilityViewIsModal = YES;
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
-    _modes = [[UISegmentedControl alloc] initWithItems:@[@"Меню", @"Пауза", @"Гонка", @"Трюк", @"Полёт"]];
+    _modes = [[UISegmentedControl alloc] initWithItems:@[NSLocalizedString(@"Menu", nil), NSLocalizedString(@"Pause", nil), NSLocalizedString(@"Race", nil), NSLocalizedString(@"Stunt", nil), NSLocalizedString(@"Flight", nil)]];
     _modes.accessibilityIdentifier = @"touch-layout-modes";
     _modes.selectedSegmentIndex = 2;
     [_modes addTarget:self action:@selector(rebuildPreview) forControlEvents:UIControlEventValueChanged];
@@ -168,11 +168,12 @@ using namespace fo2ios;
 
     _autoHide = [UISwitch new];
     _autoHide.on = autoHideTouchControls();
-    _autoHide.accessibilityLabel = @"Скрывать кнопки при подключении клавиатуры или геймпада";
+    _autoHide.accessibilityLabel = NSLocalizedString(@"Hide buttons with keyboard or controller", nil);
     _autoHide.accessibilityIdentifier = @"touch-layout-auto-hide";
     UILabel* visibilityLabel = [UILabel new];
     visibilityLabel.text = _autoHide.accessibilityLabel;
     visibilityLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    visibilityLabel.numberOfLines = 2;
     visibilityLabel.adjustsFontSizeToFitWidth = YES;
     visibilityLabel.minimumScaleFactor = 0.75;
     visibilityLabel.isAccessibilityElement = NO;
@@ -188,19 +189,21 @@ using namespace fo2ios;
 
     _choose = [UIButton buttonWithType:UIButtonTypeSystem];
     _choose.showsMenuAsPrimaryAction = YES;
+    _choose.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _choose.titleLabel.minimumScaleFactor = 0.65;
     _choose.accessibilityIdentifier = @"touch-layout-select";
     [_choose.widthAnchor constraintEqualToConstant:86].active = YES;
     _size = [UISlider new];
     _size.minimumValue = minScale;
     _size.maximumValue = maxScale;
-    _size.accessibilityLabel = @"Размер кнопки";
+    _size.accessibilityLabel = NSLocalizedString(@"Button size", nil);
     _size.accessibilityIdentifier = @"touch-layout-size";
     [_size addTarget:self action:@selector(resize) forControlEvents:UIControlEventValueChanged];
 
-    UIButton* reset = [self command:@"Сбросить" action:@selector(resetMode)];
-    [reset setAccessibilityLabel:@"Сбросить раскладку режима"];
-    UIButton* cancel = [self command:@"Отмена" action:@selector(cancel)];
-    UIButton* save = [self command:@"Сохранить" action:@selector(save)];
+    UIButton* reset = [self command:NSLocalizedString(@"Reset", nil) action:@selector(resetMode)];
+    [reset setAccessibilityLabel:NSLocalizedString(@"Reset layout for this mode", nil)];
+    UIButton* cancel = [self command:NSLocalizedString(@"Cancel", nil) action:@selector(cancel)];
+    UIButton* save = [self command:NSLocalizedString(@"Save", nil) action:@selector(save)];
     _toolbar = [[UIStackView alloc] initWithArrangedSubviews:@[_choose, _size, reset, cancel, save]];
     _toolbar.spacing = 14;
     [self addSubview:_toolbar];
@@ -283,7 +286,7 @@ using namespace fo2ios;
         action.state = selected ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:action];
     }
-    _choose.menu = [UIMenu menuWithTitle:@"Кнопка" children:items];
+    _choose.menu = [UIMenu menuWithTitle:NSLocalizedString(@"Button", nil) children:items];
     [self placeButtons];
 }
 

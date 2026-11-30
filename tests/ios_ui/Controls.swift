@@ -4,7 +4,7 @@ final class Controls: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
         app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-race-\(UUID().uuidString)",
-                               "-FO2AutoHideTouchControls", "NO"]
+                               "-FO2AutoHideTouchControls", "NO", "-AppleLanguages", "(ru)"]
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         XCTAssertTrue(app.buttons["Нитро"].waitForExistence(timeout: 150))
@@ -33,7 +33,7 @@ final class Controls: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchArguments = ["--ios-mode=race", "--ios-run-id=ui-stunt-\(UUID().uuidString)",
-                               "-FO2AutoHideTouchControls", "NO"]
+                               "-FO2AutoHideTouchControls", "NO", "-AppleLanguages", "(ru)"]
         app.launch()
         XCTAssertTrue(app.buttons["Нитро"].waitForExistence(timeout: 150))
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("commands")
@@ -65,7 +65,7 @@ final class Controls: XCTestCase {
     func testLauncherGraphics() {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.misterrnobe.flatout2.ios")
-        app.launchArguments = ["-FO2AutoHideTouchControls", "NO"]
+        app.launchArguments = ["-FO2AutoHideTouchControls", "NO", "-AppleLanguages", "(ru)"]
         app.launchEnvironment["SDL_AUDIODRIVER"] = "dummy"
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
@@ -74,6 +74,8 @@ final class Controls: XCTestCase {
         let play = app.buttons["launcher-play"]
         let ssr = app.switches["launcher-ssr"]
         XCTAssertTrue(sizes["1280×720"].waitForExistence(timeout: 10))
+        XCTAssertEqual(play.label, "Играть")
+        XCTAssertEqual(ssr.label, "Отражения (SSR)")
         XCTAssertFalse(app.buttons["Runtime"].exists)
         XCTAssertFalse(app.buttons["Metal resources"].exists)
         XCTAssertFalse(app.buttons["Metal GPU"].exists)
@@ -99,6 +101,12 @@ final class Controls: XCTestCase {
         XCTAssertTrue(resolution.isSelected)
         XCTAssertTrue(fps.isSelected)
         XCTAssertEqual(ssr.value as? String, selectedSSR)
+        app.terminate()
+        app.launchArguments = ["-AppleLanguages", "(fr)"]
+        app.launch()
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        XCTAssertEqual(play.label, "Jouer")
+        XCTAssertEqual(ssr.label, "Reflets (SSR)")
         app.terminate()
     }
     func attach(_ app: XCUIApplication, _ name: String) {
