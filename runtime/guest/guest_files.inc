@@ -9,6 +9,16 @@ uint32_t fileError(){switch(errno){case ENOENT:return 2;case EACCES:case EPERM:r
 std::mutex resolvedGamePathsMutex;
 std::unordered_map<std::string,std::filesystem::path> resolvedGamePaths;
 void forgetResolvedGamePaths(){std::lock_guard<std::mutex> lock(resolvedGamePathsMutex);resolvedGamePaths.clear();}
+std::filesystem::path gameRelativePath(const std::filesystem::path& path) {
+#ifdef FO2_IOS
+    if (!hostSaveRoot.empty()) {
+        auto relative = path.lexically_relative(hostSaveRoot);
+        if (!relative.empty() && *relative.begin() != "..")
+            return relative == "." ? std::filesystem::path("Savegame") : "Savegame" / relative;
+    }
+#endif
+    return path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot));
+}
 std::filesystem::path gamePath(std::string guest){
     std::replace(guest.begin(),guest.end(),'\\','/');auto normalized=lower(guest);
     if(normalized=="c:/nfsu2")guest.clear();
@@ -18,12 +28,22 @@ std::filesystem::path gamePath(std::string guest){
     auto relative=std::filesystem::path(guest).lexically_normal();for(const auto& part:relative)if(part=="..")throw GuestStop("Guest path leaves nfsu2: "+guest);
     const std::string cacheKey=lower(relative.generic_string());
     {std::lock_guard<std::mutex> lock(resolvedGamePathsMutex);auto cached=resolvedGamePaths.find(cacheKey);if(cached!=resolvedGamePaths.end())return cached->second;}
-    auto result=std::filesystem::path(hostGameRoot);bool everyPartExists=true;
+    auto root=std::filesystem::path(hostGameRoot);
+#ifdef FO2_IOS
+    // Keep game assets in the signed bundle and route the guest's Savegame directory to Documents.
+    if (!hostSaveRoot.empty() && relative.has_relative_path() && lower(relative.begin()->string()) == "savegame") {
+        std::filesystem::path saveRelative;
+        for (auto part = std::next(relative.begin()); part != relative.end(); ++part) saveRelative /= *part;
+        relative = std::move(saveRelative);
+        root = hostSaveRoot;
+    }
+#endif
+    auto result=root;bool everyPartExists=true;
     for(const auto& part:relative){if(part==".")continue;std::error_code error;bool found=false;
         for(auto& entry:std::filesystem::directory_iterator(result,error))if(lower(entry.path().filename().string())==lower(part.string())){result=entry.path();found=true;break;}
         if(!found){result/=part;everyPartExists=false;}
     }
-    auto root=std::filesystem::weakly_canonical(hostGameRoot);auto resolved=std::filesystem::weakly_canonical(result);
+    root=std::filesystem::weakly_canonical(root);auto resolved=std::filesystem::weakly_canonical(result);
     auto check=resolved.lexically_relative(root);for(const auto& part:check)if(part=="..")throw GuestStop("Guest symlink leaves data root");
     if(everyPartExists){std::lock_guard<std::mutex> lock(resolvedGamePathsMutex);resolvedGamePaths.emplace(cacheKey,resolved);}
     return resolved;
@@ -46,7 +66,7 @@ void fileType(){
 }
 void longPath(){
     auto path=gamePath(guestString(arg(0)));std::error_code error;if(!std::filesystem::exists(path,error)){lastError=2;ret(0,3);return;}
-    auto relative=path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot)).string();
+    auto relative=gameRelativePath(path).string();
     std::string result="C:\\nfsu2";if(relative!="."&&!relative.empty())result+="\\"+relative;std::replace(result.begin(),result.end(),'/','\\');
     if(arg(2)<=result.size()){ret(result.size()+1,3);return;}std::memcpy(ptr(arg(1),result.size()+1),result.c_str(),result.size()+1);ret(result.size(),3);
 }
@@ -159,9 +179,13 @@ void findFirstFile(){
     for(auto& entry:std::filesystem::directory_iterator(directory,error)){
         if(!filePatternMatches(pattern,entry.path().filename().string()))continue;
         // Apply the same containment check used for ordinary file opens.
-        auto logical="C:/nfsu2/"+entry.path().lexically_relative(std::filesystem::weakly_canonical(hostGameRoot)).string();
+        auto logical="C:/nfsu2/"+gameRelativePath(entry.path()).string();
         gamePath(logical);search.paths.push_back(entry.path());
     }
+#ifdef FO2_IOS
+    if (!hostSaveRoot.empty() && directory == std::filesystem::weakly_canonical(hostGameRoot) &&
+        filePatternMatches(pattern, "Savegame")) search.paths.push_back(hostSaveRoot);
+#endif
     if(error){lastError=error==std::errc::no_such_file_or_directory?3:5;ret(UINT32_MAX,2);return;}
     if(search.paths.empty()){lastError=2;ret(UINT32_MAX,2);return;}
     std::sort(search.paths.begin(),search.paths.end());
@@ -178,7 +202,7 @@ void createDirectory(){if(arg(1))throw GuestStop("CreateDirectory security attri
 }
 void fullPathName(){
     auto requested=guestString(arg(0));if(requested.empty()){lastError=123;ret(0,4);return;}
-    auto path=gamePath(requested);auto relative=path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot)).string();
+    auto path=gamePath(requested);auto relative=gameRelativePath(path).string();
     std::string logical="C:\\nfsu2";if(relative!="."&&!relative.empty())logical+="\\"+relative;
     std::replace(logical.begin(),logical.end(),'/','\\');if(requested.back()=='/'||requested.back()=='\\')logical+='\\';
     uint32_t capacity=arg(1),out=arg(2),part=arg(3);if(capacity<=logical.size()){ret(uint32_t(logical.size()+1),4);return;}

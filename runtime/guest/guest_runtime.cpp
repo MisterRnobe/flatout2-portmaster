@@ -261,6 +261,9 @@ uint32_t resourceRva{},resourceSize{};
 // plain globals, not thread_local, which cost a TLS descriptor call per COM call.
 thread_local uint32_t lastImport{};
 std::string hostGameRoot;
+#ifdef FO2_IOS
+std::filesystem::path hostSaveRoot;
+#endif
 std::string guestLanguage="Spanish";
 uint16_t guestUserLanguageID = 0x0409;
 bool guestWidescreen=true;
@@ -1483,6 +1486,12 @@ extern "C" int nfs_android_resolution(){
     return 1;
 #endif
 }
+
+#ifdef FO2_IOS
+void setGuestSaveDirectory(const std::string& directory) {
+    hostSaveRoot = std::filesystem::canonical(directory);
+}
+#endif
 
 std::string connectGuestRuntime(const char* executable, bool checkOnly) {
     std::unique_lock<MachineMutex> guard(machine);machineLease=&guard;
