@@ -42,6 +42,20 @@ NSString* const renderPreference = @"FO2RenderSize";
 NSString* const fpsPreference = @"FO2FrameLimit";
 NSString* const ssrPreference = @"FO2SSR";
 
+void configureGameLanguage() {
+    NSString* locale = NSBundle.mainBundle.preferredLocalizations.firstObject ?: @"en";
+    // FlatOut 2 masks the LANGID to its primary language and uses version.ini
+    // from the game archives. The Zoom PC table assigns its own Chinese IDs.
+    NSDictionary<NSString*, NSNumber*>* identifiers = @{
+        @"en": @0x0409, @"fr": @0x040c, @"de": @0x0407, @"it": @0x0410,
+        @"es": @0x0c0a, @"cs": @0x0405, @"hu": @0x040e, @"pl": @0x0415,
+        @"ru": @0x0419, @"zh-Hans": @0x041e, @"zh-Hant": @0x041f
+    };
+    const auto languageID = [(identifiers[locale] ?: identifiers[@"en"]) unsignedShortValue];
+    setGuestUserLanguageID(languageID);
+    std::printf("[FO2 IOS] Preferred game language %s (LANGID=%04x)\n", locale.UTF8String, unsigned(languageID));
+}
+
 template <size_t Size>
 size_t optionIndex(const std::array<std::string_view, Size>& options, std::string_view value) {
     return std::find(options.begin(), options.end(), value) - options.begin();
@@ -501,6 +515,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             setenv("FO2_SCREENSHOT_DIR", (sessionPath + "/captures").c_str(), 1);
         }
         else unsetenv("FO2_IOS_BENCHMARK");
+        configureGameLanguage();
         fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
         loadBindings();launcher.hidden=YES;
         std::vector<std::string> args={"FlatOut2",gamePath,"--cap=" + std::string(fpsLimits[fpsIndex])};std::vector<char*> pointers;

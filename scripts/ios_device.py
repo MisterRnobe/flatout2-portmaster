@@ -7,12 +7,12 @@ import subprocess
 import tempfile
 import time
 import uuid
+from ios_game_files import game_files
 from ios_graphics_options import add_graphics_options, graphics_arguments
 from prepare_test_scenario import copy_asset
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'work/ios/device'
-ASSETS = ('FlatOut2.exe', 'd3dx9_30.dll', 'filesystem', 'data.bfs', 'zoom_platform.bfs')
 
 
 def command(args, name, timeout=60, allow_failure=False):
@@ -157,10 +157,10 @@ def main():
         command(['device', 'install', 'app', '--device', args.device, args.app], 'install', 180)
     elif args.action == 'import':
         # Merge only immutable inputs; never copy/delete an existing device save.
-        assets = ASSETS[:3] if args.runtime_only else ASSETS
-        for name in assets:
-            if not (args.game / name).is_file():
-                raise SystemExit(f'Missing local game asset: {args.game / name}')
+        try:
+            assets = game_files(args.game, args.runtime_only)
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error))
         OUT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='asset-import-', dir=OUT) as temporary:
             for name in assets:

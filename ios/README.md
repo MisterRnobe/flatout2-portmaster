@@ -106,7 +106,8 @@ the helper replaces a previously running test process. Do not use that helper
 to restart an ongoing manual game during a save.
 
 The import path is `Documents/gamedata` through Finder/Files or CoreDevice. The
-helper transfers only EXE/DLL/`filesystem`/BFS assets and merges directories
+helper transfers the EXE, DLL, `filesystem` and the BFS archives listed in that
+manifest, including a language archive when present, and merges directories
 without deleting destination content. It never copies over the device's
 `gamedata/Savegame`. Imported assets are treated as read-only and excluded from
 backup; saves remain writable and survive app updates. No assets are bundled
@@ -128,6 +129,15 @@ whether race physics and advancing presentations were observed; a successful
 launch command alone does not establish a rendered menu or race.
 
 ## Baseline controls and lifecycle
+
+On iPhone, choose the game language in **Settings → Apps → FlatOut 2 →
+Language**. On older iOS versions, open the FlatOut 2 settings directly from
+the main Settings list. Without an app-specific choice, iOS selects a language
+from the phone's preferences. Reopen FlatOut 2 after changing the language.
+The game uses translations from the imported archives. The current Steam/Zoom
+language table includes English, French, German, Italian, Spanish, Czech,
+Hungarian, Polish, Russian, and Simplified and Traditional Chinese. Game
+distributions with fewer entries use their own default for unavailable languages.
 
 Before **Play**, select 960×540, 1280×720 or 1920×1080, a 30 or 60 FPS cap,
 and whether to enable screen-space reflections (SSR). Play remembers these

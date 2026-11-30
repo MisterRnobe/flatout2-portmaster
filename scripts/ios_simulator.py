@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from ios_game_files import game_files
 from ios_graphics_options import add_graphics_options, graphics_arguments
 from prepare_test_scenario import copy_asset
 
@@ -42,12 +43,21 @@ def main():
     documents = container / 'Documents'
     game = documents / 'gamedata'
     game.mkdir(parents=True, exist_ok=True)
-    assets = ['FlatOut2.exe', 'd3dx9_30.dll', 'filesystem']
-    if args.mode in ('play', 'race'):
-        assets += ['data.bfs', 'zoom_platform.bfs']
+    source = ROOT / 'gamedata'
+    try:
+        assets = game_files(source, runtime_only=args.mode not in ('play', 'race'))
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error))
     for name in assets:
-        if not (game / name).exists():
-            copy_asset(ROOT / 'gamedata' / name, game / name)
+        destination = game / name
+        if name != 'filesystem' and not destination.exists():
+            copy_asset(source / name, destination)
+    # Replace the app's read-only manifest after its archives are present.
+    manifest = game / 'filesystem'
+    if not manifest.exists() or manifest.read_bytes() != (source / manifest.name).read_bytes():
+        incoming = manifest.with_name('.filesystem.incoming')
+        shutil.copyfile(source / manifest.name, incoming)
+        incoming.replace(manifest)
     if args.mode == 'race' and not (documents / 'scenario-seed').exists():
         shutil.copytree(ROOT / 'gamedata/Savegame', documents / 'scenario-seed')
     if args.prepare_only:
