@@ -13,7 +13,10 @@ inline ReflectionMode parseReflectionMode(const char* value){
   throw std::invalid_argument("Unknown FO2_REFLECTION_MODE: "+mode);
 }
 inline ReflectionMode reflectionMode(){
-#ifdef FO2_PRODUCTION
+#if defined(FO2_IOS)
+  // The iOS launcher owns SSR selection through the existing debug-view path.
+  return ReflectionMode::Legacy;
+#elif defined(FO2_PRODUCTION)
   static const auto mode = [] {
     const char* value = std::getenv("FO2_REFLECTION_MODE");
     return value && std::string(value) == "ssr" ? ReflectionMode::SSR : ReflectionMode::Standard;
@@ -24,8 +27,14 @@ inline ReflectionMode reflectionMode(){
 #endif
 }
 inline bool reflectionSSRPassEnabled(){auto mode=reflectionMode();return mode==ReflectionMode::Legacy||mode==ReflectionMode::SSR;}
-inline bool reflectionRTEnabled(){auto mode=reflectionMode();if(mode!=ReflectionMode::Legacy)return mode==ReflectionMode::RT;
-  const char* value=std::getenv("FO2_RT_WATER");return value&&std::string(value)=="1";}
+inline bool reflectionRTEnabled(){
+#ifdef FO2_IOS
+  return false;
+#else
+  auto mode=reflectionMode();if(mode!=ReflectionMode::Legacy)return mode==ReflectionMode::RT;
+  const char* value=std::getenv("FO2_RT_WATER");return value&&std::string(value)=="1";
+#endif
+}
 inline const char* reflectionModeName(){switch(reflectionMode()){
   case ReflectionMode::Standard:return "standard";case ReflectionMode::SSR:return "ssr";
   case ReflectionMode::RT:return "rt-experimental";default:return "legacy-config";}}

@@ -4,7 +4,9 @@
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 static void testOffcameraLiftedScope();
+#ifndef FO2_IOS
 static void testSceneAiLifted();
+#endif
 static void testPausedRaceRendering();
 #include "../host/macos_compat.h"
 extern "C" void nfsInstallCrashHandler();
@@ -1586,7 +1588,9 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
             testLiftedD3DXCompiler();
             testPausedRaceRendering();
             testOffcameraLiftedScope();
+#ifndef FO2_IOS
             testSceneAiLifted();
+#endif
             joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
             shutdownD3D9Bridge();

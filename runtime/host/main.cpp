@@ -478,7 +478,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,"Ray tracing requires a developer build.\n");
             return 2;
         }
-#else
+#elif !defined(FO2_IOS)
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-water")==0)return fo2render::checkMetalWaterTrace();
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing")==0)return fo2render::checkMetalRayTracing();
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-cpu")==0)return fo2render::checkMetalRayTracing(false);
