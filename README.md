@@ -26,11 +26,9 @@ brew install llvm sdl2 cmake python
 
 Open the resulting `work/dist/<timestamp>/FlatOut 2.app` on an Apple Silicon Mac running macOS 13 or later. To play with the profiles in your source checkout, double-click `Launch.command`. The app stores its own profiles under `~/Library/Application Support/FlatOut2Metal/gamedata/Savegame`. Launch settings and session logs live under `~/Library/Application Support/FlatOut2Metal/`.
 
-To package a ZIP from this build, run the following command and use the archive in `work/dist/share/`.
+The macOS build and its archives are for local use. The packager includes files from the Windows installation you supplied. Keep the app, archives and build output outside Git.
 
-```sh
-python3 scripts/package_macos_app.py --output "work/dist/share/FlatOut 2.app" --archive
-```
+Developer shader checks can use a local capture from your game. Run the developer engine with `FO2_SHADER_CAPTURE=work/metal/shaders` to collect shaders as they are drawn, then run `work/production/fo2 --metal-check-shaders work/metal/shaders`. GPU fixture checks also accept `FO2_SHADER_FIXTURES` as the path to this directory.
 
 ## Play on a Linux handheld
 

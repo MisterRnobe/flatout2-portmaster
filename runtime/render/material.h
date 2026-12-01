@@ -39,15 +39,25 @@ inline MaterialHint rtSurfaceMaterial(MaterialCue cue){
   }
 }
 inline MaterialHint classifyMaterial(uint32_t activeCubes,bool programmable,bool specularEnabled,
-                                     float r,float g,float b,float power){
+                                     float r,float g,float b,float power,
+                                     MaterialCue cubeProgram=MaterialCue::EnvironmentCube){
   // Programmable shaders do not have to use D3DMATERIAL9 or SPECULARENABLE.
   if(!programmable&&specularEnabled&&std::isfinite(r)&&std::isfinite(g)&&std::isfinite(b)&&std::isfinite(power)&&power>0){
     float strength=std::clamp(std::max({r,g,b}),0.f,1.f);
     if(strength>0)return {strength,std::clamp(std::sqrt(2.f/(power+2)),0.f,1.f),MaterialCue::FixedSpecular};
   }
-  // A real sampled environment cube identifies a reflective shader family,
-  // but it does not reveal its physical F0/roughness: use conservative presets.
-  if(activeCubes)return {.3f,.25f,MaterialCue::EnvironmentCube};
+  // Some FO2 programs sample a lighting cube even on matte surfaces. In SSR
+  // the caller supplies the classified program; keep the existing SSR strength
+  // for known reflective programs, and let unknown opaque draws clear the mask.
+  if(activeCubes){
+    switch(cubeProgram){
+      case MaterialCue::DiffuseLighting:return {0,1,cubeProgram};
+      case MaterialCue::CarPaint: case MaterialCue::Window: case MaterialCue::Glass:
+      case MaterialCue::MaskedSpecular: case MaterialCue::EnvironmentCube:
+        return {.3f,.25f,cubeProgram};
+      default:break;
+    }
+  }
   return {};
 }
 }
