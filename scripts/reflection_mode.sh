@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sourced by Launch.command. Explicit values replace inherited diagnostic flags.
+# Developer reflection settings. Explicit values replace inherited diagnostic flags.
 fo2_apply_reflection_mode() {
     case "$1" in standard|ssr|rt) ;; *) echo "Unknown reflection mode: $1" >&2; return 2 ;; esac
     export FO2_REFLECTION_MODE="$1" FO2_LAUNCH_PROFILE="$1"

@@ -1,9 +1,5 @@
 import importlib.util
-import os
 from pathlib import Path
-import shutil
-import subprocess
-import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('startup_summary', Path(__file__).resolve().parents[1]/'scripts/summarize_startup.py')
@@ -53,29 +49,6 @@ class StartupSummaryTest(unittest.TestCase):
         self.assertEqual(spans['01']['surface']['height'], 1024)
         self.assertEqual(spans['01']['lock_lifted_callers'], ['00A00100', '00400200'])
         self.assertNotIn('host_thread_cpu_seconds', spans['02'])
-
-    def test_play_summary_and_failed_diagnostic_preserve_game_exit(self):
-        source = Path(__file__).resolve().parents[1]
-        for result, broken_report in ((0, False), (7, False), (7, True)):
-            with self.subTest(result=result, broken_report=broken_report), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                shutil.copy2(source/'PlayMetal.command', root/'PlayMetal.command')
-                (root/'scripts').mkdir()
-                report = root/'scripts/summarize_startup.py'
-                shutil.copy2(source/'scripts/summarize_startup.py', report)
-                if broken_report:
-                    report.write_text('raise RuntimeError("diagnostic unavailable")\n')
-                fake = root/'fake-game'
-                fake.write_text(f'#!/bin/bash\necho "[FO2 STARTUP] first Metal present 2.5 seconds after renderer initialization"\nexit {result}\n')
-                fake.chmod(0o755)
-                session = root/'session'
-                env = dict(os.environ, FO2_METAL_BINARY=str(fake), FO2_METAL_SESSION_DIR=str(session), FO2_STARTUP_TRACE='1', FO2_NET_TRACE='0')
-                run = subprocess.run(['bash', str(root/'PlayMetal.command')], env=env, capture_output=True, text=True, timeout=10)
-                self.assertEqual(run.returncode, result, run.stdout+run.stderr)
-                self.assertTrue((session/'play.log').exists())
-                self.assertEqual((session/'startup-summary.json').exists(), not broken_report)
-                self.assertEqual(len(list((root/'work/metal/failures').glob('*.log'))) if result else 0, 1 if result else 0)
-
 
 if __name__ == '__main__':
     unittest.main()

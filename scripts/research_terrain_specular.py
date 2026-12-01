@@ -39,11 +39,8 @@ def main():
     library = extract(args.archive, 5354)
     if b'// pro_lightmapped_spec.sha' not in source or b'"pro_lightmapped_spec.sha"' not in library:
         raise ValueError('Archive asset indices differ from the verified PC release')
-    words = [0xffff0101, 0x42, 0xb00f0000, 0x42, 0xb00f0001, 5, 0x800f0000,
-             0xb0e40000, 0xb0e40001, 4, 0x80170000, 0x90e40000, 0x80ff0000, 0x80e40000, 0xffff]
-    code = struct.pack('<15I', *words)
-    captured = Path('work/metal/shaders/40e19e2958b0afb1.bin')
-    if captured.read_bytes() != code:
+    code = Path('work/metal/shaders/40e19e2958b0afb1.bin').read_bytes()
+    if hashlib.sha256(code).hexdigest() != '1f7622d6812185e3e212325acf677415e6daed7b483ec8c9c00ead5e1495c045':
         raise ValueError('Captured program differs from the verified assembly tokens')
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'pro_lightmapped_spec.sha').write_bytes(source)

@@ -17,6 +17,7 @@
 #include "../render/shader_capture.h"
 #include "d3d9_stubs.h"
 #include "effects.h"
+#include "shader_fixture.h"
 #include "fixed_functions.h"
 #include "pixels.h"
 #include <SDL2/SDL.h>
@@ -2373,10 +2374,12 @@ Draw Device::prepare() {
       }
     }
   }
+  static const auto reflectionProfile=reflectionMode();
+  const auto cubeProgram=reflectionProfile==ReflectionMode::SSR ? d.ps->rtSurface : MaterialCue::EnvironmentCube;
   d.material=classifyMaterial(d.ps->samplerMask & d.ps->cubeSamplerMask & cubes,
       bool(state.ps),bool(rs[D3DRS_SPECULARENABLE]),state.material.Specular.r,state.material.Specular.g,
-      state.material.Specular.b,state.material.Power);
-  static const bool rtSurfaces=reflectionMode()==ReflectionMode::RT;
+      state.material.Specular.b,state.material.Power,cubeProgram);
+  const bool rtSurfaces=reflectionProfile==ReflectionMode::RT;
   if(rtSurfaces && state.ps && d.material.cue==MaterialCue::EnvironmentCube)
     d.material=rtSurfaceMaterial(d.ps->rtSurface);
   if(d.ps->terrainSpecularMask){
@@ -3189,12 +3192,9 @@ int fo2CheckMetalAdapter() {
   }
   // Exercise the actual PS 1.1 menu path: mutable t0 plus a dependent read.
   for (unsigned op : {0u, 69u, 70u}) {
-    std::vector<DWORD> code =
-        op ? std::vector<DWORD>{0xffff0101, 66,         0xb00f0000, op,
-                                0xb00f0001, 0xb0e40000, 1,          0x800f0000,
-                                0xb0e40001, 0x0000ffff}
-           : std::vector<DWORD>{0xffff0101, 66,         0xb00f0000, 5,
-                                0x800f0000, 0xb0e40000, 0x90e40000, 0x0000ffff};
+    std::vector<DWORD> code = {0xffff0101, 66, 0xb00f0000}; // tex t0
+    if (op) code.insert(code.end(), {op, 0xb00f0001, 0xb0e40000}); // dependent read into t1
+    code.insert(code.end(), {5, 0x800f0000, 0x90e40000, op ? 0xb0e40001u : 0xb0e40000u, 0xffff}); // mul r0, v0, sampled
     IDirect3DPixelShader9 *legacy = nullptr;
     check(device->CreatePixelShader(code.data(), &legacy));
     auto shader = adopt(legacy);
@@ -3220,8 +3220,8 @@ int fo2CheckMetalAdapter() {
   // Reset may unbind a texture while a programmable shader still uses s0.
   // Keep the same render pass across the bound and null draws.
   {
-    DWORD code[] = {0xffff0101, 66,         0xb00f0000, 5,
-                    0x800f0000, 0xb0e40000, 0x90e40000, 0x0000ffff};
+    DWORD code[] = {0xffff0101, 66, 0xb00f0000, 1, 0x800f0001, 0xb0e40000,
+                    1, 0x800f0000, 0x80e40001, 0xffff};
     IDirect3DPixelShader9 *rawPS = nullptr;
     check(device->CreatePixelShader(code, &rawPS));
     auto ps = adopt(rawPS);
@@ -3248,14 +3248,12 @@ int fo2CheckMetalAdapter() {
     check(device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE));
   }
   // HUD fade: real D3DCOLOR vertices, an orthographic VS and textured PS 1.1.
-  {
-    DWORD vsCode[] = {
-        0xfffe0101, 31,         0x80000000, 0x900f0000, 31,         0x8000000a,
-        0x900f0002, 31,         0x80000005, 0x900f0003, 20,         0xc00f0000,
-        0x90e40000, 0xa0e40000, 1,          0xd00f0000, 0x90e40002, 1,
-        0xe0030000, 0x90540003, 0x0000ffff};
-    DWORD psCode[] = {0xffff0101, 66,         0xb00f0000, 5,
-                      0x800f0000, 0xb0e40000, 0x90e40000, 0x0000ffff};
+  const auto hudVS = loadShaderFixture(0xe539ac0c9672e9baull,84);
+  const auto hudPS = loadShaderFixture(0x12ac2783e5b09938ull,32);
+  if (!hudVS.empty() && !hudPS.empty()) {
+    DWORD vsCode[21], psCode[8];
+    std::memcpy(vsCode, hudVS.data(), sizeof vsCode);
+    std::memcpy(psCode, hudPS.data(), sizeof psCode);
     IDirect3DVertexShader9 *rawVS = nullptr;
     IDirect3DPixelShader9 *rawPS = nullptr;
     check(device->CreateVertexShader(vsCode, &rawVS));

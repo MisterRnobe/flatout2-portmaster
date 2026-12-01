@@ -191,6 +191,21 @@ vertex Out blitVS(uint id [[vertex_id]]){float2 p=float2((id==1)?3.0:-1.0,(id==2
 fragment float4 blitPS(Out p [[stage_in]],texture2d<float> image [[texture(0)]],constant float4& rect [[buffer(0)]],sampler smp [[sampler(0)]]){return image.sample(smp,rect.xy+p.uv*rect.zw);}
 )MSL";
 } // namespace
+// Keep the scene and the edge-aware resolve at the selected resolution. Only
+// limit the ray grid in SSR mode, preserving the existing RT inspection grid.
+static constexpr std::pair<uint32_t,uint32_t> reflectionGrid(uint32_t width, uint32_t height, bool ssr) {
+  const uint32_t w = (width+1)/2, h = (height+1)/2;
+  const uint32_t longest = std::max(w,h);
+  constexpr uint32_t limit = 1280;
+  if (!ssr || longest <= limit) return {w,h};
+  return {std::max(1u,(w*limit + longest/2)/longest),
+          std::max(1u,(h*limit + longest/2)/longest)};
+}
+static_assert(reflectionGrid(5120,2880,true) == std::pair{1280u,720u});
+static_assert(reflectionGrid(1921,1081,true) == std::pair{961u,541u});
+static_assert(reflectionGrid(2880,5120,true) == std::pair{720u,1280u});
+static_assert(reflectionGrid(5120,2880,false) == std::pair{2560u,1440u});
+
 struct Renderer::Impl {
   struct Metrics {
     std::atomic<uint64_t> gpuNs{0}, completed{0}, failed{0};
@@ -828,7 +843,9 @@ void Renderer::attach(void *window) {
     impl->layer.device = impl->device;
     impl->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     impl->layer.framebufferOnly = YES;
-    impl->layer.maximumDrawableCount = 2;
+    // With two command slots, leave a third drawable available while the
+    // display compositor still owns the previous frame.
+    impl->layer.maximumDrawableCount = reflectionMode()==ReflectionMode::SSR ? 3 : 2;
   }
 }
 void Renderer::resize(uint32_t w, uint32_t h) {
@@ -1418,7 +1435,7 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
   waterViewReady=water!=nullptr;
   if(!enabled)return base;
   auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
-  uint32_t w=(impl->width+1)/2,h=(impl->height+1)/2;
+  const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
   if(!impl->ssrHalf||impl->ssrHalf->width!=w||impl->ssrHalf->height!=h)impl->ssrHalf=makeImage(w,h);
   if(!impl->debugOutput||impl->debugOutput->width!=impl->width||impl->debugOutput->height!=impl->height)impl->debugOutput=makeImage(impl->width,impl->height);
   if(!impl->ssrPS){
@@ -1524,7 +1541,8 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
     auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
     // Render into private inspection targets: neither displayed output nor the
     // cached reflection image may be overwritten by screenshot diagnostics.
-    auto mask=makeImage(impl->width,impl->height),hits=makeImage((impl->width+1)/2,(impl->height+1)/2);
+    const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
+    auto mask=makeImage(impl->width,impl->height),hits=makeImage(w,h);
     float c[16]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),c);
     c[5]=waterReflectionGain();
     c[6]=impl->selectedShift[0];c[7]=impl->selectedShift[1];c[11]=impl->debugCaptureMaterials?1:0;

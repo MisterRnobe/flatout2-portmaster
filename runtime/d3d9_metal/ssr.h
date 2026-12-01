@@ -51,12 +51,13 @@ fragment float4 ssrPS(float4 pixel [[position]],depth2d<float,access::read> dept
     bool water=wave.a>.001&&waterDepth.read(p)<=depth.read(p)+2e-6;
     float z=water?waterDepth.read(p):depth.read(p);
     if(!isfinite(z)||z>=.9999999)return float4(0);
+    float4 material=water?float4(c[3].y,c[3].z,c[3].w/255.0,1):(c[2].w>.5?materials.read(p):float4(0));
+    if(!water && c[2].w>.5 && abs(material.b*255-c[3].w)<.5)material.r=0;
+    if(c[2].w>.5 && c[2].z<.5 && material.r<=0)return float4(0);
     float3 center=water?debugPosition(p,waterDepth,c):debugPosition(p,depth,c);
     float3 n=water?normalize(wave.rgb*2-1):ssrNormal(p,depth,c);
     if(dot(n,center)>0)n=-n;
     if(dot(n,n)<.5)return float4(0);
-    float4 material=water?float4(c[3].y,c[3].z,c[3].w/255.0,1):(c[2].w>.5?materials.read(p):float4(0));
-    if(!water && c[2].w>.5 && abs(material.b*255-c[3].w)<.5)material.r=0;
     float receiver=(c[2].w>.5?(material.r>0?1.0:0.0)*clamp(material.a,0.0,1.0)*(1-.7*material.g):smoothstep(.45,.8,n.y))*(1-smoothstep(100.0,150.0,-center.z));
     if(c[2].z>.5){
         if(water)return float4(0,.6,.8,1);float mask=c[2].w>.5?material.r:receiver;return float4(mask,mask,mask,1);}
@@ -113,12 +114,12 @@ float4 ssrResolve(uint2 p,texture2d<float> reflection,texture2d<float> materials
     uint2 size=uint2(opaqueDepth.get_width(),opaqueDepth.get_height());
     uint2 halfSize=uint2(reflection.get_width(),reflection.get_height());
     bool water=c[3].x>.5&&waterNormals.read(p).a>.001&&waterDepth.read(p)<=opaqueDepth.read(p)+2e-6;
+    float4 material=c[2].w>.5?materials.read(p):float4(0);
+    if(!water&&c[2].w>.5&&(material.r<=0||abs(material.b*255-c[3].w)<.5))return float4(0);
     float z=water?waterDepth.read(p):opaqueDepth.read(p);
     if(!isfinite(z)||z>=.9999999)return float4(0);
     float3 center=water?debugPosition(p,waterDepth,c):debugPosition(p,opaqueDepth,c);
     float3 normal=water?normalize(waterNormals.read(p).rgb*2-1):ssrNormal(p,opaqueDepth,c);
-    float4 material=c[2].w>.5?materials.read(p):float4(0);
-    if(!water&&c[2].w>.5&&(material.r<=0||abs(material.b*255-c[3].w)<.5))return float4(0);
     float2 q=(float2(p)+.5)*float2(halfSize)/float2(size)-.5;
     int2 first=int2(floor(q));float2 f=fract(q);
     float3 radiance=0;float confidence=0,support=0,waterFootprint=0;
