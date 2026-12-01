@@ -1,8 +1,7 @@
 # Native iOS port
 
-Use the [shared source setup](../README.md#prepare-the-source-build) to import
-your game files and generate the lifted C. The [macOS guide](../MACOS.md) and
-[developer handoff](../IOS_HANDOFF.md) describe the shared runtime and renderer.
+Use the [source setup](../README.md#prepare-the-ios-build) to import
+your game files and generate the lifted C. The [macOS build section](../README.md#play-on-mac) covers the desktop Metal build.
 
 ## Build
 
@@ -47,7 +46,7 @@ UIKit integration and its `CAMetalLayer` window.
 ## Full IPA
 
 After preparing your own game files and generating the lifted C as described in
-the [source setup](../README.md#prepare-the-source-build), run:
+the [source setup](../README.md#prepare-the-ios-build), run:
 
 ```sh
 python3 scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign \
@@ -170,9 +169,8 @@ choices. The first launch defaults to 960×540 at 30 FPS with SSR off.
 All three render sizes keep the 16:9 Metal presentation.
 Automated play and race use the default unless passed `--ios-render=1280x720`
 and/or `--ios-fps=60`; these overrides leave the saved launcher choices intact.
-RT and off-camera car population are disabled. The lifted entry
-observers remain compiled only in the three required units so runtime ABI
-fixtures can exercise them; gameplay population stays disabled. VP3 menu/video
+The iOS build uses rasterization and the launcher’s optional SSR. The lifted
+off-camera car observers and the parked-scene fixture are macOS-only. VP3 menu/video
 decoding uses a static FFmpeg n8.0.1 build from pinned source revision
 `894da5ca7d742e4429ffb2af534fcda0103ef593`. Only the VP3 decoder and required
 avcodec/avutil dependencies are enabled; desktop dylib discovery is excluded.
@@ -380,5 +378,5 @@ Private logs, saves and captures stay under ignored `work/ios/`. A successful
 compile is never substituted for these device results.
 
 Keep iOS host/build commits separate from shared runtime/renderer fixes when
-rebasing onto `origin/macos-metal`. Never commit `work/`, game assets, generated
+rebasing onto `origin/main`. Never commit `work/`, game assets, generated
 C, saves, backups, captures or build caches.

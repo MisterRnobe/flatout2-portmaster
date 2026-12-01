@@ -26,7 +26,6 @@
 
 int fo2HostMain(int argc, char** argv);
 extern "C" void nfsInstallCrashHandler();
-extern "C" int fo2_rt_scene_enabled;
 namespace {
 UIWindow* launcher;
 UIWindowScene* windowScene;
@@ -453,13 +452,12 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     std::freopen((sessionPath+"/session.log").c_str(),"a",stdout);dup2(fileno(stdout),fileno(stderr));
     setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
-    std::printf("[FO2 IOS] device=%s OS=%s GPU=%s RT-supported=%d guest-base=0x%llx size=4GiB\n",
+    std::printf("[FO2 IOS] device=%s OS=%s GPU=%s guest-base=0x%llx size=4GiB\n",
         UIDevice.currentDevice.model.UTF8String,UIDevice.currentDevice.systemVersion.UTF8String,
-        gpu?gpu.name.UTF8String:"none",gpu?int(gpu.supportsRaytracing):0,(unsigned long long)NFS_FIXED_GUEST_BASE);
+        gpu?gpu.name.UTF8String:"none",(unsigned long long)NFS_FIXED_GUEST_BASE);
     std::printf("[FO2 IOS] available process memory=%llu bytes\n",(unsigned long long)os_proc_available_memory());
     // Explicit initial baseline; desktop launch environment cannot enable experiments.
     for(auto name:{"FO2_RT_WATER","FO2_RT_CAR_SCENE","FO2_SSR_MATERIALS","FO2_RT_UPDATES","FO2_RT_LIVE_DIAGNOSTIC","FO2_RT_GEOMETRY_CAPTURE"})setenv(name,"0",1);
-    fo2_rt_scene_enabled=0;
     setenv("FO2_DEBUG_VIEW","off",1);setenv("FO2_SKIP_LOGO","1",1);setenv("FO2_SKIP_INTRO","1",1);
     setenv("NFSU2_SCREEN","960x540",1);
     setenv("FO2_DIRECTINPUT_PAD","0",1);setenv("FO2_METAL_SESSION_DIR",sessionPath.c_str(),1);

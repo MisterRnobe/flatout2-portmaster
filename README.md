@@ -36,13 +36,13 @@ The device build targets iOS 17 or later. Use your Xcode signing team and an iPh
 
 ### Prepare the iOS build
 
-Use an Apple Silicon Mac with the Xcode command-line tools. Building for iOS requires full Xcode and CMake as well. The setup script also prepares the optional macOS GLES build, so it looks for ARM64 ANGLE libraries in VS Code or Claude. Use its `--angle-dir` option to supply a different ANGLE directory.
+Use an Apple Silicon Mac with full Xcode and CMake, and your own compatible Windows installation of FlatOut 2. The [macOS build section](#build-from-source) lists the supported executable and required game files.
 
 ```sh
 brew install llvm sdl2 python cmake
 python3 -m venv work/venv
 work/venv/bin/python -m pip install capstone==5.0.7 pefile==2024.8.26
-work/venv/bin/python scripts/setup_macos.py --game-dir "/path/to/FlatOut 2"
+work/venv/bin/python scripts/setup_macos.py --metal-only --game-dir "/path/to/FlatOut 2"
 work/venv/bin/python scripts/lift_macos.py
 ```
 
