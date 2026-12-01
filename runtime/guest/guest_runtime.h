@@ -3,7 +3,7 @@
 #include <vector>
 // Maps the owner's PE data, binds imports, tests lifted code and attempts CRT
 // entry until the first unsupported host service. Returns an honest status.
-std::string connectGuestRuntime(const char* executable);
+std::string connectGuestRuntime(const char* executable, bool checkOnly = false);
 void requestGuestRuntimeStop();
 void quiesceGuestFilesForExit(int timeoutMs);  // flush saves before quitting (see guest_runtime.cpp)
 void setGuestPaused(bool paused);
@@ -12,6 +12,12 @@ void setGuestKey(unsigned scan,bool down);
 void clearGuestInput();
 bool guestDrivingControls();
 bool fo2InRace();   // FlatOut 2's physics stepped in the last 300 ms (config/hooks.txt 0x56C850)
+void setGuestSceneCurtain(bool on);
+bool fo2TestSceneCurtain();
+bool fo2TestSceneChecked();
+bool fo2TestSceneReady(); // Read-only eight-car scene placement audit.
+bool fo2RaceStepping(); // A recent physics tick, including online play under a menu.
+bool fo2RaceSceneVisible(); // Race rendering can continue while single-player physics is paused.
 // Physical gamepad seen by the game as a DirectInput joystick: axes X, Y, Z
 // (triggers), Rx, Ry, Rz in -1..1; buttons A B X Y LB RB Back Start LS RS as bits.
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY);

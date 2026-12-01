@@ -1,0 +1,16 @@
+{
+  "name": "Derby Bowl 2 puddle reflection scene",
+  "level": 56,
+  "profile": 1,
+  "park_ai": true,
+  "spawns": [
+    {"position": [50, 3, 32], "yaw": 180},
+    {"position": [52, 3, 22], "yaw": 0},
+    {"position": [44, 3, 16], "yaw": 0},
+    {"position": [50, 3, 16], "yaw": 0},
+    {"position": [56, 3, 16], "yaw": 0},
+    {"position": [44, 3, 10], "yaw": 0},
+    {"position": [50, 3, 10], "yaw": 0},
+    {"position": [56, 3, 10], "yaw": 0}
+  ]
+}

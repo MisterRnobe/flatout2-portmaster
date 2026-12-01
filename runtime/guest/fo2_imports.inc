@@ -26,7 +26,10 @@ void systemTimeToFileTime(){  // SYSTEMTIME (UTC) -> 100 ns ticks since 1601
     const uint64_t ticks=uint64_t(seconds+11644473600ll)*10000000ull+uint64_t(f[7])*10000ull;
     std::memcpy(ptr(arg(1),8),&ticks,8);ret(1,2);
 }
-void getUserDefaultLangID(){ret(0x409,0);}
+void getUserDefaultLangID(){
+    const char* selected=std::getenv("FO2_GAME_LANGID");
+    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : 0x409,0);
+}
 
 // --- kernel32 odds and ends -----------------------------------------------------------------------------
 void peekNamedPipe(){lastError=6;ret(0,6);}
@@ -170,6 +173,7 @@ int receive(const net::Socket& socket,const Buffers& buffers,uint32_t flags,uint
         done+=part;
     }
     bytes=uint32_t(done);
+    net::traceDatagram(socket,false,message.data(),size_t(got),peer);
     noteReceived(peer,size_t(got));
     if(from&&fromLength)net::storeAddress(from,fromLength,peer,std::min<socklen_t>(peerLength,16));
     if(flags)write32(flags,0);
@@ -206,6 +210,7 @@ void wsaSendTo(){   // (socket, WSABUF*, count, sent*, flags, to, toLength, over
     static int shown=0;if(shown<40&&addressLength){++shown;std::printf("[FO2 NET] send %zu bytes to %s\n",message.size(),net::describe(address).c_str());}
     const ssize_t sent=::sendto(socket->fd,message.data(),message.size(),MSG_DONTWAIT|MSG_NOSIGNAL,addressLength?reinterpret_cast<sockaddr*>(&address):nullptr,addressLength);
     if(sent<0){++wsaov::sendErrors;wsaov::report();ret(net::failErrno(),9);return;}
+    if(addressLength)net::traceDatagram(*socket,true,message.data(),size_t(sent),address);
     ++wsaov::sentPackets;wsaov::sentBytes+=uint64_t(sent);wsaov::report();
     if(arg(3))write32(arg(3),uint32_t(sent));
     wsaov::complete(arg(7),uint32_t(sent),0);
@@ -289,8 +294,18 @@ void getAdaptersInfo(){
     auto* out=static_cast<char*>(ptr(arg(0),size));std::memset(out,0,size);
     std::snprintf(out+8,260,"%s",found->ifa_name);std::snprintf(out+268,132,"%s",found->ifa_name);
     write32(arg(0)+400,6);
-    int query=::socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);ifreq request{};std::snprintf(request.ifr_name,IFNAMSIZ,"%s",found->ifa_name);
+#ifndef __APPLE__
+    int query=::fo2Socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);ifreq request{};std::snprintf(request.ifr_name,IFNAMSIZ,"%s",found->ifa_name);
     if(query>=0){if(::ioctl(query,SIOCGIFHWADDR,&request)==0)std::memcpy(out+404,request.ifr_hwaddr.sa_data,6);::close(query);}
+#else
+    for(const ifaddrs* i=list;i;i=i->ifa_next){
+        if(i->ifa_addr && i->ifa_addr->sa_family==AF_LINK && std::strcmp(i->ifa_name,found->ifa_name)==0){
+            const auto* link=reinterpret_cast<const sockaddr_dl*>(i->ifa_addr);
+            if(link->sdl_alen==6)std::memcpy(out+404,LLADDR(link),6);
+            break;
+        }
+    }
+#endif
     write32(arg(0)+412,1);write32(arg(0)+416,6);write32(arg(0)+424,arg(0)+428);
     char text[INET_ADDRSTRLEN]{};
     inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_addr)->sin_addr,text,sizeof text);std::snprintf(out+432,16,"%s",text);
