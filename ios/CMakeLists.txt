@@ -78,7 +78,7 @@ add_executable(FlatOut2 MACOSX_BUNDLE
     "${RT}/d3d9_metal/adapter.cpp" "${RT}/d3d9_metal/shaders.cpp"
     "${RT}/d3d9_metal/renderer.mm" "${RT}/d3d9_metal/checks.cpp")
 target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES} ${MOJO_DEFINES}
-    FO2_IOS FO2_STATIC_VP3 FO2_METAL FO2_D3DX_LIFTED NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)
+    FO2_IOS FO2_PRODUCTION FO2_STATIC_VP3 FO2_METAL FO2_D3DX_LIFTED NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)
 target_compile_options(FlatOut2 PRIVATE -O2 -gline-tables-only -fno-strict-aliasing -ffp-contract=off
     -D_DARWIN_C_SOURCE -include "${RT}/host/macos_compat.h")
 # Xcode's per-language generator expressions do not reliably emit ARC for .mm

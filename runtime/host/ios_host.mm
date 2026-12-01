@@ -458,7 +458,8 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     std::printf("[FO2 IOS] available process memory=%llu bytes\n",(unsigned long long)os_proc_available_memory());
     // Explicit initial baseline; desktop launch environment cannot enable experiments.
     for(auto name:{"FO2_RT_WATER","FO2_RT_CAR_SCENE","FO2_SSR_MATERIALS","FO2_RT_UPDATES","FO2_RT_LIVE_DIAGNOSTIC","FO2_RT_GEOMETRY_CAPTURE"})setenv(name,"0",1);
-    setenv("FO2_DEBUG_VIEW","off",1);setenv("FO2_SKIP_LOGO","1",1);setenv("FO2_SKIP_INTRO","1",1);
+    setenv("FO2_REFLECTION_MODE","standard",1);
+    setenv("FO2_SKIP_LOGO","1",1);setenv("FO2_SKIP_INTRO","1",1);
     setenv("NFSU2_SCREEN","960x540",1);
     setenv("FO2_DIRECTINPUT_PAD","0",1);setenv("FO2_METAL_SESSION_DIR",sessionPath.c_str(),1);
     setenv("FO2_SCENARIO_STATUS",(sessionPath+"/scenario.json").c_str(),1);
@@ -552,11 +553,9 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         }
         setGuestSaveDirectory(savePath.string());
         setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
-        if (ssr) {
-            setenv("FO2_DEBUG_VIEW", "ssr", 1);
-            setenv("FO2_SSR_MATERIALS", "1", 1);
-        }
-        std::printf("[FO2 IOS] SSR %s\n", ssr ? "enabled for this run" : "off");
+        setenv("FO2_REFLECTION_MODE", ssr ? "ssr" : "standard", 1);
+        setenv("FO2_SSR_MATERIALS", ssr ? "1" : "0", 1);
+        std::printf("[FO2 IOS] graphics mode: %s\n", ssr ? "SSR" : "Standard");
         // Two display buffers can stall Present for an extra refresh on iPhone.
         const char* drawables = fpsLimits[fpsIndex] == "60" ? "3" : "2";
         if (!benchmarkDrawables.empty()) drawables = benchmarkDrawables.c_str();

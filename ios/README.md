@@ -166,6 +166,8 @@ distributions with fewer entries use their own default for unavailable languages
 Before **Play**, select 960×540, 1280×720 or 1920×1080, a 30 or 60 FPS cap,
 and whether to enable screen-space reflections (SSR). Play remembers these
 choices. The first launch defaults to 960×540 at 30 FPS with SSR off.
+The graphics mode is fixed when you tap **Play**. The in-game overlay shows
+the frame rate and `STANDARD` or `SSR`.
 All three render sizes keep the 16:9 Metal presentation.
 Automated play and race use the default unless passed `--ios-render=1280x720`
 and/or `--ios-fps=60`; these overrides leave the saved launcher choices intact.

@@ -13,10 +13,7 @@ inline ReflectionMode parseReflectionMode(const char* value){
   throw std::invalid_argument("Unknown FO2_REFLECTION_MODE: "+mode);
 }
 inline ReflectionMode reflectionMode(){
-#if defined(FO2_IOS)
-  // The iOS launcher owns SSR selection through the existing debug-view path.
-  return ReflectionMode::Legacy;
-#elif defined(FO2_PRODUCTION)
+#ifdef FO2_PRODUCTION
   static const auto mode = [] {
     const char* value = std::getenv("FO2_REFLECTION_MODE");
     return value && std::string(value) == "ssr" ? ReflectionMode::SSR : ReflectionMode::Standard;
