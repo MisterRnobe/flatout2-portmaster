@@ -5,6 +5,8 @@
 //
 // gethostbyname also carries the community-server redirect (what the PC
 // "eanationhub.asi" mod does): any *.ea.com name resolves onlineServer instead.
+#include "socket_address.h"
+#include "socket_poll.h"
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -22,7 +24,7 @@ constexpr uint32_t wsaEinval=10022,wsaEwouldblock=10035,wsaEnotsock=10038,wsaEfa
     wsaEtimedout=10060,wsaEafnosupport=10047,wsaNotinitialised=10093,wsaHostNotFound=11001,wsaNoData=11004;
 constexpr char localHostName[]="nfsu2-android";
 // icmp: a Windows raw ICMP socket (ping) on an unprivileged Linux ping socket; see icmpReceive.
-struct Socket{int fd;bool guestNonBlocking=false,connecting=false,icmp=false;uint16_t icmpId=0;uint32_t recvTimeout=0,sendTimeout=0;std::set<std::string> peersLogged;
+struct Socket{uint32_t traceSend=0,traceRecv=0,traceSendAttempts=0,traceRecvAttempts=0,traceId=0;mutable uint32_t qrTraceSend=0,qrTraceRecv=0;int fd;int connectError=0;bool guestNonBlocking=false,connecting=false,icmp=false;uint16_t icmpId=0;uint32_t recvTimeout=0,sendTimeout=0;std::set<std::string> peersLogged;
     struct Counter{uint32_t sentPackets=0,sentBytes=0,receivedPackets=0,receivedBytes=0;};
     std::map<std::string,Counter> traffic;std::chrono::steady_clock::time_point nextSummary{};};
 std::map<uint32_t,Socket> sockets;
@@ -83,19 +85,58 @@ uint32_t fail(uint32_t error){lastError=error;return socketError;}
 uint32_t failErrno(){return fail(wsaError(errno));}
 socklen_t guestAddress(uint32_t address,uint32_t length,sockaddr_storage& out){
     if(!address||int32_t(length)<16||length>sizeof out)return 0;
-    std::memset(&out,0,sizeof out);std::memcpy(&out,ptr(address,length),length);  // SOCKADDR_IN matches sockaddr_in
-    return socklen_t(length);
+    return fo2net::decodeAddress(ptr(address,16),length,out);
 }
 bool storeAddress(uint32_t address,uint32_t lengthPointer,const sockaddr_storage& value,socklen_t length){
     if(!address)return true;
     if(!lengthPointer)return false;
     uint32_t capacity=read32(lengthPointer);
-    if(int32_t(capacity)<int32_t(length))return false;
-    std::memcpy(ptr(address,length),&value,length);write32(lengthPointer,length);return true;
+    if(capacity<16||int32_t(capacity)<0||length<sizeof(sockaddr_in))return false;
+    if(!fo2net::encodeAddress(ptr(address,16),capacity,reinterpret_cast<const sockaddr*>(&value),length))return false;
+    write32(lengthPointer,16);return true;
 }
 uint32_t newHandle(int fd,bool nonBlocking){
     uint32_t handle=nextHandle;nextHandle+=4;
-    sockets[handle]=Socket{fd,nonBlocking};return handle;
+    Socket value{};value.traceId=handle;value.fd=fd;value.guestNonBlocking=nonBlocking;sockets[handle]=std::move(value);return handle;
+}
+bool traceEnabled(){static const bool enabled=[] {const char* value=std::getenv("FO2_NET_TRACE");return value&&*value&&std::strcmp(value,"0");}();return enabled;}
+std::string describe(const sockaddr_storage& address);
+std::filesystem::path traceFolder(){
+    const char* directory=std::getenv("FO2_NET_TRACE_DIR");
+    return directory&&*directory?std::filesystem::path(directory):std::filesystem::path("work/macos/network-trace")/std::to_string(getpid());
+}
+void traceStream(uint32_t handle,Socket& socket,bool sent,const void* data,uint32_t requested,ssize_t result,int error,uint32_t flags){
+    if(!traceEnabled())return;
+    int type=0;socklen_t size=sizeof type;
+    if(::getsockopt(socket.fd,SOL_SOCKET,SO_TYPE,&type,&size)||type!=SOCK_STREAM)return;
+    auto& sequence=sent?socket.traceSend:socket.traceRecv;
+    auto& attempts=sent?socket.traceSendAttempts:socket.traceRecvAttempts;
+    if(result<=0){if(attempts>=16)return;++attempts;}
+    else if(sequence>=32)return;
+    const uint32_t packet=result>0?sequence++:0;
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE %s socket=%08x requested=%u result=%lld errno=%d WSA=%u flags=%x",sent?"send":"recv",handle,requested,static_cast<long long>(result),result<0?error:0,result<0?wsaError(error):0,flags);
+    if(result<=0)return;
+    sockaddr_in peer{};size=sizeof peer;
+    if(::getpeername(socket.fd,reinterpret_cast<sockaddr*>(&peer),&size)||peer.sin_family!=AF_INET||ntohs(peer.sin_port)!=28910)return;
+    const auto folder=traceFolder();
+    std::error_code ec;std::filesystem::create_directories(folder,ec);
+    char name[64];std::snprintf(name,sizeof name,"%08x-%s-%03u.bin",handle,sent?"send":"recv",packet);
+    std::ofstream capture(folder/name,std::ios::binary);
+    capture.write(static_cast<const char*>(data),std::min<ssize_t>(result,65536));
+    if(capture)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE captured %s",(folder/name).string().c_str());
+}
+void traceDatagram(const Socket& socket,bool sent,const void* data,size_t length,const sockaddr_storage& address){
+    if(!traceEnabled()||!length||address.ss_family!=AF_INET)return;
+    const auto& peer=*reinterpret_cast<const sockaddr_in*>(&address);
+    if(ntohs(peer.sin_port)!=27900)return; // QR master only; no player traffic.
+    auto& sequence=sent?socket.qrTraceSend:socket.qrTraceRecv;
+    if(sequence>=32)return;
+    const auto* bytes=static_cast<const uint8_t*>(data);
+    const auto folder=traceFolder()/"qr2";std::error_code ec;std::filesystem::create_directories(folder,ec);
+    char name[64];std::snprintf(name,sizeof name,"%08x-%s-%03u.bin",socket.traceId,sent?"tx":"rx",sequence++);
+    std::ofstream capture(folder/name,std::ios::binary);capture.write(static_cast<const char*>(data),std::min<size_t>(length,2048));
+    unsigned type=bytes[0];if(length>=3&&bytes[0]==0xfe&&bytes[1]==0xfd)type=bytes[2];
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE QR %s socket=%08x bytes=%zu type=%02x peer=%s",sent?"send":"recv",socket.traceId,length,type,describe(address).c_str());
 }
 uint16_t checksum(const uint8_t* data,size_t length){
     uint32_t sum=0;
@@ -191,7 +232,7 @@ void wsaSetLastError(){lastError=arg(0);ret(0,1);}
 void socketCreate(){
     uint32_t family=arg(0),type=arg(1),protocol=arg(2);
     if(family==AF_INET&&type==3&&protocol==1){  // SOCK_RAW + IPPROTO_ICMP: ping
-        int fd=::socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_ICMP);
+        int fd=::fo2Socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_ICMP);
         if(fd<0){
             NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: ping ICMP no permitido por Android: %s",std::strerror(errno));
             lastError=10013;ret(net::invalidSocket,3);return;  // WSAEACCES, as for a non-admin raw socket on Windows
@@ -204,7 +245,7 @@ void socketCreate(){
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: socket(af=%u,type=%u,protocol=%u) no soportado desde %08x",family,type,protocol,read32(g_esp));
     if(family!=AF_INET){lastError=net::wsaEafnosupport;ret(net::invalidSocket,3);return;}
     if(type!=SOCK_STREAM&&type!=SOCK_DGRAM){lastError=10044;ret(net::invalidSocket,3);return;}  // WSAESOCKTNOSUPPORT
-    int fd=::socket(AF_INET,int(type)|SOCK_NONBLOCK|SOCK_CLOEXEC,int(protocol));
+    int fd=::fo2Socket(AF_INET,int(type)|SOCK_NONBLOCK|SOCK_CLOEXEC,int(protocol));
     if(fd<0){
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: socket(af=%u,type=%u,protocol=%u) fallo: %s",family,type,protocol,std::strerror(errno));
         lastError=net::wsaError(errno);ret(net::invalidSocket,3);return;
@@ -236,7 +277,7 @@ void socketAccept(){
     uint32_t handle=arg(0),address=arg(1),lengthPointer=arg(2);
     auto* socket=net::find(handle);if(!socket){lastError=net::wsaEnotsock;ret(net::invalidSocket,3);return;}
     sockaddr_storage peer{};socklen_t length=sizeof peer;
-    int fd=int(net::blocking(*socket,POLLIN,0,[&](int listener){length=sizeof peer;return ssize_t(::accept4(listener,reinterpret_cast<sockaddr*>(&peer),&length,SOCK_NONBLOCK|SOCK_CLOEXEC));}));
+    int fd=int(net::blocking(*socket,POLLIN,0,[&](int listener){length=sizeof peer;return ssize_t(::fo2Accept4(listener,reinterpret_cast<sockaddr*>(&peer),&length,SOCK_NONBLOCK|SOCK_CLOEXEC));}));
     if(fd<0){lastError=net::wsaError(errno);ret(net::invalidSocket,3);return;}
     if(!net::storeAddress(address,lengthPointer,peer,std::min<socklen_t>(length,16))){::close(fd);lastError=net::wsaEfault;ret(net::invalidSocket,3);return;}
     bool inherit=net::find(handle)?net::find(handle)->guestNonBlocking:false;
@@ -249,8 +290,14 @@ void socketConnect(){
     if(!length){ret(net::fail(net::wsaEfault),3);return;}
     auto* in=reinterpret_cast<sockaddr_in*>(&address);char text[INET_ADDRSTRLEN]{};inet_ntop(AF_INET,&in->sin_addr,text,sizeof text);
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: connect %08x to %s:%u",handle,text,ntohs(in->sin_port));
-    if(::connect(socket->fd,reinterpret_cast<sockaddr*>(&address),length)==0){ret(0,3);return;}
-    if(errno!=EINPROGRESS){ret(net::failErrno(),3);return;}
+    socket->connectError=0;
+    if(::connect(socket->fd,reinterpret_cast<sockaddr*>(&address),length)==0){if(net::traceEnabled())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE connect socket=%08x completed immediately",handle);ret(0,3);return;}
+    if(errno!=EINPROGRESS){
+        const int error=errno;
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: connect %08x failed: errno=%d (%s), WSA=%u",handle,error,std::strerror(error),net::wsaError(error));
+        ret(net::fail(net::wsaError(error)),3);return;
+    }
+    if(net::traceEnabled())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE connect socket=%08x pending guestNonBlocking=%d",handle,int(socket->guestNonBlocking));
     if(socket->guestNonBlocking){socket->connecting=true;ret(net::fail(net::wsaEwouldblock),3);return;}
     int fd=socket->fd;net::wait(fd,POLLOUT,0);
     int error=0;socklen_t size=sizeof error;
@@ -267,7 +314,9 @@ void socketSend(){
     const void* data=length?ptr(buffer,length):nullptr;
     net::noteIcmpSend(*socket,data,length);
     ssize_t sent=net::blocking(*socket,POLLOUT,socket->sendTimeout,[&](int fd){return ::send(fd,data,length,int(flags&7)|MSG_NOSIGNAL);});
-    ret(sent<0?net::failErrno():uint32_t(sent),4);
+    const int error=errno;
+    if(auto* current=net::find(arg(0)))net::traceStream(arg(0),*current,true,data,length,sent,error,flags);
+    errno=error;ret(sent<0?net::failErrno():uint32_t(sent),4);
 }
 void socketSendTo(){
     auto* socket=net::find(arg(0));if(!socket){ret(net::fail(net::wsaEnotsock),6);return;}
@@ -282,7 +331,7 @@ void socketSendTo(){
     if(socket){
         int error=errno;
         if(net::hardError(sent))NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: sendto %08x -> %s fallo: %s",arg(0),addressLength?net::describe(address).c_str():"(conectado)",std::strerror(error));
-        else if(sent>=0&&addressLength){net::notePeer(*socket,"envia a",net::describe(address),sent);net::count(arg(0),*socket,net::describe(address),true,sent);}
+        else if(sent>=0&&addressLength){net::traceDatagram(*socket,true,data,size_t(sent),address);net::notePeer(*socket,"envia a",net::describe(address),sent);net::count(arg(0),*socket,net::describe(address),true,sent);}
         errno=error;
     }
     ret(sent<0?net::failErrno():uint32_t(sent),6);
@@ -298,7 +347,9 @@ void socketRecv(){
     }
     void* data=length?ptr(buffer,length):nullptr;
     ssize_t received=net::blocking(*socket,POLLIN,socket->recvTimeout,[&](int fd){return ::recv(fd,data,length,int(flags&3));});
-    ret(received<0?net::failErrno():uint32_t(received),4);
+    const int error=errno;
+    if(auto* current=net::find(arg(0)))net::traceStream(arg(0),*current,false,data,length,received,error,flags);
+    errno=error;ret(received<0?net::failErrno():uint32_t(received),4);
 }
 void socketRecvFrom(){
     auto* socket=net::find(arg(0));if(!socket){ret(net::fail(net::wsaEnotsock),6);return;}
@@ -324,7 +375,7 @@ void socketRecvFrom(){
     if(net::hardError(received)){int error=errno;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: recvfrom %08x fallo: %s",arg(0),std::strerror(error));errno=error;}
     if(received<0){ret(net::failErrno(),6);return;}
     socket=net::find(arg(0));
-    if(socket&&peerLength){net::notePeer(*socket,"recibe de",net::describe(peer),received);net::count(arg(0),*socket,net::describe(peer),false,received);}
+    if(socket&&peerLength){net::traceDatagram(*socket,false,data,std::min<size_t>(size_t(received),length),peer);net::notePeer(*socket,"recibe de",net::describe(peer),received);net::count(arg(0),*socket,net::describe(peer),false,received);}
     if(peerLength&&!net::storeAddress(address,lengthPointer,peer,std::min<socklen_t>(peerLength,16))){ret(net::fail(net::wsaEfault),6);return;}
     if(uint32_t(received)>length){ret(net::fail(net::wsaEmsgsize),6);return;}
     ret(uint32_t(received),6);
@@ -386,7 +437,10 @@ void socketGetOption(){
     int option=0;socklen_t size=sizeof option;int status=0;
     if(level==0xffffu){
         switch(name){
-        case 0x1007:status=::getsockopt(socket->fd,SOL_SOCKET,SO_ERROR,&option,&size);if(!status)option=option?int(net::wsaError(option)):0;break;
+        case 0x1007:
+            if(socket->connectError){option=int(net::wsaError(socket->connectError));socket->connectError=0;}
+            else {status=::getsockopt(socket->fd,SOL_SOCKET,SO_ERROR,&option,&size);if(!status)option=option?int(net::wsaError(option)):0;}
+            break;
         case 0x1008:status=::getsockopt(socket->fd,SOL_SOCKET,SO_TYPE,&option,&size);break;  // SOCK_STREAM/DGRAM match
         case 0x1001:status=::getsockopt(socket->fd,SOL_SOCKET,SO_SNDBUF,&option,&size);break;
         case 0x1002:status=::getsockopt(socket->fd,SOL_SOCKET,SO_RCVBUF,&option,&size);break;
@@ -399,6 +453,8 @@ void socketGetOption(){
     }else if(level==IPPROTO_TCP&&name==1)status=::getsockopt(socket->fd,IPPROTO_TCP,TCP_NODELAY,&option,&size);
     else throw GuestStop("getsockopt nivel "+hex(level)+" opcion "+hex(name)+" pendiente desde "+hex(g_cur_func));
     if(status){ret(net::failErrno(),5);return;}
+    if(net::traceEnabled()&&level==0xffffu&&name==0x1007){static unsigned shown=0;if(shown++<64)
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE SO_ERROR socket=%08x WSA=%d",arg(0),option);}
     write32(value,uint32_t(option));write32(lengthPointer,4);ret(0,5);
 }
 // Byte order helpers (x86 hosts are little-endian, network order is big-endian).
@@ -408,15 +464,15 @@ void hostToNetShort(){ret(__builtin_bswap16(uint16_t(arg(0))),1);}
 void socketSelect(){
     uint32_t sets[3]={arg(1),arg(2),arg(3)},timeoutPointer=arg(4);
     static constexpr short wanted[3]={POLLIN,POLLOUT,POLLPRI};
-    struct Entry{uint32_t handle;int fd;unsigned set;};
-    std::vector<Entry> entries;std::vector<pollfd> polls;
+    struct Entry{uint32_t handle;int fd;unsigned set;size_t pollIndex;};
+    std::vector<Entry> entries;fo2net::PollSet pollSet;auto& polls=pollSet.items;
     for(unsigned set=0;set<3;++set){
         if(!sets[set])continue;
         uint32_t count=read32(sets[set]);if(count>64){ret(net::fail(net::wsaEinval),5);return;}
         for(uint32_t i=0;i<count;++i){
             uint32_t handle=read32(sets[set]+4+i*4);auto* socket=net::find(handle);
             if(!socket){ret(net::fail(net::wsaEnotsock),5);return;}
-            entries.push_back({handle,socket->fd,set});polls.push_back({socket->fd,wanted[set],0});
+            entries.push_back({handle,socket->fd,set,pollSet.add(socket->fd,wanted[set])});
         }
     }
     if(entries.empty()){ret(net::fail(net::wsaEinval),5);return;}
@@ -434,19 +490,21 @@ void socketSelect(){
         if(ready<0&&errno==EINTR)ready=0;
     }
     if(ready<0){ret(net::failErrno(),5);return;}
-    std::vector<uint32_t> hits[3];
-    for(size_t i=0;i<entries.size();++i){
-        auto& entry=entries[i];short events=polls[i].revents;auto* socket=net::find(entry.handle);
-        bool hit=false;
-        if(entry.set==0)hit=events&(POLLIN|POLLHUP|POLLERR);
-        else if(socket&&socket->connecting&&(events&(POLLOUT|POLLERR|POLLHUP))){
-            // A pending non-blocking connect is writable on success, "except" on failure.
-            int error=0;socklen_t size=sizeof error;::getsockopt(entry.fd,SOL_SOCKET,SO_ERROR,&error,&size);
-            hit=entry.set==1?!error:error!=0;
-            if(hit)socket->connecting=false;
+    // SO_ERROR is consumptive. Resolve each pending connection once, before
+    // projecting its readiness into the independent Windows fd_sets.
+    std::map<uint32_t,int> completed;
+    for(const auto& entry:entries){
+        auto* socket=net::find(entry.handle);short events=polls[entry.pollIndex].revents;
+        if(socket&&socket->connecting&&(events&(POLLOUT|POLLERR|POLLHUP))){
+            int error=0;socklen_t size=sizeof error;
+            if(::getsockopt(entry.fd,SOL_SOCKET,SO_ERROR,&error,&size))error=errno;
+            completed[entry.handle]=error;socket->connectError=error;socket->connecting=false;
         }
-        else if(entry.set==1)hit=events&POLLOUT;
-        else hit=events&POLLPRI;
+    }
+    std::vector<uint32_t> hits[3];
+    for(const auto& entry:entries){
+        auto result=completed.find(entry.handle);
+        bool hit=fo2net::selectReady(entry.set,polls[entry.pollIndex].revents,result!=completed.end(),result==completed.end()?0:result->second);
         if(hit&&std::find(hits[entry.set].begin(),hits[entry.set].end(),entry.handle)==hits[entry.set].end())hits[entry.set].push_back(entry.handle);
     }
     uint32_t total=0;
@@ -455,6 +513,10 @@ void socketSelect(){
         write32(sets[set],uint32_t(hits[set].size()));
         for(size_t i=0;i<hits[set].size();++i)write32(sets[set]+4+uint32_t(i)*4,hits[set][i]);
         total+=uint32_t(hits[set].size());
+    }
+    if(net::traceEnabled()){
+        static unsigned shown=0;
+        if(total&&shown++<128)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE select read=%zu write=%zu except=%zu",hits[0].size(),hits[1].size(),hits[2].size());
     }
     ret(total,5);
 }
@@ -509,7 +571,7 @@ void wsaIoctl(){
         sockaddr_storage target;socklen_t length=net::guestAddress(arg(2),arg(3),target);
         if(!length||target.ss_family!=AF_INET){ret(net::fail(net::wsaEfault),9);return;}
         if(reinterpret_cast<sockaddr_in*>(&target)->sin_port==0)reinterpret_cast<sockaddr_in*>(&target)->sin_port=htons(9);
-        int probe=::socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+        int probe=::fo2Socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
         if(probe<0){ret(net::failErrno(),9);return;}
         sockaddr_in local{};socklen_t localLength=sizeof local;
         bool ok=::connect(probe,reinterpret_cast<sockaddr*>(&target),length)==0&&::getsockname(probe,reinterpret_cast<sockaddr*>(&local),&localLength)==0;
@@ -518,7 +580,7 @@ void wsaIoctl(){
         local.sin_port=0;
         if(returned)write32(returned,16);
         if(!output||capacity<16){ret(net::fail(net::wsaEfault),9);return;}
-        std::memcpy(ptr(output,16),&local,16);
+        if(!fo2net::encodeAddress(ptr(output,16),capacity,reinterpret_cast<const sockaddr*>(&local),localLength)){ret(net::fail(net::wsaEfault),9);return;}
         char text[INET_ADDRSTRLEN]{},to[INET_ADDRSTRLEN]{};inet_ntop(AF_INET,&local.sin_addr,text,sizeof text);
         inet_ntop(AF_INET,&reinterpret_cast<sockaddr_in*>(&target)->sin_addr,to,sizeof to);
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: route toward %s uses local %s",to,text);
@@ -532,7 +594,7 @@ void wsaIoctl(){
             std::array<uint8_t,76> row{};
             uint32_t flags=1|(entry->ifa_flags&IFF_BROADCAST?2:0)|(entry->ifa_flags&IFF_LOOPBACK?4:0)|(entry->ifa_flags&IFF_POINTOPOINT?8:0)|(entry->ifa_flags&IFF_MULTICAST?16:0);
             std::memcpy(row.data(),&flags,4);
-            auto put=[&](size_t offset,const sockaddr* address){if(address&&address->sa_family==AF_INET)std::memcpy(row.data()+offset,address,16);};
+            auto put=[&](size_t offset,const sockaddr* address){if(address&&address->sa_family==AF_INET)fo2net::encodeAddress(row.data()+offset,24,address,sizeof(sockaddr_in));};
             put(4,entry->ifa_addr);put(28,(entry->ifa_flags&IFF_BROADCAST)?entry->ifa_broadaddr:nullptr);put(52,entry->ifa_netmask);
             rows.push_back(row);
         }
@@ -581,3 +643,45 @@ const std::map<std::string,recomp_func_t> networkFunctions={
     {"socket",socketCreate},{"gethostbyname",hostByName},{"gethostname",hostName},{"WSAGetLastError",wsaGetLastError},
     {"WSASetLastError",wsaSetLastError},{"WSAStartup",wsaStartup},{"WSACleanup",wsaCleanup},
 };
+
+// Exercise the guest-memory adapter without creating any host socket.
+void testGuestSocketAddresses(){
+    const uint32_t data=allocate(64),input=data+4,output=data+28,length=data+56;
+    std::memset(ptr(data,64),0xa5,64);
+    const uint8_t address[16]={2,0,0x70,0xee,192,0,2,7};
+    std::memcpy(ptr(input,16),address,16);write32(length,16);
+    sockaddr_storage native{};
+    if(net::guestAddress(input,16,native)!=sizeof(sockaddr_in)||native.ss_family!=AF_INET||
+       ntohs(reinterpret_cast<sockaddr_in*>(&native)->sin_port)!=28910)
+        throw GuestStop("Guest socket address decode failed");
+    if(!net::storeAddress(output,length,native,sizeof(sockaddr_in))||read32(length)!=16||
+       std::memcmp(ptr(output,16),address,16)||read32(data+24)!=0xa5a5a5a5||read32(data+44)!=0xa5a5a5a5)
+        throw GuestStop("Guest socket address encode/guard failed");
+    std::memset(ptr(output,16),0xa5,16);write32(length,15);
+    if(net::storeAddress(output,length,native,sizeof(sockaddr_in))||read32(length)!=15||read32(output)!=0xa5a5a5a5||
+       net::guestAddress(input,15,native))throw GuestStop("Guest socket address short-buffer check failed");
+    heaps->free(GuestHeaps::process,data);
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Guest Winsock address ABI passed: IPv4, port, roundtrip, output length and guards");
+}
+
+// Reproduce the server browser's read+exception fd_sets on one stream without
+// an internet connection. This exercises the real HLE select and recv calls.
+void testGuestSocketSelect(){
+    int pair[2];if(::socketpair(AF_UNIX,SOCK_STREAM,0,pair))throw GuestStop("Socket select test socketpair failed");
+    uint32_t handle=net::newHandle(pair[0],true),data=allocate(128);
+    uint32_t selectVA=importBase+uint32_t(imports.size())*16;
+    imports.push_back({"selftest!select",socketSelect});
+    uint32_t recvVA=importBase+uint32_t(imports.size())*16;
+    imports.push_back({"selftest!recv",socketRecv});
+    write32(data,1);write32(data+4,handle); // read fd_set
+    write32(data+32,1);write32(data+36,handle); // same socket in exception fd_set
+    write32(data+64,0);write32(data+68,0); // nonblocking select
+    constexpr char reply[]="openspy-response";
+    if(::write(pair[1],reply,sizeof reply)!=sizeof reply)throw GuestStop("Socket select test write failed");
+    if(callGuest(selectVA,{0,data,0,data+32,data+64})!=1||read32(data)!=1||read32(data+4)!=handle||read32(data+32)!=0)
+        throw GuestStop("Guest select lost stream response with duplicate read/exception socket");
+    if(callGuest(recvVA,{handle,data+80,sizeof reply,0})!=sizeof reply||std::memcmp(ptr(data+80,sizeof reply),reply,sizeof reply))
+        throw GuestStop("Guest stream recv after select failed");
+    ::close(pair[0]);::close(pair[1]);net::sockets.erase(handle);heaps->free(GuestHeaps::process,data);
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Guest select/recv passed: one stream in read+exception sets, response bytes and guest stack cleanup");
+}

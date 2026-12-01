@@ -1,10 +1,22 @@
 #include "fo2_version.h"   // FO2_PORT_VERSION
+#include "../host/macos_compat.h"
 #include <SDL2/SDL.h>
+#include "keyboard_physical.h"
+#ifndef FO2_METAL
 #include <SDL2/SDL_opengles2.h>
+#endif
 
 #include <cstdio>
-extern "C" void __gcov_dump(void) __attribute__((weak));  // libgcov, -fprofile-generate builds only
-extern "C" int __llvm_profile_write_file(void) __attribute__((weak));  // clang profile runtime (pgo_clang_vm.sh gen)
+#include <unistd.h>
+#ifdef __APPLE__
+static constexpr void (*fo2GcovDump)(void) = nullptr;
+static constexpr int (*fo2ProfileWrite)(void) = nullptr;
+#else
+extern "C" void __gcov_dump(void) FO2_WEAK_IMPORT;  // libgcov, -fprofile-generate builds only
+extern "C" int __llvm_profile_write_file(void) FO2_WEAK_IMPORT;  // clang profile runtime (pgo_clang_vm.sh gen)
+#define fo2GcovDump __gcov_dump
+#define fo2ProfileWrite __llvm_profile_write_file
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -14,11 +26,28 @@ extern "C" int __llvm_profile_write_file(void) __attribute__((weak));  // clang 
 #include <filesystem>
 #include <algorithm>
 #include <atomic>
+#include <fstream>
+#include "test_scenario.h"
 
 #include "guest_runtime.h"
 #include "guest_memory.h"
 #include "d3d9_bridge.h"
+#ifdef FO2_METAL
+#include "../render/commands.h"
+#include "../render/reflection_mode.h"
+extern "C" uint32_t getD3D9PresentCount();
+extern void fo2MetalDestroyWindow();
+extern void fo2MetalSetRaceActive(bool);
+extern bool fo2MetalDebugReady();
+extern void fo2MetalStartDerbyBenchmark();
+extern bool fo2MetalWaterReady();
+extern bool fo2TestLevelInjected();
+extern void fo2MetalToggleSSR();
+extern void fo2MetalToggleWaterTrace();
+extern void requestMetalDiagnosticMark();
+#else
 #include "d3d9_gles.h"
+#endif
 #include "guest_boot_worker.h"
 #include "nfs_widescreen.h"
 #include "runtime_log.h"
@@ -409,6 +438,9 @@ static void chooseResolution(R36SHostConfig& config) {
 
 extern "C" void nfsInstallCrashHandler();   // guest_runtime.cpp
 extern "C" void d3d9AddNotice(const char* text, uint32_t rgba, int seconds);   // d3d9_gles.cpp
+#ifdef FO2_METAL
+extern int fo2CheckMetalMemoryCPU();
+#endif
 int main(int argc, char** argv) {
     // The port's version: "--version" prints it (the launcher's update check), and the game shows it for its first
     // seconds, with the update the launcher found (FO2_UPDATE_AVAILABLE=<tag>). FO2_PORT_VERSION_TEST replaces it (tests).
@@ -419,9 +451,36 @@ int main(int argc, char** argv) {
     d3d9AddNotice(("FlatOut 2 ARM64 port v" + version).c_str(), 0xE8E8E8FFu, 10);
     if (const char* update = std::getenv("FO2_UPDATE_AVAILABLE"); update && *update)
         d3d9AddNotice((std::string("Update available: ") + update + " - github.com/badcats72/flatout2-portmaster/releases").c_str(), 0x70F070FFu, 15);
+#ifdef FO2_METAL
+    try {
+#ifdef FO2_PRODUCTION
+        const bool ssr = fo2render::reflectionMode() == fo2render::ReflectionMode::SSR;
+        setenv("FO2_DEBUG_VIEW", ssr ? "ssr" : "off", 1);
+        setenv("FO2_WATER_LEGACY_CUBE", ssr ? "0" : "1", 1);
+        for (const char* key : {"FO2_RT_LIVE_DIAGNOSTIC", "FO2_RT_GEOMETRY_CAPTURE", "FO2_RT_WATER_CAPTURE"})
+            unsetenv(key);
+        if (argc>1 && std::strncmp(argv[1],"--metal-",8)==0 && std::strstr(argv[1],"raytracing")) {
+            std::fprintf(stderr,"Ray tracing requires a developer build.\n");
+            return 2;
+        }
+#else
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-water")==0)return fo2render::checkMetalWaterTrace();
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing")==0)return fo2render::checkMetalRayTracing();
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-cpu")==0)return fo2render::checkMetalRayTracing(false);
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-scene")==0)return fo2render::checkMetalRayTracingScene(argc>2?argv[2]:nullptr);
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-scene-cpu")==0)return fo2render::checkMetalRayTracingScene(argc>2?argv[2]:nullptr,false);
+        if(argc>1 && std::strcmp(argv[1],"--metal-replay-raytracing")==0)return fo2render::replayTraceMismatch(argc>2?argv[2]:nullptr);
+#endif
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-memory")==0)return fo2CheckMetalMemoryCPU();
+        if(argc>1 && std::strcmp(argv[1],"--metal-check")==0)return fo2render::checkMetalRenderer();
+        if(argc>1 && std::strcmp(argv[1],"--metal-check-shaders")==0)return fo2render::checkMetalShaders(argc>2?argv[2]:nullptr,false);
+        if(argc>1 && std::strcmp(argv[1],"--metal-compile-shaders")==0)return fo2render::checkMetalShaders(argc>2?argv[2]:nullptr,true);
+    }catch(const std::exception& e){std::fprintf(stderr,"[Metal check] %s\n",e.what());return 1;}
+#endif
     // Line-buffered logs: the launcher pipes them to log.txt, and a hang must not swallow the last lines.
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::setvbuf(stderr, nullptr, _IOLBF, 0);
+    std::printf("[FO2 HOST] pid=%d; startup timing trace=%s\n",int(getpid()),std::getenv("FO2_STARTUP_TRACE")?std::getenv("FO2_STARTUP_TRACE"):"0");
     R36SHostConfig config;
     config.gameDir = findGamePath(argc, argv);
     if (const char* envLang = std::getenv("NFSU2_LANG")) {
@@ -438,15 +497,86 @@ int main(int argc, char** argv) {
         else if (arg.rfind("--lang=", 0) == 0) config.language = arg.substr(7);
     }
 
+    const std::string scenarioName = std::getenv("FO2_TEST_SCENARIO") ? std::getenv("FO2_TEST_SCENARIO") : "manual";
+    if(scenarioName!="manual"&&scenarioName!="auto-race"){
+        std::fprintf(stderr,"Unknown test scenario: %s\n",scenarioName.c_str());return 2;
+    }
+#ifdef FO2_METAL
+    try { fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW")); }
+    catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 2;}
+#endif
+    const std::string testLevel=std::getenv("FO2_TEST_LEVEL")?std::getenv("FO2_TEST_LEVEL"):"";
+    const bool stuntLevel=testLevel=="stone-skipping";
+    if(!testLevel.empty()&&((!stuntLevel&&testLevel!="water-canal"&&testLevel!="water-derby")||scenarioName!="auto-race")){
+        std::fprintf(stderr,"Water test level requires the isolated auto-race scenario\n");return 2;
+    }
+    if(!testLevel.empty()){
+#ifdef FO2_METAL
+        auto view=fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"));
+        bool standardScene=(testLevel=="water-derby"||stuntLevel)&&view==fo2render::DebugView::Off&&
+            std::string(std::getenv("FO2_REFLECTION_MODE")?std::getenv("FO2_REFLECTION_MODE"):"")=="standard";
+        if(!standardScene&&((view!=fo2render::DebugView::SSR&&view!=fo2render::DebugView::SSRMask)||
+            (std::getenv("FO2_SSR_MATERIALS")&&std::string(std::getenv("FO2_SSR_MATERIALS"))=="0"))){
+            std::fprintf(stderr,"Water test level requires SSR material capture\n");return 2;
+        }
+#else
+        std::fprintf(stderr,"Water test level requires the Metal renderer\n");return 2;
+#endif
+        const char* session=std::getenv("FO2_METAL_SESSION_DIR");
+        if(!session||std::filesystem::weakly_canonical(std::filesystem::path(session)/"gamedata")!=std::filesystem::weakly_canonical(config.gameDir)){
+            std::fprintf(stderr,"Water test level may only run with a per-session copy of gamedata\n");return 2;
+        }
+    }
+    const char* sceneEnv=std::getenv("FO2_TEST_SCENE");const bool sceneMode=sceneEnv&&std::string(sceneEnv)=="derby-puddle";
+    const bool stuntScene=sceneEnv&&std::string(sceneEnv)=="stone-skipping";
+    if(stuntLevel!=stuntScene||(sceneEnv&&*sceneEnv&&!stuntScene&&(!sceneMode||testLevel!="water-derby"))){
+        std::fprintf(stderr,"Test scene and isolated level do not match\n");return 2;
+    }
+    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene);
+    if(autoScenario.enabled())config.autoAdvance=false;
+    int scenarioExitCode=0;
+    auto writeScenario=[&](const char* state,uint32_t frame,double elapsed){
+        std::printf("[FO2 SCENARIO] %s frame=%u elapsed=%.2f steps=%u\n",state,frame,elapsed,autoScenario.step());
+        if(const char* path=std::getenv("FO2_SCENARIO_STATUS")){
+            std::ofstream file(path);
+            file << "{\"state\":\"" << state << "\",\"frame\":" << frame
+                 << ",\"elapsed\":" << elapsed << ",\"steps\":" << autoScenario.step()
+                 << ",\"test_level\":\"" << (testLevel.empty()?"default":testLevel) << "\",\"water_ready\":"
+                 << (testLevel=="water-canal"&&std::strcmp(state,"ready")==0?"true":"false")
+                 << ",\"scene_layout_verified\":" << (sceneMode&&fo2TestSceneReady()?"true":"false") << "}\n";
+        }
+    };
+
     std::signal(SIGTERM, signalHandler);
     std::signal(SIGINT, signalHandler);
 
     std::printf("====================================================\n");
-    std::printf(" Alien Shooter 2 Reloaded - recompiled, Linux ARM64 \n");
+    std::printf(" FlatOut 2 - recompiled, ARM64 \n");
     std::printf(" Game Directory: %s                                \n", config.gameDir.c_str());
     std::printf(" Frame Rate Cap: %u FPS                            \n", config.frameLimit);
     std::printf(" Language:       %s                                \n", config.language.c_str());
     std::printf("====================================================\n");
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--check-crash-handler") == 0) {
+            nfsInstallCrashHandler();
+            std::raise(SIGILL);
+            return 1;
+        }
+        if (std::strcmp(argv[i], "--check-runtime") == 0) {
+            try {
+                testGuestMemory();
+                std::string exe = gameExeIn(config.gameDir);
+                if (exe.empty()) throw std::runtime_error("FlatOut2.exe not found");
+                const std::string status = connectGuestRuntime(exe.c_str(), true);
+                std::printf("%s\n", status.c_str());
+                return status == "Runtime check passed" ? 0 : 1;
+            } catch (const std::exception& ex) {
+                std::fprintf(stderr, "Runtime check failed: %s\n", ex.what());
+                return 1;
+            }
+        }
+    }
 
     // Initialize SDL2
     Uint32 sdlFlags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
@@ -457,12 +587,14 @@ int main(int argc, char** argv) {
     nfsInstallCrashHandler();   // after SDL_Init: the report goes to the log
     chooseResolution(config);
     g_nfsScreenRotation = config.rotation;
+#ifndef __APPLE__
     {
         // set by ports/r36s/compat/glibc_compat.c (absent in builds linked without it)
-        extern int compat_newer_libm __attribute__((weak));
+        extern int compat_newer_libm FO2_WEAK_IMPORT;
         if (&compat_newer_libm)
             std::printf("[NFSU2] glibc compat: %s libm functions\n", compat_newer_libm ? "newer" : "GLIBC_2.17");
     }
+#endif
     std::printf("[NFSU2] screen %ux%u%s, game renders %ux%u (%s)\n", config.screenWidth, config.screenHeight,
                 config.rotation == 90 ? " rotated 90" : (config.rotation == 270 ? " rotated 270" : ""),
                 config.targetWidth, config.targetHeight,
@@ -486,6 +618,10 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
 
+#ifdef FO2_METAL
+    Uint32 windowFlags=SDL_WINDOW_METAL|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_SHOWN;
+    if(config.fullscreen) windowFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#else
     // Create SDL2 window with OpenGL ES 2.0 support
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
@@ -504,28 +640,35 @@ int main(int argc, char** argv) {
     // Never use SDL_WINDOW_FULLSCREEN_DESKTOP as it triggers DRM CRTC mode re-probing which blanks the screen.
     Uint32 windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
 
+#endif
     g_window = SDL_CreateWindow(
-        "Alien Shooter 2: Reloaded",
+        "FlatOut 2",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         static_cast<int>(config.screenWidth), static_cast<int>(config.screenHeight),
         windowFlags
     );
 
+#ifndef FO2_METAL
     if (!g_window) {
         std::fprintf(stderr, "SDL window with an alpha channel failed (%s); retrying without\n", SDL_GetError());
         SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
         g_window = SDL_CreateWindow(
-            "Alien Shooter 2: Reloaded",
+            "FlatOut 2",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
             static_cast<int>(config.screenWidth), static_cast<int>(config.screenHeight),
             windowFlags
         );
     }
+#endif
     if (!g_window) {
         std::fprintf(stderr, "Failed to create SDL window: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
+
+    bool sceneAuditFailed=false;unsigned sceneTitleSecond=0;
+    setGuestSceneCurtain(sceneMode);
+    if(sceneMode)SDL_SetWindowTitle(g_window,"FlatOut 2 - preparing puddle scene");
 
     // Alien Shooter 2 presents with D3DSWAPEFFECT_COPY and draws over its previous frame: one back buffer,
     // as it asks for (two in rotation made every other frame start from another picture: black flicker).
@@ -554,6 +697,9 @@ int main(int argc, char** argv) {
         std::printf("[NFSU2] Guest memory 4GB virtual space initialized.\n");
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "[NFSU2] Guest memory initialization error: %s\n", ex.what());
+#ifdef FO2_METAL
+        fo2MetalDestroyWindow();
+#endif
         SDL_DestroyWindow(g_window);
         SDL_Quit();
         return 1;
@@ -580,19 +726,71 @@ int main(int argc, char** argv) {
     auto lastFrameTime = std::chrono::steady_clock::now();
 
 
+    const auto scenarioStarted=std::chrono::steady_clock::now();
+    if(autoScenario.enabled())std::puts("[FO2 SCENARIO] auto-race: waiting for frontend; F9 cancels automatic input");
     uint32_t autoTick = 0;
     while (g_running) {
         if (g_guestWorker.isFinished()) {
             std::printf("[NFSU2] Guest runtime terminated (%s). Exiting main loop.\n", g_guestWorker.status().c_str());
+            if(autoScenario.enabled()&&autoScenario.state()!=fo2test::ScenarioState::Ready){
+                writeScenario("failed",getD3D9PresentCount(),std::chrono::duration<double>(std::chrono::steady_clock::now()-scenarioStarted).count());
+                scenarioExitCode=2;
+            }
             g_running = false;
             break;
         }
         auto frameStart = std::chrono::steady_clock::now();
 
+        if(autoScenario.enabled()){
+            const double seconds=std::chrono::duration<double>(frameStart-scenarioStarted).count();
+            bool viewReady=true;
+#ifdef FO2_METAL
+            viewReady=fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"))==fo2render::DebugView::Off||fo2MetalDebugReady();
+            if(testLevel=="water-canal")viewReady=viewReady&&fo2TestLevelInjected()&&fo2MetalWaterReady();
+#endif
+            if(sceneMode){
+                viewReady=viewReady&&fo2TestSceneReady();
+                if(!sceneAuditFailed&&fo2TestSceneChecked()&&!fo2TestSceneReady()){
+                    sceneAuditFailed=true;autoScenario.cancel();
+                    std::puts("[FO2 SCENE] Placement audit failed; releasing automation and showing the game. See scene-placement.json.");
+                }
+                if(fo2TestSceneCurtain()&&unsigned(seconds)!=sceneTitleSecond){
+                    sceneTitleSecond=unsigned(seconds);auto title="FlatOut 2 - loading puddle scene ("+std::to_string(sceneTitleSecond)+"s)";
+                    SDL_SetWindowTitle(g_window,title.c_str());
+                }
+            }
+            auto update=autoScenario.tick(seconds,getD3D9PresentCount(),fo2InRace(),viewReady,fo2RaceStepping());
+            if(sceneMode&&(update.ready||update.failed||update.cancelled)){
+                setGuestSceneCurtain(false);
+                SDL_SetWindowTitle(g_window,"FlatOut 2");
+            }
+            auto button=[](int action){return action==1?SDL_CONTROLLER_BUTTON_DPAD_RIGHT:SDL_CONTROLLER_BUTTON_A;};
+            if(update.release>=0){g_gamepad.button(button(update.release),false,fo2InRace(),padSetKey);publishGamepad();}
+            if(update.press>=0){
+                g_gamepad.button(button(update.press),true,false,padSetKey);publishGamepad();
+                std::printf("[FO2 SCENARIO] step %u/%u: %s\n",autoScenario.step(),autoScenario.steps(),update.press==1?"right":"confirm");
+            }
+            if(update.capture){
+                const char* capture=std::getenv("FO2_SSR_CAPTURE");
+                if(!capture || std::strcmp(capture,"0"))requestD3D9Screenshot();
+            }
+#ifdef FO2_METAL
+            if(update.ready&&sceneMode&&std::getenv("FO2_DERBY_BENCHMARK")&&std::strcmp(std::getenv("FO2_DERBY_BENCHMARK"),"1")==0)
+                fo2MetalStartDerbyBenchmark();
+#endif
+            if(update.ready)writeScenario("ready",getD3D9PresentCount(),seconds);
+            if(update.cancelled){writeScenario("cancelled",getD3D9PresentCount(),seconds);scenarioExitCode=2;}
+            if(update.failed){
+                writeScenario("failed",getD3D9PresentCount(),seconds);scenarioExitCode=2;
+                if(testLevel.empty()){g_running=false;break;}
+                std::puts("[FO2 SCENARIO] Automatic startup timed out; input released, game left open for manual control.");
+            }
+        }
+
         // NFSU2_KEY_SCRIPT="start;frame:key[:frames],..." (smoke tests): from frame `start` on, the automatic menu
         // navigation stops and only these key taps reach the game (key: enter esc up down left right space tab,
         // or a hex DIK scan code; held for `frames`, default 4).
-        static const char* keyScript = std::getenv("NFSU2_KEY_SCRIPT");
+        static const char* keyScript = autoScenario.enabled()?nullptr:std::getenv("NFSU2_KEY_SCRIPT");
         static uint32_t keyScriptStart = keyScript ? static_cast<uint32_t>(std::atoi(keyScript)) : 0;
         if (keyScript && getD3D9PresentCount() >= keyScriptStart) {
             struct Tap { uint32_t frame, scan, len; };
@@ -737,11 +935,11 @@ int main(int argc, char** argv) {
         {
             static const uint32_t gcovFrame = getenv("NFSU2_GCOV_DUMP") ? static_cast<uint32_t>(atoi(getenv("NFSU2_GCOV_DUMP"))) : 0;
             static bool written = false;
-            if (gcovFrame && !written && getD3D9PresentCount() >= gcovFrame && (__gcov_dump || __llvm_profile_write_file)) {
+            if (gcovFrame && !written && getD3D9PresentCount() >= gcovFrame && (fo2GcovDump || fo2ProfileWrite)) {
                 written = true;
                 std::printf("[NFSU2] writing profile counters (frame %u)\n", getD3D9PresentCount()); std::fflush(stdout);
-                if (__gcov_dump) __gcov_dump();
-                if (__llvm_profile_write_file) __llvm_profile_write_file();
+                if (fo2GcovDump) fo2GcovDump();
+                if (fo2ProfileWrite) fo2ProfileWrite();
                 std::printf("[NFSU2] profile counters written\n"); std::fflush(stdout);
             }
         }
@@ -841,10 +1039,18 @@ int main(int argc, char** argv) {
                 case SDL_KEYDOWN:
                 case SDL_KEYUP: {
                     bool down = (event.type == SDL_KEYDOWN);
-                    unsigned scan = scanFromKeycode(event.key.keysym.sym);
+                    unsigned scan = scanFromKeycode(physicalGameKey(event.key.keysym));
                     if (scan) {
                         setGuestKey(scan, down);
+                        if(sceneMode&&!event.key.repeat){static unsigned logged=0;if(logged++<64)
+                          std::printf("[FO2 SCENE INPUT] physical scan=%02x down=%u\n",scan,unsigned(down));}
                     }
+#if defined(FO2_METAL) && !defined(FO2_PRODUCTION)
+                    if(event.key.keysym.sym==SDLK_F6 && down && !event.key.repeat)requestMetalDiagnosticMark();
+                    if(event.key.keysym.sym==SDLK_F7 && down && !event.key.repeat)fo2MetalToggleWaterTrace();
+                    if(event.key.keysym.sym==SDLK_F8 && down && !event.key.repeat && fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"))==fo2render::DebugView::SSR){fo2MetalToggleSSR();const char* capture=std::getenv("FO2_SSR_CAPTURE");if(!capture||std::strcmp(capture,"0"))requestD3D9Screenshot();}
+#endif
+                    if (event.key.keysym.sym == SDLK_F9 && down && autoScenario.enabled())autoScenario.cancel();
                     if (event.key.keysym.sym == SDLK_F10 && down) {
                         g_running = false;
                     }
@@ -856,7 +1062,7 @@ int main(int argc, char** argv) {
         // FO2_AUTOPRESS="start,a" (testing without hands on the pad): from 15 s on, every 4 s, holds the
         // next listed pad button for 300 ms (3.9 s in a race, so "a" keeps the throttle down).
         {
-            static const char* autoList = std::getenv("FO2_AUTOPRESS");
+            static const char* autoList = autoScenario.enabled()?nullptr:std::getenv("FO2_AUTOPRESS");
             static const auto t0 = std::chrono::steady_clock::now();
             static int lastSlot = -1;
             if (autoList) {
@@ -928,6 +1134,10 @@ int main(int argc, char** argv) {
         const bool modeChanged = g_gamepad.refresh(fo2InRace(), padSetKey);
         if (g_gamepad.tickDpad() || modeChanged) publishGamepad();
 
+#ifdef FO2_METAL
+        fo2MetalSetRaceActive(fo2RaceSceneVisible());
+#endif
+
         // Check if D3D9 backend requested surface
         if (d3d9RequestsSurface()) {
             acknowledgeD3D9Surface(true);
@@ -937,6 +1147,10 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
+    if(autoScenario.enabled()&&autoScenario.state()!=fo2test::ScenarioState::Ready&&scenarioExitCode==0){
+        writeScenario("cancelled",getD3D9PresentCount(),std::chrono::duration<double>(std::chrono::steady_clock::now()-scenarioStarted).count());
+        scenarioExitCode=2;
+    }
     std::printf("[NFSU2] Shutting down...\n");
     quiesceGuestFilesForExit(3000);
     // Saves are closed and the card is synced. Tearing down the guest threads, the render thread and the
@@ -944,7 +1158,7 @@ int main(int argc, char** argv) {
     // is left to write, so end the process now: the kernel releases the display, audio and files.
     if (!std::getenv("NFSU2_FULL_SHUTDOWN")) {
         std::printf("[NFSU2] Clean exit.\n");
-        std::_Exit(0);
+        std::_Exit(scenarioExitCode);
     }
     requestGuestRuntimeStop();
     shutdownD3D9Bridge();
@@ -953,11 +1167,14 @@ int main(int argc, char** argv) {
         SDL_GameControllerClose(controller);
     }
     if (g_window) {
+#ifdef FO2_METAL
+        fo2MetalDestroyWindow();
+#endif
         SDL_DestroyWindow(g_window);
     }
     SDL_Quit();
 
     std::printf("[NFSU2] Clean exit.\n");
     ::sync();
-    std::_Exit(0);
+    std::_Exit(scenarioExitCode);
 }
