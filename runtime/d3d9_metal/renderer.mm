@@ -53,8 +53,10 @@ bool fo2MetalRaceActive(){return debugRaceActive.load();}
 bool fo2MetalDebugReady(){return debugViewReady.load();}
 bool fo2MetalWaterReady(){return waterViewReady.load();}
 void fo2MetalSetDebugReady(bool ready){debugViewReady=ready;}
-static std::atomic<bool> ssrEnabled{true},waterTraceRequested{true};
+static std::atomic<bool> waterTraceRequested{true};
 static std::atomic<int> waterTraceState{1};
+#ifndef FO2_PRODUCTION
+static std::atomic<bool> ssrEnabled{true};
 void fo2MetalToggleWaterTrace(){if(!fo2render::waterTraceEnabled())return;waterTraceRequested=!waterTraceRequested.load();std::printf("[FO2 RT WATER] F7: %s\n",waterTraceRequested.load()?"on":(fo2render::reflectionSSRPassEnabled()?"off (SSR only)":"off (native base)"));}
 const char* fo2MetalWaterTraceLabel(){if(!fo2render::waterTraceEnabled())return "";
   if(fo2render::reflectionMode()==fo2render::ReflectionMode::RT){
@@ -70,6 +72,9 @@ const char* fo2MetalWaterTraceLabel(){if(!fo2render::waterTraceEnabled())return 
 
 void fo2MetalToggleSSR(){ssrEnabled=!ssrEnabled.load();std::printf("[FO2 REFLECTIONS] F8: %s (mode=%s)\n",ssrEnabled.load()?"on":"off",fo2render::reflectionModeName());}
 bool fo2MetalSSREnabled(){return ssrEnabled.load();}
+#else
+bool fo2MetalSSREnabled(){return fo2render::reflectionSSRPassEnabled();}
+#endif
 static SDL_MetalView metalView = nullptr;
 void fo2MetalPrepareWindow(void *window) {
   if (metalView)
@@ -980,12 +985,13 @@ void Renderer::attach(void *window) {
     impl->layer.device = impl->device;
     impl->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     impl->layer.framebufferOnly = YES;
+#ifdef FO2_IOS
+    const char* drawables = std::getenv("FO2_IOS_DRAWABLE_COUNT");
+    impl->layer.maximumDrawableCount = drawables && std::strcmp(drawables, "3") == 0 ? 3 : 2;
+#else
     // With two command slots, leave a third drawable available while the
     // display compositor still owns the previous frame.
     impl->layer.maximumDrawableCount = reflectionMode()==ReflectionMode::SSR ? 3 : 2;
-#ifdef FO2_IOS
-    const char* drawables = std::getenv("FO2_IOS_DRAWABLE_COUNT");
-    if (drawables && std::strcmp(drawables, "3") == 0) impl->layer.maximumDrawableCount = 3;
 #endif
   }
 }
