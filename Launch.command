@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ ! -x work/production/fo2 ]]; then
-    echo "Сначала собери игру по инструкции в MACOS.md." >&2
+    echo "Сначала собери игру по инструкции в README.md." >&2
     exit 1
 fi
 launcher=work/production/FlatOut2
