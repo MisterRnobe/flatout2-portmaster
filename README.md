@@ -9,7 +9,7 @@ The macOS port runs natively on Apple Silicon using Metal. Open **FlatOut 2.app*
 | Graphics mode | Reflections |
 | --- | --- |
 | Standard | The game's original reflections |
-| SSR | Screen-space reflections from the visible frame and its depth buffer |
+| SSR | Screen-space reflections from the visible frame and its depth buffer. At high resolutions the reflection grid is capped at 1280 pixels on its longest side. The scene and HUD retain the selected resolution. |
 
 Both modes use rasterization. Ray tracing and in-game reflection switching are available in developer builds.
 
