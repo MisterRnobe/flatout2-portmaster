@@ -17,6 +17,10 @@ def main():
             "004B99C8": "RECOMP_CALL(sub_004A5DC0); /* 0x004B99C8: call 0x4a5dc0 */",
             "004BF19B": "eax = MEM32(eax); /* 0x004BF19B: mov eax, dword ptr [eax] */",
         },
+        "recomp_0017.c": {
+            # Lua reader exit, after the base script has reached the checksum callback.
+            "00524294": "eax = esi; /* 0x00524294: mov eax, esi */",
+        },
     }
     for address, instruction in sites[source.name].items():
         line = "    " + instruction

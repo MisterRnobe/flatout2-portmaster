@@ -1782,7 +1782,10 @@ end
 )lua";
     static_assert(sizeof(script) - 1 <= 512);
     static thread_local uint32_t optionsBuffer = 0, optionsFile = 0;
-    const uint32_t buffer = g_esi, count = g_eax;
+    // At 0x524294 the original bytes have already reached the checksum callback.
+    // The Lua reader returns its byte count through the third argument.
+    const uint32_t sizeOut = read32(g_esp + 0x10);
+    const uint32_t buffer = g_esi, count = read32(sizeOut);
     if (buffer < 4 || count > 512) return;
     if (count) {
         const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
@@ -1796,7 +1799,7 @@ end
     optionsBuffer = 0;
     if (read32(buffer - 4) != optionsFile) return;
     std::memcpy(ptr(buffer, sizeof(script) - 1), script, sizeof(script) - 1);
-    g_eax = sizeof(script) - 1;
+    write32(sizeOut, sizeof(script) - 1);
     std::printf("[FO2 IOS OPTIONS] Touch Layout added\n");
 }
 #endif
@@ -1964,12 +1967,10 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
-    else if(va==0x00524276u){
+    else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
 #ifdef FO2_IOS
-        fo2IOSOptionsScriptRead();
+    else if(va==0x00524294u)fo2IOSOptionsScriptRead();
 #endif
-        fo2CameraScriptRead();fo2TestLevelRead();
-    }
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){
         static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();
