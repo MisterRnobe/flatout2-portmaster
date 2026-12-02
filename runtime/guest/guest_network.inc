@@ -192,12 +192,34 @@ void count(uint32_t handle,Socket& socket,const std::string& peer,bool sent,ssiz
 }
 bool hardError(ssize_t result){return result<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK;}
 bool localName(const std::string& name){return name==localHostName||name=="localhost";}
+bool isActiveIPv4(const ifaddrs& entry, bool includeLoopback = false) {
+    return entry.ifa_addr && entry.ifa_addr->sa_family == AF_INET && (entry.ifa_flags & IFF_UP) &&
+           (includeLoopback || !(entry.ifa_flags & IFF_LOOPBACK));
+}
+#ifdef FO2_IOS
+bool isLanIPv4(const ifaddrs& entry) {
+    // The guest advertises its first IPv4 address as a candidate for LAN peers.
+    // Prefer an active LAN interface to a point-to-point tunnel. The OS still routes packets.
+    constexpr unsigned flags = IFF_BROADCAST | IFF_RUNNING;
+    return (entry.ifa_flags & (flags | IFF_POINTOPOINT)) == flags;
+}
+#endif
 std::vector<in_addr> interfaceAddresses(bool includeLoopback){
     std::vector<in_addr> found;ifaddrs* list=nullptr;
     if(getifaddrs(&list)==0){
-        for(auto* entry=list;entry;entry=entry->ifa_next)
-            if(entry->ifa_addr&&entry->ifa_addr->sa_family==AF_INET&&(entry->ifa_flags&IFF_UP)&&(includeLoopback||!(entry->ifa_flags&IFF_LOOPBACK)))
-                found.push_back(reinterpret_cast<sockaddr_in*>(entry->ifa_addr)->sin_addr);
+#ifdef FO2_IOS
+        bool havePreferred = false;
+#endif
+        for (auto* entry = list; entry; entry = entry->ifa_next) {
+            if (!isActiveIPv4(*entry, includeLoopback)) continue;
+            found.push_back(reinterpret_cast<sockaddr_in*>(entry->ifa_addr)->sin_addr);
+#ifdef FO2_IOS
+            if (!includeLoopback && !havePreferred && isLanIPv4(*entry)) {
+                std::rotate(found.begin(), found.end() - 1, found.end());
+                havePreferred = true;
+            }
+#endif
+        }
         freeifaddrs(list);
     }
     if(found.empty()){in_addr loopback{};loopback.s_addr=htonl(INADDR_LOOPBACK);found.push_back(loopback);}
