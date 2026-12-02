@@ -1854,26 +1854,21 @@ static char16_t fo2ChatCyrillicUnit(char16_t unit) {
     return 0;
 }
 
-static void fo2RepairChatEncoding() {
-    // The Windows keyboard hook feeds a zero-extended ToAscii result to the
-    // wide editor. A Russian ANSI layout can therefore send 00CF 00F0 ...
-    // (CP1251 bytes in UTF-16 slots). GetLineText owns this temporary copy.
-    const uint32_t length = read32(g_eax + 0x14);
-    if (!length || length > 80) return;
-    std::array<char16_t, 80> line;
-    const size_t bytes = length * sizeof(line[0]);
-    auto* guestLine = ptr(g_esi, bytes);
-    std::memcpy(line.data(), guestLine, bytes);
+static bool fo2ChatAsciiLetter(char16_t c) {
+    return (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+}
 
-    // Single accented letters can be valid Western text. Limit the repair to
-    // standalone runs that decode as words, leaving Unicode text and nicknames alone.
-    auto asciiLetter = [](char16_t c) { return (c | 0x20) >= 'a' && (c | 0x20) <= 'z'; };
+static bool fo2ChatWholeWord(std::u16string_view line, size_t start, size_t end) {
+    return (!start || !fo2ChatAsciiLetter(line[start - 1])) &&
+           (end == line.size() || !fo2ChatAsciiLetter(line[end]));
+}
+
+static bool fo2ChatHasLegacyWord(std::u16string_view line) {
     constexpr std::u16string_view vowels = u"аеёиоуыэюяАЕЁИОУЫЭЮЯ";
-    bool changed = false;
-    for (size_t start = 0, end = 0; start < length; start = end) {
+    for (size_t start = 0, end = 0; start < line.size(); start = end) {
         bool hasVowel = false, hasConsonant = false, hasLowercase = false;
         end = start;
-        while (end < length) {
+        while (end < line.size()) {
             const char16_t decoded = fo2ChatCyrillicUnit(line[end]);
             if (!decoded) break;
             const bool vowel = vowels.find(decoded) != vowels.npos;
@@ -1883,10 +1878,77 @@ static void fo2RepairChatEncoding() {
             ++end;
         }
         if (end == start) { ++end; continue; }
-        if (end - start < 3 || !hasVowel || !hasConsonant || !hasLowercase ||
-            (start && asciiLetter(line[start - 1])) || (end < length && asciiLetter(line[end]))) continue;
-        for (size_t i = start; i < end; ++i) line[i] = fo2ChatCyrillicUnit(line[i]);
-        changed = true;
+        if (end - start >= 3 && hasVowel && hasConsonant && hasLowercase &&
+            fo2ChatWholeWord(line, start, end)) return true;
+    }
+    return false;
+}
+
+static constexpr size_t fo2ChatMaxUnits = 80;
+static thread_local bool fo2LegacyChatSender = false;
+
+static void fo2FindChatSenderEncoding() {
+    // At the Lua getter's call to TextChat::GetLine, eax is the chat and ecx
+    // the zero-based line index. Use the same bounded ring as the getter.
+    fo2LegacyChatSender = false;
+    constexpr uint32_t capacity = 32, stride = 0xb0;
+    const uint32_t count = read32(g_eax);
+    if (count > capacity || g_ecx >= count) return;
+    const uint32_t base = read32(g_eax + 0x16b4), first = read32(g_eax + 0x16b8);
+    if (first < base || first - base >= capacity * stride || (first - base) % stride ||
+        !memory->readable(base, capacity * stride)) return;
+    const uint32_t firstSlot = (first - base) / stride;
+    const auto entry = [&](uint32_t index) { return base + ((index + firstSlot) % capacity) * stride; };
+    const uint32_t current = entry(g_ecx);
+    const uint32_t senderLow = read32(current), senderHigh = read32(current + 4);
+    const auto legacyAt = [](uint32_t address) {
+        std::array<char16_t, fo2ChatMaxUnits> raw;
+        std::memcpy(raw.data(), ptr(address + 8, sizeof(raw)), sizeof(raw));
+        const auto end = std::find(raw.begin(), raw.end(), 0);
+        return fo2ChatHasLegacyWord({raw.data(), size_t(end - raw.begin())});
+    };
+    // The Windows editor can place ANSI bytes in wide slots. A longer word
+    // from the same sender disambiguates short messages such as "çà" and "ÿ".
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t address = entry(i);
+        if (read32(address) == senderLow && read32(address + 4) == senderHigh && legacyAt(address)) {
+            fo2LegacyChatSender = true;
+            return;
+        }
+    }
+}
+
+static void fo2LogReceivedChat() {
+    // The validated chat packet has just been decoded into a guest wide string.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (length > fo2ChatMaxUnits) return;
+    const uint32_t address = read32(g_eax + 0x18) < 8 ? g_eax + 4 : read32(g_eax + 4);
+    std::array<uint16_t, fo2ChatMaxUnits> raw{};
+    if (length) std::memcpy(raw.data(), ptr(address, length * sizeof(raw[0])), length * sizeof(raw[0]));
+    char units[fo2ChatMaxUnits * 5 + 1]{};
+    for (uint32_t i = 0; i < length; ++i) std::snprintf(units + i * 5, 6, " %04X", unsigned(raw[i]));
+    std::printf("[FO2 CHAT RX] sender=%08X%08X units=%u utf16:%s\n",
+                read32(g_esp + 8), read32(g_esp + 4), length, units);
+}
+
+static void fo2RepairChatEncoding() {
+    // GetLineText owns the temporary copy. Keep the network text and history raw.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (!length || length > fo2ChatMaxUnits) return;
+    std::array<char16_t, fo2ChatMaxUnits> line;
+    const size_t bytes = length * sizeof(line[0]);
+    auto* guestLine = ptr(g_esi, bytes);
+    std::memcpy(line.data(), guestLine, bytes);
+    bool changed = false;
+    if (fo2LegacyChatSender) {
+        for (size_t start = 0, end = 0; start < length; start = end) {
+            end = start;
+            while (end < length && fo2ChatCyrillicUnit(line[end])) ++end;
+            if (start == end) { ++end; continue; }
+            if (!fo2ChatWholeWord({line.data(), length}, start, end)) continue;
+            for (size_t i = start; i < end; ++i) line[i] = fo2ChatCyrillicUnit(line[i]);
+            changed = true;
+        }
     }
     // The stock chat font omits Ё/ё. Its Latin Ë/ë have the same appearance.
     for (size_t i = 0; i < length; ++i) {
@@ -2083,6 +2145,8 @@ extern "C" void recomp_hook(uint32_t va){
     }
     else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
+    else if(va==0x004FF087u)fo2LogReceivedChat();
+    else if(va==0x004FF405u)fo2FindChatSenderEncoding();
     else if(va==0x004FF41Au)fo2RepairChatEncoding();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}

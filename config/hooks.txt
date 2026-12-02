@@ -14,3 +14,5 @@
 # 0x0061598D  0x00615B77  0x0061C325  0x00615830  0x006154FD  0x00616483  0x00615B31  0x0061BF24  0x0061AB73  0x006155A8
 0x00409520 apply AI driving controls: isolated scene parking (runtime/guest/test_scene_runtime.inc)
 0x004FF41A TextChat:GetLineText: repair legacy Cyrillic in the display copy before measuring it
+0x004FF405 TextChat:GetLineText: look up the sender's encoding in the current lobby history
+0x004FF087 chat packet receiver: log the original UTF-16 units before inserting the message
