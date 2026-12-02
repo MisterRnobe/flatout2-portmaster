@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 from build_ios_app_icon import build_app_icon
 from build_video_ios import build as build_video
 from ios_game_files import game_files
+from refresh_chat_hook import refresh as refresh_chat_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SDL_COMMIT = '5d249570393f7a37e037abf22cd6012a4cc56a71'  # SDL release-2.32.10
@@ -106,6 +107,7 @@ def main():
     ipa_build = build / 'ipa-full' if args.ipa else None
     icon_catalog = None
     if args.target == 'FlatOut2':
+        refresh_chat_hook(ROOT / 'work/gen')
         icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)
         build_video(args.sdk, args.jobs)
     with (build / 'configure.log').open('w') as log:

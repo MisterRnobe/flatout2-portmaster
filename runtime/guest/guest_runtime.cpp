@@ -1847,6 +1847,56 @@ end
     remaining.remove_prefix(added);
 }
 #endif
+static char16_t fo2ChatCyrillicUnit(char16_t unit) {
+    if (unit >= 0xc0 && unit <= 0xff) return unit + (u'А' - 0xc0);
+    if (unit == 0xa8) return u'Ё';
+    if (unit == 0xb8) return u'ё';
+    return 0;
+}
+
+static void fo2RepairChatEncoding() {
+    // The Windows keyboard hook feeds a zero-extended ToAscii result to the
+    // wide editor. A Russian ANSI layout can therefore send 00CF 00F0 ...
+    // (CP1251 bytes in UTF-16 slots). GetLineText owns this temporary copy.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (!length || length > 80) return;
+    std::array<char16_t, 80> line;
+    const size_t bytes = length * sizeof(line[0]);
+    auto* guestLine = ptr(g_esi, bytes);
+    std::memcpy(line.data(), guestLine, bytes);
+
+    // Single accented letters can be valid Western text. Limit the repair to
+    // standalone runs that decode as words, leaving Unicode text and nicknames alone.
+    auto asciiLetter = [](char16_t c) { return (c | 0x20) >= 'a' && (c | 0x20) <= 'z'; };
+    constexpr std::u16string_view vowels = u"аеёиоуыэюяАЕЁИОУЫЭЮЯ";
+    bool changed = false;
+    for (size_t start = 0, end = 0; start < length; start = end) {
+        bool hasVowel = false, hasConsonant = false, hasLowercase = false;
+        end = start;
+        while (end < length) {
+            const char16_t decoded = fo2ChatCyrillicUnit(line[end]);
+            if (!decoded) break;
+            const bool vowel = vowels.find(decoded) != vowels.npos;
+            hasVowel |= vowel;
+            hasConsonant |= !vowel;
+            hasLowercase |= decoded >= u'а' || decoded == u'ё';
+            ++end;
+        }
+        if (end == start) { ++end; continue; }
+        if (end - start < 3 || !hasVowel || !hasConsonant || !hasLowercase ||
+            (start && asciiLetter(line[start - 1])) || (end < length && asciiLetter(line[end]))) continue;
+        for (size_t i = start; i < end; ++i) line[i] = fo2ChatCyrillicUnit(line[i]);
+        changed = true;
+    }
+    // The stock chat font omits Ё/ё. Its Latin Ë/ë have the same appearance.
+    for (size_t i = 0; i < length; ++i) {
+        if (line[i] != u'Ё' && line[i] != u'ё') continue;
+        line[i] = line[i] == u'Ё' ? u'Ë' : u'ë';
+        changed = true;
+    }
+    if (changed) std::memcpy(guestLine, line.data(), bytes);
+}
+
 static void fo2CameraScriptRead(){
     static const bool on=[]{const char* e=std::getenv("FO2_CAM4");return !e||e[0]!='0';}();
     if(!on)return;
@@ -2033,6 +2083,7 @@ extern "C" void recomp_hook(uint32_t va){
     }
     else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
+    else if(va==0x004FF41Au)fo2RepairChatEncoding();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
 #ifdef FO2_IOS
