@@ -27,8 +27,12 @@ void systemTimeToFileTime(){  // SYSTEMTIME (UTC) -> 100 ns ticks since 1601
     std::memcpy(ptr(arg(1),8),&ticks,8);ret(1,2);
 }
 void getUserDefaultLangID(){
+#ifdef FO2_IOS
+    ret(guestUserLanguageID,0);
+#else
     const char* selected=std::getenv("FO2_GAME_LANGID");
-    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : 0x409,0);
+    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : guestUserLanguageID,0);
+#endif
 }
 
 // --- kernel32 odds and ends -----------------------------------------------------------------------------

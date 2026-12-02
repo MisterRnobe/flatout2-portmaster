@@ -4,10 +4,11 @@
 #include <cstdint>
 namespace fo2render {
 enum class MaterialCue : uint32_t { Unknown=0, EnvironmentCube=1, FixedSpecular=2, WorldWater=3, TerrainSpecular=4,
-  CarPaint, Window, MaskedSpecular, DiffuseLighting, Glass, PoolTile, Concrete, Asphalt, Count };
+  CarPaint, Window, MaskedSpecular, DiffuseLighting, Glass, PoolTile, Concrete, Asphalt, CarBody, Count };
 inline constexpr const char* materialCueNames[]={"unknown","environment-cube","fixed-specular","water","terrain-specular",
-  "car-paint","window","masked-specular","diffuse-lighting","glass","pool-tile","concrete","asphalt"};
+  "car-paint","window","masked-specular","diffuse-lighting","glass","pool-tile","concrete","asphalt","car-body"};
 static_assert(sizeof(materialCueNames)/sizeof(materialCueNames[0])==unsigned(MaterialCue::Count));
+static_assert(unsigned(MaterialCue::CarBody)==13); // Car probe shader material encoding.
 struct MaterialHint { float reflectivity=0,roughness=1;MaterialCue cue=MaterialCue::Unknown; };
 // Original pixel programs and their sampled cube slots, verified against
 // the game's draw captures. Ignore cube bindings in unused slots.

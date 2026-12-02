@@ -24,8 +24,14 @@ inline ReflectionMode reflectionMode(){
 #endif
 }
 inline bool reflectionSSRPassEnabled(){auto mode=reflectionMode();return mode==ReflectionMode::Legacy||mode==ReflectionMode::SSR;}
-inline bool reflectionRTEnabled(){auto mode=reflectionMode();if(mode!=ReflectionMode::Legacy)return mode==ReflectionMode::RT;
-  const char* value=std::getenv("FO2_RT_WATER");return value&&std::string(value)=="1";}
+inline bool reflectionRTEnabled(){
+#ifdef FO2_IOS
+  return false;
+#else
+  auto mode=reflectionMode();if(mode!=ReflectionMode::Legacy)return mode==ReflectionMode::RT;
+  const char* value=std::getenv("FO2_RT_WATER");return value&&std::string(value)=="1";
+#endif
+}
 inline const char* reflectionModeName(){switch(reflectionMode()){
   case ReflectionMode::Standard:return "standard";case ReflectionMode::SSR:return "ssr";
   case ReflectionMode::RT:return "rt-experimental";default:return "legacy-config";}}

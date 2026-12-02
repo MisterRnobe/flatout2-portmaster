@@ -1,0 +1,590 @@
+#import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <GameController/GameController.h>
+#import <Metal/Metal.h>
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_syswm.h>
+#include "ios_host.h"
+#include "ios_bindings.h"
+#include "ios_touch_layout.h"
+#include "../d3d9_metal/app_activity.h"
+#include <unistd.h>
+#include "../guest/guest_runtime.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <string_view>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sys/stat.h>
+#include <os/proc.h>
+#include <pthread.h>
+#include <map>
+#include <string>
+#include <vector>
+
+int fo2HostMain(int argc, char** argv);
+extern "C" void nfsInstallCrashHandler();
+namespace {
+UIWindow* launcher;
+UIWindowScene* windowScene;
+bool lifecycleReady=false;
+UILabel* statusLabel;
+UIStackView* launcherOptions;
+UISegmentedControl* renderControl;
+UISegmentedControl* fpsControl;
+UISwitch* ssrControl;
+constexpr std::array<std::string_view, 3> renderSizes{"960x540", "1280x720", "1920x1080"};
+constexpr std::array<std::string_view, 2> fpsLimits{"30", "60"};
+NSString* const renderPreference = @"FO2RenderSize";
+NSString* const fpsPreference = @"FO2FrameLimit";
+NSString* const ssrPreference = @"FO2SSR";
+
+void configureGameLanguage() {
+    NSString* locale = NSBundle.mainBundle.preferredLocalizations.firstObject ?: @"en";
+    // FlatOut 2 masks the LANGID to its primary language and uses version.ini
+    // from the game archives. The Zoom PC table assigns its own Chinese IDs.
+    NSDictionary<NSString*, NSNumber*>* identifiers = @{
+        @"en": @0x0409, @"fr": @0x040c, @"de": @0x0407, @"it": @0x0410,
+        @"es": @0x0c0a, @"cs": @0x0405, @"hu": @0x040e, @"pl": @0x0415,
+        @"ru": @0x0419, @"zh-Hans": @0x041e, @"zh-Hant": @0x041f
+    };
+    const auto languageID = [(identifiers[locale] ?: identifiers[@"en"]) unsignedShortValue];
+    setGuestUserLanguageID(languageID);
+    std::printf("[FO2 IOS] Preferred game language %s (LANGID=%04x)\n", locale.UTF8String, unsigned(languageID));
+}
+
+template <size_t Size>
+size_t optionIndex(const std::array<std::string_view, Size>& options, std::string_view value) {
+    return std::find(options.begin(), options.end(), value) - options.begin();
+}
+
+template <size_t Size>
+NSInteger savedOption(const std::array<std::string_view, Size>& options, NSString* key) {
+    NSString* saved = [NSUserDefaults.standardUserDefaults stringForKey:key];
+    const auto index = optionIndex(options, saved.UTF8String ?: "");
+    return index < Size ? index : 0;
+}
+bool playSelected = false;
+std::atomic<bool> inactive{false};
+bool audioInterrupted = false;
+std::map<unsigned,unsigned> touchKeys,padKeys;
+std::array<bool,256> keyboardKeys{};
+std::array<bool,256> sentKeys{};
+fo2ios::KeyboardBindings bindings;
+UIView* controlsView;
+NSMutableArray<UIButton*>* touchButtons;
+UIButton* stuntSkipButton;
+using ControlsMode = fo2ios::TouchMode;
+ControlsMode controlsMode = ControlsMode::Menu;
+bool controlsDirty = true;
+bool autoHideTouch = false;
+bool touchHidden = false;
+bool keyboardConnected = false;
+UIView* layoutEditor;
+CGSize controlsSize{};
+UIEdgeInsets controlsInsets{};
+std::string gamePath, sessionPath;
+std::filesystem::path savePath;
+std::string resultPath,runID;
+namespace fs = std::filesystem;
+NSString* const missingGameFiles = @"The app is missing its bundled game files. Install a full build.";
+
+std::vector<std::string> gameFileNames(const fs::path& directory) {
+    std::ifstream manifest(directory / "filesystem");
+    std::vector<std::string> names{"FlatOut2.exe", "d3dx9_30.dll", "filesystem"};
+    std::string line;
+    bool first = true;
+    while (std::getline(manifest, line)) {
+        if (first && line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
+        first = false;
+        const auto start = line.find_first_not_of(" \t\r");
+        if (start == std::string::npos) continue;
+        std::string name = line.substr(start, line.find_last_not_of(" \t\r") - start + 1);
+        if (name.find_first_of("/\\:") != std::string::npos || name.find('\0') != std::string::npos)
+            return {};
+        std::string extension = fs::path(name).extension().string();
+        for (char& c : extension) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (extension != ".bfs") return {};
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    }
+    if (manifest.bad() || names.size() == 3) return {};
+    return names;
+}
+
+bool hasGameFiles(const fs::path& directory, const std::vector<std::string>& names) {
+    if (names.empty()) return false;
+    return std::all_of(names.begin(), names.end(), [&](const std::string& name) {
+        std::error_code error;
+        return fs::is_regular_file(fs::symlink_status(directory / name, error)) &&
+               fs::file_size(directory / name, error) > 0 && !error;
+    });
+}
+
+fs::path prepareSaveDirectory(const fs::path& documents) {
+    const fs::path saves = documents / "Savegame";
+    const fs::path legacy = documents / "gamedata" / "Savegame";
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    NSString* const migrationKey = @"FO2DocumentsSavegameMigrated";
+    if (fs::is_symlink(fs::symlink_status(saves))) throw std::runtime_error("Savegame must be a folder");
+    if (![defaults boolForKey:migrationKey] && fs::is_directory(fs::symlink_status(legacy))) {
+        if (!fs::exists(saves)) fs::rename(legacy, saves);
+        else {
+            // Preserve a profile the player already imported, and leave conflicting older files in place.
+            fs::copy(legacy, saves, fs::copy_options::recursive | fs::copy_options::skip_existing |
+                                   fs::copy_options::skip_symlinks);
+        }
+    }
+    fs::create_directories(saves);
+    [defaults setBool:YES forKey:migrationKey];
+    return saves;
+}
+
+void writeResult(const std::string& mode,const char* state,int result) {
+    NSString* path=[NSString stringWithUTF8String:resultPath.c_str()];
+    NSDictionary* report=@{@"mode":[NSString stringWithUTF8String:mode.c_str()],
+        @"state":[NSString stringWithUTF8String:state],@"exit_code":@(result),
+        @"run_id":[NSString stringWithUTF8String:runID.c_str()],
+        @"session":[NSString stringWithUTF8String:sessionPath.c_str()],
+        @"physical":@(TARGET_OS_SIMULATOR==0)};
+    NSData* data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToFile:path options:NSDataWritingAtomic error:nil];
+    [data writeToFile:[NSString stringWithUTF8String:(sessionPath+"/result.json").c_str()] options:NSDataWritingAtomic error:nil];
+}
+void loadBindings(){
+    bindings=fo2ios::KeyboardBindings{};
+    std::ifstream file(savePath / "am00000000000000000000000000000000.dat", std::ios::binary);
+    bool loaded=bindings.load(file);
+    std::printf("[FO2 IOS INPUT] saved keyboard bindings=%d gas=%02x brake=%02x left=%02x right=%02x\n",
+        loaded,bindings.scan(10,0xc8),bindings.scan(11,0xd0),bindings.scan(12,0xcb),bindings.scan(13,0xcd));
+}
+unsigned mappedScan(unsigned scan,bool driving){
+    scan&=0xff; // Separate touch identities can share a key (stunt up / throttle).
+    if(!driving)return scan;
+    switch(scan){
+    case 0xc8:return bindings.scan(10,scan);case 0xd0:return bindings.scan(11,scan);
+    case 0xcb:return bindings.scan(12,scan);case 0xcd:return bindings.scan(13,scan);
+    case 0x39:return bindings.scan(0,scan);case 0x1d:return bindings.scan(1,scan);
+    case 0x13:return bindings.scan(5,scan);case 0x2e:return bindings.scan(3,scan);
+    default:return scan;
+    }
+}
+void publishKeys(){
+    auto desired = keyboardKeys;
+    for(auto* source:{&touchKeys,&padKeys})for(auto entry:*source)if(entry.second<256)desired[entry.second]=true;
+    for(unsigned scan=0;scan<256;++scan)if(desired[scan]!=sentKeys[scan]){
+        setGuestKey(scan,desired[scan]);sentKeys[scan]=desired[scan];
+    }
+}
+void inputKey(std::map<unsigned,unsigned>& source,unsigned scan,bool down){
+    if(!scan)return;
+    if(down)source[scan]=mappedScan(scan,fo2InRace());else source.erase(scan);
+    publishKeys();
+}
+void releaseControls() {
+    touchKeys.clear();
+    padKeys.clear();
+    keyboardKeys.fill(false);
+    publishKeys();
+}
+void updateAudioSuspension() {
+    fo2SuspendGuestAudio(inactive || audioInterrupted);
+}
+void suspendHost(bool pause) {
+    if(inactive.exchange(pause)==pause)return;
+    // iOS may omit an interruption-ended notification while we're backgrounded.
+    // Returning to the app requests output again; SDL retries if the OS is still busy.
+    if (!pause) audioInterrupted = false;
+    updateAudioSuspension();
+    if(pause) {
+        setGuestPaused(true);
+        fo2MetalSetAppActive(false);
+        releaseControls();
+        for(unsigned scan=0;scan<256;++scan)setGuestKey(scan,false);
+        // Never wait for a user-level save to finish during UIKit suspension.
+        flushGuestFiles();
+    } else {
+        fo2MetalSetAppActive(true);
+        setGuestPaused(false);
+    }
+    std::printf("[FO2 IOS] app %s\n",pause?"inactive":"active");
+}
+void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
+}
+
+@interface FO2Actions : NSObject
+@end
+@implementation FO2Actions
+- (void)play { playSelected = true; }
+- (void)press:(UIButton*)sender { if(!inactive && !touchHidden && !layoutEditor){unsigned scan=unsigned(sender.tag);inputKey(touchKeys,scan,true);std::printf("[FO2 IOS TOUCH] down logical=%02x mapped=%02x race=%d\n",scan,mappedScan(scan,fo2InRace()),int(fo2InRace()));} }
+- (void)release:(UIButton*)sender { inputKey(touchKeys,unsigned(sender.tag),false); }
+@end
+static FO2Actions* actions;
+
+@interface FO2SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@end
+@implementation FO2SceneDelegate
+- (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
+    windowScene=(UIWindowScene*)scene;
+}
+- (void)sceneWillResignActive:(UIScene*)scene { if(lifecycleReady)suspendHost(true); }
+- (void)sceneDidBecomeActive:(UIScene*)scene { if(lifecycleReady)suspendHost(false); }
+@end
+
+namespace {
+UIButton* button(NSString* title, NSInteger tag, CGRect frame, bool touch) {
+    UIButton* b=[UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame=frame;b.tag=tag;b.layer.cornerRadius=12;
+    b.backgroundColor=[UIColor colorWithWhite:0.12 alpha:0.65];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    b.titleLabel.font=[UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth=YES;b.titleLabel.minimumScaleFactor=0.65;
+    if(touch){
+        b.multipleTouchEnabled=YES;
+        [b addTarget:actions action:@selector(press:) forControlEvents:UIControlEventTouchDown|UIControlEventTouchDragEnter];
+        [b addTarget:actions action:@selector(release:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel|UIControlEventTouchDragExit];
+    }else [b addTarget:actions action:@selector(play) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+UIStackView* launcherSetting(NSString* name, UISegmentedControl* picker) {
+    UILabel* label = [UILabel new];
+    label.text = name;
+    label.textColor = UIColor.whiteColor;
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[label, picker]];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.spacing = 6;
+    return row;
+}
+
+void showLauncher() {
+    while(!windowScene)pump();
+    launcher = [[UIWindow alloc] initWithWindowScene:windowScene];
+    UIViewController* controller = [UIViewController new];
+    launcher.rootViewController = controller;
+    launcher.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    UIView* view = controller.view;
+    view.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1];
+
+    statusLabel = [UILabel new];
+    statusLabel.textColor = UIColor.whiteColor;
+    statusLabel.numberOfLines = 0;
+    statusLabel.text = @"FlatOut 2";
+    statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    statusLabel.textAlignment = NSTextAlignmentCenter;
+
+    renderControl = [[UISegmentedControl alloc] initWithItems:@[@"960×540", @"1280×720", @"1920×1080"]];
+    renderControl.selectedSegmentIndex = savedOption(renderSizes, renderPreference);
+    renderControl.accessibilityIdentifier = @"launcher-resolution";
+    fpsControl = [[UISegmentedControl alloc] initWithItems:@[@"30", @"60"]];
+    fpsControl.selectedSegmentIndex = savedOption(fpsLimits, fpsPreference);
+    fpsControl.accessibilityIdentifier = @"launcher-fps";
+
+    ssrControl = [UISwitch new];
+    ssrControl.on = [NSUserDefaults.standardUserDefaults boolForKey:ssrPreference];
+    ssrControl.accessibilityLabel = NSLocalizedString(@"Reflections (SSR)", nil);
+    ssrControl.accessibilityIdentifier = @"launcher-ssr";
+    UILabel* ssrLabel = [UILabel new];
+    ssrLabel.text = ssrControl.accessibilityLabel;
+    ssrLabel.textColor = UIColor.labelColor;
+    ssrLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    ssrLabel.isAccessibilityElement = NO;
+    UIView* spacer = [UIView new];
+    UIStackView* reflections = [[UIStackView alloc] initWithArrangedSubviews:@[ssrLabel, spacer, ssrControl]];
+    reflections.alignment = UIStackViewAlignmentCenter;
+    reflections.spacing = 8;
+
+    UIButton* play = button(NSLocalizedString(@"Play", nil), 0, CGRectZero, false);
+    play.accessibilityIdentifier = @"launcher-play";
+    [play.heightAnchor constraintEqualToConstant:46].active = YES;
+
+    launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl), reflections, play]];
+    launcherOptions.axis = UILayoutConstraintAxisVertical;
+    launcherOptions.spacing = 12;
+    UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
+    layout.axis = UILayoutConstraintAxisVertical;
+    layout.spacing = 14;
+    layout.translatesAutoresizingMaskIntoConstraints = NO;
+    [view addSubview:layout];
+    UILayoutGuide* safe = view.safeAreaLayoutGuide;
+    NSLayoutConstraint* preferredWidth = [layout.widthAnchor constraintEqualToConstant:490];
+    preferredWidth.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [layout.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:16],
+        [layout.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-16],
+        [layout.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [layout.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        preferredWidth
+    ]];
+    [launcher makeKeyAndVisible];
+}
+struct CheckJob {std::vector<std::string> args;std::atomic<bool> done{false};int result=1;};
+void* checkWorker(void* context) {
+    @autoreleasepool {
+        nfsInstallCrashHandler();
+        auto& job=*static_cast<CheckJob*>(context);
+        std::vector<char*> pointers;for(auto& arg:job.args)pointers.push_back(arg.data());pointers.push_back(nullptr);
+        try{job.result=fo2HostMain(int(job.args.size()),pointers.data());}
+        catch(const std::exception& error){std::fprintf(stderr,"[FO2 IOS CHECK] %s\n",error.what());}
+        job.done=true;return nullptr;
+    }
+}
+}
+
+void fo2IOSAttachControls(SDL_Window* window, bool gamepadConnected) {
+    SDL_SysWMinfo info{};SDL_VERSION(&info.version);
+    if(!SDL_GetWindowWMInfo(window,&info))return;
+    UIWindow* nativeWindow=info.info.uikit.window;
+    nativeWindow.windowScene=windowScene;
+    nativeWindow.frame=windowScene.coordinateSpace.bounds;
+    [nativeWindow makeKeyAndVisible];
+    [nativeWindow.rootViewController.view layoutIfNeeded];
+    UIView* view=nativeWindow.rootViewController.view;
+    controlsView=view;
+    touchButtons=[NSMutableArray new];
+    autoHideTouch = fo2ios::autoHideTouchControls();
+    controlsDirty=true;
+    fo2IOSTick(gamepadConnected);
+}
+bool fo2IOSEditingTouchLayout() { return layoutEditor != nil; }
+void fo2IOSPadKey(unsigned scan,bool down){
+    if (!layoutEditor) inputKey(padKeys,scan,down);
+}
+void fo2IOSKeyboardKey(unsigned scan, bool down) {
+    if (scan < keyboardKeys.size() && !inactive && !layoutEditor) {
+        keyboardKeys[scan] = down;
+        publishKeys();
+    }
+}
+void fo2IOSTick(bool gamepadConnected) {
+    if (!inactive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+        fo2ServiceGuestAudio();
+    const bool hasKeyboard = GCKeyboard.coalescedKeyboard != nil;
+    if (keyboardConnected && !hasKeyboard) {
+        keyboardKeys.fill(false);
+        publishKeys();
+    }
+    keyboardConnected = hasKeyboard;
+    const bool driving=fo2InRace();
+    const bool stunt = driving && fo2StuntEvent();
+    const bool flight = stunt && fo2StuntFlightControlsVisible();
+    if (controlsView && !inactive && fo2TakeTouchLayoutRequest() && !layoutEditor) {
+        releaseControls();
+        clearGuestInput();
+        layoutEditor = fo2ios::touchLayoutEditor(controlsView.bounds, ^(bool saved) {
+            [layoutEditor removeFromSuperview];
+            layoutEditor = nil;
+            autoHideTouch = fo2ios::autoHideTouchControls();
+            controlsDirty = true;
+            std::printf("[FO2 IOS OPTIONS] Touch Layout %s\n", saved ? "saved" : "cancelled");
+        });
+        [controlsView addSubview:layoutEditor];
+        std::printf("[FO2 IOS OPTIONS] Touch Layout opened\n");
+    }
+    auto mode = fo2PauseMenuOpen() ? ControlsMode::Pause : ControlsMode::Menu;
+    if (flight) mode = ControlsMode::StuntFlight;
+    else if (stunt) mode = ControlsMode::StuntDriving;
+    else if (driving) mode = ControlsMode::Race;
+    const bool hideTouch = autoHideTouch && (keyboardConnected || gamepadConnected);
+    if (touchHidden != hideTouch) {
+        touchHidden = hideTouch;
+        touchKeys.clear();
+        publishKeys();
+        for (UIButton* control in touchButtons)
+            if (control != stuntSkipButton) control.hidden = touchHidden;
+        std::printf("[FO2 IOS CONTROLS] touch hidden=%d keyboard=%d gamepad=%d\n",
+                    int(touchHidden), int(keyboardConnected), int(gamepadConnected));
+    }
+    const CGSize size=controlsView.bounds.size;
+    const UIEdgeInsets safe=controlsView.safeAreaInsets;
+    if(controlsView&&!layoutEditor&&(controlsDirty||mode!=controlsMode||!CGSizeEqualToSize(size,controlsSize)||!UIEdgeInsetsEqualToEdgeInsets(safe,controlsInsets))){
+        // Release old touches before hiding their views: UIKit may no longer
+        // deliver their touch-up. Never carry throttle into menu confirmation.
+        touchKeys.clear();
+        loadBindings();
+        for(auto& entry:padKeys)entry.second=mappedScan(entry.first,driving);
+        publishKeys();
+        for(UIButton* old in touchButtons)[old removeFromSuperview];
+        [touchButtons removeAllObjects];
+        stuntSkipButton = nil;
+        controlsMode=mode;controlsSize=size;controlsInsets=safe;controlsDirty=false;
+        const CGRect area = fo2ios::touchArea(controlsView.bounds, safe);
+        if (!CGRectIsEmpty(area)) {
+            for (const auto& spec : fo2ios::touchControls(mode, area)) {
+                const CGRect frame = fo2ios::touchFrame(mode, spec, area);
+                UIButton* control=button(spec.title,spec.scan,frame,true);
+                control.hidden = touchHidden;
+                fo2ios::applyTouchIcon(control, spec.icon, spec.title);
+                [controlsView addSubview:control];
+                [touchButtons addObject:control];
+                if (stunt && spec.scan == 0x1c) {
+                    stuntSkipButton = control;
+                    stuntSkipButton.hidden = YES;
+                }
+            }
+        }
+        std::printf("[FO2 IOS CONTROLS] layout=%s size=%.0fx%.0f\n",
+                    fo2ios::touchModeKey(mode),size.width,size.height);
+    }
+    const bool showSkip = !touchHidden && stunt && fo2StuntSkipPromptVisible();
+    if (stuntSkipButton && stuntSkipButton.hidden == showSkip) {
+        stuntSkipButton.hidden = !showSkip;
+        if (!showSkip) inputKey(touchKeys, 0x1c, false);
+        std::printf("[FO2 IOS CONTROLS] stunt skip prompt=%d\n", int(showSkip));
+    }
+    // SDL pumps UIKit on this thread. Guest scheduler cooperatively pauses its workers.
+    if(inactive.load())SDL_Delay(20);
+}
+
+extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
+    UIApplication.sharedApplication.idleTimerDisabled=YES;
+    actions=[FO2Actions new];
+    const fs::path documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject.fileSystemRepresentation;
+    gamePath = (fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata").string();
+    resultPath = (documents / "ios-last-result.json").string();
+    NSString* stamp=[NSString stringWithFormat:@"%lld-%d",(long long)NSDate.date.timeIntervalSince1970,getpid()];
+    sessionPath = (documents / "logs" / stamp.UTF8String).string();
+    std::filesystem::create_directories(sessionPath);
+    if(chdir(sessionPath.c_str()))throw std::runtime_error("Cannot enter sandbox log directory");
+    std::freopen((sessionPath+"/session.log").c_str(),"a",stdout);dup2(fileno(stdout),fileno(stderr));
+    setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
+    id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
+    std::printf("[FO2 IOS] device=%s OS=%s GPU=%s guest-base=0x%llx size=4GiB\n",
+        UIDevice.currentDevice.model.UTF8String,UIDevice.currentDevice.systemVersion.UTF8String,
+        gpu?gpu.name.UTF8String:"none",(unsigned long long)NFS_FIXED_GUEST_BASE);
+    std::printf("[FO2 IOS] available process memory=%llu bytes\n",(unsigned long long)os_proc_available_memory());
+    // Explicit initial baseline; desktop launch environment cannot enable experiments.
+    for(auto name:{"FO2_RT_WATER","FO2_RT_CAR_SCENE","FO2_SSR_MATERIALS","FO2_RT_UPDATES","FO2_RT_LIVE_DIAGNOSTIC","FO2_RT_GEOMETRY_CAPTURE"})setenv(name,"0",1);
+    setenv("FO2_REFLECTION_MODE","standard",1);
+    setenv("FO2_SKIP_LOGO","1",1);setenv("FO2_SKIP_INTRO","1",1);
+    setenv("NFSU2_SCREEN","960x540",1);
+    setenv("FO2_DIRECTINPUT_PAD","0",1);setenv("FO2_METAL_SESSION_DIR",sessionPath.c_str(),1);
+    setenv("FO2_SCENARIO_STATUS",(sessionPath+"/scenario.json").c_str(),1);
+    lifecycleReady=true;
+    NSNotificationCenter* center=NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification*){suspendHost(true);}];
+    [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification*){suspendHost(false);}];
+    [center addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification* n){
+        NSNumber* type = n.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (!type) return;
+        const bool began = type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan;
+        // Finish delivering the notification to SDL before destroying its queue.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            audioInterrupted = began;
+            updateAudioSuspension();
+        });
+    }];
+    showLauncher();
+    savePath = prepareSaveDirectory(documents);
+    std::string mode;
+    size_t renderIndex = 0, fpsIndex = 0;
+    bool benchmark = false;
+    bool ssr = false;
+    std::string benchmarkDrawables;
+    bool hasLaunchOptions = false;
+    for(int i=1;i<argc;++i){
+        const std::string arg=argv[i];
+        if(arg.rfind("--ios-mode=",0)==0)mode=arg.substr(11);
+        if(arg.rfind("--ios-run-id=",0)==0)runID=arg.substr(13);
+        if (arg.rfind("--ios-render=", 0) == 0) {
+            renderIndex = optionIndex(renderSizes, std::string_view(arg).substr(13));
+            hasLaunchOptions = true;
+        }
+        if (arg.rfind("--ios-fps=", 0) == 0) {
+            fpsIndex = optionIndex(fpsLimits, std::string_view(arg).substr(10));
+            hasLaunchOptions = true;
+        }
+        if (arg == "--ios-benchmark") benchmark = true;
+        if (arg == "--ios-ssr") {
+            ssr = true;
+            hasLaunchOptions = true;
+        }
+        if (arg.rfind("--ios-drawables=", 0) == 0) benchmarkDrawables = arg.substr(16);
+    }
+    if (renderIndex >= renderSizes.size() || fpsIndex >= fpsLimits.size() ||
+        (hasLaunchOptions && mode != "play" && mode != "race") || (benchmark && mode != "race") ||
+        (!benchmarkDrawables.empty() &&
+         (!benchmark || (benchmarkDrawables != "2" && benchmarkDrawables != "3")))) {
+        std::fprintf(stderr, "[FO2 IOS] Invalid graphics arguments or launch mode\n");
+        statusLabel.text = NSLocalizedString(@"Invalid launch options", nil);
+        launcherOptions.hidden = YES;
+        writeResult(mode, "failed", 2);
+        return 2;
+    }
+    const bool needsGame = mode.empty() || mode == "play" || mode == "race" || mode == "runtime";
+    if (needsGame && !hasGameFiles(gamePath, gameFileNames(gamePath))) {
+        statusLabel.text = NSLocalizedString(missingGameFiles, nil);
+        launcherOptions.hidden = YES;
+        writeResult(mode, "failed", 2);
+        while (mode.empty()) pump();
+        return 2;
+    }
+    if (mode.empty()) {
+        while (!playSelected) pump();
+        mode = "play";
+        renderIndex = renderControl.selectedSegmentIndex;
+        fpsIndex = fpsControl.selectedSegmentIndex;
+        ssr = ssrControl.isOn;
+        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+        [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
+        [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
+        [defaults setBool:ssr forKey:ssrPreference];
+    }
+    writeResult(mode,"running",-1);
+    CheckJob job;
+    if(mode=="runtime"){
+        setGuestSaveDirectory(savePath.string());
+        job.args={"FlatOut2",gamePath,"--check-runtime"};
+    }
+    else if(mode=="resources")job.args={"FlatOut2","--metal-check-memory"};
+    else if(mode=="metal")job.args={"FlatOut2","--metal-check"};
+    else if(mode=="play"||mode=="race"){
+        if(mode=="race"){
+            // Keep automation and its seed completely separate from player saves.
+            fs::path seed=documents/"scenario-seed";
+            if(!fs::is_directory(seed)){statusLabel.text=@"Import a local test profile into Documents/scenario-seed first.";writeResult(mode,"failed",2);return 2;}
+            savePath = documents / "scenarios" / stamp.UTF8String / "Savegame";
+            fs::create_directories(savePath.parent_path());
+            fs::copy(seed, savePath, fs::copy_options::recursive);
+            setenv("FO2_TEST_SCENARIO","auto-race",1);
+        }
+        setGuestSaveDirectory(savePath.string());
+        setenv("FO2_RENDER", renderSizes[renderIndex].data(), 1);
+        setenv("FO2_REFLECTION_MODE", ssr ? "ssr" : "standard", 1);
+        setenv("FO2_SSR_MATERIALS", ssr ? "1" : "0", 1);
+        std::printf("[FO2 IOS] graphics mode: %s\n", ssr ? "SSR" : "Standard");
+        // Two display buffers can stall Present for an extra refresh on iPhone.
+        const char* drawables = fpsLimits[fpsIndex] == "60" ? "3" : "2";
+        if (!benchmarkDrawables.empty()) drawables = benchmarkDrawables.c_str();
+        setenv("FO2_IOS_DRAWABLE_COUNT", drawables, 1);
+        if (benchmark) {
+            setenv("FO2_IOS_BENCHMARK", "1", 1);
+            setenv("FO2_SCREENSHOT_DIR", (sessionPath + "/captures").c_str(), 1);
+        }
+        else unsetenv("FO2_IOS_BENCHMARK");
+        configureGameLanguage();
+        fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
+        loadBindings();launcher.hidden=YES;
+        std::vector<std::string> args={"FlatOut2",gamePath,"--cap=" + std::string(fpsLimits[fpsIndex])};std::vector<char*> pointers;
+        for(auto& arg:args)pointers.push_back(arg.data());pointers.push_back(nullptr);
+        const int result=fo2HostMain(int(args.size()),pointers.data());writeResult(mode,"finished",result);return result;
+    }else{statusLabel.text=@"Unknown --ios-mode. Use runtime, resources, metal, play or race.";return 2;}
+    statusLabel.text=[NSString stringWithFormat:@"Running %s…\nLogs: Documents/logs/%@",mode.c_str(),stamp];
+    launcherOptions.hidden = YES;
+    pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,64u<<20);
+    pthread_t thread;int error=pthread_create(&thread,&attr,checkWorker,&job);pthread_attr_destroy(&attr);
+    if(!error){while(!job.done.load())pump();pthread_join(thread,nullptr);}
+    int result=error?error:job.result;
+    writeResult(mode,"finished",result);
+    std::printf("[FO2 IOS RESULT] mode=%s result=%d (77=unavailable)\n",mode.c_str(),result);
+    statusLabel.text=[NSString stringWithFormat:@"%s: %@ (%d)\nLogs: Documents/logs/%@\nRelaunch for the next check.",mode.c_str(),result==0?@"PASS":result==77?@"UNAVAILABLE":@"FAIL",result,stamp];
+    return result;
+}catch(const std::exception& error){
+    std::fprintf(stderr,"[FO2 IOS] startup failed: %s\n",error.what());
+    if(!resultPath.empty())writeResult("host","failed",1);
+    if(statusLabel)statusLabel.text=[NSString stringWithFormat:NSLocalizedString(@"Startup failed: %@", nil), [NSString stringWithUTF8String:error.what()]];
+    return 1;
+} } }

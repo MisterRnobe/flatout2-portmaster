@@ -4,6 +4,7 @@
 #include "../render/commands.h"
 #include "../render/diagnostic_ppm.h"
 #include "../render/diagnostic_mark.h"
+#include "../render/car_probe.h"
 #include "../render/material_shader.h"
 #include "../render/water.h"
 #include "../render/water_replacement.h"
@@ -2382,6 +2383,10 @@ Draw Device::prepare() {
   const bool rtSurfaces=reflectionProfile==ReflectionMode::RT;
   if(rtSurfaces && state.ps && d.material.cue==MaterialCue::EnvironmentCube)
     d.material=rtSurfaceMaterial(d.ps->rtSurface);
+  static const bool carProbe=carProbeRequested();
+  // This is the shared body-paint shader, with both environment stages bound.
+  if(carProbe&&d.ps->hash==17901388520841627836ull&&(cubes&10)==10&&!r.blendOn&&r.depthWrite)
+    d.material.cue=MaterialCue::CarBody;
   if(d.ps->terrainSpecularMask){
     d.material={};
     if(terrainSpecularPass(d.ps->samplerMask,cubes,r.depthOn,r.depthWrite,r.blendOn,

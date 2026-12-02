@@ -7,6 +7,7 @@
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
 #include "debug_views.h"
+#include "car_probe.h"
 #include "ssr.h"
 #include "../render/reflection_mode.h"
 #include "../render/material_shader.h"
@@ -17,15 +18,25 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#if !__has_feature(objc_arc)
+#error "The native Metal renderer requires Objective-C ARC"
+#endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_metal.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <numeric>
+#include "app_activity.h"
+#include "../render/activity_gate.h"
+#include "../render/presentation_fit.h"
 #include <chrono>
 #include <time.h>
 #include <cstring>
 #include <dispatch/dispatch.h>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -42,8 +53,10 @@ bool fo2MetalRaceActive(){return debugRaceActive.load();}
 bool fo2MetalDebugReady(){return debugViewReady.load();}
 bool fo2MetalWaterReady(){return waterViewReady.load();}
 void fo2MetalSetDebugReady(bool ready){debugViewReady=ready;}
-static std::atomic<bool> ssrEnabled{true},waterTraceRequested{true};
+static std::atomic<bool> waterTraceRequested{true};
 static std::atomic<int> waterTraceState{1};
+#ifndef FO2_PRODUCTION
+static std::atomic<bool> ssrEnabled{true};
 void fo2MetalToggleWaterTrace(){if(!fo2render::waterTraceEnabled())return;waterTraceRequested=!waterTraceRequested.load();std::printf("[FO2 RT WATER] F7: %s\n",waterTraceRequested.load()?"on":(fo2render::reflectionSSRPassEnabled()?"off (SSR only)":"off (native base)"));}
 const char* fo2MetalWaterTraceLabel(){if(!fo2render::waterTraceEnabled())return "";
   if(fo2render::reflectionMode()==fo2render::ReflectionMode::RT){
@@ -59,6 +72,9 @@ const char* fo2MetalWaterTraceLabel(){if(!fo2render::waterTraceEnabled())return 
 
 void fo2MetalToggleSSR(){ssrEnabled=!ssrEnabled.load();std::printf("[FO2 REFLECTIONS] F8: %s (mode=%s)\n",ssrEnabled.load()?"on":"off",fo2render::reflectionModeName());}
 bool fo2MetalSSREnabled(){return ssrEnabled.load();}
+#else
+bool fo2MetalSSREnabled(){return fo2render::reflectionSSRPassEnabled();}
+#endif
 static SDL_MetalView metalView = nullptr;
 void fo2MetalPrepareWindow(void *window) {
   if (metalView)
@@ -74,7 +90,34 @@ void fo2MetalDestroyWindow() {
   }
 }
 extern bool fo2TestSceneCurtain();
+namespace {
+#ifdef FO2_IOS
+fo2render::ActivityGate appActivity;
+std::atomic<bool> benchmarkRequested{false};
+constexpr auto benchmarkDuration = std::chrono::seconds(20);
+std::set<fo2render::Renderer*> appRenderers;
+#endif
+}
+#ifdef FO2_IOS
+void fo2MetalBeginRaceBenchmark() { benchmarkRequested.store(true); }
+#endif
+void fo2MetalSetAppActive(bool active) {
+#ifdef FO2_IOS
+  appActivity.setActive(active,[]{for(auto renderer:appRenderers)renderer->wait();});
+#else
+  (void)active;
+#endif
+}
+#ifdef FO2_IOS
+#define FO2_GPU_ACTIVITY auto appActivityLease=appActivity.enter()
+#else
+#define FO2_GPU_ACTIVITY ((void)0)
+#endif
 namespace fo2render {
+#ifdef FO2_IOS
+static thread_local CarProbeCamera pendingProbeCamera;
+void setCarProbeCamera(const CarProbeCamera& camera) { pendingProbeCamera=camera; }
+#endif
 namespace {
 std::filesystem::path traceCaptureDirectory(){
   const char* enabled=std::getenv("FO2_RT_GEOMETRY_CAPTURE");
@@ -209,9 +252,65 @@ static_assert(reflectionGrid(5120,2880,false) == std::pair{2560u,1440u});
 struct Renderer::Impl {
   struct Metrics {
     std::atomic<uint64_t> gpuNs{0}, completed{0}, failed{0};
+#ifdef FO2_IOS
+    std::atomic<uint64_t> benchmarkGpuNs{0}, benchmarkGpuSamples{0};
+#endif
   };
   std::shared_ptr<Metrics> metrics = std::make_shared<Metrics>();
   std::shared_ptr<Image> font;
+#ifdef FO2_IOS
+  std::vector<double> benchmarkFrames, benchmarkDrawableWaits;
+  std::chrono::nanoseconds benchmarkSlotWait{};
+  NSInteger benchmarkThermalStart = 0;
+  std::chrono::steady_clock::time_point benchmarkStart, benchmarkLast;
+  bool benchmarking = false;
+  bool reportBenchmark = false;
+
+  void sampleBenchmark(double drawableWaitMs) {
+    const auto now = std::chrono::steady_clock::now();
+    if (benchmarkRequested.exchange(false)) {
+      benchmarkFrames.reserve(1400);
+      benchmarkDrawableWaits.reserve(1400);
+      benchmarkThermalStart = NSProcessInfo.processInfo.thermalState;
+      benchmarking = true;
+      benchmarkStart = benchmarkLast = now;
+      return;
+    }
+    if (!benchmarking) return;
+    benchmarkFrames.push_back(std::chrono::duration<double, std::milli>(now - benchmarkLast).count());
+    benchmarkDrawableWaits.push_back(drawableWaitMs);
+    benchmarkLast = now;
+    reportBenchmark = now - benchmarkStart >= benchmarkDuration;
+  }
+
+  void finishBenchmark() {
+    benchmarking = reportBenchmark = false;
+    std::sort(benchmarkFrames.begin(), benchmarkFrames.end());
+    std::sort(benchmarkDrawableWaits.begin(), benchmarkDrawableWaits.end());
+    const auto n = benchmarkFrames.size();
+    const auto p95 = static_cast<size_t>(std::ceil(n * .95)) - 1;
+    const double elapsedMs = std::accumulate(benchmarkFrames.begin(), benchmarkFrames.end(), 0.0);
+    const auto samples = metrics->benchmarkGpuSamples.load();
+    const double gpuMs = samples ? metrics->benchmarkGpuNs.load() / (samples * 1e6) : 0;
+    NSDictionary* report = @{
+      @"frames": @(n), @"duration_s": @(elapsedMs / 1000), @"fps": @(n * 1000 / elapsedMs),
+      @"p95_frame_ms": @(benchmarkFrames[p95]), @"gpu_samples": @(samples),
+      @"gpu_ms_per_submission": @(gpuMs),
+      @"drawable_count": @(layer.maximumDrawableCount),
+      @"drawable_wait_ms": @(std::accumulate(benchmarkDrawableWaits.begin(), benchmarkDrawableWaits.end(), 0.0) / n),
+      @"p95_drawable_wait_ms": @(benchmarkDrawableWaits[p95]),
+      @"gpu_slot_wait_ms_per_frame": @(std::chrono::duration<double, std::milli>(benchmarkSlotWait).count() / n),
+      @"thermal_state_start": @(benchmarkThermalStart),
+      @"thermal_state_end": @(NSProcessInfo.processInfo.thermalState),
+      @"low_power_mode": @(NSProcessInfo.processInfo.lowPowerModeEnabled),
+    };
+    NSData* json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
+    if (![json writeToFile:@"benchmark.json" options:NSDataWritingAtomic error:nil])
+      std::fprintf(stderr, "[FO2 BENCHMARK] Cannot write benchmark.json\n");
+    std::printf("[FO2 BENCHMARK] frames=%zu FPS=%.2f p95=%.2f ms GPU=%.3f ms/submission\n",
+                n, n * 1000 / elapsedMs, benchmarkFrames[p95], gpuMs);
+  }
+#endif
   uint64_t draws = 0, encodeNs = 0;
   uint64_t cpuReportNs=0,cpuReportFrame=0,drawableWaitNs=0,slotWaitNs=0;
   std::chrono::steady_clock::time_point lastReport =
@@ -257,6 +356,12 @@ struct Renderer::Impl {
   bool debugEnabled=false,debugValid=false,debugCaptureColor=false,debugCaptureMaterials=false;
   std::shared_ptr<Image> debugSource,debugDepth,debugOutput,debugColorSource,debugScene,ssrHalf,materialLive,materialSaved;
   std::shared_ptr<Shader> debugVS,debugPS,ssrPS,ssrCompositePS;
+#ifdef FO2_IOS
+  std::unique_ptr<CarReflectionProbe> carProbe;
+  bool carProbeFailed=false;
+#endif
+  std::shared_ptr<Image> carProbeAtlas;
+  std::array<float,16> activeProbeConstants{};
   std::shared_ptr<Image> lateScene,lateSceneColorSource,lateSceneDepthSource;
   bool lateSceneReady=false;
   std::unordered_map<std::string,std::shared_ptr<Shader>> materialShaders;
@@ -441,9 +546,13 @@ struct Renderer::Impl {
       throw error(
           "A previous Metal GPU submission failed; see GPU validation log");
     if (!command) {
-      auto start=std::chrono::steady_clock::now();
+      const auto slotRequested=std::chrono::steady_clock::now();
       dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
-      slotWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+      const auto slotWait=std::chrono::steady_clock::now()-slotRequested;
+      slotWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(slotWait).count();
+#ifdef FO2_IOS
+      if (benchmarking) benchmarkSlotWait += slotWait;
+#endif
       command = [queue commandBuffer];
       command.label = @"FlatOut 2 frame";
     }
@@ -476,14 +585,26 @@ struct Renderer::Impl {
     auto pages = std::move(uniformPages);
     uniformPages.clear();
     auto pool = uniformPool;
+#ifdef FO2_IOS
+    const bool measureGpu = benchmarking;
+    dispatch_semaphore_t benchmarkSubmitted = reportBenchmark ? dispatch_semaphore_create(0) : nullptr;
+#endif
     [submitted addCompletedHandler:^(id<MTLCommandBuffer> b) {
       if (b.status == MTLCommandBufferStatusError) {
         stats->failed.fetch_add(1);
         fprintf(stderr, "[Metal] GPU error: %s\n",
                 b.error.localizedDescription.UTF8String);
       }
-      if (b.GPUEndTime > b.GPUStartTime)
-        stats->gpuNs.fetch_add(uint64_t((b.GPUEndTime - b.GPUStartTime) * 1e9));
+      if (b.GPUEndTime > b.GPUStartTime) {
+        const auto ns = uint64_t((b.GPUEndTime - b.GPUStartTime) * 1e9);
+        stats->gpuNs.fetch_add(ns);
+#ifdef FO2_IOS
+        if (measureGpu && b.status == MTLCommandBufferStatusCompleted) {
+          stats->benchmarkGpuNs.fetch_add(ns);
+          stats->benchmarkGpuSamples.fetch_add(1);
+        }
+#endif
+      }
       stats->completed.fetch_add(1);
       {
         std::lock_guard<std::mutex> lock(pool->mutex);
@@ -491,9 +612,18 @@ struct Renderer::Impl {
           pool->free.push_back(page);
       }
       dispatch_semaphore_signal(sem);
+#ifdef FO2_IOS
+      if (benchmarkSubmitted) dispatch_semaphore_signal(benchmarkSubmitted);
+#endif
     }];
     [submitted commit];
     command = nil;
+#ifdef FO2_IOS
+    if (benchmarkSubmitted) {
+      dispatch_semaphore_wait(benchmarkSubmitted, DISPATCH_TIME_FOREVER);
+      finishBenchmark();
+    }
+#endif
     if (wait) {
       [submitted waitUntilCompleted];
       if (submitted.status == MTLCommandBufferStatusError)
@@ -752,15 +882,16 @@ struct Renderer::Impl {
     return pipelines.emplace(key, state).first->second;
   }
   id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, id<MTLTexture> depth,
-                                   bool stencil, id<MTLTexture> material=nil) {
+                                   bool stencil, id<MTLTexture> material=nil, bool clearColor=false) {
     begin();
     if (encoder && passColor == color && passDepth == depth &&
-        passStencil == stencil && passMaterial == material)
+        passStencil == stencil && passMaterial == material && !clearColor)
       return encoder;
     endPass();
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
     p.colorAttachments[0].texture = color;
-    p.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    p.colorAttachments[0].loadAction = clearColor?MTLLoadActionClear:MTLLoadActionLoad;
+    if(clearColor)p.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
     p.colorAttachments[0].storeAction = MTLStoreActionStore;
     if(material){p.colorAttachments[1].texture=material;p.colorAttachments[1].loadAction=MTLLoadActionLoad;
       p.colorAttachments[1].storeAction=MTLStoreActionStore;}
@@ -784,7 +915,7 @@ struct Renderer::Impl {
   }
   void blit(id<MTLTexture> source, id<MTLTexture> target,
             const uint32_t *sr = nullptr, const uint32_t *dr = nullptr,
-            bool linear = true) {
+            bool linear = true, bool clearOutside = false) {
     endPass();
     begin();
     uint32_t key = uint32_t(target.pixelFormat);
@@ -803,7 +934,7 @@ struct Renderer::Impl {
         throw error("Blit pipeline", e);
       blitPipelines[key] = pipeline;
     }
-    auto encoder = pass(target, nil, false);
+    auto encoder = pass(target, nil, false, nil, clearOutside);
     [encoder setRenderPipelineState:pipeline];
     [encoder setFragmentTexture:source atIndex:0];
     float uv[4] = {0, 0, 1, 1};
@@ -828,14 +959,25 @@ struct Renderer::Impl {
     endPass();
   }
 };
-Renderer::Renderer() : impl(std::make_unique<Impl>()) {}
+Renderer::Renderer() {
+  FO2_GPU_ACTIVITY;
+  impl=std::make_unique<Impl>();
+#ifdef FO2_IOS
+  appRenderers.insert(this);
+#endif
+}
 Renderer::~Renderer() {
+  FO2_GPU_ACTIVITY;
+#ifdef FO2_IOS
+  appRenderers.erase(this);
+#endif
   try {
     wait();
   } catch (...) {
   }
 }
 void Renderer::attach(void *window) {
+  FO2_GPU_ACTIVITY;
   if (window) {
     if (!metalView)
       throw error("Metal view not prepared on main thread");
@@ -843,12 +985,18 @@ void Renderer::attach(void *window) {
     impl->layer.device = impl->device;
     impl->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     impl->layer.framebufferOnly = YES;
+#ifdef FO2_IOS
+    const char* drawables = std::getenv("FO2_IOS_DRAWABLE_COUNT");
+    impl->layer.maximumDrawableCount = drawables && std::strcmp(drawables, "3") == 0 ? 3 : 2;
+#else
     // With two command slots, leave a third drawable available while the
     // display compositor still owns the previous frame.
     impl->layer.maximumDrawableCount = reflectionMode()==ReflectionMode::SSR ? 3 : 2;
+#endif
   }
 }
 void Renderer::resize(uint32_t w, uint32_t h) {
+  FO2_GPU_ACTIVITY;
   impl->waterTraceScene.reset();impl->waterTrace.reset();
   impl->liveTrace.reset();if(impl->traceUpdates)impl->traceUpdates->invalidate();
   impl->width = w;
@@ -863,6 +1011,7 @@ void Renderer::clear(const std::shared_ptr<Image> &color,
                      const std::shared_ptr<Image> &depth, uint32_t flags,
                      const float *rgba, float z, uint32_t stencil,
                      const uint32_t *rect) {
+  FO2_GPU_ACTIVITY;
   if(impl->debugEnabled&&(((flags&2)&&impl->debugSource==depth)||((flags&1)&&impl->debugCaptureColor&&impl->debugColorSource==color)))impl->saveDebugDepth();
   // Preserve geometry together with the selected depth/color snapshot before
   // discarding the live target's old segment, including partial clears.
@@ -939,11 +1088,13 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
   }
 }
 void Renderer::validateShader(const std::shared_ptr<Shader> &s) {
+  FO2_GPU_ACTIVITY;
   @autoreleasepool {
     impl->shader(s);
   }
 }
 void Renderer::draw(const Draw &input) {
+  FO2_GPU_ACTIVITY;
   if(input.rayOnly){
     try{
       if(impl->waterTraceScene.collecting()&&fo2MetalRaceActive()&&input.captureMaterial&&impl->sceneDraw(input)&&
@@ -1228,6 +1379,7 @@ extern "C" void d3d9AddNotice(const char *text, uint32_t color, int seconds) {
 
 void Renderer::overlay(const std::shared_ptr<Image> &target,
                        const char *label) {
+  FO2_GPU_ACTIVITY;
   if ((!label || !*label) && !vkbd::state().visible.load() && !noticesActive.load())
     return;
   if (!impl->font) {
@@ -1374,6 +1526,7 @@ struct O{float4 p [[position]];float2 uv;float4 c;};fragment float4 overlayPS(O 
 void Renderer::copy(const std::shared_ptr<Image> &from,
                     const std::shared_ptr<Image> &to, const uint32_t *sr,
                     const uint32_t *dr, bool linear) {
+  FO2_GPU_ACTIVITY;
   @autoreleasepool {
     if (from == to)
       throw error("Overlapping Metal copy");
@@ -1381,6 +1534,7 @@ void Renderer::copy(const std::shared_ptr<Image> &from,
   }
 }
 Bytes Renderer::read(const std::shared_ptr<Image> &image) {
+  FO2_GPU_ACTIVITY;
   @autoreleasepool {
     auto texture = impl->image(image);
     wait();
@@ -1395,9 +1549,16 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
   }
 }
 void Renderer::setDebugCapture(bool enabled,bool color,bool materials){
-  if(impl->debugEnabled!=enabled||impl->debugCaptureColor!=color||impl->debugCaptureMaterials!=materials){impl->resetDebugFrame();impl->debugEnabled=enabled;impl->debugCaptureColor=color;impl->debugCaptureMaterials=materials;}
+  FO2_GPU_ACTIVITY;
+  if(impl->debugEnabled!=enabled||impl->debugCaptureColor!=color||impl->debugCaptureMaterials!=materials){
+    impl->resetDebugFrame();impl->debugEnabled=enabled;impl->debugCaptureColor=color;impl->debugCaptureMaterials=materials;
+#ifdef FO2_IOS
+    impl->carProbe.reset();
+#endif
+  }
 }
 std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
+  FO2_GPU_ACTIVITY;
   if(mode==DebugView::Off||!impl->debugEnabled)return {};
   impl->saveDebugDepth();
   if(!impl->debugValid)return {};
@@ -1425,6 +1586,12 @@ std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
   return impl->debugOutput;
 }
 std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>& base,bool mask,bool enabled){
+  FO2_GPU_ACTIVITY;
+#ifdef FO2_IOS
+  const auto camera=pendingProbeCamera;
+  pendingProbeCamera={};
+#endif
+  impl->activeProbeConstants={};
   waterViewReady=false;
   if(impl->rtWaterOn)waterTraceState=1;
   if(!impl->debugEnabled||!impl->debugCaptureColor)return {};
@@ -1442,16 +1609,35 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
     auto source=std::string(debugViewSource)+ssrSource;
     auto shader=[&](const char* entry,bool vertex,uint32_t samplers){auto s=std::make_shared<Shader>();s->source=source;s->hash=shaderHash(source.data(),source.size());s->entry=entry;s->vertex=vertex;s->samplerMask=samplers;return s;};
     // Use a separate VS because the debug-view library may not yet exist.
-    impl->ssrPS=shader("ssrPS",false,31);impl->ssrCompositePS=shader("ssrCompositePS",false,32767);
+    impl->ssrPS=shader("ssrPS",false,63);impl->ssrCompositePS=shader("ssrCompositePS",false,32767);
     if(!impl->debugVS)impl->debugVS=shader("debugVS",true,0);
   }
-  float constants[16]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),constants);
+  float constants[32]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),constants);
   constants[5]=waterReflectionGain();
   constants[12]=water?1:0;constants[13]=worldWaterMaterial().reflectivity;constants[14]=worldWaterMaterial().roughness;constants[15]=float(unsigned(MaterialCue::WorldWater));
   constants[6]=impl->selectedShift[0];constants[7]=impl->selectedShift[1];constants[8]=w;constants[9]=h;constants[10]=mask?1:0;constants[11]=impl->debugCaptureMaterials?1:0;
+#ifdef FO2_IOS
+  if(!mask&&camera.valid&&impl->debugCaptureMaterials&&impl->materialSaved&&!impl->carProbeFailed)try{
+    if(!impl->carProbeAtlas)impl->carProbeAtlas=makeImage(carProbeWidth,carProbeHeight);
+    auto atlas=impl->image(impl->carProbeAtlas);
+    if(!impl->carProbe){
+      impl->carProbe=std::make_unique<CarReflectionProbe>(impl->device,atlas.pixelFormat);
+      std::puts("[FO2 CAR REFLECTION] local probe enabled");
+    }
+    for(unsigned row=0;row<4;++row)std::copy(camera.rows[row].begin(),camera.rows[row].end(),constants+16+row*4);
+    impl->endPass();impl->begin();
+    impl->carProbe->update(impl->command,impl->frames,constants,impl->image(impl->debugDepth),
+      impl->image(impl->lateSceneReady?impl->lateScene:impl->debugScene),impl->image(impl->materialSaved),atlas);
+    constants[19]=1;
+    std::copy_n(constants+16,16,impl->activeProbeConstants.begin());
+  }catch(const std::exception& error){
+    impl->carProbeFailed=true;
+    std::fprintf(stderr,"[FO2 CAR REFLECTION] %s; retaining the original reflection\n",error.what());
+  }
+#endif
   Draw d;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
   d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=w;d.raster.viewport[3]=h;
-  d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;
+  d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;
   d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);
   if(reflectionSSRPassEnabled()||mask){draw(d);++impl->liveSSRDraws;}
   else {float zero[4]{};clear(impl->ssrHalf,{},1,zero,1,0);}
@@ -1530,6 +1716,7 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
   return impl->debugOutput;
 }
 bool Renderer::captureReflectionDiagnostics(const std::string& directory,const std::shared_ptr<Image>& base){
+  FO2_GPU_ACTIVITY;
   if(!impl->debugEnabled||!impl->debugValid||!impl->debugScene||!impl->ssrPS)return false;
   if(base&&(base->width!=impl->width||base->height!=impl->height))return false;
   try{
@@ -1543,13 +1730,14 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
     // cached reflection image may be overwritten by screenshot diagnostics.
     const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
     auto mask=makeImage(impl->width,impl->height),hits=makeImage(w,h);
-    float c[16]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),c);
+    float c[32]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),c);
+    std::copy(impl->activeProbeConstants.begin(),impl->activeProbeConstants.end(),c+16);
     c[5]=waterReflectionGain();
     c[6]=impl->selectedShift[0];c[7]=impl->selectedShift[1];c[11]=impl->debugCaptureMaterials?1:0;
     c[12]=water?1:0;c[13]=worldWaterMaterial().reflectivity;c[14]=worldWaterMaterial().roughness;c[15]=float(unsigned(MaterialCue::WorldWater));
     Draw d;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;d.raster.depthOn=d.raster.depthWrite=false;
     d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;
-    d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;
+    d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;
     auto render=[&](const std::shared_ptr<Image>& target,bool receiverMask){
       d.color=target;d.raster.viewport[2]=target->width;d.raster.viewport[3]=target->height;
       c[8]=target->width;c[9]=target->height;c[10]=receiverMask?1:0;
@@ -1572,6 +1760,17 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
     };
     save("receivers.ppm",receivers,mask->width,mask->height);
     save("reflection-radiance.ppm",reflections,hits->width,hits->height);
+    uint64_t probeTexels=0,probeOnlyHits=0;
+    if(c[19]>0&&impl->carProbeAtlas){
+      auto atlas=read(impl->carProbeAtlas);
+      for(size_t i=3;i<atlas.size();i+=4)if(atlas[i])++probeTexels;
+      save("car-probe.ppm",atlas,impl->carProbeAtlas->width,impl->carProbeAtlas->height);
+      c[19]=0;
+      auto screenOnly=render(makeImage(hits->width,hits->height),false);
+      for(size_t i=3;i<screenOnly.size();i+=4)if(!screenOnly[i]&&reflections[i])++probeOnlyHits;
+      c[19]=1;
+      std::memcpy(d.psConstants.data(),c,sizeof c);
+    }
     save("opaque-scene.ppm",read(impl->debugScene),impl->width,impl->height);
     if(!impl->inspectionDepthPS){
       impl->inspectionDepthPS=std::make_shared<Shader>();auto& shader=*impl->inspectionDepthPS;
@@ -1771,6 +1970,9 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       @"rt_detached_material_hits":@(rtCompared&&impl->waterTrace?impl->waterTrace->detachedMaterialHitCount():0),
       @"rt_vs_ssr_changed_pixels":@(rtChanged),@"rt_vs_ssr_changed_pixels_at_least_3_levels":@(rtSignificant),
       @"rt_vs_ssr_water_changed_pixels_at_least_3_levels":@(rtWaterSignificant),@"rt_vs_ssr_nonwater_changed_pixels":@(rtNonwaterChanged),@"rt_vs_ssr_max_channel_delta":@(rtMaxDelta),
+      @"car_body_pixels":@(cues[unsigned(MaterialCue::CarBody)]),@"car_probe_covered_texels":@(probeTexels),@"car_probe_only_hits":@(probeOnlyHits),
+      @"car_probe_camera":@[@(c[28]),@(c[29]),@(c[30])],
+      @"car_probe_camera_forward":@[@(-c[24]),@(-c[25]),@(-c[26])],
       @"fresh_inspection_even_when_ssr_off":@YES,@"composite_compared":@(base!=nullptr),
       @"changed_pixels":@(changedPixels),@"changed_pixels_at_least_3_levels":@(significantPixels),@"water_changed_pixels_at_least_3_levels":@(waterChangedPixels),@"width":@(impl->width),@"height":@(impl->height)};
     NSError* error=nil;NSData* json=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:&error];
@@ -1783,14 +1985,19 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 SSR INSPECT] Diagnostic failed: %s\n",error.what());return false;}
 }
 void Renderer::present(const std::shared_ptr<Image> &image) {
+  FO2_GPU_ACTIVITY;
   auto threadCpuNs=[](){timespec time{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time)==0?uint64_t(time.tv_sec)*1000000000ull+uint64_t(time.tv_nsec):0ull;};
   if(!impl->frames){impl->cpuReportNs=threadCpuNs();impl->cpuReportFrame=0;}
   if(!impl->frames)std::printf("[FO2 STARTUP] first Metal present %.3f seconds after renderer initialization\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-impl->lastReport).count());
   @autoreleasepool {
     if (impl->layer) {
-      auto start=std::chrono::steady_clock::now();
+      const auto drawableRequested=std::chrono::steady_clock::now();
       id<CAMetalDrawable> drawable = [impl->layer nextDrawable];
-      impl->drawableWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+      const auto drawableWait=std::chrono::steady_clock::now()-drawableRequested;
+      impl->drawableWaitNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(drawableWait).count();
+#ifdef FO2_IOS
+      const double drawableWaitMs=std::chrono::duration<double, std::milli>(drawableWait).count();
+#endif
       if (drawable) {
         auto shown=image;
         if(fo2TestSceneCurtain()){
@@ -1798,7 +2005,15 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
             impl->sceneCurtain->rgba={Bytes{12,18,24,255}};}
           shown=impl->sceneCurtain;
         }
+#ifdef FO2_IOS
+        auto source=impl->image(shown);
+        auto fitted=fitPresentation(source.width,source.height,drawable.texture.width,drawable.texture.height);
+        uint32_t rect[]={fitted.x,fitted.y,fitted.width,fitted.height};
+        impl->blit(source,drawable.texture,nullptr,rect,true,true);
+        impl->sampleBenchmark(drawableWaitMs);
+#else
         impl->blit(impl->image(shown), drawable.texture);
+#endif
         [impl->command presentDrawable:drawable];
       }
     }
@@ -1846,6 +2061,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
   }
 }
 void Renderer::wait() {
+  FO2_GPU_ACTIVITY;
   impl->submit(true);
   dispatch_semaphore_wait(impl->slots, DISPATCH_TIME_FOREVER);
   dispatch_semaphore_wait(impl->slots, DISPATCH_TIME_FOREVER);

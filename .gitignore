@@ -20,6 +20,7 @@ port/images/
 
 # Ready-to-play folders hold the game's files
 dist/
+*.ipa
 
 # Logs and dumps from the device
 *.log

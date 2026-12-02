@@ -1,6 +1,6 @@
 ![FlatOut 2](images/flatout2-banner.jpg)
 
-# FlatOut 2 for Apple Silicon and ARM64 handhelds
+# FlatOut 2 for macOS, iOS and ARM64 handhelds
 
 ## Play on Mac
 
@@ -29,6 +29,51 @@ Open the resulting `work/dist/<timestamp>/FlatOut 2.app` on an Apple Silicon Mac
 The macOS build and its archives are for local use. The packager includes files from the Windows installation you supplied. Keep the app, archives and build output outside Git.
 
 Developer shader checks can use a local capture from your game. Run the developer engine with `FO2_SHADER_CAPTURE=work/metal/shaders` to collect shaders as they are drawn, then run `work/production/fo2 --metal-check-shaders work/metal/shaders`. GPU fixture checks also accept `FO2_SHADER_FIXTURES` as the path to this directory.
+
+## iPhone
+
+The device build targets iOS 17 or later. Use your Xcode signing team and an iPhone with Developer Mode enabled.
+
+### Prepare the iOS build
+
+Use an Apple Silicon Mac with full Xcode and CMake, and your own compatible Windows installation of FlatOut 2. The [macOS build section](#build-from-source) lists the supported executable and required game files.
+
+```sh
+brew install llvm sdl2 python cmake
+python3 -m venv work/venv
+work/venv/bin/python -m pip install capstone==5.0.7 pefile==2024.8.26
+work/venv/bin/python scripts/setup_macos.py --metal-only --game-dir "/path/to/FlatOut 2"
+work/venv/bin/python scripts/lift_macos.py
+```
+
+These steps import your files into `gamedata/` and generate the ARM64 build inputs under `work/`. The first lift can take a while. Both Apple targets use the generated C and build their own objects.
+
+After the [source setup](#prepare-the-ios-build), build a full IPA from your
+own copy of the game. Choose a bundle ID available to your signing team.
+
+```sh
+work/venv/bin/python scripts/build_ios.py --ipa full --team YOUR_TEAM_ID --sign \
+    --bundle-id com.example.flatout2.ios
+```
+
+The signed package is `work/ios/dist/FlatOut2-full.ipa`. Keep it for local use.
+Omit `--ipa full` to build the full app bundle directly for Xcode instead of
+creating an archive.
+
+Open **FlatOut 2** on the phone. The launcher lets you choose the render resolution, a 30 or 60 FPS cap, and SSR. In the game's **Options → Touch Layout** menu, you can resize and move the touch buttons and enable automatic hiding when a keyboard or gamepad is connected. Copy or restore saves through **Files → On My iPhone → FlatOut 2 → Savegame**. The [iOS guide](ios/README.md) covers signing, updates, backups, device checks and the Simulator.
+
+## Validation
+
+```sh
+./work/metal/fo2-metal gamedata --check-runtime
+FO2_DEBUG_VIEW=ssr FO2_SSR_MATERIALS=1 ./work/metal/fo2-metal --metal-check
+work/venv/bin/python scripts/check_ios_build.py
+work/venv/bin/python scripts/ios_device.py checks --device YOUR_IPHONE_UDID
+```
+
+The runtime and Metal checks exercise guest memory, lifted D3DX, GPU rendering and SSR. The iOS build audit checks the platform and architecture of the executable and objects. The iOS guide includes separate tests for the launcher, an isolated race and physical-device acceptance.
+
+Keep game files, saves, generated source and build outputs out of Git.
 
 ## Play on a Linux handheld
 

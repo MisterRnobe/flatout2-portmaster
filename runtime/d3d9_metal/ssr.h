@@ -43,7 +43,8 @@ float3 ssrRoughRadiance(texture2d<float> scene,depth2d<float,access::read> depth
 }
 fragment float4 ssrPS(float4 pixel [[position]],depth2d<float,access::read> depth [[texture(0)]],
                       texture2d<float> scene [[texture(1)]],texture2d<float> materials [[texture(2)]],texture2d<float> waterNormals [[texture(3)]],
-                      depth2d<float,access::read> waterDepth [[texture(4)]],constant float4* c [[buffer(0)]]){
+                      depth2d<float,access::read> waterDepth [[texture(4)]],texture2d<float> probe [[texture(5)]],
+                      constant float4* c [[buffer(0)]]){
     uint2 size=uint2(depth.get_width(),depth.get_height());
     float2 uv=pixel.xy/c[2].xy;
     uint2 p=min(uint2(uv*float2(size)),size-1);
@@ -101,6 +102,14 @@ fragment float4 ssrPS(float4 pixel [[position]],depth2d<float,access::read> dept
             return float4(ssrRoughRadiance(scene,depth,hitUV,c[2].w>.5?material.g:0.0,c),confidence*fresnel);
         }
         previousT=t;previousDelta=delta;
+    }
+    if(c[4].w>0&&!water&&abs(material.b*255-kCarProbeBodyCue)<.5){
+        constexpr sampler panorama(coord::normalized,address::repeat,filter::linear);
+        float4 cached=probe.sample(panorama,clamp(probeUV(normalize(probeDirection(ray,c))),float2(0,.006),float2(1,.994)));
+        if(cached.a>.01){
+            float grazing=pow(1-clamp(dot(-incident,n),0.0,1.0),5.0);
+            return float4(cached.rgb/cached.a,receiver*cached.a*(.30+.42*grazing));
+        }
     }
     return float4(0);
 }
