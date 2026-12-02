@@ -11,6 +11,7 @@ def main():
     sites = {
         "recomp_0004.c": {
             "004622DA": "edi = MEM32(eax * 4 + 0x8DD040); /* 0x004622DA: mov edi, dword ptr [eax*4 + 0x8dd040] */",
+            "004622E1": "PUSH32(esp, 0); /* 0x004622E1: push 0 */",
         },
         "recomp_0010.c": {
             "004C9B80": "esp = esp - 0x10u; /* 0x004C9B80: sub esp, 0x10 */",

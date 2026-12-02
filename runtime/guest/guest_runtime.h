@@ -27,6 +27,8 @@ void setGuestSaveDirectory(const std::string& directory); // Before connecting t
 void fo2SuspendGuestAudio(bool suspended);
 void fo2ServiceGuestAudio();
 bool fo2TakeTouchLayoutRequest();
+bool fo2LobbyChatAvailable();
+void fo2SubmitLobbyChat(std::vector<uint32_t> characters);
 bool fo2StuntFlightControlsVisible();
 bool fo2StuntSkipPromptVisible(); // The guest HUD recently drew the stunt end hint.
 #endif

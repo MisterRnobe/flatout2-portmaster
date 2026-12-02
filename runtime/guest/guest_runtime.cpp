@@ -1765,12 +1765,24 @@ static void fo2TestLevelRead(){
 // so use an integer representable exactly in binary32. The hook consumes the
 // reserved argument before the array lookup.
 static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
+static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
+static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
 static std::atomic<bool> touchLayoutRequested{false};
+static std::atomic<bool> lobbyChatAvailable{false};
+static std::mutex lobbyChatMutex;
+static std::vector<uint32_t> lobbyChatPending;
+static thread_local std::vector<uint32_t> lobbyChatLine;
+static thread_local int lobbyChatPollColor = -1;
 bool fo2TakeTouchLayoutRequest() {
     return touchLayoutRequested.exchange(false, std::memory_order_relaxed);
 }
-static void fo2IOSOptionsScriptRead() {
-    static constexpr char script[] = R"lua(
+bool fo2LobbyChatAvailable() { return lobbyChatAvailable.load(std::memory_order_relaxed); }
+void fo2SubmitLobbyChat(std::vector<uint32_t> characters) {
+    std::lock_guard lock(lobbyChatMutex);
+    if (fo2LobbyChatAvailable()) lobbyChatPending = std::move(characters);
+}
+static void fo2IOSMenuScriptRead() {
+    static constexpr std::string_view options = R"lua(
 if PC then
   local create = menu_options.create
   function menu_options.create(self)
@@ -1780,8 +1792,36 @@ if PC then
   end
 end
 )lua";
-    static_assert(sizeof(script) - 1 <= 512);
-    static thread_local uint32_t optionsBuffer = 0, optionsFile = 0;
+    static constexpr std::string_view lobby = R"lua(
+if PC and menu_multiplayer_lobby and SetLobbyHelpButtons then
+  local menu = menu_multiplayer_lobby
+  local init, deinit, update = menu.init, menu.deinit, menu.update
+  function menu.init(self)
+    init(self)
+    GetPaletteColor(4607795)
+  end
+  function menu.deinit(self)
+    GetPaletteColor(4607796)
+    deinit(self)
+  end
+  function menu.update(self, time)
+    update(self, time)
+    if (Mode ~= LOBBY and Mode ~= CHAT) or Exiting or LeavingLobby or SessionError
+        or GUI:IsMenuAnimating() then return end
+    local length = GetPaletteColor(4607797)[1]
+    if length == 0 then return end
+    local units = {}
+    for i = 1, length do
+      local unit = GetPaletteColor(4607799 + i)
+      units[i] = string.char(unit[1], unit[2])
+    end
+    local line = table.concat(units) .. string.char(0, 0)
+    Session:GetTextChat():AddLocalLine(line, Session:GetLocalPlayer(1).UId)
+  end
+end
+)lua";
+    static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
+    static thread_local std::string_view remaining;
     // At 0x524294 the original bytes have already reached the checksum callback.
     // The Lua reader returns its byte count through the third argument.
     const uint32_t sizeOut = read32(g_esp + 0x10);
@@ -1790,17 +1830,21 @@ end
     if (count) {
         const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
         if (chunk.find("--// OptionsMenu.bed") != std::string_view::npos) {
-            optionsBuffer = buffer;
-            optionsFile = read32(buffer - 4);
+            remaining = options;
+        } else if (chunk.find("--// MultiplayerLobby.bed") != std::string_view::npos) {
+            remaining = lobby;
+        } else {
+            return;
         }
+        scriptBuffer = buffer;
+        scriptFile = read32(buffer - 4);
         return;
     }
-    if (buffer != optionsBuffer) return;
-    optionsBuffer = 0;
-    if (read32(buffer - 4) != optionsFile) return;
-    std::memcpy(ptr(buffer, sizeof(script) - 1), script, sizeof(script) - 1);
-    write32(sizeOut, sizeof(script) - 1);
-    std::printf("[FO2 IOS OPTIONS] Touch Layout added\n");
+    if (buffer != scriptBuffer || read32(buffer - 4) != scriptFile || remaining.empty()) return;
+    const uint32_t added = std::min<size_t>(512, remaining.size());
+    std::memcpy(ptr(buffer, added), remaining.data(), added);
+    write32(sizeOut, added);
+    remaining.remove_prefix(added);
 }
 #endif
 static void fo2CameraScriptRead(){
@@ -1915,7 +1959,30 @@ extern "C" void recomp_hook(uint32_t va){
         if (g_eax == touchLayoutPaletteRequest) {
             g_eax = 34;
             touchLayoutRequested.store(true, std::memory_order_relaxed);
+        } else if (g_eax == lobbyChatOn || g_eax == lobbyChatOff) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatAvailable.store(g_eax == lobbyChatOn, std::memory_order_relaxed);
+            lobbyChatPending.clear();
+            lobbyChatLine.clear();
+            g_eax = 34;
+        } else if (g_eax == lobbyChatPoll) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatLine.clear();
+            lobbyChatLine.swap(lobbyChatPending);
+            lobbyChatPollColor = int(lobbyChatLine.size() << 16);
+            g_eax = 34;
+        } else if (g_eax >= lobbyChatFirstUnit && g_eax < lobbyChatFirstUnit + lobbyChatMaxUnits) {
+            const auto index = g_eax - lobbyChatFirstUnit;
+            const auto unit = index < lobbyChatLine.size() ? lobbyChatLine[index] : 0;
+            // The lobby's WString is a Lua byte string with little-endian
+            // UTF-16 units. Carry one unit in the red and green channels.
+            lobbyChatPollColor = int(((unit & 0xff) << 16) | (unit & 0xff00));
+            g_eax = 34;
         }
+        return;
+    }
+    if (va == 0x004622E1u) {
+        if (lobbyChatPollColor >= 0) g_edi = std::exchange(lobbyChatPollColor, -1);
         return;
     }
     if (va == 0x004BF19Bu) {
@@ -1969,7 +2036,7 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
 #ifdef FO2_IOS
-    else if(va==0x00524294u)fo2IOSOptionsScriptRead();
+    else if(va==0x00524294u)fo2IOSMenuScriptRead();
 #endif
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){

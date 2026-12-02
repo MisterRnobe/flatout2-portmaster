@@ -76,6 +76,9 @@ fo2ios::KeyboardBindings bindings;
 UIView* controlsView;
 NSMutableArray<UIButton*>* touchButtons;
 UIButton* stuntSkipButton;
+UIButton* lobbyChatButton;
+UIView* lobbyChatComposer;
+UITextField* lobbyChatField;
 using ControlsMode = fo2ios::TouchMode;
 ControlsMode controlsMode = ControlsMode::Menu;
 bool controlsDirty = true;
@@ -188,6 +191,12 @@ void releaseControls() {
     keyboardKeys.fill(false);
     publishKeys();
 }
+void closeLobbyChat() {
+    [lobbyChatField resignFirstResponder];
+    [lobbyChatComposer removeFromSuperview];
+    lobbyChatField = nil;
+    lobbyChatComposer = nil;
+}
 void updateAudioSuspension() {
     fo2SuspendGuestAudio(inactive || audioInterrupted);
 }
@@ -198,6 +207,7 @@ void suspendHost(bool pause) {
     if (!pause) audioInterrupted = false;
     updateAudioSuspension();
     if(pause) {
+        closeLobbyChat();
         setGuestPaused(true);
         fo2MetalSetAppActive(false);
         releaseControls();
@@ -213,11 +223,73 @@ void suspendHost(bool pause) {
 void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
 }
 
-@interface FO2Actions : NSObject
+@interface FO2Actions : NSObject <UITextFieldDelegate>
 @end
 @implementation FO2Actions
 - (void)play { playSelected = true; }
-- (void)press:(UIButton*)sender { if(!inactive && !touchHidden && !layoutEditor){unsigned scan=unsigned(sender.tag);inputKey(touchKeys,scan,true);std::printf("[FO2 IOS TOUCH] down logical=%02x mapped=%02x race=%d\n",scan,mappedScan(scan,fo2InRace()),int(fo2InRace()));} }
+- (void)openLobbyChat {
+    if (inactive || !fo2LobbyChatAvailable() || !controlsView.window || lobbyChatComposer) return;
+    releaseControls();
+    lobbyChatComposer = [[UIView alloc] initWithFrame:controlsView.bounds];
+    lobbyChatComposer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    lobbyChatComposer.backgroundColor = [UIColor colorWithWhite:0 alpha:0.38];
+    lobbyChatComposer.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    lobbyChatComposer.accessibilityViewIsModal = YES;
+    lobbyChatField = [UITextField new];
+    lobbyChatField.borderStyle = UITextBorderStyleRoundedRect;
+    lobbyChatField.accessibilityIdentifier = @"lobby-chat-message";
+    lobbyChatField.accessibilityLabel = NSLocalizedString(@"Chat", nil);
+    lobbyChatField.returnKeyType = UIReturnKeySend;
+    lobbyChatField.delegate = self;
+    UIButton* cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    [cancel setTitle:NSLocalizedString(@"Cancel", nil) forState:UIControlStateNormal];
+    [cancel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [cancel addTarget:self action:@selector(cancelLobbyChat) forControlEvents:UIControlEventTouchUpInside];
+    UIButton* send = [UIButton buttonWithType:UIButtonTypeSystem];
+    [send setTitle:NSLocalizedString(@"Send", nil) forState:UIControlStateNormal];
+    [send setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [send addTarget:self action:@selector(sendLobbyChat) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, lobbyChatField, send]];
+    row.spacing = 12;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [lobbyChatComposer addSubview:row];
+    [controlsView addSubview:lobbyChatComposer];
+    UILayoutGuide* safe = lobbyChatComposer.safeAreaLayoutGuide;
+    NSLayoutConstraint* preferredWidth = [row.widthAnchor constraintEqualToConstant:500];
+    preferredWidth.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [row.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [row.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [row.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12],
+        [row.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
+        [row.heightAnchor constraintEqualToConstant:44],
+        preferredWidth,
+    ]];
+    [lobbyChatField becomeFirstResponder];
+}
+- (void)cancelLobbyChat { closeLobbyChat(); }
+- (void)sendLobbyChat {
+    NSString* line = [lobbyChatField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    std::vector<uint32_t> characters;
+    // The guest editor accepts 79 UTF-16 units and no line breaks.
+    for (NSUInteger i = 0; i < line.length && characters.size() < 79; ++i) {
+        const unichar c = [line characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(c)) {
+            if (i + 1 == line.length || characters.size() > 77) break;
+            const unichar low = [line characterAtIndex:i + 1];
+            if (!CFStringIsSurrogateLowCharacter(low)) continue;
+            characters.push_back(c);
+            characters.push_back(low);
+            ++i;
+        } else if (c >= 32 && c != 127 && !CFStringIsSurrogateLowCharacter(c)) {
+            characters.push_back(c);
+        }
+    }
+    closeLobbyChat();
+    if (!characters.empty()) fo2SubmitLobbyChat(std::move(characters));
+}
+- (BOOL)textFieldShouldReturn:(UITextField*)field { [self sendLobbyChat]; return NO; }
+- (void)press:(UIButton*)sender { if(!inactive && !touchHidden && !layoutEditor && !lobbyChatComposer){unsigned scan=unsigned(sender.tag);inputKey(touchKeys,scan,true);std::printf("[FO2 IOS TOUCH] down logical=%02x mapped=%02x race=%d\n",scan,mappedScan(scan,fo2InRace()),int(fo2InRace()));} }
 - (void)release:(UIButton*)sender { inputKey(touchKeys,unsigned(sender.tag),false); }
 @end
 static FO2Actions* actions;
@@ -345,16 +417,29 @@ void fo2IOSAttachControls(SDL_Window* window, bool gamepadConnected) {
     UIView* view=nativeWindow.rootViewController.view;
     controlsView=view;
     touchButtons=[NSMutableArray new];
+    lobbyChatButton = button(NSLocalizedString(@"Chat", nil), 0, CGRectZero, false);
+    [lobbyChatButton removeTarget:actions action:@selector(play) forControlEvents:UIControlEventTouchUpInside];
+    [lobbyChatButton addTarget:actions action:@selector(openLobbyChat) forControlEvents:UIControlEventTouchUpInside];
+    lobbyChatButton.accessibilityIdentifier = @"lobby-chat";
+    lobbyChatButton.translatesAutoresizingMaskIntoConstraints = NO;
+    lobbyChatButton.hidden = YES;
+    [view addSubview:lobbyChatButton];
+    [NSLayoutConstraint activateConstraints:@[
+        [lobbyChatButton.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-12],
+        [lobbyChatButton.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
+        [lobbyChatButton.widthAnchor constraintEqualToConstant:94],
+        [lobbyChatButton.heightAnchor constraintEqualToConstant:42],
+    ]];
     autoHideTouch = fo2ios::autoHideTouchControls();
     controlsDirty=true;
     fo2IOSTick(gamepadConnected);
 }
 bool fo2IOSEditingTouchLayout() { return layoutEditor != nil; }
 void fo2IOSPadKey(unsigned scan,bool down){
-    if (!layoutEditor) inputKey(padKeys,scan,down);
+    if (!layoutEditor && !lobbyChatComposer) inputKey(padKeys,scan,down);
 }
 void fo2IOSKeyboardKey(unsigned scan, bool down) {
-    if (scan < keyboardKeys.size() && !inactive && !layoutEditor) {
+    if (scan < keyboardKeys.size() && !inactive && !layoutEditor && !lobbyChatComposer) {
         keyboardKeys[scan] = down;
         publishKeys();
     }
@@ -435,6 +520,9 @@ void fo2IOSTick(bool gamepadConnected) {
         if (!showSkip) inputKey(touchKeys, 0x1c, false);
         std::printf("[FO2 IOS CONTROLS] stunt skip prompt=%d\n", int(showSkip));
     }
+    const bool lobbyChatVisible = !inactive && !layoutEditor && !driving && fo2LobbyChatAvailable();
+    lobbyChatButton.hidden = !lobbyChatVisible;
+    if (!lobbyChatVisible && lobbyChatComposer) closeLobbyChat();
     // SDL pumps UIKit on this thread. Guest scheduler cooperatively pauses its workers.
     if(inactive.load())SDL_Delay(20);
 }
