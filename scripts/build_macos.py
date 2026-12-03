@@ -2,6 +2,7 @@
 """Build the lifted game with GLES or native Metal for Apple Silicon."""
 import concurrent.futures, os, subprocess, sys, shutil
 from pathlib import Path
+from refresh_chat_hook import refresh as refresh_chat_hook
 root=Path(__file__).resolve().parent.parent
 os.chdir(root)
 import argparse
@@ -44,10 +45,12 @@ else:
 for src in ['mojoshader.c','mojoshader_common.c','profiles/mojoshader_profile_common.c','profiles/mojoshader_profile_'+('metal' if metal else 'glsl')+'.c']:
     units.append((mojo/src,mojodef+inc([mojo])))
 guestflags=defs(['NFS_FIXED_GUEST_BASE='+guestbase,'RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','RECOMP_STRICT_ICALL','RECOMP_LOCAL_REGS','RECOMP_X87_WINDOW','RECOMP_MEM_QUAL=','NFS_X87_LOCAL','NFS_X87_LW'])+['-fno-math-errno','-fno-stack-protector','-w','-fwrapv','-fexceptions','-g0','-fvisibility=hidden','-include',str(rt/'guest/arm64_guest.h')]+inc([out/'include',sdk/'recomp32',gen])
-if not args.host_only or args.sanitize_address:
-    # D3DX is cold shader/compiler code; keep its x87 stack global rather than
-    # applying local-window guesses across the recovered alias boundaries.
-    units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'] if p.name.startswith('d3dx_') else guestflags) for p in gen.glob('*recomp_*.c')]
+chat_unit = refresh_chat_hook(gen)
+# Also refresh the chat unit on host-only rebuilds that reuse older lifted objects.
+guest_sources = [chat_unit] if args.host_only and not args.sanitize_address else gen.glob('*recomp_*.c')
+# D3DX is cold shader/compiler code; keep its x87 stack global rather than
+# applying local-window guesses across the recovered alias boundaries.
+units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'] if p.name.startswith('d3dx_') else guestflags) for p in guest_sources]
 def compile_unit(unit):
     src,flags=unit; unitobj=guestobj if src.parent==gen else obj;unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
     if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0023'):

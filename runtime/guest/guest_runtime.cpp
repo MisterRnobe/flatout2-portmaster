@@ -1765,12 +1765,24 @@ static void fo2TestLevelRead(){
 // so use an integer representable exactly in binary32. The hook consumes the
 // reserved argument before the array lookup.
 static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
+static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
+static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
 static std::atomic<bool> touchLayoutRequested{false};
+static std::atomic<bool> lobbyChatAvailable{false};
+static std::mutex lobbyChatMutex;
+static std::vector<uint32_t> lobbyChatPending;
+static thread_local std::vector<uint32_t> lobbyChatLine;
+static thread_local int lobbyChatPollColor = -1;
 bool fo2TakeTouchLayoutRequest() {
     return touchLayoutRequested.exchange(false, std::memory_order_relaxed);
 }
-static void fo2IOSOptionsScriptRead() {
-    static constexpr char script[] = R"lua(
+bool fo2LobbyChatAvailable() { return lobbyChatAvailable.load(std::memory_order_relaxed); }
+void fo2SubmitLobbyChat(std::vector<uint32_t> characters) {
+    std::lock_guard lock(lobbyChatMutex);
+    if (fo2LobbyChatAvailable()) lobbyChatPending = std::move(characters);
+}
+static void fo2IOSMenuScriptRead() {
+    static constexpr std::string_view options = R"lua(
 if PC then
   local create = menu_options.create
   function menu_options.create(self)
@@ -1780,8 +1792,36 @@ if PC then
   end
 end
 )lua";
-    static_assert(sizeof(script) - 1 <= 512);
-    static thread_local uint32_t optionsBuffer = 0, optionsFile = 0;
+    static constexpr std::string_view lobby = R"lua(
+if PC and menu_multiplayer_lobby and SetLobbyHelpButtons then
+  local menu = menu_multiplayer_lobby
+  local init, deinit, update = menu.init, menu.deinit, menu.update
+  function menu.init(self)
+    init(self)
+    GetPaletteColor(4607795)
+  end
+  function menu.deinit(self)
+    GetPaletteColor(4607796)
+    deinit(self)
+  end
+  function menu.update(self, time)
+    update(self, time)
+    if (Mode ~= LOBBY and Mode ~= CHAT) or Exiting or LeavingLobby or SessionError
+        or GUI:IsMenuAnimating() then return end
+    local length = GetPaletteColor(4607797)[1]
+    if length == 0 then return end
+    local units = {}
+    for i = 1, length do
+      local unit = GetPaletteColor(4607799 + i)
+      units[i] = string.char(unit[1], unit[2])
+    end
+    local line = table.concat(units) .. string.char(0, 0)
+    Session:GetTextChat():AddLocalLine(line, Session:GetLocalPlayer(1).UId)
+  end
+end
+)lua";
+    static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
+    static thread_local std::string_view remaining;
     // At 0x524294 the original bytes have already reached the checksum callback.
     // The Lua reader returns its byte count through the third argument.
     const uint32_t sizeOut = read32(g_esp + 0x10);
@@ -1790,19 +1830,135 @@ end
     if (count) {
         const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
         if (chunk.find("--// OptionsMenu.bed") != std::string_view::npos) {
-            optionsBuffer = buffer;
-            optionsFile = read32(buffer - 4);
+            remaining = options;
+        } else if (chunk.find("--// MultiplayerLobby.bed") != std::string_view::npos) {
+            remaining = lobby;
+        } else {
+            return;
         }
+        scriptBuffer = buffer;
+        scriptFile = read32(buffer - 4);
         return;
     }
-    if (buffer != optionsBuffer) return;
-    optionsBuffer = 0;
-    if (read32(buffer - 4) != optionsFile) return;
-    std::memcpy(ptr(buffer, sizeof(script) - 1), script, sizeof(script) - 1);
-    write32(sizeOut, sizeof(script) - 1);
-    std::printf("[FO2 IOS OPTIONS] Touch Layout added\n");
+    if (buffer != scriptBuffer || read32(buffer - 4) != scriptFile || remaining.empty()) return;
+    const uint32_t added = std::min<size_t>(512, remaining.size());
+    std::memcpy(ptr(buffer, added), remaining.data(), added);
+    write32(sizeOut, added);
+    remaining.remove_prefix(added);
 }
 #endif
+static char16_t fo2ChatCyrillicUnit(char16_t unit) {
+    if (unit >= 0xc0 && unit <= 0xff) return unit + (u'А' - 0xc0);
+    if (unit == 0xa8) return u'Ё';
+    if (unit == 0xb8) return u'ё';
+    return 0;
+}
+
+static bool fo2ChatAsciiLetter(char16_t c) {
+    return (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+}
+
+static bool fo2ChatWholeWord(std::u16string_view line, size_t start, size_t end) {
+    return (!start || !fo2ChatAsciiLetter(line[start - 1])) &&
+           (end == line.size() || !fo2ChatAsciiLetter(line[end]));
+}
+
+static bool fo2ChatHasLegacyWord(std::u16string_view line) {
+    constexpr std::u16string_view vowels = u"аеёиоуыэюяАЕЁИОУЫЭЮЯ";
+    for (size_t start = 0, end = 0; start < line.size(); start = end) {
+        bool hasVowel = false, hasConsonant = false, hasLowercase = false;
+        end = start;
+        while (end < line.size()) {
+            const char16_t decoded = fo2ChatCyrillicUnit(line[end]);
+            if (!decoded) break;
+            const bool vowel = vowels.find(decoded) != vowels.npos;
+            hasVowel |= vowel;
+            hasConsonant |= !vowel;
+            hasLowercase |= decoded >= u'а' || decoded == u'ё';
+            ++end;
+        }
+        if (end == start) { ++end; continue; }
+        if (end - start >= 3 && hasVowel && hasConsonant && hasLowercase &&
+            fo2ChatWholeWord(line, start, end)) return true;
+    }
+    return false;
+}
+
+static constexpr size_t fo2ChatMaxUnits = 80;
+static thread_local bool fo2LegacyChatSender = false;
+
+static void fo2FindChatSenderEncoding() {
+    // At the Lua getter's call to TextChat::GetLine, eax is the chat and ecx
+    // the zero-based line index. Use the same bounded ring as the getter.
+    fo2LegacyChatSender = false;
+    constexpr uint32_t capacity = 32, stride = 0xb0;
+    const uint32_t count = read32(g_eax);
+    if (count > capacity || g_ecx >= count) return;
+    const uint32_t base = read32(g_eax + 0x16b4), first = read32(g_eax + 0x16b8);
+    if (first < base || first - base >= capacity * stride || (first - base) % stride ||
+        !memory->readable(base, capacity * stride)) return;
+    const uint32_t firstSlot = (first - base) / stride;
+    const auto entry = [&](uint32_t index) { return base + ((index + firstSlot) % capacity) * stride; };
+    const uint32_t current = entry(g_ecx);
+    const uint32_t senderLow = read32(current), senderHigh = read32(current + 4);
+    const auto legacyAt = [](uint32_t address) {
+        std::array<char16_t, fo2ChatMaxUnits> raw;
+        std::memcpy(raw.data(), ptr(address + 8, sizeof(raw)), sizeof(raw));
+        const auto end = std::find(raw.begin(), raw.end(), 0);
+        return fo2ChatHasLegacyWord({raw.data(), size_t(end - raw.begin())});
+    };
+    // The Windows editor can place ANSI bytes in wide slots. A longer word
+    // from the same sender disambiguates short messages such as "çà" and "ÿ".
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t address = entry(i);
+        if (read32(address) == senderLow && read32(address + 4) == senderHigh && legacyAt(address)) {
+            fo2LegacyChatSender = true;
+            return;
+        }
+    }
+}
+
+static void fo2LogReceivedChat() {
+    // The validated chat packet has just been decoded into a guest wide string.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (length > fo2ChatMaxUnits) return;
+    const uint32_t address = read32(g_eax + 0x18) < 8 ? g_eax + 4 : read32(g_eax + 4);
+    std::array<uint16_t, fo2ChatMaxUnits> raw{};
+    if (length) std::memcpy(raw.data(), ptr(address, length * sizeof(raw[0])), length * sizeof(raw[0]));
+    char units[fo2ChatMaxUnits * 5 + 1]{};
+    for (uint32_t i = 0; i < length; ++i) std::snprintf(units + i * 5, 6, " %04X", unsigned(raw[i]));
+    std::printf("[FO2 CHAT RX] sender=%08X%08X units=%u utf16:%s\n",
+                read32(g_esp + 8), read32(g_esp + 4), length, units);
+}
+
+static void fo2RepairChatEncoding() {
+    // GetLineText owns the temporary copy. Keep the network text and history raw.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (!length || length > fo2ChatMaxUnits) return;
+    std::array<char16_t, fo2ChatMaxUnits> line;
+    const size_t bytes = length * sizeof(line[0]);
+    auto* guestLine = ptr(g_esi, bytes);
+    std::memcpy(line.data(), guestLine, bytes);
+    bool changed = false;
+    if (fo2LegacyChatSender) {
+        for (size_t start = 0, end = 0; start < length; start = end) {
+            end = start;
+            while (end < length && fo2ChatCyrillicUnit(line[end])) ++end;
+            if (start == end) { ++end; continue; }
+            if (!fo2ChatWholeWord({line.data(), length}, start, end)) continue;
+            for (size_t i = start; i < end; ++i) line[i] = fo2ChatCyrillicUnit(line[i]);
+            changed = true;
+        }
+    }
+    // The stock chat font omits Ё/ё. Its Latin Ë/ë have the same appearance.
+    for (size_t i = 0; i < length; ++i) {
+        if (line[i] != u'Ё' && line[i] != u'ё') continue;
+        line[i] = line[i] == u'Ё' ? u'Ë' : u'ë';
+        changed = true;
+    }
+    if (changed) std::memcpy(guestLine, line.data(), bytes);
+}
+
 static void fo2CameraScriptRead(){
     static const bool on=[]{const char* e=std::getenv("FO2_CAM4");return !e||e[0]!='0';}();
     if(!on)return;
@@ -1915,7 +2071,30 @@ extern "C" void recomp_hook(uint32_t va){
         if (g_eax == touchLayoutPaletteRequest) {
             g_eax = 34;
             touchLayoutRequested.store(true, std::memory_order_relaxed);
+        } else if (g_eax == lobbyChatOn || g_eax == lobbyChatOff) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatAvailable.store(g_eax == lobbyChatOn, std::memory_order_relaxed);
+            lobbyChatPending.clear();
+            lobbyChatLine.clear();
+            g_eax = 34;
+        } else if (g_eax == lobbyChatPoll) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatLine.clear();
+            lobbyChatLine.swap(lobbyChatPending);
+            lobbyChatPollColor = int(lobbyChatLine.size() << 16);
+            g_eax = 34;
+        } else if (g_eax >= lobbyChatFirstUnit && g_eax < lobbyChatFirstUnit + lobbyChatMaxUnits) {
+            const auto index = g_eax - lobbyChatFirstUnit;
+            const auto unit = index < lobbyChatLine.size() ? lobbyChatLine[index] : 0;
+            // The lobby's WString is a Lua byte string with little-endian
+            // UTF-16 units. Carry one unit in the red and green channels.
+            lobbyChatPollColor = int(((unit & 0xff) << 16) | (unit & 0xff00));
+            g_eax = 34;
         }
+        return;
+    }
+    if (va == 0x004622E1u) {
+        if (lobbyChatPollColor >= 0) g_edi = std::exchange(lobbyChatPollColor, -1);
         return;
     }
     if (va == 0x004BF19Bu) {
@@ -1966,10 +2145,13 @@ extern "C" void recomp_hook(uint32_t va){
     }
     else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
+    else if(va==0x004FF087u)fo2LogReceivedChat();
+    else if(va==0x004FF405u)fo2FindChatSenderEncoding();
+    else if(va==0x004FF41Au)fo2RepairChatEncoding();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
 #ifdef FO2_IOS
-    else if(va==0x00524294u)fo2IOSOptionsScriptRead();
+    else if(va==0x00524294u)fo2IOSMenuScriptRead();
 #endif
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){

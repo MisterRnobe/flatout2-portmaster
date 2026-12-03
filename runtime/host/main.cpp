@@ -362,6 +362,10 @@ unsigned scanFromKeycode(SDL_Keycode key) {
         case SDLK_ESCAPE: return 0x01;
         case SDLK_SPACE: return 0x39;
         case SDLK_BACKSPACE: return 0x0e;
+#if defined(__APPLE__) && !defined(FO2_IOS)
+        // The PC lobby opens chat with forward Delete, absent on MacBook keyboards.
+        case SDLK_F12: case SDLK_DELETE: return 0xd3;
+#endif
         case SDLK_LSHIFT: case SDLK_RSHIFT: return 0x2a;
         case SDLK_LCTRL: case SDLK_RCTRL: return 0x1d;
         case SDLK_TAB: return 0x0f;
