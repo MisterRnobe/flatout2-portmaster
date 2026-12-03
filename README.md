@@ -163,3 +163,7 @@ The code of the port is in this repository, under the MIT license (see `LICENSE`
 Bugbear Entertainment and Empire Interactive made the game. The R36S launcher profile comes from the community fix by [Coreilabs](https://github.com/coreilabs/flatout2-fix-r36s-darkosEN) (MIT). The recompilation runtime comes from the [NFSU2 recompiled port](https://github.com/manuelpllull/nfsu2-recompiled-r36s) (MIT), built with [pcrecomp](https://github.com/sp00nznet/pcrecomp) (MIT), with MojoShader (zlib) and stb (public domain or MIT). FFmpeg is the console's own. See `THIRD_PARTY_NOTICES.md`.
 
 This project is not affiliated with or endorsed by the game's rights holders. FlatOut is a trademark of its respective owner.
+
+## Other platforms
+
+A native **macOS and iOS** version, based on this port, is developed by MisterRnobe in [his fork](https://github.com/MisterRnobe/flatout2-portmaster).
