@@ -436,6 +436,45 @@ uint32_t allocate(uint32_t bytes) {
     if(!result) throw GuestStop("Guest allocator exhausted");
     return result;
 }
+// PE static TLS is separate from the Win32 TlsAlloc/TlsGetValue slots.
+// FlatOut's networking library reads its module block through FS:[0x2c].
+constexpr uint32_t tebStaticTlsOffset = 0x2c;
+constexpr uint32_t staticTlsVectorBytes = 16;
+std::vector<unsigned char> peTlsTemplate;
+void initializeStaticTLS(uint32_t threadTib) {
+    if (peTlsTemplate.empty()) return;
+    const uint32_t vector = allocate(staticTlsVectorBytes + uint32_t(peTlsTemplate.size()));
+    const uint32_t data = vector + staticTlsVectorBytes;
+    std::memcpy(ptr(data, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size());
+    write32(vector, data);
+    write32(threadTib + tebStaticTlsOffset, vector);
+}
+void releaseStaticTLS(uint32_t threadTib) {
+    if (const uint32_t vector = read32(threadTib + tebStaticTlsOffset)) {
+        heaps->free(GuestHeaps::process, vector);
+        write32(threadTib + tebStaticTlsOffset, 0);
+    }
+}
+void testStaticTLS(uint32_t mainTib) {
+    if (peTlsTemplate.empty()) return;
+    const uint32_t otherTib = allocate(4096);
+    initializeStaticTLS(otherTib);
+    const uint32_t mainVector = read32(mainTib + tebStaticTlsOffset);
+    const uint32_t otherVector = read32(otherTib + tebStaticTlsOffset);
+    if (!mainVector || !otherVector) throw GuestStop("Missing PE static TLS vector");
+    const uint32_t first = read32(mainVector);
+    const uint32_t second = read32(otherVector);
+    if (!first || !second || first == second ||
+        std::memcmp(ptr(first, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()) ||
+        std::memcmp(ptr(second, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()))
+        throw GuestStop("PE static TLS template/isolation failed");
+    *static_cast<unsigned char*>(ptr(second, 1)) ^= 0xff;
+    if (*static_cast<unsigned char*>(ptr(first, 1)) != peTlsTemplate.front())
+        throw GuestStop("PE static TLS blocks alias");
+    releaseStaticTLS(otherTib);
+    heaps->free(GuestHeaps::process, otherTib);
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS template and per-thread isolation passed");
+}
 void unsupported() {
     uint32_t index = (lastImport-importBase)/16;
     throw GuestStop("HLE pendiente: " + imports.at(index).name + " desde " + hex(g_cur_func));
@@ -775,6 +814,35 @@ void loadImage(const char* path) {
         throw GuestStop("[FO2 EXE] unsupported FlatOut2.exe: "+std::to_string(dataDiff)+" of "+std::to_string(dataPages)+" data pages and "+
                         std::to_string(codeDiff)+" of "+std::to_string(codePages)+" code pages differ from the 1.2 build the port was made from (another version, or a packed or encrypted exe). FO2_ANY_EXE=1 tries it anyway.");
     entry=imageBase+(entryLifted?opt.AddressOfEntryPoint:fo2exe::kEntryRva);
+    peTlsTemplate.clear();
+    constexpr unsigned peTlsDirectoryIndex = 9;
+    constexpr uint32_t peTlsDirectoryBytes = 24;
+    if (const auto tls = opt.DataDirectory[peTlsDirectoryIndex]; tls.Size) {
+        if (tls.Size < peTlsDirectoryBytes) throw GuestStop("Invalid PE TLS directory");
+        imageRange(tls.VirtualAddress, peTlsDirectoryBytes);
+        const uint32_t directory = imageBase + tls.VirtualAddress;
+        const uint32_t start = read32(directory);
+        const uint32_t end = read32(directory + 4);
+        const uint32_t index = read32(directory + 8);
+        const uint32_t callbacks = read32(directory + 12);
+        const uint32_t zeroFill = read32(directory + 16);
+        if (end < start || uint64_t(end - start) + zeroFill > 65536)
+            throw GuestStop("Invalid PE TLS template");
+        const uint32_t initializedBytes = end - start;
+        imageRange(index - imageBase, 4);
+        if (callbacks) {
+            imageRange(callbacks - imageBase, 4);
+            if (read32(callbacks)) throw GuestStop("PE TLS callbacks unsupported");
+        }
+        peTlsTemplate.assign(std::max(1u, initializedBytes + zeroFill), 0);
+        if (initializedBytes) {
+            imageRange(start - imageBase, initializedBytes);
+            std::memcpy(peTlsTemplate.data(), ptr(start, initializedBytes), initializedBytes);
+        }
+        write32(index, 0); // The executable is the only module with static TLS.
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS: %u initialized, %u zero-fill bytes, module index 0",
+                        initializedBytes, zeroFill);
+    }
     // Guest VAs stay fixed; the 64-bit host base is ADDR's offset. No PE
     // relocation toward the host address and no executable x86 mapping.
     if (exact) {
@@ -1276,6 +1344,8 @@ std::string connectGuestRuntime(const char* executable) {
         memory->commit(stackBase,stackSize); memory->commit(tib,0x1000);
         State fresh; fresh.esp=stackBase+stackSize-64; fresh.fs=tib; fresh.load();
         write32(tib,0xffffffff); write32(tib+4,stackBase+stackSize); write32(tib+8,stackBase); write32(tib+0x18,tib);
+        initializeStaticTLS(tib);
+        testStaticTLS(tib);
         // testLiftedCopy() calls SPEED2.EXE's memcpy at 0x401000; that address is other code in AlienShooter.exe.
         testGuestScheduling();
         testGuestInput();
