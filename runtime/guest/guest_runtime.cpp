@@ -456,24 +456,34 @@ void releaseStaticTLS(uint32_t threadTib) {
         write32(threadTib + tebStaticTlsOffset, 0);
     }
 }
+// A failed check is logged, not fatal: only the online menu needs static TLS, the rest of the game runs without it.
 void testStaticTLS(uint32_t mainTib) {
     if (peTlsTemplate.empty()) return;
     const uint32_t otherTib = allocate(4096);
     initializeStaticTLS(otherTib);
+    const char* problem = nullptr;
     const uint32_t mainVector = read32(mainTib + tebStaticTlsOffset);
     const uint32_t otherVector = read32(otherTib + tebStaticTlsOffset);
-    if (!mainVector || !otherVector) throw GuestStop("Missing PE static TLS vector");
-    const uint32_t first = read32(mainVector);
-    const uint32_t second = read32(otherVector);
-    if (!first || !second || first == second ||
-        std::memcmp(ptr(first, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()) ||
-        std::memcmp(ptr(second, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()))
-        throw GuestStop("PE static TLS template/isolation failed");
-    *static_cast<unsigned char*>(ptr(second, 1)) ^= 0xff;
-    if (*static_cast<unsigned char*>(ptr(first, 1)) != peTlsTemplate.front())
-        throw GuestStop("PE static TLS blocks alias");
+    if (!mainVector || !otherVector) problem = "missing PE static TLS vector";
+    else {
+        const uint32_t first = read32(mainVector);
+        const uint32_t second = read32(otherVector);
+        if (!first || !second || first == second ||
+            std::memcmp(ptr(first, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()) ||
+            std::memcmp(ptr(second, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()))
+            problem = "PE static TLS template/isolation failed";
+        else {
+            *static_cast<unsigned char*>(ptr(second, 1)) ^= 0xff;
+            if (*static_cast<unsigned char*>(ptr(first, 1)) != peTlsTemplate.front()) problem = "PE static TLS blocks alias";
+        }
+    }
     releaseStaticTLS(otherTib);
     heaps->free(GuestHeaps::process, otherTib);
+    if (problem) {
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","PE static TLS self-test: %s (online play may not work)",problem);
+        std::printf("[FO2] warning: PE static TLS self-test: %s (online play may not work)\n",problem);
+        return;
+    }
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS template and per-thread isolation passed");
 }
 void unsupported() {
@@ -1543,14 +1553,28 @@ static void fo2SelectOpenSpyCatalog() {
     g_eax = 34; // A valid palette index for the unused return value.
 }
 
+// FO2_ONLINE=0 (fo2.env): the multiplayer menu keeps LAN only, its online entry is taken out.
+static bool fo2OnlineEnabled() {
+    static const bool on = [] { const char* e = std::getenv("FO2_ONLINE"); return !e || e[0] != '0'; }();
+    return on;
+}
+
 static std::string fo2MultiplayerMenuScript() {
+    if (!fo2OnlineEnabled()) {
+        std::printf("[FO2] online play off (FO2_ONLINE=0)\n");
+        return R"lua(
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  function menu_multiplayer.create(self)
+    create(self)
+    table.remove(self.items, 2)
+  end
+end
+)lua";
+    }
+    // guestLanguage is not the language the game shows (it stays "Spanish" by default here while the menus are in
+    // English), so the caption is the same for everyone.
     std::u16string_view label = u"Online";
-    if (guestLanguage == "Spanish") label = u"En línea";
-    else if (guestLanguage == "French") label = u"En ligne";
-    else if (guestLanguage == "Japanese") label = u"オンライン";
-    else if (guestLanguage == "Korean") label = u"온라인";
-    else if (guestLanguage == "Chinese (Traditional)") label = u"線上";
-    else if (guestLanguage == "Thai") label = u"ออนไลน์";
 
     // The guest uses a UTF-16 byte string for literal menu captions.
     std::string script = "\nlocal onlineLabel = \"";

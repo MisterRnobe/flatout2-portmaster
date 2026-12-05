@@ -214,7 +214,10 @@ void socketCreate(){
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: socket %08x %s from %08x",handle,type==SOCK_STREAM?"TCP":"UDP",read32(g_esp));
     ret(handle,3);
 }
+// FO2_NET_TRACE=1 (tests): every TCP send/recv/select/close result in the log.
+static bool netTrace(){static const bool on=[]{const char* e=std::getenv("FO2_NET_TRACE");return e&&e[0]=='1';}();return on;}
 void socketClose(){
+    if(netTrace())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE close %08x",arg(0));
     auto found=net::sockets.find(arg(0));
     if(found==net::sockets.end()){ret(net::fail(net::wsaEnotsock),1);return;}
     ::close(found->second.fd);net::sockets.erase(found);ret(0,1);
@@ -269,6 +272,8 @@ void socketSend(){
     const void* data=length?ptr(buffer,length):nullptr;
     net::noteIcmpSend(*socket,data,length);
     ssize_t sent=net::blocking(*socket,POLLOUT,socket->sendTimeout,[&](int fd){return ::send(fd,data,length,int(flags&7)|MSG_NOSIGNAL);});
+    if(netTrace())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE send %08x len %u -> %d errno %d",arg(0),length,int(sent),sent<0?errno:0);
+    if(netTrace()&&length){std::string h;const auto* q=static_cast<const unsigned char*>(data);for(uint32_t i=0;i<length;++i){char x[4];std::snprintf(x,sizeof x,"%02x",q[i]);h+=x;}NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE senddata %s",h.c_str());}
     ret(sent<0?net::failErrno():uint32_t(sent),4);
 }
 void socketSendTo(){
@@ -300,6 +305,8 @@ void socketRecv(){
     }
     void* data=length?ptr(buffer,length):nullptr;
     ssize_t received=net::blocking(*socket,POLLIN,socket->recvTimeout,[&](int fd){return ::recv(fd,data,length,int(flags&3));});
+    if(netTrace())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE recv %08x len %u flags %u -> %d errno %d",arg(0),length,flags,int(received),received<0?errno:0);
+    if(netTrace()&&received>0){std::string h;const auto* q=static_cast<const unsigned char*>(data);for(ssize_t i=0;i<received;++i){char x[4];std::snprintf(x,sizeof x,"%02x",q[i]);h+=x;}NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE recvdata %s",h.c_str());}
     ret(received<0?net::failErrno():uint32_t(received),4);
 }
 void socketRecvFrom(){
@@ -389,6 +396,7 @@ void socketGetOption(){
     if(level==0xffffu){
         switch(name){
         case 0x1007:
+            if(netTrace())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE SO_ERROR %08x cached %d connecting %d",arg(0),socket->connectError,int(socket->connecting));
             if (socket->connectError) {
                 option = int(net::wsaError(std::exchange(socket->connectError, 0)));
             } else {
@@ -477,6 +485,8 @@ void socketSelect(){
         for(size_t i=0;i<hits[set].size();++i)write32(sets[set]+4+uint32_t(i)*4,hits[set][i]);
         total+=uint32_t(hits[set].size());
     }
+    if(netTrace()){std::string t;for(auto& e:entries){auto* so=net::find(e.handle);char b[80];std::snprintf(b,sizeof b," %08x/s%u/ev%x/re%x/c%d/e%d",e.handle,e.set,unsigned(polls[e.pollIndex].events),unsigned(polls[e.pollIndex].revents),so?int(so->connecting):-1,so?so->connectError:-1);t+=b;}
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NETTRACE select to %d ms -> %u (r%zu w%zu x%zu)%s",forever?-1:int(timeout),total,hits[0].size(),hits[1].size(),hits[2].size(),t.c_str());}
     ret(total,5);
 }
 // gethostbyname: one guest HOSTENT {name, aliases, short type, short length, addr_list}.
