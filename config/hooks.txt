@@ -9,6 +9,8 @@
 0x00524276 the Lua chunk reader, after a read: a car's camera.ini gets an extra camera appended (FO2_CAM4)
 0x00524294 the Lua chunk reader, after the checksum callback: add the two OpenSpy choices to the multiplayer menu
 0x004622DA GetPaletteColor: handle the multiplayer menu's OpenSpy catalog selection before the palette lookup
+0x005021D8 GameSpy instance deletion: preserve both data checksum buffers before they are freed
+0x00502185 GameSpy instance creation: restore the data checksum after both buffers are allocated
 0x0061AB73 FSOUND_3D_SetAttributes: a new sound takes its distance gain at once, not at the next FSOUND_Update (FO2_FMOD_STARTGAIN)
 0x0041A7F0 a car's engine sound update (eax = its state, [esp+4] = ms since the last one): bad time steps and non-finite state are repaired (FO2_ENGINE_GUARD)
 # Sound investigation: the FMOD entries the game's sound layer calls most (FO2_FMOD_TRACE=1 logs their arguments).

@@ -1499,6 +1499,29 @@ constexpr uint32_t openSpySelectPC = 4607880, openSpySelectZoom = 4607881;
 constexpr char openSpyPC[] = "flatout2pc", openSpyZoom[] = "flatout2zp";
 static_assert(sizeof openSpyPC == sizeof openSpyZoom);
 
+
+// The game hashes its data at startup. Keep both of GameSpy's checksum
+// representations when the menu recreates the instance to change catalogs.
+static void fo2TransferOpenSpyChecksum(bool restore) {
+    constexpr uint32_t digestSlot = 0x008D7800u, textSlot = 0x008D77FCu;
+    static std::array<uint8_t, 20> digest{};
+    static std::array<char, 41> text{};
+    static bool saved = false;
+    const uint32_t digestAddress = read32(digestSlot);
+    const uint32_t textAddress = read32(textSlot);
+    if (!digestAddress || !textAddress || (restore && !saved)) return;
+    void* guestDigest = ptr(digestAddress, digest.size());
+    void* guestText = ptr(textAddress, text.size());
+    if (restore) {
+        std::memcpy(guestDigest, digest.data(), digest.size());
+        std::memcpy(guestText, text.data(), text.size());
+    } else {
+        std::memcpy(digest.data(), guestDigest, digest.size());
+        std::memcpy(text.data(), guestText, text.size());
+        saved = true;
+    }
+}
+
 static void* fo2OpenSpyGameId() {
     // All the guest's GameSpy services share this game name.
     constexpr uint32_t address = 0x00677530u;
@@ -1641,6 +1664,7 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x00524276u)fo2CameraScriptRead();
     else if(va==0x00524294u)fo2MultiplayerMenuScriptRead();
     else if(va==0x004622DAu)fo2SelectOpenSpyCatalog();
+    else if(va==0x005021D8u||va==0x00502185u)fo2TransferOpenSpyChecksum(va==0x00502185u);
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){
         static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();
