@@ -27,6 +27,9 @@ def main():
             "004EEA29": "edi = MEM32(0x8D7800); /* 0x004EEA29: mov edi, dword ptr [0x8d7800] */",
         },
         "recomp_0014.c": {
+            # Preserve the checksum when the GameSpy instance is recreated.
+            "005021D8": "eax = MEM32(0x8D7800); /* 0x005021D8: mov eax, dword ptr [0x8d7800] */",
+            "00502185": "esi = POP32_VAL(esp); /* 0x00502185: pop esi */",
             # Capture the digest before the guest encodes it in its working buffer.
             "00502A20": "ecx = MEM32(0x8D7800); /* 0x00502A20: mov ecx, dword ptr [0x8d7800] */",
             "00502AF3": "MEM8(eax + 0x28) = (uint8_t)(0); /* 0x00502AF3: mov byte ptr [eax + 0x28], 0 */",
