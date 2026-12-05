@@ -142,6 +142,10 @@ sharing. Start a new app session, reproduce the issue, then copy the file. It
 records IP addresses, ports, network events and errors. Packet bodies and chat
 are excluded.
 
+In the multiplayer menu, **Online (PC)** uses the `flatout2pc` OpenSpy
+catalog and **Online (Zoom Platform)** uses `flatout2zp`. Choose the catalog
+your friends use when searching for or hosting a room.
+
 For the existing automated menu-navigation scenario:
 
 ```sh

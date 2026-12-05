@@ -1768,6 +1768,93 @@ static void fo2TestLevelRead(){
 static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
 static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
 static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
+static constexpr uint32_t openSpySelectPC = 4607880, openSpySelectZoom = 4607881;
+static std::mutex openSpyChecksumMutex;
+static std::array<uint8_t, 20> openSpyDigest{};
+static std::array<char, 2 * openSpyDigest.size() + 1> openSpyChecksum{};
+static void fo2StoreOpenSpyDataChecksum() {
+    // The guest computed this SHA-1 over its original game data. Keep the
+    // text form used by both discovery and QR independently of the guest's
+    // working buffer, which returned corrupt bytes in Simulator traces.
+    constexpr char hexDigits[] = "0123456789abcdef";
+    std::lock_guard lock(openSpyChecksumMutex);
+    std::memcpy(openSpyDigest.data(), ptr(g_eax,openSpyDigest.size()), openSpyDigest.size());
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) {
+        openSpyChecksum[2 * i] = hexDigits[openSpyDigest[i] >> 4];
+        openSpyChecksum[2 * i + 1] = hexDigits[openSpyDigest[i] & 0x0f];
+    }
+    net::joinLog("data-checksum=%s", openSpyChecksum.data());
+}
+
+static void fo2RestorePeerDataChecksum() {
+    std::lock_guard lock(openSpyChecksumMutex);
+    if (!openSpyChecksum.front()) return;
+    const uint8_t key = *static_cast<const uint8_t*>(ptr(0x00698764u,1));
+    auto* digest = static_cast<uint8_t*>(ptr(read32(0x008D7800u),openSpyDigest.size()));
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) digest[i] = openSpyDigest[i] ^ key;
+}
+
+static void fo2SelectOpenSpyCatalog(bool zoom) {
+    // The guest's GameSpy services share this game-name string.
+    constexpr uint32_t gameIdAddress = 0x00677530u;
+    constexpr char pcId[] = "flatout2pc";
+    constexpr char zoomId[] = "flatout2zp";
+    static_assert(sizeof(pcId) == sizeof(zoomId));
+    imageRange(gameIdAddress - imageBase, sizeof(pcId));
+    void* gameId = ptr(gameIdAddress, sizeof(pcId));
+    if (std::memcmp(gameId, pcId, sizeof(pcId)) != 0 &&
+        std::memcmp(gameId, zoomId, sizeof(zoomId)) != 0)
+        throw GuestStop("The game executable does not have the expected OpenSpy ID");
+    const char* selected = zoom ? zoomId : pcId;
+    std::memcpy(gameId, selected, sizeof(pcId));
+    net::joinLog("catalog=%s", selected);
+}
+
+static std::string fo2IOSMultiplayerMenu() {
+    // The guest uses a UTF-16 byte string for literal menu captions.
+    std::u16string_view online = u"Online";
+    switch (guestUserLanguageID & 0x3ff) {
+        case 0x05: online = u"Hra online"; break;
+        case 0x0a: online = u"En línea"; break;
+        case 0x0c: online = u"En ligne"; break;
+        case 0x0e: online = u"Online játék"; break;
+        case 0x15: online = u"Gra online"; break;
+        case 0x19: online = u"Онлайн"; break;
+        case 0x1e: online = u"在线"; break;
+        case 0x1f: online = u"線上"; break;
+        // English, German and Italian use “Online”.
+    }
+    std::string script = "\nlocal online = \"";
+    for (char16_t unit : online) {
+        char escaped[9];
+        std::snprintf(escaped, sizeof escaped, "\\%03u\\%03u", unsigned(unit & 0xff), unsigned(unit >> 8));
+        script += escaped;
+    }
+    script += R"lua("
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  local activeCatalog = nil
+  local function enterOnline(catalog, original)
+    if activeCatalog ~= catalog then
+      if GameSpy.HasInstance() then GameSpy.DeleteInstance() end
+      GetPaletteColor(catalog)
+      activeCatalog = catalog
+    end
+    original()
+  end
+  function menu_multiplayer.create(self)
+    create(self)
+    local original = self.items[2][2]
+    self.items[2][1] = online .. ConvertToWString(" (PC)")
+    self.items[2][2] = function() enterOnline(4607880, original) end
+    table.insert(self.items, 3, MENUITEM(online .. ConvertToWString(" (Zoom Platform)"),
+      function() enterOnline(4607881, original) end, ICON(self,"icon_online")))
+  end
+end
+)lua";
+    return script;
+}
+
 static std::atomic<bool> touchLayoutRequested{false};
 static std::atomic<bool> lobbyChatAvailable{false};
 static std::mutex lobbyChatMutex;
@@ -1822,6 +1909,7 @@ if PC and menu_multiplayer_lobby and SetLobbyHelpButtons then
 end
 )lua";
     static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
+    static const std::string multiplayer = fo2IOSMultiplayerMenu();
     static thread_local std::string_view remaining;
     // At 0x524294 the original bytes have already reached the checksum callback.
     // The Lua reader returns its byte count through the third argument.
@@ -1834,6 +1922,8 @@ end
             remaining = options;
         } else if (chunk.find("--// MultiplayerLobby.bed") != std::string_view::npos) {
             remaining = lobby;
+        } else if (chunk.find("--// MultiplayerMenu.bed") != std::string_view::npos) {
+            remaining = multiplayer;
         } else {
             return;
         }
@@ -2069,7 +2159,10 @@ extern "C" void recomp_hook(uint32_t va){
         return;
     }
     if (va == 0x004622DAu) {
-        if (g_eax == touchLayoutPaletteRequest) {
+        if (g_eax == openSpySelectPC || g_eax == openSpySelectZoom) {
+            fo2SelectOpenSpyCatalog(g_eax == openSpySelectZoom);
+            g_eax = 34;
+        } else if (g_eax == touchLayoutPaletteRequest) {
             g_eax = 34;
             touchLayoutRequested.store(true, std::memory_order_relaxed);
         } else if (g_eax == lobbyChatOn || g_eax == lobbyChatOff) {
@@ -2153,6 +2246,13 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
 #ifdef FO2_IOS
     else if(va==0x00524294u)fo2IOSMenuScriptRead();
+    else if(va==0x00502A20u)fo2StoreOpenSpyDataChecksum();
+    else if(va==0x004E571Fu||va==0x004EEA29u)fo2RestorePeerDataChecksum();
+    else if(va==0x00502AF3u){
+        std::lock_guard lock(openSpyChecksumMutex);
+        if(openSpyChecksum.front())
+            std::memcpy(ptr(g_eax,openSpyChecksum.size()),openSpyChecksum.data(),openSpyChecksum.size());
+    }
 #endif
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){

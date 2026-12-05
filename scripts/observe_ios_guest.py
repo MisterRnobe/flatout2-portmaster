@@ -18,6 +18,19 @@ def main():
             "004B99C8": "RECOMP_CALL(sub_004A5DC0); /* 0x004B99C8: call 0x4a5dc0 */",
             "004BF19B": "eax = MEM32(eax); /* 0x004BF19B: mov eax, dword ptr [eax] */",
         },
+        "recomp_0012.c": {
+            # The host reads the binary digest to validate a joining peer.
+            "004E571F": "edi = MEM32(0x8D7800); /* 0x004E571F: mov edi, dword ptr [0x8d7800] */",
+        },
+        "recomp_0013.c": {
+            # The client includes its binary digest in the join request.
+            "004EEA29": "edi = MEM32(0x8D7800); /* 0x004EEA29: mov edi, dword ptr [0x8d7800] */",
+        },
+        "recomp_0014.c": {
+            # Capture the digest before the guest encodes it in its working buffer.
+            "00502A20": "ecx = MEM32(0x8D7800); /* 0x00502A20: mov ecx, dword ptr [0x8d7800] */",
+            "00502AF3": "MEM8(eax + 0x28) = (uint8_t)(0); /* 0x00502AF3: mov byte ptr [eax + 0x28], 0 */",
+        },
         "recomp_0017.c": {
             # Lua reader exit, after the base script has reached the checksum callback.
             "00524294": "eax = esi; /* 0x00524294: mov eax, esi */",
