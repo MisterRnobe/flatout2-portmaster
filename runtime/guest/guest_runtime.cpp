@@ -48,6 +48,7 @@ extern "C" void nfsInstallCrashHandler();
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
 #include <chrono>
 #if defined(__APPLE__)
 #include <execinfo.h>

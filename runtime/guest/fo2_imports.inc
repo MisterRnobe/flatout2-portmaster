@@ -221,6 +221,10 @@ void wsaSendTo(){   // (socket, WSABUF*, count, sent*, flags, to, toLength, over
             std::printf("[FO2 NET] WSASendTo %08x -> %s: errno=%d (%s) WSA=%u\n",arg(0),
                         addressLength?net::describe(address).c_str():"connected",error,
                         std::strerror(error),net::wsaError(error));
+#ifdef __APPLE__
+            net::joinLog("udp-send-error socket=%08x endpoint=%s errno=%d",
+                         arg(0),addressLength?net::describe(address).c_str():"connected",error);
+#endif
         }
         ++wsaov::sendErrors;wsaov::report();ret(net::fail(net::wsaError(error)),9);return;
     }
@@ -332,6 +336,9 @@ void getAdaptersInfo(){
     inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_addr)->sin_addr,text,sizeof text);std::snprintf(out+432,16,"%s",text);
     if(found->ifa_netmask){inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_netmask)->sin_addr,text,sizeof text);std::snprintf(out+448,16,"%s",text);}
     std::printf("[FO2 NET] adapter %s\n",found->ifa_name);
+#ifdef __APPLE__
+    net::joinLog("advertised-ipv4 interface=%s address=%s mask=%s",found->ifa_name,out+432,out+448);
+#endif
     ::freeifaddrs(list);
     ret(0,2);
 }

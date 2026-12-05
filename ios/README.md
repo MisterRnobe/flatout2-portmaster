@@ -136,6 +136,12 @@ On first launch after an update, existing saves move from
 same name already exists at the new location, it takes precedence and the
 older copy stays in the legacy folder.
 
+For OpenSpy connection problems, copy `openspy.log` from the newest session
+folder in **Files → On My iPhone → FlatOut 2 → logs**, or through Finder file
+sharing. Start a new app session, reproduce the issue, then copy the file. It
+records IP addresses, ports, network events and errors. Packet bodies and chat
+are excluded.
+
 For the existing automated menu-navigation scenario:
 
 ```sh

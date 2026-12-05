@@ -25,6 +25,12 @@ constexpr uint32_t wsaEinval=10022,wsaEwouldblock=10035,wsaEnotsock=10038,wsaEfa
 constexpr char localHostName[]="nfsu2-android";
 // icmp: a Windows raw ICMP socket (ping) on an unprivileged Linux ping socket; see icmpReceive.
 struct Socket{uint32_t traceSend=0,traceRecv=0,traceSendAttempts=0,traceRecvAttempts=0,traceId=0;mutable uint32_t qrTraceSend=0,qrTraceRecv=0;int fd;int connectError=0;bool guestNonBlocking=false,connecting=false,icmp=false;uint16_t icmpId=0;uint32_t recvTimeout=0,sendTimeout=0;std::set<std::string> peersLogged;
+#ifdef __APPLE__
+    struct JoinPeer { uint32_t packets[2]{}; };
+    mutable std::map<uint64_t, JoinPeer> joinPeers;
+    bool joinMaster = false;
+    bool joinMasterData[2]{};
+#endif
     struct Counter{uint32_t sentPackets=0,sentBytes=0,receivedPackets=0,receivedBytes=0;};
     std::map<std::string,Counter> traffic;std::chrono::steady_clock::time_point nextSummary{};};
 std::map<uint32_t,Socket> sockets;
@@ -101,11 +107,100 @@ uint32_t newHandle(int fd,bool nonBlocking){
 }
 bool traceEnabled(){static const bool enabled=[] {const char* value=std::getenv("FO2_NET_TRACE");return value&&*value&&std::strcmp(value,"0");}();return enabled;}
 std::string describe(const sockaddr_storage& address);
+#ifdef __APPLE__
+void joinLog(const char* format, ...) {
+    // Flush each event so an interrupted connection still leaves a usable log.
+    const int savedError = errno;
+#ifdef FO2_IOS
+    // The iOS host sets this to a fresh directory under Documents/logs.
+    static std::FILE* file = []() -> std::FILE* {
+        const char* session = std::getenv("FO2_METAL_SESSION_DIR");
+        return session && *session ? std::fopen((std::filesystem::path(session) / "openspy.log").c_str(), "a") : nullptr;
+    }();
+#else
+    // The macOS launcher redirects stdout to the session's play.log.
+    std::FILE* file = stdout;
+#endif
+    static const auto start = std::chrono::steady_clock::now();
+    static unsigned lines = 0;
+    if (file && lines < 1024) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        std::fprintf(file, "[FO2 OPENSPY] +%lldms ", static_cast<long long>(ms.count()));
+        std::va_list args;
+        va_start(args, format);
+        std::vfprintf(file, format, args);
+        va_end(args);
+        std::fputc('\n', file);
+        if (++lines == 1024) std::fputs("[FO2 OPENSPY] Session limit reached. Relaunch the app to start a fresh log.\n", file);
+        std::fflush(file);
+    }
+    errno = savedError;
+}
+
+const char* joinDatagramKind(unsigned port) {
+    return port == 27900 ? "directory-udp" : port == 27901 ? "natneg" : "peer-udp";
+}
+
+void logJoinDatagram(const Socket& socket, bool sent, const uint8_t* data,
+                     size_t length, const sockaddr_in& peer) {
+    if (socket.icmp) return;
+    const unsigned port = ntohs(peer.sin_port);
+    const uint64_t endpoint = (uint64_t(peer.sin_addr.s_addr) << 16) | port;
+    auto it = socket.joinPeers.find(endpoint);
+    if (it == socket.joinPeers.end()) {
+        if (socket.joinPeers.size() >= 24) return;
+        it = socket.joinPeers.try_emplace(endpoint).first;
+    }
+    const uint32_t packet = ++it->second.packets[sent];
+    // Keep retries and stage changes visible without logging every race packet.
+    const bool control = port == 27900 || port == 27901;
+    const bool sample = (packet & (packet - 1)) == 0;
+    if (control ? (packet > 16 && !sample) : (packet != 1 && (packet < 8 || !sample))) return;
+    const int savedError = errno;
+    char address[INET_ADDRSTRLEN]{};
+    inet_ntop(AF_INET, &peer.sin_addr, address, sizeof address);
+    sockaddr_storage local{}; socklen_t localLength = sizeof local;
+    ::getsockname(socket.fd, reinterpret_cast<sockaddr*>(&local), &localLength);
+    char type[8] = "-";
+    if (port == 27900) {
+        // QR2 queries carry FE FD before the type. Heartbeats start with the type.
+        const unsigned byte = length >= 3 && data[0] == 0xfe && data[1] == 0xfd ? data[2] : data[0];
+        std::snprintf(type, sizeof type, "%02x", byte);
+    } else if (port == 27901) {
+        constexpr uint8_t magic[] = {0xfd, 0xfc, 0x1e, 0x66, 0x6a, 0xb2};
+        if (length >= 8 && std::memcmp(data, magic, sizeof magic) == 0)
+            std::snprintf(type, sizeof type, "%02x", unsigned(data[7]));
+    }
+    joinLog("%s %s socket=%08x local=%s endpoint=%s:%u bytes=%zu type=%s packet=%u",
+            joinDatagramKind(port), sent ? "tx" : "rx", socket.traceId, describe(local).c_str(),
+            address, port, length, type, packet);
+    errno = savedError;
+}
+
+void logJoinClose(const Socket& socket) {
+    const int savedError = errno;
+    for (const auto& [endpoint, peer] : socket.joinPeers) {
+        const in_addr ip{static_cast<uint32_t>(endpoint >> 16)};
+        char address[INET_ADDRSTRLEN]{};
+        inet_ntop(AF_INET, &ip, address, sizeof address);
+        const unsigned port = endpoint & 0xffff;
+        joinLog("%s close socket=%08x endpoint=%s:%u tx=%u rx=%u", joinDatagramKind(port),
+                socket.traceId, address, port, peer.packets[1], peer.packets[0]);
+    }
+    errno = savedError;
+}
+#endif
 std::filesystem::path traceFolder(){
     const char* directory=std::getenv("FO2_NET_TRACE_DIR");
     return directory&&*directory?std::filesystem::path(directory):std::filesystem::path("work/macos/network-trace")/std::to_string(getpid());
 }
 void traceStream(uint32_t handle,Socket& socket,bool sent,const void* data,uint32_t requested,ssize_t result,int error,uint32_t flags){
+#ifdef __APPLE__
+    if (socket.joinMaster && result > 0 && !socket.joinMasterData[sent]) {
+        socket.joinMasterData[sent] = true;
+        joinLog("directory-tcp %s socket=%08x bytes=%zd", sent ? "tx" : "rx", handle, result);
+    }
+#endif
     if(!traceEnabled())return;
     int type=0;socklen_t size=sizeof type;
     if(::getsockopt(socket.fd,SOL_SOCKET,SO_TYPE,&type,&size)||type!=SOCK_STREAM)return;
@@ -126,8 +221,12 @@ void traceStream(uint32_t handle,Socket& socket,bool sent,const void* data,uint3
     if(capture)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE captured %s",(folder/name).string().c_str());
 }
 void traceDatagram(const Socket& socket,bool sent,const void* data,size_t length,const sockaddr_storage& address){
-    if(!traceEnabled()||!length||address.ss_family!=AF_INET)return;
+    if(!length||address.ss_family!=AF_INET)return;
     const auto& peer=*reinterpret_cast<const sockaddr_in*>(&address);
+#ifdef __APPLE__
+    logJoinDatagram(socket,sent,static_cast<const uint8_t*>(data),length,peer);
+#endif
+    if(!traceEnabled())return;
     if(ntohs(peer.sin_port)!=27900)return; // QR master only; no player traffic.
     auto& sequence=sent?socket.qrTraceSend:socket.qrTraceRecv;
     if(sequence>=32)return;
@@ -246,7 +345,15 @@ void wsaStartup(){
 }
 void wsaCleanup(){
     if(!net::startups){lastError=net::wsaNotinitialised;ret(net::socketError,0);return;}
-    if(!--net::startups){for(auto& entry:net::sockets)::close(entry.second.fd);net::sockets.clear();}
+    if(!--net::startups){
+        for(auto& entry:net::sockets){
+#ifdef __APPLE__
+            net::logJoinClose(entry.second);
+#endif
+            ::close(entry.second.fd);
+        }
+        net::sockets.clear();
+    }
     ret(0,0);
 }
 void wsaGetLastError(){ret(lastError,0);}
@@ -279,6 +386,9 @@ void socketCreate(){
 void socketClose(){
     auto found=net::sockets.find(arg(0));
     if(found==net::sockets.end()){ret(net::fail(net::wsaEnotsock),1);return;}
+#ifdef __APPLE__
+    net::logJoinClose(found->second);
+#endif
     ::close(found->second.fd);net::sockets.erase(found);ret(0,1);
 }
 void socketBind(){
@@ -288,6 +398,9 @@ void socketBind(){
     // A raw ICMP socket ignores the port; on a ping socket it is the echo id and low ones need privileges.
     if(socket->icmp&&address.ss_family==AF_INET)reinterpret_cast<sockaddr_in*>(&address)->sin_port=0;
     int status=::bind(socket->fd,reinterpret_cast<sockaddr*>(&address),length);int error=errno;
+#ifdef __APPLE__
+    net::joinLog("bind socket=%08x local=%s errno=%d",arg(0),net::describe(address).c_str(),status?error:0);
+#endif
     NFS_RUNTIME_LOG(status?ANDROID_LOG_WARN:ANDROID_LOG_INFO,"NFSU2","Winsock: bind %08x %s%s%s",arg(0),net::describe(address).c_str(),status?" fallo: ":"",status?std::strerror(error):"");
     errno=error;ret(status?net::failErrno():0,3);
 }
@@ -312,10 +425,19 @@ void socketConnect(){
     if(!length){ret(net::fail(net::wsaEfault),3);return;}
     auto* in=reinterpret_cast<sockaddr_in*>(&address);char text[INET_ADDRSTRLEN]{};inet_ntop(AF_INET,&in->sin_addr,text,sizeof text);
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: connect %08x to %s:%u",handle,text,ntohs(in->sin_port));
+#ifdef __APPLE__
+    socket->joinMaster = address.ss_family == AF_INET && ntohs(in->sin_port) == 28910;
+    if (socket->joinMaster)
+        net::joinLog("directory-tcp connect socket=%08x endpoint=%s:%u",handle,text,unsigned(ntohs(in->sin_port)));
+#endif
     socket->connectError=0;
     if(::connect(socket->fd,reinterpret_cast<sockaddr*>(&address),length)==0){if(net::traceEnabled())NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE connect socket=%08x completed immediately",handle);ret(0,3);return;}
     if(errno!=EINPROGRESS){
         const int error=errno;
+#ifdef __APPLE__
+        if (socket->joinMaster)
+            net::joinLog("directory-tcp connect-error socket=%08x errno=%d",handle,error);
+#endif
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: connect %08x failed: errno=%d (%s), WSA=%u",handle,error,std::strerror(error),net::wsaError(error));
         ret(net::fail(net::wsaError(error)),3);return;
     }
