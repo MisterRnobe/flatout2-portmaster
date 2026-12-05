@@ -38,7 +38,7 @@ endif()
 # Keep the prepared lifted sources intact. Add observers only to the iOS copy.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GUEST_HOOK_SCRIPT "${ROOT}/scripts/observe_ios_guest.py")
-foreach(UNIT recomp_0004.c recomp_0010.c recomp_0012.c recomp_0013.c recomp_0014.c recomp_0017.c)
+foreach(UNIT recomp_0004.c recomp_0010.c recomp_0012.c recomp_0013.c recomp_0014.c)
   set(INPUT "${GEN}/${UNIT}")
   set(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/${UNIT}")
   add_custom_command(OUTPUT "${OUTPUT}"

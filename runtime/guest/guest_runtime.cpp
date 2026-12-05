@@ -1760,41 +1760,7 @@ static void fo2TestLevelRead(){
     if(!menu.empty()){std::memcpy(ptr(buffer,menu.size()),menu.data(),menu.size());g_eax=menu.size();
       std::puts("[FO2 SCENARIO] Direct single-race startup installed (FO2_TEST_LEVEL); Career selection disabled");}
 }
-#ifdef FO2_IOS
-// The Lua callback carries an iOS request through the numeric GetPaletteColor
-// binding. Its argument is narrowed to float before conversion to an index,
-// so use an integer representable exactly in binary32. The hook consumes the
-// reserved argument before the array lookup.
-static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
-static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
-static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
 static constexpr uint32_t openSpySelectPC = 4607880, openSpySelectZoom = 4607881;
-static std::mutex openSpyChecksumMutex;
-static std::array<uint8_t, 20> openSpyDigest{};
-static std::array<char, 2 * openSpyDigest.size() + 1> openSpyChecksum{};
-static void fo2StoreOpenSpyDataChecksum() {
-    // The guest computed this SHA-1 over its original game data. Keep the
-    // text form used by both discovery and QR independently of the guest's
-    // working buffer, which returned corrupt bytes in Simulator traces.
-    constexpr char hexDigits[] = "0123456789abcdef";
-    std::lock_guard lock(openSpyChecksumMutex);
-    std::memcpy(openSpyDigest.data(), ptr(g_eax,openSpyDigest.size()), openSpyDigest.size());
-    for (size_t i = 0; i < openSpyDigest.size(); ++i) {
-        openSpyChecksum[2 * i] = hexDigits[openSpyDigest[i] >> 4];
-        openSpyChecksum[2 * i + 1] = hexDigits[openSpyDigest[i] & 0x0f];
-    }
-    net::joinLog("data-checksum=%s", openSpyChecksum.data());
-}
-
-static void fo2RestorePeerDataChecksum() {
-    std::lock_guard lock(openSpyChecksumMutex);
-    if (!openSpyChecksum.front()) return;
-    const uint8_t key = *static_cast<const uint8_t*>(ptr(0x00698764u,1));
-    auto* digest = static_cast<uint8_t*>(ptr(read32(0x008D7800u),openSpyDigest.size()));
-    for (size_t i = 0; i < openSpyDigest.size(); ++i) digest[i] = openSpyDigest[i] ^ key;
-}
-
-
 // The game hashes its data at startup. Keep both of GameSpy's checksum
 // representations when the menu recreates the instance to change catalogs.
 static void fo2TransferOpenSpyChecksum(bool restore) {
@@ -1810,7 +1776,9 @@ static void fo2TransferOpenSpyChecksum(bool restore) {
     if (restore) {
         std::memcpy(guestDigest, digest.data(), digest.size());
         std::memcpy(guestText, text.data(), text.size());
+#ifdef __APPLE__
         net::joinLog("data-checksum restored after GameSpy recreation");
+#endif
     } else {
         std::memcpy(digest.data(), guestDigest, digest.size());
         std::memcpy(text.data(), guestText, text.size());
@@ -1818,23 +1786,31 @@ static void fo2TransferOpenSpyChecksum(bool restore) {
     }
 }
 
-static void fo2SelectOpenSpyCatalog(bool zoom) {
+static constexpr char openSpyPC[] = "flatout2pc", openSpyZoom[] = "flatout2zp";
+static_assert(sizeof openSpyPC == sizeof openSpyZoom);
+
+static void* fo2OpenSpyGameId() {
     // The guest's GameSpy services share this game-name string.
     constexpr uint32_t gameIdAddress = 0x00677530u;
-    constexpr char pcId[] = "flatout2pc";
-    constexpr char zoomId[] = "flatout2zp";
-    static_assert(sizeof(pcId) == sizeof(zoomId));
-    imageRange(gameIdAddress - imageBase, sizeof(pcId));
-    void* gameId = ptr(gameIdAddress, sizeof(pcId));
-    if (std::memcmp(gameId, pcId, sizeof(pcId)) != 0 &&
-        std::memcmp(gameId, zoomId, sizeof(zoomId)) != 0)
-        throw GuestStop("The game executable does not have the expected OpenSpy ID");
-    const char* selected = zoom ? zoomId : pcId;
-    std::memcpy(gameId, selected, sizeof(pcId));
-    net::joinLog("catalog=%s", selected);
+    if (imageSize < gameIdAddress - imageBase + sizeof openSpyPC) return nullptr;
+    void* gameId = ptr(gameIdAddress, sizeof openSpyPC);
+    if (std::memcmp(gameId, openSpyPC, sizeof openSpyPC) == 0 ||
+        std::memcmp(gameId, openSpyZoom, sizeof openSpyZoom) == 0)
+        return gameId;
+    return nullptr;
 }
 
-static std::string fo2IOSMultiplayerMenu() {
+static void fo2SelectOpenSpyCatalog(bool zoom) {
+    void* gameId = fo2OpenSpyGameId();
+    if (!gameId) return;
+    const char* selected = zoom ? openSpyZoom : openSpyPC;
+    std::memcpy(gameId, selected, sizeof openSpyPC);
+#ifdef __APPLE__
+    net::joinLog("catalog=%s", selected);
+#endif
+}
+
+static std::string fo2MultiplayerMenu() {
     // The guest uses a UTF-16 byte string for literal menu captions.
     std::u16string_view online = u"Online";
     switch (guestUserLanguageID & 0x3ff) {
@@ -1879,6 +1855,40 @@ end
     return script;
 }
 
+#ifdef FO2_IOS
+// The Lua callback carries an iOS request through the numeric GetPaletteColor
+// binding. Its argument is narrowed to float before conversion to an index,
+// so use an integer representable exactly in binary32. The hook consumes the
+// reserved argument before the array lookup.
+static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
+static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
+static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
+static std::mutex openSpyChecksumMutex;
+static std::array<uint8_t, 20> openSpyDigest{};
+static std::array<char, 2 * openSpyDigest.size() + 1> openSpyChecksum{};
+static void fo2StoreOpenSpyDataChecksum() {
+    // The guest computed this SHA-1 over its original game data. Keep the
+    // text form used by both discovery and QR independently of the guest's
+    // working buffer, which returned corrupt bytes in Simulator traces.
+    constexpr char hexDigits[] = "0123456789abcdef";
+    std::lock_guard lock(openSpyChecksumMutex);
+    std::memcpy(openSpyDigest.data(), ptr(g_eax,openSpyDigest.size()), openSpyDigest.size());
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) {
+        openSpyChecksum[2 * i] = hexDigits[openSpyDigest[i] >> 4];
+        openSpyChecksum[2 * i + 1] = hexDigits[openSpyDigest[i] & 0x0f];
+    }
+    net::joinLog("data-checksum=%s", openSpyChecksum.data());
+}
+
+static void fo2RestorePeerDataChecksum() {
+    std::lock_guard lock(openSpyChecksumMutex);
+    if (!openSpyChecksum.front()) return;
+    const uint8_t key = *static_cast<const uint8_t*>(ptr(0x00698764u,1));
+    auto* digest = static_cast<uint8_t*>(ptr(read32(0x008D7800u),openSpyDigest.size()));
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) digest[i] = openSpyDigest[i] ^ key;
+}
+
+
 static std::atomic<bool> touchLayoutRequested{false};
 static std::atomic<bool> lobbyChatAvailable{false};
 static std::mutex lobbyChatMutex;
@@ -1893,7 +1903,9 @@ void fo2SubmitLobbyChat(std::vector<uint32_t> characters) {
     std::lock_guard lock(lobbyChatMutex);
     if (fo2LobbyChatAvailable()) lobbyChatPending = std::move(characters);
 }
-static void fo2IOSMenuScriptRead() {
+#endif
+static void fo2MenuScriptRead() {
+#ifdef FO2_IOS
     static constexpr std::string_view options = R"lua(
 if PC then
   local create = menu_options.create
@@ -1932,8 +1944,9 @@ if PC and menu_multiplayer_lobby and SetLobbyHelpButtons then
   end
 end
 )lua";
+#endif
     static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
-    static const std::string multiplayer = fo2IOSMultiplayerMenu();
+    static const std::string multiplayer = fo2MultiplayerMenu();
     static thread_local std::string_view remaining;
     // At 0x524294 the original bytes have already reached the checksum callback.
     // The Lua reader returns its byte count through the third argument.
@@ -1942,17 +1955,22 @@ end
     if (buffer < 4 || count > 512) return;
     if (count) {
         const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
+        const uint32_t file = read32(buffer - 4);
+        if (buffer != scriptBuffer || file != scriptFile) remaining = {};
+#ifdef FO2_IOS
         if (chunk.find("--// OptionsMenu.bed") != std::string_view::npos) {
             remaining = options;
         } else if (chunk.find("--// MultiplayerLobby.bed") != std::string_view::npos) {
             remaining = lobby;
-        } else if (chunk.find("--// MultiplayerMenu.bed") != std::string_view::npos) {
+        } else
+#endif
+        if (chunk.find("--// MultiplayerMenu.bed") != std::string_view::npos && fo2OpenSpyGameId()) {
             remaining = multiplayer;
         } else {
             return;
         }
         scriptBuffer = buffer;
-        scriptFile = read32(buffer - 4);
+        scriptFile = file;
         return;
     }
     if (buffer != scriptBuffer || read32(buffer - 4) != scriptFile || remaining.empty()) return;
@@ -1961,7 +1979,6 @@ end
     write32(sizeOut, added);
     remaining.remove_prefix(added);
 }
-#endif
 static char16_t fo2ChatCyrillicUnit(char16_t unit) {
     if (unit >= 0xc0 && unit <= 0xff) return unit + (u'А' - 0xc0);
     if (unit == 0xa8) return u'Ё';
@@ -2166,6 +2183,11 @@ static void fo2WaterSemanticTrace(){
     }catch(const std::exception& e){disabled=true;physicalWaterAsset.store(0,std::memory_order_release);std::fprintf(stderr,"[FO2 WATER SEMANTIC] Diagnostic disabled: %s\n",e.what());}
 }
 extern "C" void recomp_hook(uint32_t va){
+    if (va == 0x004622DAu && (g_eax == openSpySelectPC || g_eax == openSpySelectZoom)) {
+        fo2SelectOpenSpyCatalog(g_eax == openSpySelectZoom);
+        g_eax = 34; // Valid palette index. Lua discards the returned color.
+        return;
+    }
 #ifdef FO2_IOS
     if (va == 0x004C9B80u) {
         // RenderViews(context, camera, viewIndex). Capture only the main single-player view.
@@ -2183,10 +2205,7 @@ extern "C" void recomp_hook(uint32_t va){
         return;
     }
     if (va == 0x004622DAu) {
-        if (g_eax == openSpySelectPC || g_eax == openSpySelectZoom) {
-            fo2SelectOpenSpyCatalog(g_eax == openSpySelectZoom);
-            g_eax = 34;
-        } else if (g_eax == touchLayoutPaletteRequest) {
+        if (g_eax == touchLayoutPaletteRequest) {
             g_eax = 34;
             touchLayoutRequested.store(true, std::memory_order_relaxed);
         } else if (g_eax == lobbyChatOn || g_eax == lobbyChatOff) {
@@ -2268,9 +2287,9 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x004FF41Au)fo2RepairChatEncoding();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
-#ifdef FO2_IOS
-    else if(va==0x00524294u)fo2IOSMenuScriptRead();
+    else if(va==0x00524294u)fo2MenuScriptRead();
     else if(va==0x005021D8u||va==0x00502185u)fo2TransferOpenSpyChecksum(va==0x00502185u);
+#ifdef FO2_IOS
     else if(va==0x00502A20u)fo2StoreOpenSpyDataChecksum();
     else if(va==0x004E571Fu||va==0x004EEA29u)fo2RestorePeerDataChecksum();
     else if(va==0x00502AF3u){
