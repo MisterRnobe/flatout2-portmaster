@@ -17,6 +17,7 @@
 #include <cmath>
 #include <tuple>
 #include <utility>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <map>
@@ -1494,6 +1495,99 @@ static void fo2CameraScriptRead(){
     done+=count;g_eax=uint32_t(count);
     static bool told=false;if(!told){told=true;std::printf("[FO2] camera 4 added to the cars' camera files\n");}
 }
+constexpr uint32_t openSpySelectPC = 4607880, openSpySelectZoom = 4607881;
+constexpr char openSpyPC[] = "flatout2pc", openSpyZoom[] = "flatout2zp";
+static_assert(sizeof openSpyPC == sizeof openSpyZoom);
+
+static void* fo2OpenSpyGameId() {
+    // All the guest's GameSpy services share this game name.
+    constexpr uint32_t address = 0x00677530u;
+    if (imageSize < address - imageBase + sizeof openSpyPC) return nullptr;
+    void* id = ptr(address, sizeof openSpyPC);
+    if (std::memcmp(id, openSpyPC, sizeof openSpyPC) == 0 ||
+        std::memcmp(id, openSpyZoom, sizeof openSpyZoom) == 0)
+        return id;
+    return nullptr;
+}
+
+static void fo2SelectOpenSpyCatalog() {
+    if (g_eax != openSpySelectPC && g_eax != openSpySelectZoom) return;
+    const char* selected = g_eax == openSpySelectPC ? openSpyPC : openSpyZoom;
+    if (void* id = fo2OpenSpyGameId()) {
+        std::memcpy(id, selected, sizeof openSpyPC);
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","OpenSpy catalog: %s",selected);
+    }
+    g_eax = 34; // A valid palette index for the unused return value.
+}
+
+static std::string fo2MultiplayerMenuScript() {
+    std::u16string_view label = u"Online";
+    if (guestLanguage == "Spanish") label = u"En línea";
+    else if (guestLanguage == "French") label = u"En ligne";
+    else if (guestLanguage == "Japanese") label = u"オンライン";
+    else if (guestLanguage == "Korean") label = u"온라인";
+    else if (guestLanguage == "Chinese (Traditional)") label = u"線上";
+    else if (guestLanguage == "Thai") label = u"ออนไลน์";
+
+    // The guest uses a UTF-16 byte string for literal menu captions.
+    std::string script = "\nlocal onlineLabel = \"";
+    for (char16_t unit : label) {
+        char escaped[9];
+        std::snprintf(escaped, sizeof escaped, "\\%03u\\%03u", unsigned(unit & 0xff), unsigned(unit >> 8));
+        script += escaped;
+    }
+    // Lua passes the catalog choice through GetPaletteColor. The online
+    // instance must be recreated when switching catalogs in the same process.
+    script += R"lua("
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  local activeCatalog
+  local function enterOnline(catalog, original)
+    if activeCatalog ~= catalog then
+      if GameSpy.HasInstance() then GameSpy.DeleteInstance() end
+      GetPaletteColor(catalog)
+      activeCatalog = catalog
+    end
+    original()
+  end
+  function menu_multiplayer.create(self)
+    create(self)
+    local original = self.items[2][2]
+    self.items[2][1] = onlineLabel .. ConvertToWString(" (PC)")
+    self.items[2][2] = function() enterOnline(4607880, original) end
+    table.insert(self.items, 3, MENUITEM(onlineLabel .. ConvertToWString(" (Zoom Platform)"),
+      function() enterOnline(4607881, original) end, ICON(self,"icon_online")))
+  end
+end
+)lua";
+    return script;
+}
+
+static void fo2MultiplayerMenuScriptRead() {
+    static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
+    static thread_local std::string_view remaining;
+    // Append at EOF, after the original bytes have reached the checksum callback.
+    const uint32_t sizeOut = read32(g_esp + 0x10);
+    const uint32_t buffer = g_esi, count = read32(sizeOut);
+    if (buffer < 4 || count > 512) return;
+    if (count) {
+        const uint32_t file = read32(buffer - 4);
+        if (buffer != scriptBuffer || file != scriptFile) remaining = {};
+        const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
+        if (chunk.find("--// MultiplayerMenu.bed") != std::string_view::npos && fo2OpenSpyGameId()) {
+            static const std::string script = fo2MultiplayerMenuScript();
+            scriptBuffer = buffer;
+            scriptFile = file;
+            remaining = script;
+        }
+        return;
+    }
+    if (remaining.empty() || buffer != scriptBuffer || read32(buffer - 4) != scriptFile) return;
+    const uint32_t added = std::min<size_t>(512, remaining.size());
+    std::memcpy(ptr(buffer, added), remaining.data(), added);
+    write32(sizeOut, added);
+    remaining.remove_prefix(added);
+}
 // 0x41A7F0 (eax = a car's engine sound state, [esp+4] = milliseconds since its last update) smooths the engine speed (+0x64),
 // the load (+0x68) and a start-up wobble (+0xA0, +0xA4) from one update to the next, and divides by that time. A state value
 // that is not finite once stays so for the whole race: every band of the engine sound is then played at volume 0 (user
@@ -1545,6 +1639,8 @@ extern "C" void recomp_hook(uint32_t va){
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u)fo2CameraScriptRead();
+    else if(va==0x00524294u)fo2MultiplayerMenuScriptRead();
+    else if(va==0x004622DAu)fo2SelectOpenSpyCatalog();
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){
         static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();

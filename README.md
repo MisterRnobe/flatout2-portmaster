@@ -98,6 +98,10 @@ The game's own Options > Controls menu can remap the controls and set the steeri
 | **L1 + R2** | Screenshot, saved as `ports/flatout2/screenshot_N.ppm` |
 | **Select + Start** | Quit |
 
+## Online multiplayer
+
+The multiplayer menu offers **Online (PC)** and **Online (Zoom Platform)**. OpenSpy lists PC and Zoom Platform sessions in separate catalogs. Pick the entry that matches the room you want to join. A hosted room appears in the selected catalog.
+
 ## LAN multiplayer
 
 Up to 8 players over the same Wi-Fi network: in the game, choose Multiplayer, then LAN. One console creates the game, the others join it. Tested with four consoles (RG34XX-SP, GKD Pixel II, two RG351P) and a Windows PC running the GOG / Zoom version, which can host or join.
