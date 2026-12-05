@@ -582,8 +582,15 @@ void socketGetOption(){
     if(level==0xffffu){
         switch(name){
         case 0x1007:
-            if(socket->connectError){option=int(net::wsaError(socket->connectError));socket->connectError=0;}
-            else {status=::getsockopt(socket->fd,SOL_SOCKET,SO_ERROR,&option,&size);if(!status)option=option?int(net::wsaError(option)):0;}
+            if (socket->connectError) {
+                option = int(net::wsaError(std::exchange(socket->connectError, 0)));
+            } else {
+                status = ::getsockopt(socket->fd, SOL_SOCKET, SO_ERROR, &option, &size);
+                if (!status && option) {
+                    socket->connecting = false;
+                    option = int(net::wsaError(option));
+                }
+            }
             break;
         case 0x1008:status=::getsockopt(socket->fd,SOL_SOCKET,SO_TYPE,&option,&size);break;  // SOCK_STREAM/DGRAM match
         case 0x1001:status=::getsockopt(socket->fd,SOL_SOCKET,SO_SNDBUF,&option,&size);break;
@@ -608,15 +615,20 @@ void hostToNetShort(){ret(__builtin_bswap16(uint16_t(arg(0))),1);}
 void socketSelect(){
     uint32_t sets[3]={arg(1),arg(2),arg(3)},timeoutPointer=arg(4);
     static constexpr short wanted[3]={POLLIN,POLLOUT,POLLPRI};
-    struct Entry{uint32_t handle;int fd;unsigned set;size_t pollIndex;};
-    std::vector<Entry> entries;fo2net::PollSet pollSet;auto& polls=pollSet.items;
+    struct Entry { uint32_t handle; unsigned set; size_t pollIndex; };
+    std::vector<Entry> entries;
+    fo2net::PollSet pollSet;
+    auto& polls = pollSet.items;
+    bool cachedException = false;
     for(unsigned set=0;set<3;++set){
         if(!sets[set])continue;
         uint32_t count=read32(sets[set]);if(count>64){ret(net::fail(net::wsaEinval),5);return;}
         for(uint32_t i=0;i<count;++i){
             uint32_t handle=read32(sets[set]+4+i*4);auto* socket=net::find(handle);
             if(!socket){ret(net::fail(net::wsaEnotsock),5);return;}
-            entries.push_back({handle,socket->fd,set,pollSet.add(socket->fd,wanted[set])});
+            cachedException |= set == 2 && socket->connectError != 0;
+            const short events = wanted[set] | (socket->connecting ? POLLOUT : 0);
+            entries.push_back({handle, set, pollSet.add(socket->fd, events)});
         }
     }
     if(entries.empty()){ret(net::fail(net::wsaEinval),5);return;}
@@ -625,7 +637,7 @@ void socketSelect(){
     int ready=::poll(polls.data(),nfds_t(polls.size()),0);
     auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout);
     WaitScope scope("select",uint32_t(timeout));
-    while(ready==0){
+    while(ready==0 && !cachedException){
         auto left=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
         if(!forever&&left<=0)break;
         checkGuestProgress();
@@ -634,22 +646,24 @@ void socketSelect(){
         if(ready<0&&errno==EINTR)ready=0;
     }
     if(ready<0){ret(net::failErrno(),5);return;}
-    // SO_ERROR is consumptive. Resolve each pending connection once, before
-    // projecting its readiness into the independent Windows fd_sets.
-    std::map<uint32_t,int> completed;
-    for(const auto& entry:entries){
-        auto* socket=net::find(entry.handle);short events=polls[entry.pollIndex].revents;
-        if(socket&&socket->connecting&&(events&(POLLOUT|POLLERR|POLLHUP))){
-            int error=0;socklen_t size=sizeof error;
-            if(::getsockopt(entry.fd,SOL_SOCKET,SO_ERROR,&error,&size))error=errno;
-            completed[entry.handle]=error;socket->connectError=error;socket->connecting=false;
-        }
-    }
+    // SO_ERROR clears the host error on read. Preserve it until the guest
+    // reads it so subsequent select calls still see the failed connection.
     std::vector<uint32_t> hits[3];
-    for(const auto& entry:entries){
-        auto result=completed.find(entry.handle);
-        bool hit=fo2net::selectReady(entry.set,polls[entry.pollIndex].revents,result!=completed.end(),result==completed.end()?0:result->second);
-        if(hit&&std::find(hits[entry.set].begin(),hits[entry.set].end(),entry.handle)==hits[entry.set].end())hits[entry.set].push_back(entry.handle);
+    for (const auto& entry : entries) {
+        auto* socket = net::find(entry.handle);
+        if (!socket) continue;
+        const short events = polls[entry.pollIndex].revents;
+        if (socket->connecting && (events & (POLLOUT | POLLERR | POLLHUP))) {
+            int error = 0;
+            socklen_t size = sizeof error;
+            if (::getsockopt(socket->fd, SOL_SOCKET, SO_ERROR, &error, &size)) error = errno;
+            socket->connectError = error;
+            socket->connecting = false;
+        }
+        auto& readySet = hits[entry.set];
+        if (fo2net::selectReady(entry.set, events, socket->connectError) &&
+            std::find(readySet.begin(), readySet.end(), entry.handle) == readySet.end())
+            readySet.push_back(entry.handle);
     }
     uint32_t total=0;
     for(unsigned set=0;set<3;++set){
