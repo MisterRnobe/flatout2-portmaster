@@ -55,7 +55,14 @@ The port was made and tested with the **Zoom Platform** version of the game (v2.
 
 **Other versions** (GOG, Steam, retail with patch 1.2) are accepted when their `FlatOut2.exe` is the same 1.2 build: the port compares it with the tested one, and shows a notice in the game for its first seconds. If you meet a bug with such a version, please [open an issue](https://github.com/badcats72/flatout2-portmaster/issues) with `ports/flatout2/log.txt`. An executable from another build, or packed / encrypted by a DRM (the retail CDs' SecuROM or StarForce), is refused with a message.
 
-The game also needs `d3dx9_30.dll` in its folder. If your release does not have it, copy it from a Windows PC: `C:\Windows\SysWOW64\d3dx9_30.dll`.
+### d3dx9_30.dll
+
+The game also needs `d3dx9_30.dll`, next to `FlatOut2.exe` (so in `ports/flatout2/gamedata/`). It is a Microsoft DirectX file: the port cannot include it. Some releases have it in their folder already. If yours does not, either:
+
+- **From a Windows PC:** copy `C:\Windows\SysWOW64\d3dx9_30.dll` (the 32-bit one: not the one in `System32`).
+- **From Microsoft:** download the [DirectX End-User Runtimes (June 2010)](https://www.microsoft.com/en-us/download/details.aspx?id=8109) (`directx_Jun2010_redist.exe`, 96 MB). Open it with [7-Zip](https://www.7-zip.org/), then open `Apr2006_d3dx9_30_x86.cab` inside it: the DLL is in there.
+
+If the DLL is missing, the launcher says so when it starts.
 
 ## Install
 
