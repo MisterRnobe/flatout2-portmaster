@@ -165,7 +165,7 @@ writes the render size into device.cfg before each launch: the check passes and 
 
 **Videos (blocky, "bad DivX").** The AVI player (0x4C8F00 / 0x4C8520) feeds a codec at 0x63A000-0x64F000
 whose IDCT table (0x63FFF3) is filled with SSE2 routines (0x649360, 0x649860) unconditionally. Ruled out so far:
-the async texture/surface lock paths (same blocks with AS2_ASYNC_SURFACE_LOCKS=0 NFSU2_ASYNC_TEX=0); the SSE2
+the async texture/surface lock paths (same blocks with FO2_ASYNC_SURFACE_LOCKS=0 NFSU2_ASYNC_TEX=0); the SSE2
 lifting (scratchpad difftest of simd32.py against real SSE2 intrinsics, 20 forms x 20,000 random inputs: all
 exact); fild/fistp qword copies (none in the codec). Masking SSE2 in CPUID (FO2_CPUID_EDX_OFF=4000000) changes
 nothing; masking SSE stops the game at boot (it requires SSE). (History: the native decoder below replaced all this.) Videos were then turned off: config/hooks.txt puts a hook
@@ -204,11 +204,11 @@ now (FO2_GPU_STRETCH=0: the CPU path).
 
 **Audio (first look).** FMOD 3.75 mixes in software into one 16 KB (93 ms) looping DirectSound buffer
 (caps report no hardware buffers; the 3D primary is accepted, 3D secondaries refused). audio_mixer.h now
-counts stream stretches played again without new data ([AS2 AUDIO] "stream stretches replayed"): none in a
+counts stream stretches played again without new data ([FO2 AUDIO] "stream stretches replayed"): none in a
 race with SDL callbacks of 1024 or 512 frames (FO2_AUDIO_SAMPLES), so FMOD keeps up with the cursor. The
 game's audio settings are ordinary (Settings.Audio.* in options.cfg). The user hears debris sounds cut off
 half way: FMOD's software channels being stolen. FSOUND_Init is 0x61A3A9, called at 0x4207AA with (mixrate, 64,
-0x2000) (found from the arguments on the guest stack at DirectSoundCreate, AS2_SOUND_TRACE; return addresses
+0x2000) (found from the arguments on the guest stack at DirectSoundCreate, FO2_SOUND_TRACE; return addresses
 read dead0000 in lifted code); a hook there (config/hooks.txt) raises the channels to 128 (FO2_FMOD_CHANNELS,
 0 = the game's 64). Not confirmed by ear yet.
 
@@ -281,7 +281,7 @@ now also hides it from IsProcessorFeaturePresent(10), so the CRT takes its x87 m
 (a whole build without NFS_X87_LW: `build_guest.ps1 -NoLW`), rdtsc (only random seeds), MojoShader's depth
 correction and vertex precision (highp). MojoShader's `vs_a0.x = int(x)` truncates where D3D rounds to the
 nearest: rewritten as `int(floor(x + 0.5))` (d3d9_gles_shaders.h roundAddressRegister, FO2_A0_ROUND=0 off),
-correct but not the cause. A frame trace (touch /tmp/as2_trace; the trace now prints each DrawPrimitive's
+correct but not the cause. A frame trace (touch /tmp/fo2_trace; the trace now prints each DrawPrimitive's
 positions: tracePositions) found it: the particles (sparks, dust) are triangle strips of 24-byte vertices
 (position, colour, uv) from a 1 MB dynamic buffer, drawn with a plain position x c0..c3 shader and ONE/ONE
 blending, one fixed-size slot per particle; the end of some slots is never written by the lifted code (24 zero
@@ -401,7 +401,7 @@ libmali, about 20% in the bridge spread over many functions, so only fewer draw 
 FO2_FMOD_WATCH=1: in each one the player's loops (distance 0-8, channels 12-18 and 21) have full 3D gain and non-zero volumes (up to 130-229).
 The "Language: Spanish" of the log is NFSU2's default written to a registry value (guest_kernel.inc); not checked whether FlatOut 2 reads it.
 
-**GKD Pixel II (ROCKNIX under Sway, Cortex-A35 1.512 GHz, Mali-G31 520 MHz, 975 MB, panel 480x640 turned by Sway).** The same binary runs at the first
+**GKD Pixel II (RogueOS, based on ROCKNIX, under Sway, Cortex-A35 1.512 GHz, Mali-G31 520 MHz, 975 MB, panel 480x640 turned by Sway).** The same binary runs at the first
 attempt, through Wayland (the launcher picks wayland, 640x480, cap 30 from /proc/device-tree/model). Automatic race: 28.7 FPS, 94% of frames at two refreshes,
 over 50 ms 0.5%, no second under 20 FPS, game thread 20-34 ms, GPU load 39%, audio through PulseAudio, FFmpeg 60. A large SSH copy killed the first Wi-Fi adapter: the
 game data went by SD card.
@@ -527,7 +527,7 @@ v1.0.0 kept as fo2.aarch64.v100). Automatic races through the launcher, 150 s, P
 gkd.ps1 / gkdsum.sh): v1.0.0 at the launcher's 30 FPS cap 26.5 FPS (game thread 28.8 ms, render thread 24.2), with FO2_CAP=60
 30.8 FPS (slowest block 54.8 ms); new build 28.3 FPS at the cap (game 23.6 ms, render 18.5) and 40.0 FPS with FO2_CAP=60 (slowest
 block 35.2 ms, game 20.9, render 18.8). Audio: 3,599 and 1,952 of 53,070 granules replayed with v1.0.0, none with the queue (6 to 8
-dry spells in 80 s, loading included). Picture not captured there (no grim on ROCKNIX): `touch /tmp/fo2_shot` now saves the next
+dry spells in 80 s, loading included). Picture not captured there (no grim on RogueOS): `touch /tmp/fo2_shot` now saves the next
 frame as screenshot_N.ppm (in the source, not yet in the installed binary); the user checks it by eye.
 
 **Shader hitches after the no-discard variants (user report on the GKD Pixel II, 2026-11-16).** The user felt "bigger drops" in
@@ -691,6 +691,20 @@ most, FO2_UPDATE_CHECK=0 off) and passes a newer one as FO2_UPDATE_AVAILABLE (sh
 gathered, on the render thread, every thread's /proc stat, memory, I/O and the wait breakdown and wrote them to the
 card, ~25 ms. An automatic race on the RG34XX-SP: 11 hitch frames, 7 of them right after a report; with the detailed
 part only under NFSU2_PERF_DETAIL=1 (test scripts set it; the one-line frame report stays): 6, none after a report.
+
+**Online through OpenSpy (2.3.0).** MisterRnobe's PR 6 (from his macOS / iOS fork): a Winsock select that merges
+one socket's sets into one poll entry and keeps a failed non-blocking connect's error until the guest reads SO_ERROR; PE
+static TLS for every guest thread (GameSpy reads its module block through FS:[0x2c]); a Lua addition to
+MultiplayerMenu.bed (hook 0x524294) with Online (PC) / Online (Zoom Platform), which writes flatout2pc or flatout2zp over the
+game name at 0x677530 through GetPaletteColor (hook 0x4622DA) and recreates the GameSpy instance. The Zoom exe already
+points at openspy.net: no DNS redirect. Found on the handhelds: no room was ever listed. The query filter carried
+datachecksum='§-§-...' : the game hashes data/scripts/main.bed (SHA-1) at start-up into the GameSpy instance's buffers
+([0x8D7800] 20 bytes, [0x8D77FC] the hex text XOR 0x698765/0x698766), and the recreated instance starts with zeroed buffers
+never filled again. Hooks 0x5021D8 (instance deleted) / 0x502185 (created) keep and put back both buffers; then rooms are
+listed, joined (a PC player's room, RG34XX-SP <-> GKD race over OpenSpy with NAT negotiation finding the LAN address), and
+LAN is unchanged. Added here: the caption always "Online" (guestLanguage stays "Spanish" while the menus are English), the
+TLS self-test only logs, FO2_ONLINE=0 removes the menu's online entry, FO2_NET_TRACE=1 logs TCP send/recv/select/close
+with the data. Online name = the game profile's name. Without any network the game starts and plays as before.
 
 **R36S with dArkOSen (community fix).** Coreilabs (github.com/coreilabs/flatout2-fix-r36s-darkosEN, MIT) got the port out
 of a black screen on an R36S with dArkOSen by changing the old two launchers: SDL KMSDRM, ALSA (SDL and OpenAL), explicit

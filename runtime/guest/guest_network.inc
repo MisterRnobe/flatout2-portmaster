@@ -386,6 +386,8 @@ void socketCreate(){
 void socketClose(){
     auto found=net::sockets.find(arg(0));
     if(found==net::sockets.end()){ret(net::fail(net::wsaEnotsock),1);return;}
+    if (net::traceEnabled())
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE close socket=%08x",arg(0));
 #ifdef __APPLE__
     net::logJoinClose(found->second);
 #endif
@@ -582,6 +584,12 @@ void socketGetOption(){
     if(level==0xffffu){
         switch(name){
         case 0x1007:
+            if (net::traceEnabled()) {
+                static unsigned shown = 0;
+                if (shown++ < 64)
+                    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE SO_ERROR socket=%08x cached=%d pending=%d",
+                                    arg(0),socket->connectError,int(socket->connecting));
+            }
             if (socket->connectError) {
                 option = int(net::wsaError(std::exchange(socket->connectError, 0)));
             } else {
@@ -672,9 +680,23 @@ void socketSelect(){
         for(size_t i=0;i<hits[set].size();++i)write32(sets[set]+4+uint32_t(i)*4,hits[set][i]);
         total+=uint32_t(hits[set].size());
     }
-    if(net::traceEnabled()){
-        static unsigned shown=0;
-        if(total&&shown++<128)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE select read=%zu write=%zu except=%zu",hits[0].size(),hits[1].size(),hits[2].size());
+    if (net::traceEnabled()) {
+        static unsigned shown = 0;
+        if (shown++ < 128) {
+            std::string sockets;
+            for (const auto& entry : entries) {
+                const auto* socket = net::find(entry.handle);
+                const auto& poll = polls[entry.pollIndex];
+                char detail[80];
+                std::snprintf(detail, sizeof detail, " %08x/s%u/ev%x/re%x/c%d/e%d",
+                              entry.handle, entry.set, unsigned(poll.events), unsigned(poll.revents),
+                              socket ? int(socket->connecting) : -1, socket ? socket->connectError : -1);
+                sockets += detail;
+            }
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","NET TRACE select timeout=%lldms r=%zu w=%zu x=%zu%s",
+                            forever ? -1LL : static_cast<long long>(timeout),
+                            hits[0].size(),hits[1].size(),hits[2].size(),sockets.c_str());
+        }
     }
     ret(total,5);
 }

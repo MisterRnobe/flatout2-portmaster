@@ -12,6 +12,10 @@ elif [ -d "/opt/tools/PortMaster/" ]; then
   controlfolder="/opt/tools/PortMaster"
 elif [ -d "$XDG_DATA_HOME/PortMaster/" ]; then
   controlfolder="$XDG_DATA_HOME/PortMaster"
+elif [ -d "/mnt/mmc/MUOS/PortMaster/" ]; then      # muOS
+  controlfolder="/mnt/mmc/MUOS/PortMaster"
+elif [ -d "/mnt/sdcard/MUOS/PortMaster/" ]; then
+  controlfolder="/mnt/sdcard/MUOS/PortMaster"
 else
   controlfolder="/roms/ports/PortMaster"
 fi
@@ -31,7 +35,18 @@ if [ -n "$directory" ] && [ -d "/$directory/ports/flatout2" ]; then
 else
   GAMEDIR="$SCRIPT_DIR/flatout2"
 fi
-cd "$GAMEDIR" || exit 1
+# Systems that keep the launchers apart from the ports folder (muOS: ROMS/Ports and ports/ side by side).
+if [ ! -d "$GAMEDIR" ]; then
+  for g in "$SCRIPT_DIR/../../ports/flatout2" /mnt/mmc/ports/flatout2 /mnt/sdcard/ports/flatout2 /roms/ports/flatout2 /userdata/roms/ports/flatout2; do
+    [ -d "$g" ] && { GAMEDIR="$(cd "$g" && pwd)"; break; }
+  done
+fi
+if ! cd "$GAMEDIR"; then
+  echo "FlatOut 2: folder flatout2 not found (looked in $GAMEDIR)" > "$SCRIPT_DIR/flatout2-error.txt"
+  [ -n "$CUR_TTY" ] && printf "\033c\nFlatOut 2: the flatout2 folder was not found.\nPut it next to this launcher or in ports/.\n" > "$CUR_TTY"
+  sleep 5
+  exit 1
+fi
 
 # One log per run (the previous one is kept), flushed to the card every 10 s with a memory reading,
 # so a run that hangs the console still leaves its last seconds behind.
@@ -66,7 +81,7 @@ EXE_MD5=$(md5sum "$EXE" | cut -d' ' -f1)
 if [ "$EXE_MD5" = "1f8cae2b47276ca134750ba438aa35ca" ]; then
   echo "FlatOut2.exe: the tested version (GOG / Zoom v2.1.0.9)"
 else
-  echo "FlatOut2.exe: MD5 $EXE_MD5, $(stat -c %s "$EXE") bytes: not the tested version (1f8cae2b47276ca134750ba438aa35ca), trying it"
+  echo "FlatOut2.exe: MD5 $EXE_MD5, $(wc -c < "$EXE" | tr -d " ") bytes: not the tested version (1f8cae2b47276ca134750ba438aa35ca), trying it"
 fi
 # d3dx9_30.dll (DirectX 9, June 2006) is needed: some releases install it with DirectX instead of in the game's folder.
 if [ -z "$(find gamedata -maxdepth 1 -type f -iname d3dx9_30.dll | head -1)" ]; then
@@ -87,6 +102,12 @@ mkdir -p gamedata/Savegame
 MODEL="$(grep -m1 '^Hardware' /proc/cpuinfo 2>/dev/null; tr '\000' ' ' < /proc/device-tree/model 2>/dev/null; tr '\000' ' ' < /proc/device-tree/compatible 2>/dev/null) ${DEVICE_NAME:-}"
 echo "Console: $MODEL"
 KMS_VT=0
+# ROCKNIX runs a Wayland compositor (Sway); other systems draw straight to the screen. 0 when its socket is there.
+has_wayland() {
+  W_DIR="${XDG_RUNTIME_DIR:-/run/0-runtime-dir}"; W_SOCK="${WAYLAND_DISPLAY:-wayland-1}"
+  [ -S "$W_DIR/$W_SOCK" ] || { W_SOCK=wayland-0; [ -S "$W_DIR/$W_SOCK" ]; } || return 1
+  export XDG_RUNTIME_DIR="$W_DIR" WAYLAND_DISPLAY="$W_SOCK"
+}
 case "$MODEL" in
   *R36S*|*r36s*)   # RK3326, 640x480. Community fix by Coreilabs (github.com/coreilabs/flatout2-fix-r36s-darkosEN, MIT),
            # tested on an R36S with dArkOSen, where the game otherwise stayed on a black screen.
@@ -95,15 +116,21 @@ case "$MODEL" in
            export SDL_VIDEO_GL_DRIVER="${SDL_VIDEO_GL_DRIVER:-libGLESv2.so}" SDL_VIDEO_EGL_DRIVER="${SDL_VIDEO_EGL_DRIVER:-libEGL.so}"
            export FO2_CPU_BOOST="${FO2_CPU_BOOST:-0}"                       # as tested: the system's CPU maximum
            export FO2_VIDEO_THREADS="${FO2_VIDEO_THREADS:-3}" FO2_VIDEO_FAST="${FO2_VIDEO_FAST:-1}" ;;
-  *Pixel2*) DEFAULT_DRIVER=wayland; DEFAULT_RENDER=640x480; DEFAULT_CAP=60   # ROCKNIX under Sway, GKD Pixel II (Cortex-A35, Mali-G31)
-           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/0-runtime-dir}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
-           export FO2_SWAP_ABXY="${FO2_SWAP_ABXY:-1}"                       # its mapping has A/B and X/Y the other way round
+  *Pixel2*) DEFAULT_RENDER=640x480; DEFAULT_CAP=60   # GKD Pixel II (Cortex-A35, Mali-G31)
+           # ROCKNIX runs Sway (Wayland); other systems (ZyperOS...) have no compositor: KMSDRM there.
+           if has_wayland; then
+             DEFAULT_DRIVER=wayland
+             export FO2_SWAP_ABXY="${FO2_SWAP_ABXY:-1}"                     # ROCKNIX's mapping has A/B and X/Y the other way round
+           else
+             DEFAULT_DRIVER=KMSDRM                                           # ZyperOS: its mapping is already the right way round
+           fi
            export FO2_VIDEO_THREADS="${FO2_VIDEO_THREADS:-3}" FO2_VIDEO_FAST="${FO2_VIDEO_FAST:-1}" ;;
   *RG351*) DEFAULT_DRIVER=KMSDRM; DEFAULT_RENDER=480x320; DEFAULT_CAP=60   # dArkOS, RK3326, 480x320 panel mounted rotated
            case "$MODEL" in *RG351MP*|*RG351V*) DEFAULT_RENDER=640x480 ;; esac   # their panel is 640x480
            export FO2_SWAP_ABXY="${FO2_SWAP_ABXY:-1}"                       # its mapping has A/B and X/Y the other way round
            export FO2_VIDEO_THREADS="${FO2_VIDEO_THREADS:-3}" FO2_VIDEO_FAST="${FO2_VIDEO_FAST:-1}" ;;   # lighter video decoding
-  *RG34XX*) DEFAULT_DRIVER=mali;  DEFAULT_RENDER=648x432; DEFAULT_CAP=60 ;;   # Knulli, RG34XX-SP
+  *RG34XX*) DEFAULT_RENDER=648x432; DEFAULT_CAP=60   # RG34XX-SP: Knulli and muOS (Mali's own driver), ROCKNIX (Wayland)
+           if has_wayland; then DEFAULT_DRIVER=wayland; else DEFAULT_DRIVER=mali; fi ;;
   *)  # A console nobody has tested: SDL picks the video driver (mali when there is no DRM device), the render size
       # follows the screen with at most 480 lines, the frame rate limit is the prudent one.
       DEFAULT_DRIVER=""; [ -e /dev/dri/card0 ] || DEFAULT_DRIVER=mali
@@ -122,6 +149,7 @@ esac
 wsys() { echo "$2" | $ESUDO tee "$1" > /dev/null 2>&1; }
 
 [ -n "${SDL_VIDEODRIVER:-$DEFAULT_DRIVER}" ] && export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-$DEFAULT_DRIVER}"
+echo "Video driver: ${SDL_VIDEODRIVER:-SDL default}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run}"   # PipeWire's socket on Knulli
 [ -n "$sdl_controllerconfig" ] && export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export NFSU2_SHOW_FPS="${FO2_SHOW_FPS:-0}"              # FPS counter, hidden at launch (L2 + R2 or Select + R3 toggles it)
@@ -163,8 +191,8 @@ putdw() {  # little-endian dword $2 at byte $1 of device.cfg
     | dd of="$DEVICE" bs=1 seek="$1" conv=notrunc status=none
 }
 RW=${FO2_RENDER%x*}; RH=${FO2_RENDER#*x}
-if [ -f "$DEVICE" ] && [ "$(stat -c %s "$DEVICE")" -ge 132 ] && [ "$RW" -gt 0 ] 2>/dev/null && [ "$RH" -gt 0 ] 2>/dev/null; then
-  putdw 120 "$RW"; putdw 124 "$RH"; putdw 128 32
+if [ -f "$DEVICE" ] && [ "$(wc -c < "$DEVICE" | tr -d " ")" -ge 132 ] && [ "$RW" -gt 0 ] 2>/dev/null && [ "$RH" -gt 0 ] 2>/dev/null; then
+  putdw 120 "$RW" && putdw 124 "$RH" && putdw 128 32 && echo "device.cfg: display mode set to ${RW}x${RH}" || echo "device.cfg: could not set the display mode (the game will reset its settings to the highest)"
 fi
 
 # Lowest visual settings at every launch (the handheld needs them all): textures, track detail and
@@ -221,6 +249,13 @@ if [ "${FO2_CPU_BOOST:-1}" != "0" ]; then
     wsys "$pol/scaling_governor" performance
   done
 fi
+# The clocks as the game starts, in log.txt (a system that refuses the writes above shows here).
+for pol in /sys/devices/system/cpu/cpufreq/policy*; do
+  [ -f "$pol/scaling_cur_freq" ] && echo "CPU ${pol##*/}: $(cat "$pol/scaling_governor") $(( $(cat "$pol/scaling_cur_freq") / 1000 )) MHz (max $(( $(cat "$pol/scaling_max_freq") / 1000 )), hardware $(( $(cat "$pol/cpuinfo_max_freq") / 1000 )))"
+done
+for dev in /sys/class/devfreq/*; do
+  [ -f "$dev/cur_freq" ] && echo "devfreq ${dev##*/}: $(cat "$dev/governor" 2>/dev/null) $(( $(cat "$dev/cur_freq") / 1000000 )) MHz (min $(( $(cat "$dev/min_freq") / 1000000 )), max $(( $(cat "$dev/max_freq") / 1000000 )))"
+done
 
 (
   while sleep 10; do
