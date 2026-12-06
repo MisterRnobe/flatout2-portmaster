@@ -81,7 +81,7 @@ FlatOut 2 (PC) statically recompiled to native ARM64 Linux, as a PortMaster-styl
 
 **Transparency:** this port was developed entirely with Claude, Anthropic's AI, which wrote the code. My own part was testing it on real consoles, analysing the results and proposing improvements.
 
-> **New in 2.2.0:** the port shows its version at launch and tells you when a newer release is out. **New in 2.1.0:** the port accepts other releases of the game (GOG, Steam, retail patch 1.2), see [What you need](#what-you-need). **New in 2.0.0:** [LAN multiplayer](#lan-multiplayer) between consoles and with a Windows PC, and native gamepad support with **analog steering** (progressive d-pad steering on consoles without a stick). [Download it from the Releases](https://github.com/badcats72/flatout2-portmaster/releases/latest).
+> **New in 2.3.0:** [online multiplayer](#online-multiplayer) through OpenSpy, with other consoles and with PC players. **New in 2.2.0:** the port shows its version at launch and tells you when a newer release is out. **New in 2.1.0:** the port accepts other releases of the game (GOG, Steam, retail patch 1.2), see [What you need](#what-you-need). **New in 2.0.0:** [LAN multiplayer](#lan-multiplayer) between consoles and with a Windows PC, and native gamepad support with **analog steering** (progressive d-pad steering on consoles without a stick). [Download it from the Releases](https://github.com/badcats72/flatout2-portmaster/releases/latest).
 
 <!-- SCREENSHOTS: one per console, same place in the game, FPS counter visible -->
 
@@ -130,7 +130,14 @@ The port was made and tested with the **Zoom Platform** version of the game (v2.
 
 **Other versions** (GOG, Steam, retail with patch 1.2) are accepted when their `FlatOut2.exe` is the same 1.2 build: the port compares it with the tested one, and shows a notice in the game for its first seconds. If you meet a bug with such a version, please [open an issue](https://github.com/badcats72/flatout2-portmaster/issues) with `ports/flatout2/log.txt`. An executable from another build, or packed / encrypted by a DRM (the retail CDs' SecuROM or StarForce), is refused with a message.
 
-The game also needs `d3dx9_30.dll` in its folder. If your release does not have it, copy it from a Windows PC: `C:\Windows\SysWOW64\d3dx9_30.dll`.
+### d3dx9_30.dll
+
+The game also needs `d3dx9_30.dll`, next to `FlatOut2.exe` (so in `ports/flatout2/gamedata/`). It is a Microsoft DirectX file: the port cannot include it. Some releases have it in their folder already. If yours does not, either:
+
+- **From a Windows PC:** copy `C:\Windows\SysWOW64\d3dx9_30.dll` (the 32-bit one: not the one in `System32`).
+- **From Microsoft:** download the [DirectX End-User Runtimes (June 2010)](https://www.microsoft.com/en-us/download/details.aspx?id=8109) (`directx_Jun2010_redist.exe`, 96 MB). Open it with [7-Zip](https://www.7-zip.org/), then open `Apr2006_d3dx9_30_x86.cab` inside it: the DLL is in there.
+
+If the DLL is missing, the launcher says so when it starts.
 
 ## Install
 
@@ -175,7 +182,12 @@ The game's own Options > Controls menu can remap the controls and set the steeri
 
 ## Online multiplayer
 
-Choose **Online (PC)** or **Online (Zoom Platform)** in the multiplayer menu. OpenSpy lists the two editions separately. Choose the catalog that matches the room you want to join. A hosted room appears in the selected catalog.
+Races over the Internet through [OpenSpy](https://openspy.net), the community replacement of the closed GameSpy servers. In the game, choose Multiplayer, then **Online (PC)** or **Online (Zoom Platform)**: OpenSpy keeps the rooms of the PC (Steam, GOG) and Zoom Platform releases in two separate lists, and a room you create appears in the list you picked. Then *Find Games* to join a room, or *Create Game* to host one. Tested between an RG34XX-SP and a GKD Pixel II, and by joining a PC player's room.
+
+- Your name online is the name of the game profile you chose at start-up.
+- Only players with the same game data can see each other's rooms (the game compares a checksum of its main script).
+- Without a network, the game starts and plays as usual: only the online menu cannot connect. `FO2_ONLINE=0` in `fo2.env` takes the online entry out of the menu.
+- The online support comes from [MisterRnobe](https://github.com/MisterRnobe) via [PR #6](https://github.com/badcats72/flatout2-portmaster/pull/6).
 
 ## LAN multiplayer
 
@@ -196,8 +208,8 @@ Up to 8 players over the same Wi-Fi network: in the game, choose Multiplayer, th
 
 ## Known problems
 
-- Online play is not available (LAN only).
-- On weak Wi-Fi, a console can lose its connection during a LAN race.
+- Online play is new in 2.3.0 and few people play FlatOut 2 online: the room lists are often empty.
+- On weak Wi-Fi, a console can lose its connection during a LAN or online race.
 - Small graphical glitches can appear with the sparks when cars touch.
 - On RK3326 consoles, big crashes can still drop the frame rate for a moment.
 - Short silences can remain in the music during loading screens.
@@ -211,7 +223,7 @@ Up to 8 players over the same Wi-Fi network: in the game, choose Multiplayer, th
 
 ## Version
 
-Current version: **2.2.1**. See the [Releases](https://github.com/badcats72/flatout2-portmaster/releases) for what changed.
+Current version: **2.3.0**. See the [Releases](https://github.com/badcats72/flatout2-portmaster/releases) for what changed.
 
 ## Advanced settings
 
@@ -228,7 +240,9 @@ Optional file `ports/flatout2/fo2.env`, one `VARIABLE=value` per line:
 | `FO2_DPAD_RAMP_MS=150` | Time for the d-pad to reach full steering, in milliseconds (0: at once) |
 | `FO2_DIRECTINPUT_PAD=0` | Keyboard controls of 1.x (digital steering) instead of the gamepad |
 | `FO2_LAN=0` | LAN off |
+| `FO2_ONLINE=0` | Hides both online entries in the multiplayer menu |
 | `FO2_WIFI_AWAKE=0` | Leave the Wi-Fi's power saving on during LAN games |
+| `FO2_NET_TRACE=1` | Logs socket diagnostics and saves bounded OpenSpy directory captures separately for debugging |
 | `FO2_UPDATE_CHECK=0` | No check for a newer release at launch |
 | `FO2_ANY_EXE=1` | Try a `FlatOut2.exe` that the port refuses (for testing only: it will most likely crash) |
 | `NFSU2_PARALLEL_THREADS=` | Empty: the sound engine's threads take turns with the game again, as in 1.0.0. Only for diagnosing a sound problem |
@@ -239,6 +253,6 @@ The code of the port is in this repository, under the MIT license (see `LICENSE`
 
 ## Credits
 
-Bugbear Entertainment and Empire Interactive made the game. The R36S launcher profile comes from the community fix by [Coreilabs](https://github.com/coreilabs/flatout2-fix-r36s-darkosEN) (MIT). The recompilation runtime comes from the [NFSU2 recompiled port](https://github.com/manuelpllull/nfsu2-recompiled-r36s) (MIT), built with [pcrecomp](https://github.com/sp00nznet/pcrecomp) (MIT), with MojoShader (zlib) and stb (public domain or MIT). FFmpeg is the console's own. See `THIRD_PARTY_NOTICES.md`.
+Bugbear Entertainment and Empire Interactive made the game. The OpenSpy online support comes from [MisterRnobe](https://github.com/MisterRnobe). The R36S launcher profile comes from the community fix by [Coreilabs](https://github.com/coreilabs/flatout2-fix-r36s-darkosEN) (MIT). The recompilation runtime comes from the [NFSU2 recompiled port](https://github.com/manuelpllull/nfsu2-recompiled-r36s) (MIT), built with [pcrecomp](https://github.com/sp00nznet/pcrecomp) (MIT), with MojoShader (zlib) and stb (public domain or MIT). FFmpeg is the console's own. See `THIRD_PARTY_NOTICES.md`.
 
 This project is not affiliated with or endorsed by the game's rights holders. FlatOut is a trademark of its respective owner.
