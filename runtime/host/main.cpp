@@ -442,7 +442,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signalHandler);
 
     std::printf("====================================================\n");
-    std::printf(" Alien Shooter 2 Reloaded - recompiled, Linux ARM64 \n");
+    std::printf(" FlatOut 2 - recompiled, Linux ARM64               \n");
     std::printf(" Game Directory: %s                                \n", config.gameDir.c_str());
     std::printf(" Frame Rate Cap: %u FPS                            \n", config.frameLimit);
     std::printf(" Language:       %s                                \n", config.language.c_str());
@@ -505,7 +505,7 @@ int main(int argc, char** argv) {
     Uint32 windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
 
     g_window = SDL_CreateWindow(
-        "Alien Shooter 2: Reloaded",
+        "FlatOut 2",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         static_cast<int>(config.screenWidth), static_cast<int>(config.screenHeight),
         windowFlags
@@ -515,7 +515,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "SDL window with an alpha channel failed (%s); retrying without\n", SDL_GetError());
         SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
         g_window = SDL_CreateWindow(
-            "Alien Shooter 2: Reloaded",
+            "FlatOut 2",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
             static_cast<int>(config.screenWidth), static_cast<int>(config.screenHeight),
             windowFlags

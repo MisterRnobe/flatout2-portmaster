@@ -66,7 +66,7 @@ EXE_MD5=$(md5sum "$EXE" | cut -d' ' -f1)
 if [ "$EXE_MD5" = "1f8cae2b47276ca134750ba438aa35ca" ]; then
   echo "FlatOut2.exe: the tested version (GOG / Zoom v2.1.0.9)"
 else
-  echo "FlatOut2.exe: MD5 $EXE_MD5, $(stat -c %s "$EXE") bytes: not the tested version (1f8cae2b47276ca134750ba438aa35ca), trying it"
+  echo "FlatOut2.exe: MD5 $EXE_MD5, $(wc -c < "$EXE" | tr -d " ") bytes: not the tested version (1f8cae2b47276ca134750ba438aa35ca), trying it"
 fi
 # d3dx9_30.dll (DirectX 9, June 2006) is needed: some releases install it with DirectX instead of in the game's folder.
 if [ -z "$(find gamedata -maxdepth 1 -type f -iname d3dx9_30.dll | head -1)" ]; then
@@ -163,8 +163,8 @@ putdw() {  # little-endian dword $2 at byte $1 of device.cfg
     | dd of="$DEVICE" bs=1 seek="$1" conv=notrunc status=none
 }
 RW=${FO2_RENDER%x*}; RH=${FO2_RENDER#*x}
-if [ -f "$DEVICE" ] && [ "$(stat -c %s "$DEVICE")" -ge 132 ] && [ "$RW" -gt 0 ] 2>/dev/null && [ "$RH" -gt 0 ] 2>/dev/null; then
-  putdw 120 "$RW"; putdw 124 "$RH"; putdw 128 32
+if [ -f "$DEVICE" ] && [ "$(wc -c < "$DEVICE" | tr -d " ")" -ge 132 ] && [ "$RW" -gt 0 ] 2>/dev/null && [ "$RH" -gt 0 ] 2>/dev/null; then
+  putdw 120 "$RW" && putdw 124 "$RH" && putdw 128 32 && echo "device.cfg: display mode set to ${RW}x${RH}" || echo "device.cfg: could not set the display mode (the game will reset its settings to the highest)"
 fi
 
 # Lowest visual settings at every launch (the handheld needs them all): textures, track detail and
