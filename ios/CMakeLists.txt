@@ -74,7 +74,7 @@ target_include_directories(fo2_mojo PRIVATE "${MOJO}")
 add_executable(FlatOut2 MACOSX_BUNDLE
     "${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/ios_touch_icons.mm" "${RT}/host/main.cpp"
     "${RT}/guest/guest_runtime.cpp" "${RT}/guest/d3d9_bridge.cpp"
-    "${RT}/native/as2_native.c" "${RT}/native/fo2_video.c"
+    "${RT}/native/port_native.c" "${RT}/native/fo2_video.c"
     "${RT}/d3d9_metal/adapter.cpp" "${RT}/d3d9_metal/shaders.cpp"
     "${RT}/d3d9_metal/renderer.mm" "${RT}/d3d9_metal/checks.cpp")
 target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES} ${MOJO_DEFINES}

@@ -5,9 +5,7 @@
 #include <cstdint>
 #include <cstring>
 namespace fo2render {
-// Compatibility repair used by the existing GLES backend for incomplete FO2
-// particle slots. Preserve legitimate doubled strip connectors between
-// emitters.
+// Repair incomplete FO2 particle slots. Preserve doubled strip connectors between emitters.
 inline size_t repairParticleStrip(uint8_t *vertices, size_t count,
                                   float jump = 4) {
   constexpr size_t stride = 24;

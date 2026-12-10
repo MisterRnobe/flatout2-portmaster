@@ -5,7 +5,7 @@ This project builds on the work of others. FlatOut 2 itself belongs to its right
 - **NFSU2 recompiled port** (https://github.com/manuelpllull/nfsu2-recompiled-r36s): the runtime and part of the scripts come from it. Its code is released under the MIT License.
 - **MojoShader** (`third_party/mojoshader`, zlib license, see its `LICENSE.txt`), distributed unmodified.
 - **stb** (`third_party/stb`), public domain or MIT.
-- **SDL2, EGL, OpenGL ES and other headers** in `runtime/sdk`, under their own licenses.
+- **SDL2 and other headers** in `runtime/sdk`, under their own licenses.
 - **pcrecomp** (https://github.com/sp00nznet/pcrecomp) is used to build the port. Its license:
 
 ```

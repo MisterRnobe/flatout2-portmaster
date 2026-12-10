@@ -4,7 +4,7 @@
 // Each handler is stdcall: ret(value, argument count). Calls that the game has not needed yet in a real
 // way log once ("FO2 import") so the log shows where work is still missing.
 
-#include "vkbd_font.h"   // runtime/d3d9_gles: DejaVu Sans Bold 12 px atlas, used by DrawText below
+#include "../render/vkbd_font.h"   // DejaVu Sans Bold 12 px atlas, used by DrawText below
 
 namespace win32x {
 

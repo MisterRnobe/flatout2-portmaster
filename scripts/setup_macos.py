@@ -16,8 +16,6 @@ def dependency(name,url,commit):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--game-dir',type=Path,required=True)
-    ap.add_argument('--angle-dir',type=Path,help='Folder containing ARM64 libEGL.dylib and libGLESv2.dylib')
-    ap.add_argument('--metal-only', action='store_true', help='Skip ANGLE setup for native Metal')
     args=ap.parse_args()
     if sys.platform!='darwin' or os.uname().machine!='arm64':ap.error('Apple Silicon macOS is required')
     game=args.game_dir.expanduser().resolve()
@@ -37,16 +35,6 @@ def main():
         marker.write_text(key)
     out=ROOT/'work/macos';inc=out/'include';inc.mkdir(parents=True,exist_ok=True)
     for p in (nfs/'ports/r36s/sdk/include/recomp32').glob('*.h'):shutil.copy2(p,inc/p.name)
-    candidates=[args.angle_dir] if args.angle_dir else [
-        Path('/Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries'),
-        Path('/Applications/Claude.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries')]
-    angle=next((p for p in candidates if p and (p/'libEGL.dylib').exists() and (p/'libGLESv2.dylib').exists()),None)
-    if not angle and not args.metal_only:ap.error('ANGLE libraries not found; supply --angle-dir')
-    lib=out/'lib';lib.mkdir(exist_ok=True)
-    for name in ([] if args.metal_only else ['libEGL.dylib','libGLESv2.dylib']):
-        dest=lib/name;shutil.copy2(angle/name,dest)
-        run('install_name_tool','-id','@rpath/'+name,dest)
-        run('codesign','--force','--sign','-',dest)
     lift=ROOT/'work/lift';lift.mkdir(exist_ok=True)
     shutil.copy2(exe,lift/'FlatOut2.exe')
     dll=next((p for p in game.iterdir() if p.name.lower()=='d3dx9_30.dll'),None)
