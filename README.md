@@ -65,6 +65,7 @@ Open **FlatOut 2** on the phone. The launcher lets you choose the render resolut
 ## Validation
 
 ```sh
+python3 scripts/build_macos.py
 ./work/metal/fo2-metal gamedata --check-runtime
 FO2_DEBUG_VIEW=ssr FO2_SSR_MATERIALS=1 ./work/metal/fo2-metal --metal-check
 work/venv/bin/python scripts/check_ios_build.py
