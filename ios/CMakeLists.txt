@@ -87,7 +87,7 @@ set_source_files_properties("${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layou
     "${RT}/d3d9_metal/renderer.mm"
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(FlatOut2 PRIVATE "${SDK}/dxvk" "${RT}/host" "${RT}/guest"
-    "${RT}/native" "${RT}/d3d9_gles" "${ROOT}/work/ios/include" "${ROOT}/work/metal/include"
+    "${RT}/native" "${ROOT}/work/ios/include" "${ROOT}/work/metal/include"
     "${SDK}/recomp32" "${SDK}/win32hle" "${SDK}" "${GEN}" "${MOJO}")
 target_include_directories(FlatOut2 SYSTEM PRIVATE "${DX}" "${DX}/windows" "${DX}/directx")
 # The compatibility SDK also vendors Linux SDL headers. Always select the

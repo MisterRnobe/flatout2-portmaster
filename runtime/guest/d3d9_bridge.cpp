@@ -35,30 +35,10 @@ extern "C" void dxvkAndroidSetWindow(ANativeWindow* window);
 extern "C" HWND dxvkAndroidGetWindowHandle();
 extern "C" void dxvkAndroidSetRenderSize(uint32_t width,uint32_t height);
 
-#if !defined(NFS_R36S)
-extern "C" IDirect3D9* Direct3DCreate9_GLES(UINT sdk);
-extern "C" void glesAndroidSetWindow(void* window);
-extern "C" HWND glesAndroidGetWindowHandle();
-extern "C" void glesAndroidSetRenderSize(uint32_t width,uint32_t height);
-extern "C" uint32_t glesGetD3D9PresentCount();
-#endif
-
-static bool s_useGles = false;
-void setD3D9Renderer(const char* renderer) {
-    s_useGles = (renderer && std::strcmp(renderer, "gles") == 0);
-}
-bool isD3D9Gles() {
-    return s_useGles;
-}
-
 void setD3D9RenderSize(unsigned width,unsigned height){
-#if !defined(NFS_R36S)
-    if(s_useGles) glesAndroidSetRenderSize(width,height);
-    else
-#endif
     dxvkAndroidSetRenderSize(width,height);
 }
-#if !defined(__ANDROID__) && !defined(NFS_R36S) && !defined(NFS_GLES)
+#if !defined(__ANDROID__) && !defined(NFS_R36S)
 extern "C" ANativeWindow* dxvkCreateTestWindow();
 extern "C" void dxvkDestroyTestWindow(ANativeWindow* window);
 #endif
@@ -229,7 +209,7 @@ void configureD3D9Bridge(void* base,uint32_t (*allocator)(uint32_t),void (*deall
     if(!std::getenv("DXVK_STATE_CACHE_PATH"))setenv("DXVK_STATE_CACHE","0",1);
     setenv("DXVK_LOG_PATH","none",1);
 #endif
-#if !defined(__ANDROID__) && !defined(NFS_R36S) && !defined(NFS_GLES)
+#if !defined(__ANDROID__) && !defined(NFS_R36S)
     if(std::getenv("NFS_D3D9_TEST_DISPLAY")){auto window=dxvkCreateTestWindow();if(!window)throw std::runtime_error("Xlib test display unavailable");setD3D9HostWindow(window);acknowledgeD3D9Surface(true);}
 #endif
 }
@@ -252,16 +232,12 @@ static void shutdownD3D9BridgeNow(){
         uint32_t table;std::memcpy(&table,pointer(it->first),4);freeGuest(table);freeGuest(it->first);addresses.erase(object.native);it=objects.erase(it);
     }
     surfaceRequested=false;surfaceAvailable=false;
-#if !defined(__ANDROID__) && !defined(NFS_R36S) && !defined(NFS_GLES)
+#if !defined(__ANDROID__) && !defined(NFS_R36S)
     if(std::getenv("NFS_D3D9_TEST_DISPLAY")){auto window=hostWindow.load();setD3D9HostWindow(nullptr);dxvkDestroyTestWindow(window);}
 #endif
 }
 void setD3D9HostWindow(ANativeWindow* window){
     hostWindow=window;
-#if !defined(NFS_R36S)
-    if(s_useGles) glesAndroidSetWindow(window);
-    else
-#endif
     dxvkAndroidSetWindow(window);
 }
 bool d3d9RequestsSurface(){return surfaceRequested;}
@@ -277,11 +253,6 @@ uint32_t createGuestD3D9(uint32_t sdk){
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Direct3DCreate9 sdk=%u (render thread)",sdk);
     return created;
 #else
-    if(s_useGles) {
-        auto native = Direct3DCreate9_GLES(sdk);
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","GLES native Direct3DCreate9 sdk=%u",sdk);
-        return wrap(native,Kind::D3D9);
-    }
     auto native=Direct3DCreate9(sdk);
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","DXVK native Direct3DCreate9 sdk=%u",sdk);
     return wrap(native,Kind::D3D9);
@@ -306,10 +277,9 @@ void noteVertexDeclaration(const D3DVERTEXELEMENT9* elements){
 bool deviceResetPending=false;
 static std::atomic<uint32_t> s_presentCount{0};
 #if defined(NFS_R36S)
-extern "C" uint32_t getD3D9PresentCount();   // d3d9_gles.cpp
+extern "C" uint32_t getD3D9PresentCount();   // d3d9_metal/adapter.cpp
 #else
 extern "C" uint32_t getD3D9PresentCount() {
-    if(s_useGles) return glesGetD3D9PresentCount();
     return s_presentCount.load(std::memory_order_relaxed);
 }
 #endif
@@ -345,9 +315,7 @@ static uint32_t dispatchGuestD3D9Inner(uint32_t token,const uint32_t* args,uint3
         if(!window||deviceResetPending)return D3DERR_DEVICELOST;
         auto source=static_cast<const RECT*>(pointer(args[1])),destination=static_cast<const RECT*>(pointer(args[2]));
         auto dirty=static_cast<const RGNDATA*>(pointer(args[4]));
-#if !defined(NFS_GLES)
         s_presentCount.fetch_add(1, std::memory_order_relaxed);
-#endif
         return kind==2?static_cast<IDirect3DDevice9*>(object)->Present(source,destination,window,dirty):
             static_cast<IDirect3DSwapChain9*>(object)->Present(source,destination,window,dirty,args[5]);
     }
@@ -402,16 +370,12 @@ static uint32_t dispatchGuestD3D9Inner(uint32_t token,const uint32_t* args,uint3
         case 15:*argumentCount=2;return d3d->GetAdapterMonitor(args[1])?0xf0000300:0;
         case 16:{
             *argumentCount=7;auto p=static_cast<const uint32_t*>(pointer(args[5]));if(!p||!args[6])return D3DERR_INVALIDCALL;
-            if(!hostWindow.load())throw std::runtime_error("D3D9 CreateDevice requires Android surface");
+            if(!hostWindow.load())throw std::runtime_error("D3D9 CreateDevice requires a host window");
 #if !defined(NFS_R36S)
-            if(!s_useGles){
-                surfaceRequested=true;auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-                while(!surfaceAvailable){if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("Android surface handover timed out");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
-            }
-            auto window=s_useGles ? glesAndroidGetWindowHandle() : dxvkAndroidGetWindowHandle();
-#else
-            auto window=dxvkAndroidGetWindowHandle();
+            surfaceRequested=true;auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            while(!surfaceAvailable){if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("Android surface handover timed out");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
 #endif
+            auto window=dxvkAndroidGetWindowHandle();
             if(!window)return D3DERR_DEVICELOST;
             D3DPRESENT_PARAMETERS parameters{};parameters.BackBufferWidth=p[0];parameters.BackBufferHeight=p[1];parameters.BackBufferFormat=static_cast<D3DFORMAT>(p[2]);parameters.BackBufferCount=hostBackBufferCount(p[3]);
             parameters.MultiSampleType=static_cast<D3DMULTISAMPLE_TYPE>(p[4]);parameters.MultiSampleQuality=p[5];parameters.SwapEffect=static_cast<D3DSWAPEFFECT>(p[6]);parameters.hDeviceWindow=window;
@@ -423,12 +387,7 @@ static uint32_t dispatchGuestD3D9Inner(uint32_t token,const uint32_t* args,uint3
             // here with the reason instead.
             static unsigned failures=0;failures=FAILED(status)?failures+1:0;
             if(FAILED(status)&&failures<2)return status;
-            if(FAILED(status)){
-                if(s_useGles)throw std::runtime_error("La GPU no pudo crear el dispositivo grafico (OpenGL ES, CreateDevice "+
-                    std::to_string(uint32_t(status))+").");
-                else throw std::runtime_error("La GPU no pudo crear el dispositivo grafico (Vulkan, CreateDevice "+
-                    std::to_string(uint32_t(status))+"). Usa \"Probar driver\" en el launcher para ver que le falta.");
-            }
+            if(FAILED(status))throw std::runtime_error("D3D9 CreateDevice failed: "+std::to_string(uint32_t(status)));
             write(args[6],wrap(device,Kind::Device));return status;
         }
         }

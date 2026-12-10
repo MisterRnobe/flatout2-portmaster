@@ -16,7 +16,7 @@ param(
     [string]$BigOpt = '-O2',
     # without the local x87 window (NFS_X87_LW): the annotations stay inert, every function uses the global stack
     [switch]$NoLW,
-    # more compiler flags, e.g. -ffunction-sections for a link ordered by build_host.ps1 -OrderFile
+    # Extra compiler flags for the upstream Linux guest toolchain.
     [string[]]$ExtraFlags = @()
 )
 $ErrorActionPreference = 'Stop'
