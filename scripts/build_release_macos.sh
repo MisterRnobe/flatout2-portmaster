@@ -8,7 +8,7 @@ mkdir -p work
 python3 -m venv work/venv
 py="$PWD/work/venv/bin/python"
 "$py" -m pip install capstone==5.0.7 pefile==2024.8.26
-"$py" scripts/setup_macos.py --metal-only --game-dir "$1"
+"$py" scripts/setup_macos.py --game-dir "$1"
 prefix="$PWD/work/portable-sdk"
 build_sdl() {
     local name="$1" repo="$2" rev="$3" source="work/portable-$1-src" build="work/portable-$1-build"
@@ -24,7 +24,7 @@ build_sdl sdl3 SDL 829a65d769d935c4852f8159e964312c0957260a -DSDL_SHARED=ON -DSD
 build_sdl sdl2 sdl2-compat e4df8a55f20da762290a78c2bbe8f8d89d01486a -DSDL2COMPAT_STATIC=OFF
 "$py" scripts/build_video_macos.py
 "$py" scripts/lift_macos.py
-"$py" scripts/build_macos.py --renderer metal --production
+"$py" scripts/build_macos.py --production
 "$py" scripts/research_water_physics.py --output work/production/catalog
 output="work/dist/$(date -u +%Y%m%dT%H%M%SZ)/FlatOut 2.app"
 "$py" scripts/package_macos_app.py --output "$output"

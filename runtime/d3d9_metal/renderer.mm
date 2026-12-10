@@ -1,5 +1,5 @@
-#include "../d3d9_gles/vkbd.h"
-#include "../d3d9_gles/vkbd_font.h"
+#include "../render/vkbd.h"
+#include "../render/vkbd_font.h"
 #include "../render/commands.h"
 #include "../render/diagnostic_ppm.h"
 #include "../render/state_keys.h"

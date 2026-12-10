@@ -22,17 +22,16 @@ The launcher remembers settings in `~/Library/Application Support/FlatOut2Metal/
 
 ## Developer builds and earlier porting notes
 
-Use `python3 scripts/build_macos.py --renderer metal` and `./LaunchDev.command` for RT experiments, diagnostic marks, and in-game reflection controls. The developer build writes to `work/metal`; the production executable and launcher live under `work/production`.
+Use `python3 scripts/build_macos.py` and `./LaunchDev.command` for RT experiments, diagnostic marks, and in-game reflection controls. The developer build writes to `work/metal`; the production executable and launcher live under `work/production`.
 
-### Legacy GLES build requirements
+### Developer build requirements
 
 - Apple Silicon Mac and Xcode command line tools. The code targets macOS 13+, but installed dependencies must support your OS; this local build was validated on macOS 26.6.2 with SDL2-compat 2.32.74 built for macOS 26.
 - Homebrew `llvm`, `sdl2`, `python`, plus Git and Make. The local video decoder is built from pinned FFmpeg source and does not depend on Homebrew FFmpeg.
 - Python packages `capstone==5.0.7` and `pefile==2024.8.26`.
-- ARM64 ANGLE `libEGL.dylib` and `libGLESv2.dylib`. Setup can copy these from an installed Visual Studio Code or Claude; alternatively pass `--angle-dir /path/to/angle`. These libraries are local build dependencies and are not committed.
 - Your game installation, with `FlatOut2.exe` MD5 `1f8cae2b47276ca134750ba438aa35ca`, `d3dx9_30.dll`, `filesystem`, and the BFS archives it lists. Some current Steam installations have this compatible Zoom executable; the checksum is what matters.
 
-### Building the legacy GLES version
+### Building the developer executable
 
 ```sh
 brew install llvm sdl2 python
@@ -49,11 +48,13 @@ Setup pins `pcrecomp` to `35548b8d0fd8aa853da67edcf7cd6134f6b9cdc7`, applies the
 
 EXE and DLL analysis run concurrently. Analysis needs several passes and can take a while. Generated files are reused on subsequent builds. After changing the executable, lifter or `config/`, remove `work/gen/` before lifting again. `JOBS=4` limits compilation concurrency; the default is six compiler processes. `CC` and `CXX` can override the Homebrew LLVM compilers.
 
-The macOS build reserves the guest address space at 1 TB through Mach VM, outside the low-address region reserved by macOS; the guest still uses its original 32-bit addresses. The executable is `work/macos/fo2`. `Play.command` selects the local ANGLE libraries and defaults to a 1280×800 window and 60 FPS. Set `ANGLE_DEFAULT_PLATFORM=gl` to use ANGLE’s OpenGL backend instead of Metal. Override `FO2_RENDER` (render size) and `NFSU2_SCREEN` (window size) as needed. F10 closes the game. Keyboard and SDL gamepads use the upstream mappings. Launch logs go to `work/macos/play.log`; the preceding log is kept as `work/macos/play.previous.log`.
+The macOS build reserves the guest address space at 1 TB through Mach VM, outside the low-address region reserved by macOS; the guest still uses its original 32-bit addresses. The executable is `work/metal/fo2-metal`. `Play.command` starts it with a 1280×800 window and a 60 FPS cap. Override `FO2_RENDER` (render size) and `NFSU2_SCREEN` (window size) as needed. F10 closes the game. Keyboard and SDL gamepads use the upstream mappings. Launch logs go to `work/metal/play.log`; the preceding log is kept as `work/metal/play.previous.log`.
 
 `gamedata/` is a separate local copy, using APFS copy-on-write when available. Its `Savegame/` is writable and independent of the source installation. Setup never overwrites an existing imported file or save. Neither game files nor saves belong in Git.
 
-## Validation
+## Validation and porting history
+
+Earlier validation notes record results from previous renderer implementations. Use the build commands above for this branch.
 
 `work/venv/bin/python tests/test_catalog_memory.py` compares compact and full-operand discovery for branches, jump tables and callbacks. `work/venv/bin/python tests/test_lift_boundaries.py` executes generated C to verify conditional tail transfers, fallthroughs and guest stack cleanup across catalog boundaries. D3DX lifting uses `--bounded` to partition reachable blocks at registered function entries. Cold blocks beyond the catalog size estimate stay in their caller when they have no dispatch entry; explicit fallthroughs preserve control flow across gaps. The PC EXE retains the upstream lift. D3DX uses the global x87 stack and Clang `musttail` transfers, so loops across recovered entries do not grow the native stack; the game code keeps the analyzed local-window optimization. The compact cache applies only to catalog discovery; lifting retains complete operands.
 
@@ -87,25 +88,25 @@ Winsock IPv4 addresses use a little-endian 16-bit family at offset zero; Darwin 
 
 Run `python3 scripts/check_network_macos.py --offline` for address ABI tests, omit `--offline` for TCP/UDP loopback, or use `--openspy` to also resolve and connect to `flatout2pc.ms8.openspy.net:28910`. `CheckNetwork.command` runs the last option from Terminal. Logs are `work/macos/network-offline.log`, `network-loopback.log` and `network-openspy.log`. The OpenSpy probe checks DNS and a TCP handshake only; obtaining a server list and joining a game still need an in-game test. Run the script in a normal user Terminal if the agent environment denies socket access.
 
-For a server search which stalls after TCP connect, run `PlayNetwork.command`, try the search, then exit the game. `FO2_NET_TRACE=1` records bounded TCP send/recv results and select readiness; raw bytes are captured only for port 28910 under `work/macos/network-trace/<pid>/`. After exit the launcher replays the captured request in a standalone Python socket and writes `work/macos/openspy-replay.log`, distinguishing a missing master response from game-side receive/processing. It does not decrypt the server list or join sessions. `python3 scripts/replay_openspy.py --offline` inspects the latest capture without networking. Normal `Play.command` leaves this capture disabled.
+For a server search which stalls after TCP connect, run `PlayNetwork.command`, try the search, then exit the game. `FO2_NET_TRACE=1` records bounded TCP send/recv results and select readiness; raw bytes are captured only for port 28910 under `work/metal/runs/<session>/network-trace/`. After exit the launcher replays the captured request in a standalone Python socket and writes `work/macos/openspy-replay.log`, distinguishing a missing master response from game-side receive/processing. It does not decrypt the server list or join sessions. `python3 scripts/replay_openspy.py --offline` inspects the latest capture without networking. Normal `Play.command` leaves this capture disabled.
 
 Darwin `poll()` loses readiness when the same descriptor appears in multiple entries with different event masks. The Winsock `select` adapter now polls each native descriptor once with merged masks, then projects readiness into the separate guest sets. Pending-connect `SO_ERROR` is read once and retained for guest `getsockopt`. The offline network check reproduces the old lost response on a local stream socket pair, verifies the merged-mask result, EOF and successful/failed connection readiness. `--check-runtime` additionally calls the actual HLE `select` and `recv` with one stream in read+exception sets and validates response bytes and guest stack cleanup. No external network is required for these regressions.
 
 ## Portable friend-test bundle
 
-`scripts/package_macos.py` stages `work/dist/FlatOut2-macOS-arm64` from the verified executable, imported game data and portable SDL libraries installed under `work/portable-sdk`. SDL3 release-3.4.18 (`829a65d769d935c4852f8159e964312c0957260a`) and sdl2-compat release-2.32.74 (`e4df8a55f20da762290a78c2bbe8f8d89d01486a`) are built unchanged with CMake Release, shared libraries, arm64 and `CMAKE_OSX_DEPLOYMENT_TARGET=13.0`; SDL2-compat uses that prefix to find SDL3. FFmpeg is rebuilt from clean objects with `MACOSX_DEPLOYMENT_TARGET=13.0` through `scripts/build_video_macos.py`.
+`scripts/package_macos.py` stages `work/dist/FlatOut2-Metal-macOS-arm64` from the verified executable, imported game data and portable SDL libraries installed under `work/portable-sdk`. SDL3 release-3.4.18 (`829a65d769d935c4852f8159e964312c0957260a`) and sdl2-compat release-2.32.74 (`e4df8a55f20da762290a78c2bbe8f8d89d01486a`) are built unchanged with CMake Release, shared libraries, arm64 and `CMAKE_OSX_DEPLOYMENT_TARGET=13.0`; SDL2-compat uses that prefix to find SDL3. FFmpeg is rebuilt from clean objects with `MACOSX_DEPLOYMENT_TARGET=13.0` through `scripts/build_video_macos.py`.
 
 The bundle rewrites library paths to its own `bin/lib`, signs and audits all Mach-O files, includes applicable library notices and corresponding FFmpeg source, and produces a SHA-256 manifest. It includes the user's game archives and EXE/DLL locally, but only a generic display/audio device configuration from Savegame; profiles, player saves and captured network traffic are excluded. Its `Play.command` uses only macOS shell tools and defaults to Russian / 1280x800 / 60 FPS. `Test.command` runs the native runtime check. Game files and release archives remain under ignored `work/` and must not be committed.
 
 ## Native Metal backend (experimental)
 
-The separate Metal build keeps the guest D3D9 ABI and the render-thread queue, then converts calls to owned resources and draw state in `runtime/render`. `runtime/d3d9_metal` implements the CPU adapter, shader translation and Objective-C++ GPU renderer. This binary links Metal directly, without ANGLE, EGL or GLES. The existing `Play.command` still selects GLES.
+The Metal build keeps the guest D3D9 ABI and the render-thread queue, then converts calls to owned resources and draw state in `runtime/render`. `runtime/d3d9_metal` implements the CPU adapter, shader translation and Objective-C++ GPU renderer. This binary links Metal directly, without ANGLE, EGL or GLES. `Play.command` starts the Metal developer executable.
 
 ```sh
 # Reuse already built guest objects:
-python3 scripts/build_macos.py --renderer metal --host-only
+python3 scripts/build_macos.py --host-only
 # Or compile the lifted guest sources as well:
-python3 scripts/build_macos.py --renderer metal
+python3 scripts/build_macos.py
 ./TestMetal.command
 # Subsequent launches:
 ./PlayMetal.command
@@ -126,10 +127,10 @@ The backend is scoped to FlatOut 2, not a complete D3D9 implementation. MSAA, vo
 Portable staging can select the backend explicitly:
 
 ```sh
-python3 scripts/package_macos.py --renderer metal
+python3 scripts/package_macos.py
 ```
 
-This creates `work/dist/FlatOut2-Metal-macOS-arm64` with SDL/FFmpeg and no ANGLE libraries, without changing the existing GLES distribution. Treat it as a test build until GPU/gameplay acceptance passes.
+This creates `work/dist/FlatOut2-Metal-macOS-arm64` with SDL/FFmpeg and no ANGLE libraries, using the Metal developer executable. Treat it as a test build until GPU/gameplay acceptance passes.
 
 The first menu launch exposed missing `t0`…`t3` interpolators in the unchanged Metal profile’s PS 1.1 output. The adapter now declares only texture coordinates read before their first full write and validates every emitted `input.<field>` reference and entry argument list. Project-owned bytecode lowering implements legacy TEXREG2AR/GB/RGB as coordinate moves plus TEX, preserving the destination sampler. All 73 captured shaders pass CPU translation. Regression checks compile legacy variants with and without fog; the GPU adapter test also checks textured PS 1.1 and dependent-read pixels. GPU validation of these fixes is pending. An asynchronous Metal exception now requests guest shutdown and logs the first error once; a failed Present also releases the producer’s frame wait.
 
@@ -182,7 +183,7 @@ User confirmed that opponent HP remains visible even after 10–15 seconds witho
 
 Metal now maps clockwise and counterclockwise stencil operations to separate Metal face descriptors, including comparison, stencil failure, depth failure and pass operations. Points/lines retain the ordinary stencil state. The depth/stencil cache uses delimited fields so different masks cannot alias. The existing `TestMetal.command` includes an adapter readback regression with opposite triangle winding and repeated two-sided/single-sided transitions. This follows [D3D9 face semantics](https://learn.microsoft.com/en-us/windows/win32/direct3d9/two-sided-stencil) and [Metal face descriptors](https://developer.apple.com/documentation/metal/mtldepthstencildescriptor/frontfacestencil). Host build, runtime checks and 87 captured shader translations pass; new GPU readback remains pending desktop execution.
 
-Loading crash follow-up: preserved the two incoming desktop logs as `work/metal/crash-before-stencil{,.previous}.log`. One fails in AppKit's layer-tree walk; the later run explicitly reports an all-zero corrupted Objective-C autorelease pool page and aborts on `com.apple.NSEventThread`. These are symptoms of host memory corruption, not evidence of a shader compiler failure. An isolated AddressSanitizer build (`--renderer metal --sanitize-address`) uses separate host/guest objects and a guest base at `0x200000000000`, because the normal 1 TiB guest reservation overlaps this macOS ASan runtime's shadow gap. The native crash handler is bypassed only in that diagnostic build to preserve sanitizer reports. The ordinary build and portable packager continue using the original binary/base. After local runtime acceptance, `TestMetalASan.command` selects the diagnostic executable for gameplay when `work/metal/asan.ready` is newer than the executable; `FO2_MEMORY_CHECK=0` disables it. Game logs still go to the usual files. This diagnosis remains open until a desktop sanitizer report identifies the invalid access.
+Loading crash follow-up: preserved the two incoming desktop logs as `work/metal/crash-before-stencil{,.previous}.log`. One fails in AppKit's layer-tree walk; the later run explicitly reports an all-zero corrupted Objective-C autorelease pool page and aborts on `com.apple.NSEventThread`. These are symptoms of host memory corruption, not evidence of a shader compiler failure. An isolated AddressSanitizer build (` --sanitize-address`) uses separate host/guest objects and a guest base at `0x200000000000`, because the normal 1 TiB guest reservation overlaps this macOS ASan runtime's shadow gap. The native crash handler is bypassed only in that diagnostic build to preserve sanitizer reports. The ordinary build and portable packager continue using the original binary/base. After local runtime acceptance, `TestMetalASan.command` selects the diagnostic executable for gameplay when `work/metal/asan.ready` is newer than the executable; `FO2_MEMORY_CHECK=0` disables it. Game logs still go to the usual files. This diagnosis remains open until a desktop sanitizer report identifies the invalid access.
 
 The relocated diagnostic build now passes `--check-runtime` (including lifted D3DX compilation) and all 87 captured shader CPU translations with AddressSanitizer enabled. Debug symbols were generated with `dsymutil work/metal/fo2-metal-asan`; acceptance marker `work/metal/asan.ready` enables it only while newer than the accepted executable. No desktop loading run or memory-corruption fix is claimed. Failed game runs are additionally archived as `work/metal/failures/play-<UTC timestamp>-<pid>.log`, preserving their original exit status.
 

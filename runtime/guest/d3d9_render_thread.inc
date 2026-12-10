@@ -1,9 +1,6 @@
 // R36S: D3D9 render thread (included by d3d9_bridge.cpp after dispatchGuestD3D9Inner).
 //
-// The game issues ~30k D3D9 calls per race frame from its one main thread. Executing them (D3D9->GLES
-// translation and the Mali driver's CPU work) used to happen on that same thread, so translation and
-// driver time added straight onto the game's frame time on one core of the R36S's four. Here every
-// D3D9 call executes on a dedicated render thread, which owns the GL context:
+// The dedicated render thread processes D3D9 calls and owns the backend's render state:
 //  - "deferred" calls (state setters, shader constants, draws, Present, texture AddRef/Release, state
 //    block Capture/Apply) are queued and return D3D_OK at once. Arguments are resolved to native
 //    objects and any data they point at (matrices, constants, user-pointer vertices...) is copied
@@ -11,8 +8,7 @@
 //  - every other call is synchronous: the queue drains, the call runs on the render thread through the
 //    normal dispatcher, and the guest waits for its result.
 // The guest builds frame N+1 while the render thread executes frame N (at most one frame in flight:
-// Present N waits for Present N-1). Only the render thread touches GL, the native D3D9 objects and,
-// apart from enqueue-time lookups made while it executes only deferred commands, the bridge's maps.
+// Present N waits for Present N-1). The render thread owns GPU work. Enqueue-time lookups use the bridge maps while it executes deferred commands.
 // NFSU2_RENDER_THREAD=0 disables it.
 #if defined(NFS_R36S)
 #include <condition_variable>
@@ -745,12 +741,9 @@ inline bool filterState(uint32_t method,const uint32_t* args,uint32_t* count){
 }
 // Guest thread: queue a deferrable call, or return false (the caller then runs it synchronously).
 // ---- Vertex/index buffers created and released without waiting for the render thread ----
-// A few game systems create and release dynamic buffers every frame (~2-3 CreateIndexBuffer/VertexBuffer and
-// final Releases per frame in a race); each was a synchronous call that drained the render queue (~1 ms each,
-// "sync calls 5.5 ms/frame" on the device). The GLES buffer object is created here, on the game thread, with
-// its GL buffer deferred to first use on the render thread (g_glesDeferBufferGL); the guest wrapper is made
-// at once. A final Release retires the guest wrapper here and queues the native Release behind every command
-// that still uses the buffer. NFSU2_ASYNC_BUFFERS=0: synchronous as before.
+// Creating the CPU-side buffer object on the guest thread avoids draining the queue.
+// The backend defers GPU allocation to first use. A final Release retires the guest wrapper
+// and queues native destruction behind pending users. NFSU2_ASYNC_BUFFERS=0 uses synchronous calls.
 uint64_t statAsyncCreates=0,statAsyncReleases=0;
 static bool asyncBuffersOn(){static const bool on=[]{const char* e=std::getenv("NFSU2_ASYNC_BUFFERS");return !(e&&e[0]=='0');}();return on;}
 bool createBufferAsync(IUnknown* deviceObject,uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
@@ -772,11 +765,8 @@ bool createBufferAsync(IUnknown* deviceObject,uint32_t method,const uint32_t* ar
     *count=7;*result=D3D_OK;++statAsyncCreates;return true;
 }
 // ---- Textures created without waiting for the render thread ----
-// A world section load creates ~500 textures at once. Each CreateTexture was a synchronous call: the game thread
-// waited while the render thread drained the queue and allocated the whole GL mip chain (~2 ms per texture on the
-// device: a 1.4 s freeze, and hitches whenever streaming brings in a few). The GLES texture is created here with
-// its GL storage deferred to first use on the render thread (g_glesDeferTextureGL); the guest wrapper is made at
-// once. Render-target and depth textures keep the synchronous path. NFSU2_ASYNC_TEXTURES=0: synchronous as before.
+// Create the CPU-side texture object without draining the render queue. Render targets and depth
+// textures use synchronous creation. NFSU2_ASYNC_TEXTURES=0 disables deferred creation.
 uint64_t statAsyncTextureCreates=0;
 static bool asyncTexturesOn(){static const bool on=[]{const char* e=std::getenv("NFSU2_ASYNC_TEXTURES");return !(e&&e[0]=='0');}();return on;}
 bool createTextureAsync(IUnknown* deviceObject,const uint32_t* args,uint32_t* count,uint32_t* result){
@@ -784,7 +774,7 @@ bool createTextureAsync(IUnknown* deviceObject,const uint32_t* args,uint32_t* co
     const uint32_t width=args[1],height=args[2],levels=args[3],usage=args[4],outTexture=args[7],sharedHandle=args[8];
     const auto requestedFormat=static_cast<D3DFORMAT>(args[5]);const auto pool=static_cast<D3DPOOL>(args[6]);
     if(!asyncTexturesOn()||sharedHandle||!outTexture||!width||!height||(usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)))return false;
-    // nativeTextureFormat() without its device queries: the GLES device samples no DXT format (CPU decode to RGBA)
+    // This path decodes DXT uploads on the CPU and uses an RGBA texture.
     const D3DFORMAT nativeFormat=compressedFormat(requestedFormat)?D3DFMT_A8B8G8R8:requestedFormat;
     auto device=static_cast<IDirect3DDevice9*>(deviceObject);IDirect3DTexture9* texture=nullptr;
     backendDeferTextureCreation(true);
@@ -850,8 +840,8 @@ bool handOutSurface(uint32_t h,uint32_t out){
 }
 uint32_t streamBind[4][3]={};   // SetStreamSource as the game issued it: buffer handle, offset, stride
 // FO2_SPARKS=0: FlatOut 2's particle strips (sparks, dust: 24-byte vertices, triangle strips from a big dynamic
-// buffer) are not drawn at all (their streaks are otherwise repaired on the render side,
-// IDirect3DDevice9GLES::patchParticleStrip). The HUD is drawn the same way from the same buffer but flat on the
+// buffer) are not drawn at all (otherwise the Metal adapter repairs incomplete strips).
+// The HUD is drawn the same way from the same buffer but flat on the
 // screen (c3, the clip w row, is 0,0,0,1): only perspective draws count, and with c3 unknown here (the
 // constant shadow is forgotten at synchronous calls) the draw is left alone.
 bool particleStrip(uint32_t type,uint32_t vertices){
