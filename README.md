@@ -53,7 +53,6 @@ The muOS and ZyperOS figures in [Tested consoles](#tested-consoles) were measure
 
 - **muOS:** runs like Knulli. If the game does not start at all, see [Install](#install): its files must be executable.
 - **ZyperOS (GKD Pixel II):** slower than ROCKNIX because ZyperOS runs the CPU at up to 1296 MHz, where ROCKNIX goes to 1512 MHz. The game is limited by the CPU on this chip.
-- **ROCKNIX on the RG34XX-SP** and **NextUI** are not tested.
 
 **R36S (dArkOSen):** reported working by a user with the community fix of [Coreilabs](https://github.com/coreilabs/flatout2-fix-r36s-darkosEN), now built into the launcher (KMSDRM video, ALSA sound, 640x480, the text console released while the game runs). Not tested by me.
 
