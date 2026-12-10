@@ -3,7 +3,7 @@
 // transforms, model selection, deformed buffers and material constants.
 extern "C" {
 int fo2_rt_scene_enabled=[]{
-#ifdef FO2_METAL
+#if defined(FO2_METAL) && !defined(FO2_IOS)
     const char* water=std::getenv("FO2_RT_WATER"),*scene=std::getenv("FO2_RT_CAR_SCENE");
     return water&&std::strcmp(water,"1")==0&&(!scene||std::strcmp(scene,"0")!=0)?1:0;
 #else
@@ -58,7 +58,7 @@ extern "C" void fo2_rt_scene_enter(uint32_t va){
     saved.load();f.busy=false;
 }
 static void testOffcameraLiftedScope(){
-#ifdef FO2_METAL
+#if defined(FO2_METAL) && !defined(FO2_IOS)
     auto savedFrame=offcameraFrame;State saved;saved.save();int enabled=fo2_rt_scene_enabled;
     auto physics=lastRacePhysics.load(std::memory_order_relaxed);uint32_t arena=allocate(0x800),bucket=arena+0x500;
     auto restore=[&]{saved.load();offcameraFrame=std::move(savedFrame);fo2_rt_scene_enabled=enabled;

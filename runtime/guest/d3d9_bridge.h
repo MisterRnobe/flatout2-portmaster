@@ -21,3 +21,7 @@ bool dispatchGuestD3D9TryDefer(uint32_t token,const uint32_t* args,uint32_t* arg
 // Provided by the guest runtime: runs wait() with the guest machine released (other guest threads may
 // run meanwhile). Used by the R36S render thread while the game waits for the previous frame.
 void d3d9BridgeWaitWithoutMachine(const std::function<void()>& wait);
+#ifdef FO2_IOS
+#include "../render/car_probe.h"
+void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera&);
+#endif

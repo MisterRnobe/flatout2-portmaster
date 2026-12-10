@@ -692,6 +692,20 @@ gathered, on the render thread, every thread's /proc stat, memory, I/O and the w
 card, ~25 ms. An automatic race on the RG34XX-SP: 11 hitch frames, 7 of them right after a report; with the detailed
 part only under NFSU2_PERF_DETAIL=1 (test scripts set it; the one-line frame report stays): 6, none after a report.
 
+**Online through OpenSpy (2.3.0).** MisterRnobe's PR 6 (from his macOS / iOS fork): a Winsock select that merges
+one socket's sets into one poll entry and keeps a failed non-blocking connect's error until the guest reads SO_ERROR; PE
+static TLS for every guest thread (GameSpy reads its module block through FS:[0x2c]); a Lua addition to
+MultiplayerMenu.bed (hook 0x524294) with Online (PC) / Online (Zoom Platform), which writes flatout2pc or flatout2zp over the
+game name at 0x677530 through GetPaletteColor (hook 0x4622DA) and recreates the GameSpy instance. The Zoom exe already
+points at openspy.net: no DNS redirect. Found on the handhelds: no room was ever listed. The query filter carried
+datachecksum='§-§-...' : the game hashes data/scripts/main.bed (SHA-1) at start-up into the GameSpy instance's buffers
+([0x8D7800] 20 bytes, [0x8D77FC] the hex text XOR 0x698765/0x698766), and the recreated instance starts with zeroed buffers
+never filled again. Hooks 0x5021D8 (instance deleted) / 0x502185 (created) keep and put back both buffers; then rooms are
+listed, joined (a PC player's room, RG34XX-SP <-> GKD race over OpenSpy with NAT negotiation finding the LAN address), and
+LAN is unchanged. Added here: the caption always "Online" (guestLanguage stays "Spanish" while the menus are English), the
+TLS self-test only logs, FO2_ONLINE=0 removes the menu's online entry, FO2_NET_TRACE=1 logs TCP send/recv/select/close
+with the data. Online name = the game profile's name. Without any network the game starts and plays as before.
+
 **R36S with dArkOSen (community fix).** Coreilabs (github.com/coreilabs/flatout2-fix-r36s-darkosEN, MIT) got the port out
 of a black screen on an R36S with dArkOSen by changing the old two launchers: SDL KMSDRM, ALSA (SDL and OpenAL), explicit
 libGLESv2.so / libEGL.so, 640x480, video decoding 3 threads + fast, no CPU boost, stdin from /dev/tty1, the vtconsole

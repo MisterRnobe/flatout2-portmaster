@@ -16,6 +16,10 @@
 #include <arm_neon.h>
 #endif
 #include "recomp_types.h"
+#ifdef FO2_STATIC_VP3
+#include <libavcodec/avcodec.h>
+#include <libavutil/opt.h>
+#endif
 
 typedef struct {
     void* (*find_decoder_by_name)(const char*);
@@ -37,6 +41,24 @@ static ffmpeg_api ff;
 static int ff_state;   /* 0 not tried, 1 loaded, -1 not available */
 
 int fo2_video_available(void) {
+#ifdef FO2_STATIC_VP3
+    /* SDK-specific static libraries. Never search desktop dylibs on iOS. */
+    if(ff_state)return ff_state>0;
+#define BIND(field,name) ff.field=(__typeof__(ff.field))name
+    BIND(find_decoder_by_name,avcodec_find_decoder_by_name);
+    BIND(alloc_context3,avcodec_alloc_context3);BIND(open2,avcodec_open2);
+    BIND(free_context,avcodec_free_context);BIND(send_packet,avcodec_send_packet);
+    BIND(receive_frame,avcodec_receive_frame);BIND(packet_alloc,av_packet_alloc);
+    BIND(packet_free,av_packet_free);BIND(frame_alloc,av_frame_alloc);
+    BIND(frame_free,av_frame_free);BIND(frame_unref,av_frame_unref);BIND(opt_set,av_opt_set);
+#undef BIND
+    ff.codec=ff.find_decoder_by_name("vp3");ff_state=ff.codec?1:-1;
+    fprintf(stderr,"[FO2 VIDEO] iOS static VP3 decoder: %s\n",ff.codec?"available":"missing");
+    return ff_state>0;
+#elif defined(FO2_IOS)
+    if(!ff_state)fprintf(stderr,"[FO2 VIDEO] iOS build has no bundled VP3 decoder\n");
+    ff_state=-1;return 0;
+#else
     static const char* const pairs[][2] = {
 #ifdef __APPLE__
         {"@executable_path/../Frameworks/libavcodec.62.dylib", "@executable_path/../Frameworks/libavutil.60.dylib"},
@@ -77,9 +99,10 @@ int fo2_video_available(void) {
     }
     if (ff_state < 0) fprintf(stderr, "[FO2 VIDEO] no usable FFmpeg: videos stay off\n");
     return ff_state > 0;
+#endif
 }
 
-typedef struct { uint32_t player; void* ctx; void* frame; void* packet; int width, height; } video_slot;
+typedef struct { uint32_t player; void* ctx; void* frame; void* packet; int width, height; unsigned decoded; } video_slot;
 static video_slot slots[4];
 
 static void slot_close(video_slot* s) {
@@ -107,7 +130,11 @@ static video_slot* slot_for(uint32_t player, int width, int height, uint32_t tag
     s->frame = ff.frame_alloc();
     s->packet = ff.packet_alloc();
     if (!s->ctx || !s->frame || !s->packet) goto fail;
+#ifdef FO2_STATIC_VP3
+    ((AVCodecContext*)s->ctx)->codec_tag=tag;
+#else
     *(uint32_t*)((char*)s->ctx + 28) = tag;   /* AVCodecContext.codec_tag */
+#endif
     /* Slow consoles (launcher): FO2_VIDEO_THREADS=N decodes on N threads, FO2_VIDEO_FAST=1 skips the deblocking filter. */
     { const char* e = getenv("FO2_VIDEO_THREADS"); if (e && e[0]) ff.opt_set(s->ctx, "threads", e, 0); }
     { const char* e = getenv("FO2_VIDEO_FAST"); if (e && e[0] == '1') ff.opt_set(s->ctx, "skip_loop_filter", "all", 0); }
@@ -186,18 +213,28 @@ void fo2_video_decode_frame(void) {
         const int width = abs((int32_t)R32(player + 0xA8)), height = abs((int32_t)R32(player + 0xAC));
         video_slot* s = slot_for(player, width, height, R32(player + 0xB4));
         if (s) {
+#ifdef FO2_STATIC_VP3
+            AVPacket* p=s->packet;
+#else
             struct packet_head { void* buf; int64_t pts, dts; uint8_t* data; int size; }* p = (struct packet_head*)s->packet;
+#endif
             p->data = (uint8_t*)ADDR(data);
             p->size = (int)size;
             int sent = ff.send_packet(s->ctx, s->packet);
             p->data = NULL; p->size = 0;
             if (sent >= 0 && ff.receive_frame(s->ctx, s->frame) >= 0) {
+#ifdef FO2_STATIC_VP3
+                AVFrame* f=s->frame;
+#else
                 struct frame_head { uint8_t* data[8]; int linesize[8]; uint8_t** extended; int width, height, samples, format; }* f = (struct frame_head*)s->frame;
+#endif
                 if (f->format == 0 /* yuv420p */ || f->format == 12 /* yuvj420p */) {
                     const uint32_t out = R32(player + 0x2DC);
                     const int w = (int)R32(player + 0x2B8), rows = abs((int32_t)R32(player + 0x2BC));
                     const int shown = f->width < w ? f->width : w;
                     yuv_to_bgr((const uint8_t* const*)f->data, f->linesize, shown, f->height, (uint8_t*)ADDR(out), w * 3, rows, f->format == 12);
+                    if(++s->decoded==1||s->decoded%300==0)
+                        fprintf(stderr,"[FO2 VIDEO] decoded %u frames (%dx%d)\n",s->decoded,shown,f->height);
                 }
                 ff.frame_unref(s->frame);
             }

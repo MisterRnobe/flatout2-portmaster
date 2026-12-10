@@ -27,8 +27,12 @@ void systemTimeToFileTime(){  // SYSTEMTIME (UTC) -> 100 ns ticks since 1601
     std::memcpy(ptr(arg(1),8),&ticks,8);ret(1,2);
 }
 void getUserDefaultLangID(){
+#ifdef FO2_IOS
+    ret(guestUserLanguageID,0);
+#else
     const char* selected=std::getenv("FO2_GAME_LANGID");
-    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : 0x409,0);
+    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : guestUserLanguageID,0);
+#endif
 }
 
 // --- kernel32 odds and ends -----------------------------------------------------------------------------
@@ -209,7 +213,21 @@ void wsaSendTo(){   // (socket, WSABUF*, count, sent*, flags, to, toLength, over
     if(arg(5)){addressLength=net::guestAddress(arg(5),arg(6),address);if(!addressLength){ret(net::fail(net::wsaEfault),9);return;}}
     static int shown=0;if(shown<40&&addressLength){++shown;std::printf("[FO2 NET] send %zu bytes to %s\n",message.size(),net::describe(address).c_str());}
     const ssize_t sent=::sendto(socket->fd,message.data(),message.size(),MSG_DONTWAIT|MSG_NOSIGNAL,addressLength?reinterpret_cast<sockaddr*>(&address):nullptr,addressLength);
-    if(sent<0){++wsaov::sendErrors;wsaov::report();ret(net::failErrno(),9);return;}
+    if(sent<0){
+        const int error=errno;
+        static unsigned logged=0;
+        if(net::hardError(sent)&&logged<24){
+            ++logged;
+            std::printf("[FO2 NET] WSASendTo %08x -> %s: errno=%d (%s) WSA=%u\n",arg(0),
+                        addressLength?net::describe(address).c_str():"connected",error,
+                        std::strerror(error),net::wsaError(error));
+#ifdef __APPLE__
+            net::joinLog("udp-send-error socket=%08x endpoint=%s errno=%d",
+                         arg(0),addressLength?net::describe(address).c_str():"connected",error);
+#endif
+        }
+        ++wsaov::sendErrors;wsaov::report();ret(net::fail(net::wsaError(error)),9);return;
+    }
     if(addressLength)net::traceDatagram(*socket,true,message.data(),size_t(sent),address);
     ++wsaov::sentPackets;wsaov::sentBytes+=uint64_t(sent);wsaov::report();
     if(arg(3))write32(arg(3),uint32_t(sent));
@@ -281,14 +299,21 @@ void wsafdIsSet(){  // (socket, fd_set*)
     for(uint32_t i=0;i<count&&i<64;++i)if(read32(arg(1)+4+i*4)==arg(0)){ret(1,2);return;}
     ret(0,2);
 }
-// GetAdaptersInfo(IP_ADAPTER_INFO*, size*): the first network interface that is up, not loopback, with an IPv4 address.
+// GetAdaptersInfo(IP_ADAPTER_INFO*, size*): report the preferred active IPv4 interface.
 void getAdaptersInfo(){
     constexpr uint32_t size=640;
     if(!wsaov::lanOn()){ret(232,2);return;}   // ERROR_NO_DATA
     if(!arg(1)){ret(87,2);return;}
     ifaddrs* list=nullptr;const ifaddrs* found=nullptr;
-    if(::getifaddrs(&list)==0)for(const ifaddrs* i=list;i;i=i->ifa_next)
-        if(i->ifa_addr&&i->ifa_addr->sa_family==AF_INET&&(i->ifa_flags&IFF_UP)&&!(i->ifa_flags&IFF_LOOPBACK)){found=i;break;}
+    if (::getifaddrs(&list) == 0) for (const ifaddrs* i = list; i; i = i->ifa_next) {
+        if (!net::isActiveIPv4(*i)) continue;
+        if (!found) found = i;
+#ifdef FO2_IOS
+        if (!net::isLanIPv4(*i)) continue;
+        found = i;
+#endif
+        break;
+    }
     if(!found){if(list)::freeifaddrs(list);ret(232,2);return;}   // ERROR_NO_DATA
     if(!arg(0)||read32(arg(1))<size){write32(arg(1),size);::freeifaddrs(list);ret(111,2);return;}   // ERROR_BUFFER_OVERFLOW
     auto* out=static_cast<char*>(ptr(arg(0),size));std::memset(out,0,size);
@@ -311,6 +336,9 @@ void getAdaptersInfo(){
     inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_addr)->sin_addr,text,sizeof text);std::snprintf(out+432,16,"%s",text);
     if(found->ifa_netmask){inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_netmask)->sin_addr,text,sizeof text);std::snprintf(out+448,16,"%s",text);}
     std::printf("[FO2 NET] adapter %s\n",found->ifa_name);
+#ifdef __APPLE__
+    net::joinLog("advertised-ipv4 interface=%s address=%s mask=%s",found->ifa_name,out+432,out+448);
+#endif
     ::freeifaddrs(list);
     ret(0,2);
 }

@@ -1,4 +1,5 @@
 #include "../runtime/render/debug_view.h"
+#include "../runtime/render/car_probe.h"
 #include <cassert>
 #include <limits>
 #include <cstdio>
@@ -19,5 +20,10 @@ int main(){
   assert(parseDebugView("ssr")==DebugView::SSR && parseDebugView("ssr-mask")==DebugView::SSRMask);
   assert(std::string(debugViewName(DebugView::SSR))=="ssr");
   bool rejected=false;try{parseDebugView("rt");}catch(...){rejected=true;}assert(rejected);
+  float pose[16]={0,0,-1,0, 0,1,0,0, 1,0,0,0, 50,3,10,1};
+  auto camera=carProbeCameraFromGuest(pose);
+  assert(camera.valid&&camera.rows[0][2]==-1&&camera.rows[1][1]==1&&camera.rows[2][0]==-1);
+  assert(camera.rows[3][0]==50&&camera.rows[3][1]==3&&camera.rows[3][2]==10);
+  pose[4]=1;assert(!carProbeCameraFromGuest(pose).valid);
   std::puts("Projection checks passed: distance, transformed perspective, invalid inputs, explicit mode selection");
 }

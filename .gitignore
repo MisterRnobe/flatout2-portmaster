@@ -20,6 +20,7 @@ port/images/
 
 # Ready-to-play folders hold the game's files
 dist/
+*.ipa
 
 # Logs and dumps from the device
 *.log
@@ -43,3 +44,28 @@ __pycache__/
 # Local device backups and Finder metadata must never enter source snapshots.
 /backups/
 .DS_Store
+
+# Local build products, packages and shader captures.
+*.app
+*.dSYM
+*.dmg
+*.pkg
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.tar.xz
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.bin
+*.air
+*.metallib
+/build/
+fo2
+fo2-metal

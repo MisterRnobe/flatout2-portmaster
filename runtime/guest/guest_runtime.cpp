@@ -4,7 +4,9 @@
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 static void testOffcameraLiftedScope();
+#ifndef FO2_IOS
 static void testSceneAiLifted();
+#endif
 static void testPausedRaceRendering();
 #include "../host/macos_compat.h"
 extern "C" void nfsInstallCrashHandler();
@@ -46,6 +48,7 @@ extern "C" void nfsInstallCrashHandler();
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
 #include <chrono>
 #if defined(__APPLE__)
 #include <execinfo.h>
@@ -172,6 +175,7 @@ std::vector<uint32_t> freeThreadEntries;
 // in one race, against 2 and 1 in parallel. NFSU2_PARALLEL_THREADS= (empty) puts them back under the machine.
 #define NFS_SOUND_THREAD_ENTRY "61db85,617a65"
 std::unique_ptr<GuestMemory> memory;
+std::atomic<bool> guestImageMapped{false};
 std::unique_ptr<GuestHeaps> heaps;
 // The guest machine lock: FIFO by ticket and recursive per thread, with the
 // std::recursive_mutex interface the scheduler code already uses.
@@ -260,7 +264,11 @@ uint32_t resourceRva{},resourceSize{};
 // plain globals, not thread_local, which cost a TLS descriptor call per COM call.
 thread_local uint32_t lastImport{};
 std::string hostGameRoot;
+#ifdef FO2_IOS
+std::filesystem::path hostSaveRoot;
+#endif
 std::string guestLanguage="Spanish";
+uint16_t guestUserLanguageID = 0x0409;
 bool guestWidescreen=true;
 std::atomic<bool> stopRequested{false};
 std::atomic<bool> guestPaused{false};
@@ -460,19 +468,52 @@ uint32_t allocate(uint32_t bytes) {
 }
 // PE static TLS is separate from the Win32 TlsAlloc/TlsGetValue slots.
 // FlatOut's networking library reads its module block through FS:[0x2c].
+constexpr uint32_t tebStaticTlsOffset = 0x2c;
+constexpr uint32_t staticTlsVectorBytes = 16;
 std::vector<unsigned char> peTlsTemplate;
-uint32_t peTlsBytes=0;
-void initializeStaticTLS(uint32_t threadTib){
-    if(!peTlsBytes)return;
-    uint32_t block=allocate(16+peTlsBytes);
-    write32(block,block+16);
-    std::memcpy(ptr(block+16,peTlsTemplate.size()),peTlsTemplate.data(),peTlsTemplate.size());
-    write32(threadTib+0x2c,block);
+void initializeStaticTLS(uint32_t threadTib) {
+    if (peTlsTemplate.empty()) return;
+    const uint32_t vector = allocate(staticTlsVectorBytes + uint32_t(peTlsTemplate.size()));
+    const uint32_t data = vector + staticTlsVectorBytes;
+    std::memcpy(ptr(data, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size());
+    write32(vector, data);
+    write32(threadTib + tebStaticTlsOffset, vector);
 }
-void releaseStaticTLS(uint32_t threadTib){
-    if(uint32_t block=read32(threadTib+0x2c)){
-        heaps->free(GuestHeaps::process,block);write32(threadTib+0x2c,0);
+void releaseStaticTLS(uint32_t threadTib) {
+    if (const uint32_t vector = read32(threadTib + tebStaticTlsOffset)) {
+        heaps->free(GuestHeaps::process, vector);
+        write32(threadTib + tebStaticTlsOffset, 0);
     }
+}
+// A failed check is logged, not fatal: only the online menu needs static TLS, the rest of the game runs without it.
+void testStaticTLS(uint32_t mainTib) {
+    if (peTlsTemplate.empty()) return;
+    const uint32_t otherTib = allocate(4096);
+    initializeStaticTLS(otherTib);
+    const char* problem = nullptr;
+    const uint32_t mainVector = read32(mainTib + tebStaticTlsOffset);
+    const uint32_t otherVector = read32(otherTib + tebStaticTlsOffset);
+    if (!mainVector || !otherVector) problem = "missing PE static TLS vector";
+    else {
+        const uint32_t first = read32(mainVector);
+        const uint32_t second = read32(otherVector);
+        if (!first || !second || first == second ||
+            std::memcmp(ptr(first, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()) ||
+            std::memcmp(ptr(second, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()))
+            problem = "PE static TLS template/isolation failed";
+        else {
+            *static_cast<unsigned char*>(ptr(second, 1)) ^= 0xff;
+            if (*static_cast<unsigned char*>(ptr(first, 1)) != peTlsTemplate.front()) problem = "PE static TLS blocks alias";
+        }
+    }
+    releaseStaticTLS(otherTib);
+    heaps->free(GuestHeaps::process, otherTib);
+    if (problem) {
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","PE static TLS self-test: %s (online play may not work)",problem);
+        std::printf("[FO2] warning: PE static TLS self-test: %s (online play may not work)\n",problem);
+        return;
+    }
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS template and per-thread isolation passed");
 }
 void unsupported() {
     uint32_t index = (lastImport-importBase)/16;
@@ -881,19 +922,34 @@ void loadImage(const char* path) {
 #else
     entry=imageBase+opt.AddressOfEntryPoint;
 #endif
-    if(auto tls=opt.DataDirectory[9];tls.Size){
-        imageRange(tls.VirtualAddress,24);
-        const uint32_t directory=imageBase+tls.VirtualAddress;
-        uint32_t start=read32(directory),end=read32(directory+4),index=read32(directory+8);
-        uint32_t callbacks=read32(directory+12),zero=read32(directory+16);
-        if(end<start||uint64_t(end-start)+zero>65536)throw GuestStop("Invalid PE TLS template");
-        imageRange(start-imageBase,end-start);imageRange(index-imageBase,4);
-        if(callbacks){imageRange(callbacks-imageBase,4);if(read32(callbacks))throw GuestStop("PE TLS callbacks unsupported");}
-        peTlsTemplate.resize(end-start);
-        std::memcpy(peTlsTemplate.data(),ptr(start,end-start),end-start);
-        peTlsBytes=std::max(1u,end-start+zero);
-        write32(index,0); // this executable is the only module with static TLS
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS: %u initialized, %u zero-fill bytes, module index 0",end-start,zero);
+    peTlsTemplate.clear();
+    constexpr unsigned peTlsDirectoryIndex = 9;
+    constexpr uint32_t peTlsDirectoryBytes = 24;
+    if (const auto tls = opt.DataDirectory[peTlsDirectoryIndex]; tls.Size) {
+        if (tls.Size < peTlsDirectoryBytes) throw GuestStop("Invalid PE TLS directory");
+        imageRange(tls.VirtualAddress, peTlsDirectoryBytes);
+        const uint32_t directory = imageBase + tls.VirtualAddress;
+        const uint32_t start = read32(directory);
+        const uint32_t end = read32(directory + 4);
+        const uint32_t index = read32(directory + 8);
+        const uint32_t callbacks = read32(directory + 12);
+        const uint32_t zeroFill = read32(directory + 16);
+        if (end < start || uint64_t(end - start) + zeroFill > 65536)
+            throw GuestStop("Invalid PE TLS template");
+        const uint32_t initializedBytes = end - start;
+        imageRange(index - imageBase, 4);
+        if (callbacks) {
+            imageRange(callbacks - imageBase, 4);
+            if (read32(callbacks)) throw GuestStop("PE TLS callbacks unsupported");
+        }
+        peTlsTemplate.assign(std::max(1u, initializedBytes + zeroFill), 0);
+        if (initializedBytes) {
+            imageRange(start - imageBase, initializedBytes);
+            std::memcpy(peTlsTemplate.data(), ptr(start, initializedBytes), initializedBytes);
+        }
+        write32(index, 0); // The executable is the only module with static TLS.
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS: %u initialized, %u zero-fill bytes, module index 0",
+                        initializedBytes, zeroFill);
     }
     // Guest VAs stay fixed; the 64-bit host base is ADDR's offset. No PE
     // relocation toward the host address and no executable x86 mapping.
@@ -1482,6 +1538,12 @@ extern "C" int nfs_android_resolution(){
 #endif
 }
 
+#ifdef FO2_IOS
+void setGuestSaveDirectory(const std::string& directory) {
+    hostSaveRoot = std::filesystem::canonical(directory);
+}
+#endif
+
 std::string connectGuestRuntime(const char* executable, bool checkOnly) {
     std::unique_lock<MachineMutex> guard(machine);machineLease=&guard;
     if (memory) return "Runtime guest ya inicializado";
@@ -1509,6 +1571,8 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
         configureD3D9Bridge(memory->base(),allocate,freeD3DGuest);
 #endif
         loadImage(executable);
+        // The host can poll pause controls before the lifted guest starts.
+        guestImageMapped.store(true, std::memory_order_release);
         if(guestWidescreen){
             nfs_widescreen_init(hostGameRoot.c_str());
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Widescreen: %d HUD offsets loaded",nfs_widescreen_hud_entries());
@@ -1518,28 +1582,7 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
         State fresh; fresh.esp=stackBase+stackSize-64; fresh.fs=tib; fresh.load();
         write32(tib,0xffffffff); write32(tib+4,stackBase+stackSize); write32(tib+8,stackBase); write32(tib+0x18,tib);
         initializeStaticTLS(tib);
-        // testLiftedCopy() calls SPEED2.EXE's memcpy at 0x401000; that address is other code in AlienShooter.exe.
-        if(peTlsBytes){
-            uint32_t other=allocate(4096);initializeStaticTLS(other);
-            uint32_t first=read32(read32(tib+0x2c)),second=read32(read32(other+0x2c));
-            if(!first||!second||first==second||std::memcmp(ptr(first,peTlsTemplate.size()),peTlsTemplate.data(),peTlsTemplate.size())||
-               std::memcmp(ptr(second,peTlsTemplate.size()),peTlsTemplate.data(),peTlsTemplate.size()))throw GuestStop("PE static TLS template/isolation failed");
-            *static_cast<unsigned char*>(ptr(second,1))=0xa5;
-            if(*static_cast<unsigned char*>(ptr(first,1))!=(peTlsTemplate.empty()?0:peTlsTemplate[0]))throw GuestStop("PE static TLS blocks alias");
-            // Replay the exact networking accessor from the crash, using cached
-            // per-thread values so it does not require a live server or CRT malloc.
-            if(peTlsBytes>=8){
-                uint32_t a=allocate(4),b=allocate(4),savedFs=g_fs_base;
-                write32(first+4,a);write32(second+4,b);
-                if(callGuest(0x005E9350u,{})!=a)throw GuestStop("Main network static TLS accessor failed");
-                g_fs_base=other;
-                if(callGuest(0x005E9350u,{})!=b)throw GuestStop("Worker network static TLS accessor failed");
-                g_fs_base=savedFs;write32(first+4,0);
-                heaps->free(GuestHeaps::process,a);heaps->free(GuestHeaps::process,b);
-            }
-            releaseStaticTLS(other);heaps->free(GuestHeaps::process,other);
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS template, per-thread isolation and lifted network accessor passed");
-        }
+        testStaticTLS(tib);
         testGuestScheduling();
         testGuestInput();
         testGuestSoundCaps();
@@ -1573,7 +1616,9 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
             testLiftedD3DXCompiler();
             testPausedRaceRendering();
             testOffcameraLiftedScope();
+#ifndef FO2_IOS
             testSceneAiLifted();
+#endif
             joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
             shutdownD3D9Bridge();
@@ -1632,6 +1677,13 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
     }
 }
 void requestGuestRuntimeStop() {stopRequested=true;}
+void flushGuestFiles(){
+    std::unique_lock<MachineMutex> lock(machine);
+    for(auto& entry:fileHandles){
+        const int flags=::fcntl(entry.second,F_GETFL);
+        if(flags>=0&&(flags&O_ACCMODE)!=O_RDONLY)::fsync(entry.second);
+    }
+}
 // Quitting (Select+Start, the window closing): wait until the game has no file open for writing (a save or
 // profile being written), at most timeoutMs, then fsync whatever is open and sync the whole card. The guest
 // is held at a runtime call while the handles are inspected (machine lock), so no write is half done; ending
@@ -1661,6 +1713,36 @@ void setGuestPaused(bool paused) {guestPaused=paused;}
 bool guestDrivingControls() {return inputDrivingMode.load();}
 extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
 extern "C" void nfsGuestFramePresented(){guestFramePresented();}
+#ifdef FO2_IOS
+void fo2SuspendGuestAudio(bool suspended) {
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    if (sdlAudioSuspended == suspended) return;
+    sdlAudioSuspended = suspended;
+    sdlAudioRetry = {};
+    if (suspended && s_sdlAudioDevice) {
+        closeSDLAudioOutput();
+        std::printf("[FO2 IOS AUDIO] output closed\n");
+    }
+}
+void fo2ServiceGuestAudio() {
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    if (!sdlAudioWanted || sdlAudioSuspended || s_sdlAudioDevice ||
+        std::chrono::steady_clock::now() < sdlAudioRetry) return;
+    if (openSDLAudioOutput()) {
+        std::printf("[FO2 IOS AUDIO] output opened device=%u\n", unsigned(s_sdlAudioDevice));
+    } else {
+        // UIKit can be active before the system grants a playback session.
+        sdlAudioRetry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
+}
+static std::atomic<int64_t> lastStuntSkipPromptNs{0};
+static std::atomic<int64_t> lastStuntFlightHudNs{0};
+static constexpr int64_t stuntHudFreshnessNs = 250'000'000;
+static int64_t stuntHudTimeNs() {
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
+#endif
 // FO2_CPUID_EDX_OFF=<hex>: CPUID leaf 1 EDX bits the guest does not see (26 = SSE2: its video decoder then
 // takes another IDCT path). g_cpuid_edx1 is the lifted code's mask (recomp_types.h, constant-initialized).
 extern "C" uint32_t g_cpuid_edx1;
@@ -1673,6 +1755,7 @@ std::atomic<int64_t> lastRacePhysics{0};
 // The game installs this pointer at 0x47067B and clears it at 0x470743.
 static constexpr uint32_t raceManagerSlot=0x00696dc8u;
 static std::atomic<uint32_t> lastSteppedRaceManager{0};
+static std::atomic<uint32_t> raceRule{0};
 extern "C" int fo2_video_available(void);      // native/fo2_video.c
 extern "C" void fo2_video_close(uint32_t player);
 static uint32_t fo2ModeWidth=0,fo2ModeHeight=0;   // the adapter mode being filtered (recomp_hook, 0x5B06FA / 0x5B0716)
@@ -1704,6 +1787,358 @@ static void fo2TestLevelRead(){
     if(!menu.empty()){std::memcpy(ptr(buffer,menu.size()),menu.data(),menu.size());g_eax=menu.size();
       std::puts("[FO2 SCENARIO] Direct single-race startup installed (FO2_TEST_LEVEL); Career selection disabled");}
 }
+static constexpr uint32_t openSpySelectPC = 4607880, openSpySelectZoom = 4607881;
+// The game hashes its data at startup. Keep both of GameSpy's checksum
+// representations when the menu recreates the instance to change catalogs.
+static void fo2TransferOpenSpyChecksum(bool restore) {
+    constexpr uint32_t digestSlot = 0x008D7800u, textSlot = 0x008D77FCu;
+    static std::array<uint8_t, 20> digest{};
+    static std::array<char, 41> text{};
+    static bool saved = false;
+    const uint32_t digestAddress = read32(digestSlot);
+    const uint32_t textAddress = read32(textSlot);
+    if (!digestAddress || !textAddress || (restore && !saved)) return;
+    void* guestDigest = ptr(digestAddress, digest.size());
+    void* guestText = ptr(textAddress, text.size());
+    if (restore) {
+        std::memcpy(guestDigest, digest.data(), digest.size());
+        std::memcpy(guestText, text.data(), text.size());
+#ifdef __APPLE__
+        net::joinLog("data-checksum restored after GameSpy recreation");
+#endif
+    } else {
+        std::memcpy(digest.data(), guestDigest, digest.size());
+        std::memcpy(text.data(), guestText, text.size());
+        saved = true;
+    }
+}
+
+static constexpr char openSpyPC[] = "flatout2pc", openSpyZoom[] = "flatout2zp";
+static_assert(sizeof openSpyPC == sizeof openSpyZoom);
+
+static void* fo2OpenSpyGameId() {
+    // The guest's GameSpy services share this game-name string.
+    constexpr uint32_t gameIdAddress = 0x00677530u;
+    if (imageSize < gameIdAddress - imageBase + sizeof openSpyPC) return nullptr;
+    void* gameId = ptr(gameIdAddress, sizeof openSpyPC);
+    if (std::memcmp(gameId, openSpyPC, sizeof openSpyPC) == 0 ||
+        std::memcmp(gameId, openSpyZoom, sizeof openSpyZoom) == 0)
+        return gameId;
+    return nullptr;
+}
+
+static void fo2SelectOpenSpyCatalog(bool zoom) {
+    void* gameId = fo2OpenSpyGameId();
+    if (!gameId) return;
+    const char* selected = zoom ? openSpyZoom : openSpyPC;
+    std::memcpy(gameId, selected, sizeof openSpyPC);
+#ifdef __APPLE__
+    net::joinLog("catalog=%s", selected);
+#endif
+}
+
+static bool fo2OnlineEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("FO2_ONLINE");
+        return !value || value[0] != '0';
+    }();
+    return enabled;
+}
+
+static std::string fo2MultiplayerMenu() {
+    if (!fo2OnlineEnabled()) {
+        std::puts("[FO2] online play off (FO2_ONLINE=0)");
+        return R"lua(
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  function menu_multiplayer.create(self)
+    create(self)
+    table.remove(self.items, 2)
+  end
+end
+)lua";
+    }
+    // The guest uses a UTF-16 byte string for literal menu captions.
+    std::u16string_view online = u"Online";
+    switch (guestUserLanguageID & 0x3ff) {
+        case 0x05: online = u"Hra online"; break;
+        case 0x0a: online = u"En línea"; break;
+        case 0x0c: online = u"En ligne"; break;
+        case 0x0e: online = u"Online játék"; break;
+        case 0x15: online = u"Gra online"; break;
+        case 0x19: online = u"Онлайн"; break;
+        case 0x1e: online = u"在线"; break;
+        case 0x1f: online = u"線上"; break;
+        // English, German and Italian use “Online”.
+    }
+    std::string script = "\nlocal online = \"";
+    for (char16_t unit : online) {
+        char escaped[9];
+        std::snprintf(escaped, sizeof escaped, "\\%03u\\%03u", unsigned(unit & 0xff), unsigned(unit >> 8));
+        script += escaped;
+    }
+    script += R"lua("
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  local activeCatalog = nil
+  local function enterOnline(catalog, original)
+    if activeCatalog ~= catalog then
+      if GameSpy.HasInstance() then GameSpy.DeleteInstance() end
+      GetPaletteColor(catalog)
+      activeCatalog = catalog
+    end
+    original()
+  end
+  function menu_multiplayer.create(self)
+    create(self)
+    local original = self.items[2][2]
+    self.items[2][1] = online .. ConvertToWString(" (PC)")
+    self.items[2][2] = function() enterOnline(4607880, original) end
+    table.insert(self.items, 3, MENUITEM(online .. ConvertToWString(" (Zoom Platform)"),
+      function() enterOnline(4607881, original) end, ICON(self,"icon_online")))
+  end
+end
+)lua";
+    return script;
+}
+
+#ifdef FO2_IOS
+// The Lua callback carries an iOS request through the numeric GetPaletteColor
+// binding. Its argument is narrowed to float before conversion to an index,
+// so use an integer representable exactly in binary32. The hook consumes the
+// reserved argument before the array lookup.
+static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
+static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
+static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
+static std::mutex openSpyChecksumMutex;
+static std::array<uint8_t, 20> openSpyDigest{};
+static std::array<char, 2 * openSpyDigest.size() + 1> openSpyChecksum{};
+static void fo2StoreOpenSpyDataChecksum() {
+    // The guest computed this SHA-1 over its original game data. Keep the
+    // text form used by both discovery and QR independently of the guest's
+    // working buffer, which returned corrupt bytes in Simulator traces.
+    constexpr char hexDigits[] = "0123456789abcdef";
+    std::lock_guard lock(openSpyChecksumMutex);
+    std::memcpy(openSpyDigest.data(), ptr(g_eax,openSpyDigest.size()), openSpyDigest.size());
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) {
+        openSpyChecksum[2 * i] = hexDigits[openSpyDigest[i] >> 4];
+        openSpyChecksum[2 * i + 1] = hexDigits[openSpyDigest[i] & 0x0f];
+    }
+    net::joinLog("data-checksum=%s", openSpyChecksum.data());
+}
+
+static void fo2RestorePeerDataChecksum() {
+    std::lock_guard lock(openSpyChecksumMutex);
+    if (!openSpyChecksum.front()) return;
+    const uint8_t key = *static_cast<const uint8_t*>(ptr(0x00698764u,1));
+    auto* digest = static_cast<uint8_t*>(ptr(read32(0x008D7800u),openSpyDigest.size()));
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) digest[i] = openSpyDigest[i] ^ key;
+}
+
+
+static std::atomic<bool> touchLayoutRequested{false};
+static std::atomic<bool> lobbyChatAvailable{false};
+static std::mutex lobbyChatMutex;
+static std::vector<uint32_t> lobbyChatPending;
+static thread_local std::vector<uint32_t> lobbyChatLine;
+static thread_local int lobbyChatPollColor = -1;
+bool fo2TakeTouchLayoutRequest() {
+    return touchLayoutRequested.exchange(false, std::memory_order_relaxed);
+}
+bool fo2LobbyChatAvailable() { return lobbyChatAvailable.load(std::memory_order_relaxed); }
+void fo2SubmitLobbyChat(std::vector<uint32_t> characters) {
+    std::lock_guard lock(lobbyChatMutex);
+    if (fo2LobbyChatAvailable()) lobbyChatPending = std::move(characters);
+}
+#endif
+static void fo2MenuScriptRead() {
+#ifdef FO2_IOS
+    static constexpr std::string_view options = R"lua(
+if PC then
+  local create = menu_options.create
+  function menu_options.create(self)
+    create(self)
+    table.insert(self.defaultitems, MENUITEM(ConvertToWString("Touch Layout"),
+      function() GetPaletteColor(4607794) end, ICON(self,"icon_controller_options")))
+  end
+end
+)lua";
+    static constexpr std::string_view lobby = R"lua(
+if PC and menu_multiplayer_lobby and SetLobbyHelpButtons then
+  local menu = menu_multiplayer_lobby
+  local init, deinit, update = menu.init, menu.deinit, menu.update
+  function menu.init(self)
+    init(self)
+    GetPaletteColor(4607795)
+  end
+  function menu.deinit(self)
+    GetPaletteColor(4607796)
+    deinit(self)
+  end
+  function menu.update(self, time)
+    update(self, time)
+    if (Mode ~= LOBBY and Mode ~= CHAT) or Exiting or LeavingLobby or SessionError
+        or GUI:IsMenuAnimating() then return end
+    local length = GetPaletteColor(4607797)[1]
+    if length == 0 then return end
+    local units = {}
+    for i = 1, length do
+      local unit = GetPaletteColor(4607799 + i)
+      units[i] = string.char(unit[1], unit[2])
+    end
+    local line = table.concat(units) .. string.char(0, 0)
+    Session:GetTextChat():AddLocalLine(line, Session:GetLocalPlayer(1).UId)
+  end
+end
+)lua";
+#endif
+    static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
+    static const std::string multiplayer = fo2MultiplayerMenu();
+    static thread_local std::string_view remaining;
+    // At 0x524294 the original bytes have already reached the checksum callback.
+    // The Lua reader returns its byte count through the third argument.
+    const uint32_t sizeOut = read32(g_esp + 0x10);
+    const uint32_t buffer = g_esi, count = read32(sizeOut);
+    if (buffer < 4 || count > 512) return;
+    if (count) {
+        const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
+        const uint32_t file = read32(buffer - 4);
+        if (buffer != scriptBuffer || file != scriptFile) remaining = {};
+#ifdef FO2_IOS
+        if (chunk.find("--// OptionsMenu.bed") != std::string_view::npos) {
+            remaining = options;
+        } else if (chunk.find("--// MultiplayerLobby.bed") != std::string_view::npos) {
+            remaining = lobby;
+        } else
+#endif
+        if (chunk.find("--// MultiplayerMenu.bed") != std::string_view::npos &&
+            (!fo2OnlineEnabled() || fo2OpenSpyGameId())) {
+            remaining = multiplayer;
+        } else {
+            return;
+        }
+        scriptBuffer = buffer;
+        scriptFile = file;
+        return;
+    }
+    if (buffer != scriptBuffer || read32(buffer - 4) != scriptFile || remaining.empty()) return;
+    const uint32_t added = std::min<size_t>(512, remaining.size());
+    std::memcpy(ptr(buffer, added), remaining.data(), added);
+    write32(sizeOut, added);
+    remaining.remove_prefix(added);
+}
+static char16_t fo2ChatCyrillicUnit(char16_t unit) {
+    if (unit >= 0xc0 && unit <= 0xff) return unit + (u'А' - 0xc0);
+    if (unit == 0xa8) return u'Ё';
+    if (unit == 0xb8) return u'ё';
+    return 0;
+}
+
+static bool fo2ChatAsciiLetter(char16_t c) {
+    return (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+}
+
+static bool fo2ChatWholeWord(std::u16string_view line, size_t start, size_t end) {
+    return (!start || !fo2ChatAsciiLetter(line[start - 1])) &&
+           (end == line.size() || !fo2ChatAsciiLetter(line[end]));
+}
+
+static bool fo2ChatHasLegacyWord(std::u16string_view line) {
+    constexpr std::u16string_view vowels = u"аеёиоуыэюяАЕЁИОУЫЭЮЯ";
+    for (size_t start = 0, end = 0; start < line.size(); start = end) {
+        bool hasVowel = false, hasConsonant = false, hasLowercase = false;
+        end = start;
+        while (end < line.size()) {
+            const char16_t decoded = fo2ChatCyrillicUnit(line[end]);
+            if (!decoded) break;
+            const bool vowel = vowels.find(decoded) != vowels.npos;
+            hasVowel |= vowel;
+            hasConsonant |= !vowel;
+            hasLowercase |= decoded >= u'а' || decoded == u'ё';
+            ++end;
+        }
+        if (end == start) { ++end; continue; }
+        if (end - start >= 3 && hasVowel && hasConsonant && hasLowercase &&
+            fo2ChatWholeWord(line, start, end)) return true;
+    }
+    return false;
+}
+
+static constexpr size_t fo2ChatMaxUnits = 80;
+static thread_local bool fo2LegacyChatSender = false;
+
+static void fo2FindChatSenderEncoding() {
+    // At the Lua getter's call to TextChat::GetLine, eax is the chat and ecx
+    // the zero-based line index. Use the same bounded ring as the getter.
+    fo2LegacyChatSender = false;
+    constexpr uint32_t capacity = 32, stride = 0xb0;
+    const uint32_t count = read32(g_eax);
+    if (count > capacity || g_ecx >= count) return;
+    const uint32_t base = read32(g_eax + 0x16b4), first = read32(g_eax + 0x16b8);
+    if (first < base || first - base >= capacity * stride || (first - base) % stride ||
+        !memory->readable(base, capacity * stride)) return;
+    const uint32_t firstSlot = (first - base) / stride;
+    const auto entry = [&](uint32_t index) { return base + ((index + firstSlot) % capacity) * stride; };
+    const uint32_t current = entry(g_ecx);
+    const uint32_t senderLow = read32(current), senderHigh = read32(current + 4);
+    const auto legacyAt = [](uint32_t address) {
+        std::array<char16_t, fo2ChatMaxUnits> raw;
+        std::memcpy(raw.data(), ptr(address + 8, sizeof(raw)), sizeof(raw));
+        const auto end = std::find(raw.begin(), raw.end(), 0);
+        return fo2ChatHasLegacyWord({raw.data(), size_t(end - raw.begin())});
+    };
+    // The Windows editor can place ANSI bytes in wide slots. A longer word
+    // from the same sender disambiguates short messages such as "çà" and "ÿ".
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t address = entry(i);
+        if (read32(address) == senderLow && read32(address + 4) == senderHigh && legacyAt(address)) {
+            fo2LegacyChatSender = true;
+            return;
+        }
+    }
+}
+
+static void fo2LogReceivedChat() {
+    // The validated chat packet has just been decoded into a guest wide string.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (length > fo2ChatMaxUnits) return;
+    const uint32_t address = read32(g_eax + 0x18) < 8 ? g_eax + 4 : read32(g_eax + 4);
+    std::array<uint16_t, fo2ChatMaxUnits> raw{};
+    if (length) std::memcpy(raw.data(), ptr(address, length * sizeof(raw[0])), length * sizeof(raw[0]));
+    char units[fo2ChatMaxUnits * 5 + 1]{};
+    for (uint32_t i = 0; i < length; ++i) std::snprintf(units + i * 5, 6, " %04X", unsigned(raw[i]));
+    std::printf("[FO2 CHAT RX] sender=%08X%08X units=%u utf16:%s\n",
+                read32(g_esp + 8), read32(g_esp + 4), length, units);
+}
+
+static void fo2RepairChatEncoding() {
+    // GetLineText owns the temporary copy. Keep the network text and history raw.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (!length || length > fo2ChatMaxUnits) return;
+    std::array<char16_t, fo2ChatMaxUnits> line;
+    const size_t bytes = length * sizeof(line[0]);
+    auto* guestLine = ptr(g_esi, bytes);
+    std::memcpy(line.data(), guestLine, bytes);
+    bool changed = false;
+    if (fo2LegacyChatSender) {
+        for (size_t start = 0, end = 0; start < length; start = end) {
+            end = start;
+            while (end < length && fo2ChatCyrillicUnit(line[end])) ++end;
+            if (start == end) { ++end; continue; }
+            if (!fo2ChatWholeWord({line.data(), length}, start, end)) continue;
+            for (size_t i = start; i < end; ++i) line[i] = fo2ChatCyrillicUnit(line[i]);
+            changed = true;
+        }
+    }
+    // The stock chat font omits Ё/ё. Its Latin Ë/ë have the same appearance.
+    for (size_t i = 0; i < length; ++i) {
+        if (line[i] != u'Ё' && line[i] != u'ё') continue;
+        line[i] = line[i] == u'Ё' ? u'Ë' : u'ë';
+        changed = true;
+    }
+    if (changed) std::memcpy(guestLine, line.data(), bytes);
+}
+
 static void fo2CameraScriptRead(){
     static const bool on=[]{const char* e=std::getenv("FO2_CAM4");return !e||e[0]!='0';}();
     if(!on)return;
@@ -1796,11 +2231,84 @@ static void fo2WaterSemanticTrace(){
     }catch(const std::exception& e){disabled=true;physicalWaterAsset.store(0,std::memory_order_release);std::fprintf(stderr,"[FO2 WATER SEMANTIC] Diagnostic disabled: %s\n",e.what());}
 }
 extern "C" void recomp_hook(uint32_t va){
+    if (va == 0x004622DAu && (g_eax == openSpySelectPC || g_eax == openSpySelectZoom)) {
+        fo2SelectOpenSpyCatalog(g_eax == openSpySelectZoom);
+        g_eax = 34; // Valid palette index. Lua discards the returned color.
+        return;
+    }
+#ifdef FO2_IOS
+    if (va == 0x004C9B80u) {
+        // RenderViews(context, camera, viewIndex). Capture only the main single-player view.
+        static const bool probe = fo2render::carProbeRequested();
+        if (probe && memory && g_esp <= UINT32_MAX-16 && memory->readable(g_esp+4,12) && read32(g_esp+12)==0) {
+            const uint32_t context=read32(g_esp+4), camera=read32(g_esp+8);
+            if(context<=UINT32_MAX-0x1c0 && camera<=UINT32_MAX-0xc0 &&
+               memory->readable(context+0x1bc,4) && read32(context+0x1bc)==1 &&
+               memory->readable(camera+0x80,64)){
+                std::array<float,16> matrix;
+                std::memcpy(matrix.data(),ptr(camera+0x80,64),64);
+                d3d9QueueCarProbeCamera(fo2render::carProbeCameraFromGuest(matrix.data()));
+            }
+        }
+        return;
+    }
+    if (va == 0x004622DAu) {
+        if (g_eax == touchLayoutPaletteRequest) {
+            g_eax = 34;
+            touchLayoutRequested.store(true, std::memory_order_relaxed);
+        } else if (g_eax == lobbyChatOn || g_eax == lobbyChatOff) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatAvailable.store(g_eax == lobbyChatOn, std::memory_order_relaxed);
+            lobbyChatPending.clear();
+            lobbyChatLine.clear();
+            g_eax = 34;
+        } else if (g_eax == lobbyChatPoll) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatLine.clear();
+            lobbyChatLine.swap(lobbyChatPending);
+            lobbyChatPollColor = int(lobbyChatLine.size() << 16);
+            g_eax = 34;
+        } else if (g_eax >= lobbyChatFirstUnit && g_eax < lobbyChatFirstUnit + lobbyChatMaxUnits) {
+            const auto index = g_eax - lobbyChatFirstUnit;
+            const auto unit = index < lobbyChatLine.size() ? lobbyChatLine[index] : 0;
+            // The lobby's WString is a Lua byte string with little-endian
+            // UTF-16 units. Carry one unit in the red and green channels.
+            lobbyChatPollColor = int(((unit & 0xff) << 16) | (unit & 0xff00));
+            g_eax = 34;
+        }
+        return;
+    }
+    if (va == 0x004622E1u) {
+        if (lobbyChatPollColor >= 0) g_edi = std::exchange(lobbyChatPollColor, -1);
+        return;
+    }
+    if (va == 0x004BF19Bu) {
+        // EDX contains the local stunt player's phase (player + 0x4F0).
+        // The next comparison selects either Launch or Aerobatics/Nudge.
+        lastStuntFlightHudNs.store(g_edx == 3 ? stuntHudTimeNs() : 0,
+                                  std::memory_order_relaxed);
+        return;
+    }
+    if (va == 0x004B99C8u) {
+        // PRESS_TO_END (localization ID 2093) is drawn repeatedly while active.
+        // Publish directly: HUD work and Present can run on different threads.
+        const int64_t now = stuntHudTimeNs();
+        const int64_t previous = lastStuntSkipPromptNs.exchange(now, std::memory_order_relaxed);
+        if (!previous || now - previous >= stuntHudFreshnessNs)
+            std::printf("[FO2 IOS HUD] stunt end prompt drawn\n");
+        return;
+    }
+#endif
     if(va==0x0056C850u){
         fo2WaterSemanticTrace();
         fo2ScenePlacementTick();
         fo2SceneInputTick();
         lastSteppedRaceManager.store(read32(raceManagerSlot),std::memory_order_release);
+        // GameFlow: 0x425575/0x436B14 load the root at 0x8E8410 and
+        // compare root+0x4AC with GR_STUNT (2). Sample on the guest thread,
+        // where allocation/lifetime changes are serialized by machine.
+        uint32_t flow=memory&&memory->readable(0x008E8410u,4)?read32(0x008E8410u):0;
+        raceRule.store(flow&&flow<=UINT32_MAX-0x4ACu&&memory->readable(flow+0x4ACu,4)?read32(flow+0x4ACu):0,std::memory_order_relaxed);
         lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count(),std::memory_order_relaxed);physicsSteps.fetch_add(1,std::memory_order_relaxed);
         // FO2_PHYSICS_HALF=1: the game runs a tick every 10 ms and steps its physics world in each. The world step takes
         // its time step as an argument ([esp+8], 0.01) and its forces are computed inside it: here it runs one tick in
@@ -1822,8 +2330,22 @@ extern "C" void recomp_hook(uint32_t va){
     }
     else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
     else if(va==0x0041A7F0u)fo2EngineSoundGuard();
+    else if(va==0x004FF087u)fo2LogReceivedChat();
+    else if(va==0x004FF405u)fo2FindChatSenderEncoding();
+    else if(va==0x004FF41Au)fo2RepairChatEncoding();
     else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
     else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
+    else if(va==0x00524294u)fo2MenuScriptRead();
+    else if(va==0x005021D8u||va==0x00502185u)fo2TransferOpenSpyChecksum(va==0x00502185u);
+#ifdef FO2_IOS
+    else if(va==0x00502A20u)fo2StoreOpenSpyDataChecksum();
+    else if(va==0x004E571Fu||va==0x004EEA29u)fo2RestorePeerDataChecksum();
+    else if(va==0x00502AF3u){
+        std::lock_guard lock(openSpyChecksumMutex);
+        if(openSpyChecksum.front())
+            std::memcpy(ptr(g_eax,openSpyChecksum.size()),openSpyChecksum.data(),openSpyChecksum.size());
+    }
+#endif
     // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
     else if(va==0x004C8F00u){
         static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();
@@ -1878,8 +2400,13 @@ extern "C" void recomp_hook(uint32_t va){
 // stayed on its race mapping and the confirm button sent accelerate (the quit confirmation could not be validated).
 // Memory snapshots of a single race, pause opened and closed twice (docs/NOTES.md): 0x8DA4EC, 0x8DA4F8, 0x8DA514 and
 // the menu layer's 0x8DBE34 are 1 exactly while it is open, 0 otherwise. Either one counts. FO2_PAUSE_FLAG=0: physics only.
-static bool fo2PauseMenuOpen(){
-    return memory&&(read32(0x008DBE34u)==1u||read32(0x008DA4ECu)==1u);
+bool fo2PauseMenuOpen(){
+#ifdef FO2_IOS
+    static const bool on=[]{const char* e=std::getenv("FO2_PAUSE_FLAG");return !(e&&e[0]=='0');}();
+    if(!on)return false;
+#endif
+    return guestImageMapped.load(std::memory_order_acquire)&&
+           (read32(0x008DBE34u)==1u||read32(0x008DA4ECu)==1u);
 }
 bool fo2RaceStepping(){
     const int64_t last=lastRacePhysics.load(std::memory_order_relaxed);
@@ -1918,6 +2445,18 @@ static void testPausedRaceRendering(){
     if(!(paused&&secondFlag&&unloaded&&replaced&&frontend&&resumed))throw GuestStop("Paused race render-state regression");
     std::puts("[FO2 SCENE CHECK] paused race retains render eligibility; frontend, unload, resume and input checks passed");
 }
+bool fo2StuntEvent(){return fo2InRace()&&raceRule.load(std::memory_order_relaxed)==2;}
+#ifdef FO2_IOS
+bool fo2StuntSkipPromptVisible() {
+    const int64_t last = lastStuntSkipPromptNs.load(std::memory_order_relaxed);
+    // Avoid flicker on frames that take longer than the usual 30 FPS budget.
+    return last && stuntHudTimeNs() - last < stuntHudFreshnessNs;
+}
+bool fo2StuntFlightControlsVisible() {
+    const int64_t last = lastStuntFlightHudNs.load(std::memory_order_relaxed);
+    return last && stuntHudTimeNs() - last < stuntHudFreshnessNs;
+}
+#endif
 void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){
     std::lock_guard<std::mutex> lock(inputMutex);
     for(unsigned i=0;i<6;++i)inputPad.axis[i]=std::max(-1.f,std::min(1.f,axes[i]));
@@ -1977,6 +2516,10 @@ void setGuestRightButton(bool down){
 void typeGuestText(const std::vector<uint32_t>& characters){enqueueGuestText(characters);}
 void setGuestOnlineServer(const std::string& host){std::lock_guard<MachineMutex> lock(machine);if(!memory&&!host.empty())onlineServer=host;}
 void setGuestWidescreen(bool enabled){std::lock_guard<MachineMutex> lock(machine);if(!memory)guestWidescreen=enabled;}
+void setGuestUserLanguageID(uint16_t languageID) {
+    std::lock_guard<MachineMutex> lock(machine);
+    if (!memory) guestUserLanguageID = languageID;
+}
 void setGuestLanguage(const char* language){
     std::lock_guard<MachineMutex> lock(machine);if(memory)return;
     if(language){

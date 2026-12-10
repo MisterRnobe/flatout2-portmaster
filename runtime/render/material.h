@@ -4,10 +4,11 @@
 #include <cstdint>
 namespace fo2render {
 enum class MaterialCue : uint32_t { Unknown=0, EnvironmentCube=1, FixedSpecular=2, WorldWater=3, TerrainSpecular=4,
-  CarPaint, Window, MaskedSpecular, DiffuseLighting, Glass, PoolTile, Concrete, Asphalt, Count };
+  CarPaint, Window, MaskedSpecular, DiffuseLighting, Glass, PoolTile, Concrete, Asphalt, CarBody, Count };
 inline constexpr const char* materialCueNames[]={"unknown","environment-cube","fixed-specular","water","terrain-specular",
-  "car-paint","window","masked-specular","diffuse-lighting","glass","pool-tile","concrete","asphalt"};
+  "car-paint","window","masked-specular","diffuse-lighting","glass","pool-tile","concrete","asphalt","car-body"};
 static_assert(sizeof(materialCueNames)/sizeof(materialCueNames[0])==unsigned(MaterialCue::Count));
+static_assert(unsigned(MaterialCue::CarBody)==13); // Car probe shader material encoding.
 struct MaterialHint { float reflectivity=0,roughness=1;MaterialCue cue=MaterialCue::Unknown; };
 // Original pixel programs and their sampled cube slots, verified against
 // the game's draw captures. Ignore cube bindings in unused slots.
@@ -39,15 +40,25 @@ inline MaterialHint rtSurfaceMaterial(MaterialCue cue){
   }
 }
 inline MaterialHint classifyMaterial(uint32_t activeCubes,bool programmable,bool specularEnabled,
-                                     float r,float g,float b,float power){
+                                     float r,float g,float b,float power,
+                                     MaterialCue cubeProgram=MaterialCue::EnvironmentCube){
   // Programmable shaders do not have to use D3DMATERIAL9 or SPECULARENABLE.
   if(!programmable&&specularEnabled&&std::isfinite(r)&&std::isfinite(g)&&std::isfinite(b)&&std::isfinite(power)&&power>0){
     float strength=std::clamp(std::max({r,g,b}),0.f,1.f);
     if(strength>0)return {strength,std::clamp(std::sqrt(2.f/(power+2)),0.f,1.f),MaterialCue::FixedSpecular};
   }
-  // A real sampled environment cube identifies a reflective shader family,
-  // but it does not reveal its physical F0/roughness: use conservative presets.
-  if(activeCubes)return {.3f,.25f,MaterialCue::EnvironmentCube};
+  // Some FO2 programs sample a lighting cube even on matte surfaces. In SSR
+  // the caller supplies the classified program; keep the existing SSR strength
+  // for known reflective programs, and let unknown opaque draws clear the mask.
+  if(activeCubes){
+    switch(cubeProgram){
+      case MaterialCue::DiffuseLighting:return {0,1,cubeProgram};
+      case MaterialCue::CarPaint: case MaterialCue::Window: case MaterialCue::Glass:
+      case MaterialCue::MaskedSpecular: case MaterialCue::EnvironmentCube:
+        return {.3f,.25f,cubeProgram};
+      default:break;
+    }
+  }
   return {};
 }
 }

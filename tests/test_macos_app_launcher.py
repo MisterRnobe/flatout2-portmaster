@@ -65,6 +65,14 @@ int main(int argc,char** argv){
         return subprocess.run([str(app/'Contents/MacOS/FlatOut2'), *args], env=env,
                               capture_output=True, text=True, timeout=30)
 
+    def test_live_language_switch_preserves_selections(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as temp:
+            helper = Path(temp)/'language-check'
+            subprocess.run(['xcrun', 'clang++', '-std=c++17', '-fobjc-arc',
+                            str(ROOT/'tests/macos_launcher_language.mm'), '-framework', 'AppKit',
+                            '-o', str(helper)], check=True)
+            subprocess.run([str(helper), str(Path(temp)/'launcher.plist')], check=True, timeout=30)
+
     def test_relocation_preserves_profile_and_owned_assets(self):
         with tempfile.TemporaryDirectory(dir=self.root) as temp:
             root = Path(temp)
