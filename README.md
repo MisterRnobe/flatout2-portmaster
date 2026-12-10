@@ -21,10 +21,12 @@ Click an image to see it at its real resolution.
 | Console | Chip | CPU | GPU | OS | Render size | Average FPS | Min | 1% low |
 |---|---|---|---|---|---|---|---|---|
 | Anbernic RG34XX-SP (2 GB) | H700 | Cortex-A53 | Mali-G31 MP2 | Knulli Scarab | 648x432 | 52 | 40 | 20 |
+| Anbernic RG34XX-SP (2 GB) | H700 | Cortex-A53 | Mali-G31 MP2 | muOS 2606.0 | 648x432 | 52 | 35 | 29 |
 | Anbernic RG351P | RK3326 | Cortex-A35 | Mali-G31 MP2 | dArkOS | 480x320 | 33 | 20 | 18 |
 | GKD Pixel II | RK3326S | Cortex-A35 | Mali-G31 2EE | ROCKNIX | 640x480 | 36 | 23 | 17 |
+| GKD Pixel II | RK3326S | Cortex-A35 | Mali-G31 2EE | ZyperOS | 640x480 | 30 | 17 | 16 |
 
-Measured with the port's own FPS counter by playing one lap on the same track with the same car, in similar driving, with busy moments and quiet ones. These are the figures shown on the screenshots above (taken with 1.1.0; 2.0.0 runs at the same speed): expect some variation between races.
+Measured with the port's own FPS counter by playing one lap on the same track with the same car, in similar driving, with busy moments and quiet ones. The Knulli, dArkOS and ROCKNIX figures are the ones on the screenshots above (taken with 1.1.0; 2.0.0 runs at the same speed); the muOS and ZyperOS ones were measured with 2.3.2 (see [Other systems](#other-systems)). Expect some variation between races.
 
 ### Version 1.0.0 against 1.1.0 and 2.0.0
 
@@ -45,12 +47,7 @@ Version 1.0.0 was limited to 30 FPS on the RG351P and the GKD Pixel II; versions
 
 ### Other systems
 
-The same race on other systems, with the port's 2.3.2 launcher:
-
-| Console | OS | Graphics driver | Average FPS | Min | 1% low |
-|---|---|---|---|---|---|
-| RG34XX-SP | muOS 2606.0 | Mali | 52 | 35 | 29 |
-| GKD Pixel II | ZyperOS | Panfrost (Mesa) | 30 | 17 | 16 |
+The muOS and ZyperOS figures in [Tested consoles](#tested-consoles) were measured with the 2.3.2 launcher, on the same race:
 
 <a href="images/rg34xx-sp-muos-v2.3.2.png"><img src="images/rg34xx-sp-muos-v2.3.2.png" height="160" alt="RG34XX-SP, muOS, 2.3.2"></a>
 
