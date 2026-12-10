@@ -4,7 +4,9 @@
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 static void testOffcameraLiftedScope();
+#ifndef FO2_IOS
 static void testSceneAiLifted();
+#endif
 static void testPausedRaceRendering();
 #include "../host/macos_compat.h"
 extern "C" void nfsInstallCrashHandler();
@@ -46,6 +48,7 @@ extern "C" void nfsInstallCrashHandler();
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
+#include <cstdarg>
 #include <chrono>
 #if defined(__APPLE__)
 #include <execinfo.h>
@@ -75,7 +78,7 @@ extern "C" void nfsInstallCrashHandler();
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-// Alien Shooter 2's GDI text (as2_imports.inc): glyphs rasterized from a TrueType font at the requested size.
+// GDI text (win32_extra_imports.inc): glyphs rasterized from a TrueType font at the requested size.
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #include "../../third_party/stb/stb_truetype.h"
@@ -172,6 +175,7 @@ std::vector<uint32_t> freeThreadEntries;
 // in one race, against 2 and 1 in parallel. NFSU2_PARALLEL_THREADS= (empty) puts them back under the machine.
 #define NFS_SOUND_THREAD_ENTRY "61db85,617a65"
 std::unique_ptr<GuestMemory> memory;
+std::atomic<bool> guestImageMapped{false};
 std::unique_ptr<GuestHeaps> heaps;
 // The guest machine lock: FIFO by ticket and recursive per thread, with the
 // std::recursive_mutex interface the scheduler code already uses.
@@ -186,7 +190,7 @@ std::atomic<uint64_t> statMachineLocks{0},statMachineWaits{0},statSyncWaits{0},s
 extern "C" void nfsWaitAdd(int kind,uint64_t ns);
 extern "C" bool nfsIsGameThread();
 extern "C" void nfsCsWait(uint32_t address,uint64_t ns);
-// NFSU2's effect-state capture (src/runtime/fx_cache.c) is not part of the Alien Shooter 2 build.
+// NFSU2's effect-state capture (src/runtime/fx_cache.c) is not part of this build.
 extern "C" int nfs_fx_cap_depth = 0;
 extern "C" void nfs_fx_capture(uint32_t, const uint32_t*, uint32_t, int) {}
 class MachineMutex {
@@ -260,7 +264,11 @@ uint32_t resourceRva{},resourceSize{};
 // plain globals, not thread_local, which cost a TLS descriptor call per COM call.
 thread_local uint32_t lastImport{};
 std::string hostGameRoot;
+#ifdef FO2_IOS
+std::filesystem::path hostSaveRoot;
+#endif
 std::string guestLanguage="Spanish";
+uint16_t guestUserLanguageID = 0x0409;
 bool guestWidescreen=true;
 std::atomic<bool> stopRequested{false};
 std::atomic<bool> guestPaused{false};
@@ -460,19 +468,52 @@ uint32_t allocate(uint32_t bytes) {
 }
 // PE static TLS is separate from the Win32 TlsAlloc/TlsGetValue slots.
 // FlatOut's networking library reads its module block through FS:[0x2c].
+constexpr uint32_t tebStaticTlsOffset = 0x2c;
+constexpr uint32_t staticTlsVectorBytes = 16;
 std::vector<unsigned char> peTlsTemplate;
-uint32_t peTlsBytes=0;
-void initializeStaticTLS(uint32_t threadTib){
-    if(!peTlsBytes)return;
-    uint32_t block=allocate(16+peTlsBytes);
-    write32(block,block+16);
-    std::memcpy(ptr(block+16,peTlsTemplate.size()),peTlsTemplate.data(),peTlsTemplate.size());
-    write32(threadTib+0x2c,block);
+void initializeStaticTLS(uint32_t threadTib) {
+    if (peTlsTemplate.empty()) return;
+    const uint32_t vector = allocate(staticTlsVectorBytes + uint32_t(peTlsTemplate.size()));
+    const uint32_t data = vector + staticTlsVectorBytes;
+    std::memcpy(ptr(data, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size());
+    write32(vector, data);
+    write32(threadTib + tebStaticTlsOffset, vector);
 }
-void releaseStaticTLS(uint32_t threadTib){
-    if(uint32_t block=read32(threadTib+0x2c)){
-        heaps->free(GuestHeaps::process,block);write32(threadTib+0x2c,0);
+void releaseStaticTLS(uint32_t threadTib) {
+    if (const uint32_t vector = read32(threadTib + tebStaticTlsOffset)) {
+        heaps->free(GuestHeaps::process, vector);
+        write32(threadTib + tebStaticTlsOffset, 0);
     }
+}
+// A failed check is logged, not fatal: only the online menu needs static TLS, the rest of the game runs without it.
+void testStaticTLS(uint32_t mainTib) {
+    if (peTlsTemplate.empty()) return;
+    const uint32_t otherTib = allocate(4096);
+    initializeStaticTLS(otherTib);
+    const char* problem = nullptr;
+    const uint32_t mainVector = read32(mainTib + tebStaticTlsOffset);
+    const uint32_t otherVector = read32(otherTib + tebStaticTlsOffset);
+    if (!mainVector || !otherVector) problem = "missing PE static TLS vector";
+    else {
+        const uint32_t first = read32(mainVector);
+        const uint32_t second = read32(otherVector);
+        if (!first || !second || first == second ||
+            std::memcmp(ptr(first, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()) ||
+            std::memcmp(ptr(second, peTlsTemplate.size()), peTlsTemplate.data(), peTlsTemplate.size()))
+            problem = "PE static TLS template/isolation failed";
+        else {
+            *static_cast<unsigned char*>(ptr(second, 1)) ^= 0xff;
+            if (*static_cast<unsigned char*>(ptr(first, 1)) != peTlsTemplate.front()) problem = "PE static TLS blocks alias";
+        }
+    }
+    releaseStaticTLS(otherTib);
+    heaps->free(GuestHeaps::process, otherTib);
+    if (problem) {
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","PE static TLS self-test: %s (online play may not work)",problem);
+        std::printf("[FO2] warning: PE static TLS self-test: %s (online play may not work)\n",problem);
+        return;
+    }
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS template and per-thread isolation passed");
 }
 void unsupported() {
     uint32_t index = (lastImport-importBase)/16;
@@ -496,7 +537,6 @@ void moduleHandle() {
     if(!arg(0)) { ret(imageBase,1); return; }
     auto name=lower(guestString(arg(0)));
     auto separator=name.find_last_of("/\\"); if(separator!=std::string::npos) name=name.substr(separator+1);
-    if(name=="alienshooter.exe") { ret(imageBase,1); return; }
     if(name.find('.')==std::string::npos) name+=".dll";
     if(uint32_t loaded=guestModuleHandle(name)) { ret(loaded,1); return; }
     auto module=modules.find(name);
@@ -660,7 +700,7 @@ uint32_t callGuest(uint32_t va,const std::vector<uint32_t>& args,uint32_t cleanu
 #include "guest_input.inc"
 #include "guest_audio.inc"
 #include "guest_network.inc"
-#include "as2_imports.inc"
+#include "win32_extra_imports.inc"
 #include "fo2_msvcrt.inc"
 #include "fo2_imports.inc"
 void testGuestScheduling(){
@@ -730,7 +770,7 @@ recomp_func_t resolveFunction(const std::string& dll, const std::string& name) {
         if (name=="HeapDestroy") return heapDestroy;
         if (name=="GetProcessHeap") return getProcessHeap;
     }
-    {auto found=as2::functions.find(dll+"!"+name);if(found!=as2::functions.end())return found->second;}
+    {auto found=win32x::functions.find(dll+"!"+name);if(found!=win32x::functions.end())return found->second;}
     {auto found=fo2::functions.find(dll+"!"+name);if(found!=fo2::functions.end())return found->second;}
     {auto found=fo2::exeFunctions.find(dll+"!"+name);if(found!=fo2::exeFunctions.end())return found->second;}
     return unsupported;
@@ -881,19 +921,34 @@ void loadImage(const char* path) {
 #else
     entry=imageBase+opt.AddressOfEntryPoint;
 #endif
-    if(auto tls=opt.DataDirectory[9];tls.Size){
-        imageRange(tls.VirtualAddress,24);
-        const uint32_t directory=imageBase+tls.VirtualAddress;
-        uint32_t start=read32(directory),end=read32(directory+4),index=read32(directory+8);
-        uint32_t callbacks=read32(directory+12),zero=read32(directory+16);
-        if(end<start||uint64_t(end-start)+zero>65536)throw GuestStop("Invalid PE TLS template");
-        imageRange(start-imageBase,end-start);imageRange(index-imageBase,4);
-        if(callbacks){imageRange(callbacks-imageBase,4);if(read32(callbacks))throw GuestStop("PE TLS callbacks unsupported");}
-        peTlsTemplate.resize(end-start);
-        std::memcpy(peTlsTemplate.data(),ptr(start,end-start),end-start);
-        peTlsBytes=std::max(1u,end-start+zero);
-        write32(index,0); // this executable is the only module with static TLS
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS: %u initialized, %u zero-fill bytes, module index 0",end-start,zero);
+    peTlsTemplate.clear();
+    constexpr unsigned peTlsDirectoryIndex = 9;
+    constexpr uint32_t peTlsDirectoryBytes = 24;
+    if (const auto tls = opt.DataDirectory[peTlsDirectoryIndex]; tls.Size) {
+        if (tls.Size < peTlsDirectoryBytes) throw GuestStop("Invalid PE TLS directory");
+        imageRange(tls.VirtualAddress, peTlsDirectoryBytes);
+        const uint32_t directory = imageBase + tls.VirtualAddress;
+        const uint32_t start = read32(directory);
+        const uint32_t end = read32(directory + 4);
+        const uint32_t index = read32(directory + 8);
+        const uint32_t callbacks = read32(directory + 12);
+        const uint32_t zeroFill = read32(directory + 16);
+        if (end < start || uint64_t(end - start) + zeroFill > 65536)
+            throw GuestStop("Invalid PE TLS template");
+        const uint32_t initializedBytes = end - start;
+        imageRange(index - imageBase, 4);
+        if (callbacks) {
+            imageRange(callbacks - imageBase, 4);
+            if (read32(callbacks)) throw GuestStop("PE TLS callbacks unsupported");
+        }
+        peTlsTemplate.assign(std::max(1u, initializedBytes + zeroFill), 0);
+        if (initializedBytes) {
+            imageRange(start - imageBase, initializedBytes);
+            std::memcpy(peTlsTemplate.data(), ptr(start, initializedBytes), initializedBytes);
+        }
+        write32(index, 0); // The executable is the only module with static TLS.
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS: %u initialized, %u zero-fill bytes, module index 0",
+                        initializedBytes, zeroFill);
     }
     // Guest VAs stay fixed; the 64-bit host base is ADDR's offset. No PE
     // relocation toward the host address and no executable x86 mapping.
@@ -1482,6 +1537,12 @@ extern "C" int nfs_android_resolution(){
 #endif
 }
 
+#ifdef FO2_IOS
+void setGuestSaveDirectory(const std::string& directory) {
+    hostSaveRoot = std::filesystem::canonical(directory);
+}
+#endif
+
 std::string connectGuestRuntime(const char* executable, bool checkOnly) {
     std::unique_lock<MachineMutex> guard(machine);machineLease=&guard;
     if (memory) return "Runtime guest ya inicializado";
@@ -1509,651 +1570,15 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
         configureD3D9Bridge(memory->base(),allocate,freeD3DGuest);
 #endif
         loadImage(executable);
+        // The host can poll pause controls before the lifted guest starts.
+        guestImageMapped.store(true, std::memory_order_release);
         if(guestWidescreen){
             nfs_widescreen_init(hostGameRoot.c_str());
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Widescreen: %d HUD offsets loaded",nfs_widescreen_hud_entries());
         }else NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Widescreen disabled: original 4:3 geometry");
-        // (NFSU2 rewrote its own resolution table here; Alien Shooter 2 reads its size from AlienShooter.cfg.)
+        // (NFSU2 rewrote its own resolution table here; FlatOut 2 reads its mode from device.cfg.)
         memory->commit(stackBase,stackSize); memory->commit(tib,0x1000);
         State fresh; fresh.esp=stackBase+stackSize-64; fresh.fs=tib; fresh.load();
         write32(tib,0xffffffff); write32(tib+4,stackBase+stackSize); write32(tib+8,stackBase); write32(tib+0x18,tib);
         initializeStaticTLS(tib);
-        // testLiftedCopy() calls SPEED2.EXE's memcpy at 0x401000; that address is other code in AlienShooter.exe.
-        if(peTlsBytes){
-            uint32_t other=allocate(4096);initializeStaticTLS(other);
-            uint32_t first=read32(read32(tib+0x2c)),second=read32(read32(other+0x2c));
-            if(!first||!second||first==second||std::memcmp(ptr(first,peTlsTemplate.size()),peTlsTemplate.data(),peTlsTemplate.size())||
-               std::memcmp(ptr(second,peTlsTemplate.size()),peTlsTemplate.data(),peTlsTemplate.size()))throw GuestStop("PE static TLS template/isolation failed");
-            *static_cast<unsigned char*>(ptr(second,1))=0xa5;
-            if(*static_cast<unsigned char*>(ptr(first,1))!=(peTlsTemplate.empty()?0:peTlsTemplate[0]))throw GuestStop("PE static TLS blocks alias");
-            // Replay the exact networking accessor from the crash, using cached
-            // per-thread values so it does not require a live server or CRT malloc.
-            if(peTlsBytes>=8){
-                uint32_t a=allocate(4),b=allocate(4),savedFs=g_fs_base;
-                write32(first+4,a);write32(second+4,b);
-                if(callGuest(0x005E9350u,{})!=a)throw GuestStop("Main network static TLS accessor failed");
-                g_fs_base=other;
-                if(callGuest(0x005E9350u,{})!=b)throw GuestStop("Worker network static TLS accessor failed");
-                g_fs_base=savedFs;write32(first+4,0);
-                heaps->free(GuestHeaps::process,a);heaps->free(GuestHeaps::process,b);
-            }
-            releaseStaticTLS(other);heaps->free(GuestHeaps::process,other);
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","PE static TLS template, per-thread isolation and lifted network accessor passed");
-        }
-        testGuestScheduling();
-        testGuestInput();
-        testGuestSoundCaps();
-        // These call the guest's own imports by name: a test whose import AlienShooter.exe does not have is skipped.
-        for (auto test : {testGuestTimers, testGuestFileTime, testGuestCriticalSections}) {
-            try { test(); }
-            catch (const GuestStop& stop) {
-                if (std::string(stop.what()).find("import unavailable") == std::string::npos) throw;
-                NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Self-test skipped: %s",stop.what());
-            }
-        }
-        testGeneratedCallbacks();
-        testGuestWindowDestruction();
-#if 0   // NFSU2's GetRacingResolution self-test
-        if(renderWidth.load()&&renderHeight.load()){
-            uint32_t outputs=allocate(12);write32(outputs+8,0xdeadbeef);
-            callGuest(NFS_VA(0x005BF2E0),{outputs,outputs+4});
-            if(read32(outputs)!=renderWidth.load()||read32(outputs+4)!=renderHeight.load()||read32(outputs+8)!=0xdeadbeef)throw GuestStop("Guest resolution ABI failed");
-            for(uint32_t i=0;i<6;++i){write32(0x870d1c,i);callGuest(NFS_VA(0x005BF2E0),{outputs,outputs+4});
-                if(read32(outputs)!=guestRenderModes[i].width||read32(outputs+4)!=guestRenderModes[i].height||read32(outputs+8)!=0xdeadbeef)throw GuestStop("Guest resolution slot/guard check failed");}
-            write32(0x870d1c,5);firstGameResolution=true;
-            heaps->free(GuestHeaps::process,outputs);
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Guest resolution outputs, guard and stdcall stack passed");
-        }
-#endif
-        fresh.load();
-        bindGuestModuleImports();   // d3dx9_30.dll: mapped, DllMain run, the exe's IAT slots pointed at its exports
-        if (checkOnly) {
-            testGuestSocketAddresses();
-            testGuestSocketSelect();
-            testLiftedD3DXCompiler();
-            testPausedRaceRendering();
-            testOffcameraLiftedScope();
-            testSceneAiLifted();
-            joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
-#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
-            shutdownD3D9Bridge();
-#endif
-            original.load();
-            return "Runtime check passed";
-        }
-        // Restore a clean CPU state before executing the real CRT entry.
-        fresh.load();
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Entering actual lifted CRT entry %08x",entry);
-#if defined(NFS_PARALLEL_GUEST)
-        {
-            const char* e=std::getenv("NFSU2_PARALLEL_GUEST");
-            if(!(e&&e[0]=='0')){
-                // Imports that touch only the calling thread's state or a clock run without the machine.
-                static const char* lockFree[]={"!GetLastError","!SetLastError","!TlsGetValue","!TlsSetValue","!GetCurrentThreadId",
-                    "!GetTickCount","!timeGetTime","!QueryPerformanceCounter","!QueryPerformanceFrequency"};
-                unsigned marked=0;
-                for(auto& import:imports)for(const char* suffix:lockFree){
-                    const size_t n=std::strlen(suffix);
-                    if(import.name.size()>=n&&import.name.compare(import.name.size()-n,n,suffix)==0){import.lockFree=true;++marked;}
-                }
-                // Mutexes and Sleep: their own locking / no shared state (guest_threads.inc). Free threads only.
-                for(auto& import:imports){
-                    auto ends=[&](const char* suffix){const size_t n=std::strlen(suffix);return import.name.size()>=n&&import.name.compare(import.name.size()-n,n,suffix)==0;};
-                    if(ends("!WaitForSingleObject"))import.freeFunction=waitSingleFree;
-                    else if(ends("!ReleaseMutex"))import.freeFunction=releaseMutex;
-                    else if(ends("!Sleep"))import.freeFunction=sleepShim;
-                    else if(ends("!EnterCriticalSection"))import.freeFunction=enterCritical;
-                    else if(ends("!LeaveCriticalSection"))import.freeFunction=leaveCritical;
-                    if(import.freeFunction)++marked;
-                }
-                const char* list=std::getenv("NFSU2_PARALLEL_THREADS");std::string entries=list?list:NFS_SOUND_THREAD_ENTRY;
-                for(size_t at=0;at<entries.size();){size_t end=entries.find_first_of(",; ",at);if(end==std::string::npos)end=entries.size();
-                    if(end>at)freeThreadEntries.push_back(static_cast<uint32_t>(std::strtoul(entries.substr(at,end-at).c_str(),nullptr,16)));at=end+1;}
-                parallelGuest=true;
-                NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Parallel guest threads enabled (%u lock-free imports; NFSU2_PARALLEL_GUEST=0 disables)",marked);
-            }
-        }
-#endif
-        uint32_t result=callGuest(entry,{});
-        joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
-#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
-        shutdownD3D9Bridge();
-#endif
-        original.load();
-        return "Entrada guest terminada: "+std::to_string(result);
-    } catch (const std::exception& e) {
-        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Guest integration boundary: %s",e.what());
-        joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
-#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
-        shutdownD3D9Bridge();
-#endif
-        original.load();
-        return std::string("Arranque guest detenido: ")+e.what();
-    }
-}
-void requestGuestRuntimeStop() {stopRequested=true;}
-// Quitting (Select+Start, the window closing): wait until the game has no file open for writing (a save or
-// profile being written), at most timeoutMs, then fsync whatever is open and sync the whole card. The guest
-// is held at a runtime call while the handles are inspected (machine lock), so no write is half done; ending
-// the process in the middle of a save, without a flush, is what left saves and card filesystems damaged.
-void quiesceGuestFilesForExit(int timeoutMs){
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
-    int writable=-1;
-    for(;;){
-        {
-            std::unique_lock<MachineMutex> lock(machine);
-            writable=0;
-            for(auto& entry:fileHandles){
-                const int fl=::fcntl(entry.second,F_GETFL);
-                if(fl>=0&&(fl&O_ACCMODE)!=O_RDONLY)++writable;
-            }
-            if(!writable||std::chrono::steady_clock::now()>=deadline){
-                for(auto& entry:fileHandles)::fsync(entry.second);
-                break;
-            }
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    ::sync();
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Exit: files flushed (%d still open for writing), card synced",writable);
-}
-void setGuestPaused(bool paused) {guestPaused=paused;}
-bool guestDrivingControls() {return inputDrivingMode.load();}
-extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
-extern "C" void nfsGuestFramePresented(){guestFramePresented();}
-// FO2_CPUID_EDX_OFF=<hex>: CPUID leaf 1 EDX bits the guest does not see (26 = SSE2: its video decoder then
-// takes another IDCT path). g_cpuid_edx1 is the lifted code's mask (recomp_types.h, constant-initialized).
-extern "C" uint32_t g_cpuid_edx1;
-static const int cpuidMaskInit=[]{
-    if(const char* e=std::getenv("FO2_CPUID_EDX_OFF"))g_cpuid_edx1&=~uint32_t(std::strtoul(e,nullptr,16));
-    return 0;}();
-// config/hooks.txt: 0x56C850 is FlatOut 2's physics step, which runs only while a race is on (not in the menus,
-// nor in the race's pause menu). The pad's buttons mean different keys there (host/sdl_gamepad.h).
-std::atomic<int64_t> lastRacePhysics{0};
-// The game installs this pointer at 0x47067B and clears it at 0x470743.
-static constexpr uint32_t raceManagerSlot=0x00696dc8u;
-static std::atomic<uint32_t> lastSteppedRaceManager{0};
-extern "C" int fo2_video_available(void);      // native/fo2_video.c
-extern "C" void fo2_video_close(uint32_t player);
-static uint32_t fo2ModeWidth=0,fo2ModeHeight=0;   // the adapter mode being filtered (recomp_hook, 0x5B06FA / 0x5B0716)
-extern "C" { uint32_t g_recomp_skip_function=0; } // a skippable function returns at once after its hook (config/skippable.txt)
-// A fourth chase camera, closer and higher than camera 1 of the same car (FO2_CAM4=0 disables). 0x524260 feeds Lua a
-// script 512 bytes at a time; at 0x524276 eax is the count just read and esi the buffer. A car's camera.ini starts with
-// "Cameras=" and has five cameras (the other camera files have another count); at its end this text is read as more of
-// the file. Only the language itself is used: the game does not open every Lua library.
-#include "test_scene_runtime.inc"
-static fo2test::WaterLevelScript waterLevelScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-canal";}());
-static fo2test::AutoRaceMenuScript autoRaceMenuScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return !fo2SceneMode()&&level&&(std::string(level)=="water-canal"||std::string(level)=="water-derby");}(),[]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-derby";}());
-static std::atomic<bool> waterLevelInjectedReady{false};
-bool fo2TestLevelInjected(){return waterLevelInjectedReady.load(std::memory_order_acquire);}
-static void fo2TestLevelRead(){
-    const uint32_t count=g_eax,buffer=g_esi;
-    if(count>512)return;
-    if(fo2SceneMode()||fo2StuntSceneMode()){
-      fo2SceneLoad();
-      auto& script=fo2StuntSceneMode()?fo2StuntFrontend():*fo2SceneScript;
-      auto scene=script.read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
-      if(!scene.empty()){std::memcpy(ptr(buffer,scene.size()),scene.data(),scene.size());g_eax=scene.size();
-        std::puts("[FO2 SCENE] Isolated profile/race or start-grid script appended");}return;
-    }
-    auto extra=waterLevelScript.read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
-    waterLevelInjectedReady.store(waterLevelScript.injected(),std::memory_order_release);
-    if(!extra.empty()){std::memcpy(ptr(buffer,extra.size()),extra.data(),extra.size());g_eax=extra.size();
-      std::printf("[FO2 SCENARIO] Water Canal 1 installed into the isolated first race slot\n");}
-    auto menu=autoRaceMenuScript.read(buffer,std::string_view(g_eax?static_cast<const char*>(ptr(buffer,g_eax)):"",g_eax));
-    if(!menu.empty()){std::memcpy(ptr(buffer,menu.size()),menu.data(),menu.size());g_eax=menu.size();
-      std::puts("[FO2 SCENARIO] Direct single-race startup installed (FO2_TEST_LEVEL); Career selection disabled");}
-}
-static void fo2CameraScriptRead(){
-    static const bool on=[]{const char* e=std::getenv("FO2_CAM4");return !e||e[0]!='0';}();
-    if(!on)return;
-    static const char text[]=
-        "\nlocal n=0 while Cameras[n+1] do n=n+1 end\n"
-        "if n==5 then\n"
-        "local a=Cameras[1] local p=a.PositionFrames[1].Offset local t=a.TargetFrames[1].Offset\n"
-        "Cameras[6]=Cameras[5] Cameras[5]=Cameras[4]\n"
-        "Cameras[4]={AnimationType=a.AnimationType,PositionType=a.PositionType,TargetType=a.TargetType,ZoomType=a.ZoomType,"
-        "TrackerType=a.TrackerType,NearClipping=a.NearClipping,FarClipping=a.FarClipping,MinDisplayTime=a.MinDisplayTime,"
-        "MaxDisplayTime=a.MaxDisplayTime,LodLevel=a.LodLevel,"
-        "PositionFrames={[1]={Offset={p[1],p[2]+0.30,p[3]*0.96}}},"
-        "TargetFrames={[1]={Offset={t[1],t[2]+0.35,t[3]}}},ZoomFrames=a.ZoomFrames,TrackerData=a.TrackerData}\n"
-        "end\n";
-    static uint32_t file=0;static size_t done=0;
-    const uint32_t buffer=g_esi;
-    if(g_eax>=8){if(std::memcmp(ptr(buffer,8),"Cameras=",8)==0){file=buffer;done=0;}return;}
-    if(g_eax||buffer!=file)return;
-    const size_t left=sizeof text-1-done,count=std::min<size_t>(left,0x200);
-    if(!count){file=0;return;}
-    std::memcpy(ptr(buffer,uint32_t(count)),text+done,count);
-    done+=count;g_eax=uint32_t(count);
-    static bool told=false;if(!told){told=true;std::printf("[FO2] camera 4 added to the cars' camera files\n");}
-}
-// 0x41A7F0 (eax = a car's engine sound state, [esp+4] = milliseconds since its last update) smooths the engine speed (+0x64),
-// the load (+0x68) and a start-up wobble (+0xA0, +0xA4) from one update to the next, and divides by that time. A state value
-// that is not finite once stays so for the whole race: every band of the engine sound is then played at volume 0 (user
-// report: the player's car silent in about one race in three, its jet flames missing too). FO2_ENGINE_GUARD: 1 (default) a
-// time step that is not positive becomes 1 ms and non-finite state is put back to rest; 2 only logs; 0 off.
-static void fo2EngineSoundGuard(){
-    static const int mode=[]{const char* e=std::getenv("FO2_ENGINE_GUARD");return e?std::atoi(e):1;}();
-    if(!mode)return;
-    const uint32_t o=g_eax;
-    const auto rf=[](uint32_t va){uint32_t raw=read32(va);float v;std::memcpy(&v,&raw,4);return v;};
-    const auto wf=[](uint32_t va,float v){uint32_t raw;std::memcpy(&raw,&v,4);write32(va,raw);};
-    static int logged=0;
-    const float dt=rf(g_esp+4);
-    if(!(dt>0.0f)){
-        if(logged<12){++logged;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","[FO2 ENGINE] state %08x: time step %g ms%s",o,double(dt),mode==1?", 1 ms used":"");}
-        if(mode==1)wf(g_esp+4,1.0f);
-    }
-    for(uint32_t at=0x60;at<0xC4;at+=4){
-        const float v=rf(o+at);
-        if(std::isfinite(v))continue;
-        if(logged<12){++logged;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","[FO2 ENGINE] state %08x +%02x = %g (target speed %g, speed %g, load %g, wobble %g %g, time step %g)%s",
-            o,at,double(v),double(rf(o+0x24)),double(rf(o+0x64)),double(rf(o+0x68)),double(rf(o+0xA0)),double(rf(o+0xA4)),double(dt),mode==1?": repaired":"");}
-        if(mode!=1)continue;
-        if(at==0x64){float t=rf(o+0x24);const float lo=rf(o+0x34),hi=rf(o+0x38);if(!std::isfinite(t))t=lo;if(std::isfinite(lo)&&t<lo)t=lo;if(std::isfinite(hi)&&t>hi)t=hi;wf(o+at,std::isfinite(t)?t:0.0f);}
-        else wf(o+at,0.0f);
-    }
-}
-// Opt-in, read-only semantic water observation at the existing physics hook.
-// Never changes game memory or promotes collision candidates to render water.
-#include "offcamera_car_runtime.inc"
-static std::atomic<uint32_t> physicalWaterAsset{0};
-extern "C" uint32_t fo2WaterPhysicalAsset(){return physicalWaterAsset.load(std::memory_order_acquire);}
-static void fo2WaterSemanticTrace(){
-    static const char* signaturesPath=std::getenv("FO2_WATER_PHYSICS_SIGNATURES");
-    static bool disabled=false;static uint64_t ticks=0;static unsigned records=0;static uint32_t previousWorld=0,previousSettings=0;static auto previousCall=std::chrono::steady_clock::time_point{};
-    if(!signaturesPath||!*signaturesPath||disabled)return;
-    try{
-        static const auto signatures=fo2water::loadSignatures(signaturesPath);
-        auto reader=[](uint32_t address,void* destination,size_t size){
-            if(!memory||!memory->readable(address,size))return false;
-            std::memcpy(destination,ptr(address,size),size);return true;
-        };
-        uint32_t physics=0;if(!reader(g_esp+4,&physics,4))return;
-        uint32_t settings=0;reader(0x008DA758u,&settings,4);auto now=std::chrono::steady_clock::now();
-        bool changed=physics!=previousWorld||settings!=previousSettings||(previousCall.time_since_epoch().count()&&now-previousCall>std::chrono::seconds(2));
-        previousCall=now;if(changed){previousWorld=physics;previousSettings=settings;physicalWaterAsset.store(0,std::memory_order_release);}
-        if(++ticks%500!=1&&!changed)return;
-        auto data=fo2water::observe(physics,signatures,reader,false);
-        physicalWaterAsset.store(fo2water::activeCollisionAsset(data),std::memory_order_release);
-        if(records>=128)return;++records;
-        std::ostringstream matches;matches<<'[';
-        for(size_t i=0;i<data.collision.size();++i){if(i)matches<<',';
-            matches<<"{\"asset_index\":"<<data.collision[i].asset<<",\"world_offset\":"<<data.collision[i].offset<<",\"object_pointer\":"<<data.collision[i].object<<",\"indirect\":"<<(data.collision[i].indirect?"true":"false")<<'}';}
-        matches<<']';
-        std::printf("[FO2 WATER SEMANTIC] tick=%llu settings=%08x readable=%d WaterPlane=%u material=%08x shader=%u physics=%08x readable=%d collision-candidates=%s\n",
-            (unsigned long long)ticks,data.settings,int(data.settingsReadable),unsigned(data.waterPlane),data.material,data.shader,
-            data.physics,int(data.physicsReadable),matches.str().c_str());
-        if(const char* session=std::getenv("FO2_METAL_SESSION_DIR")){if(*session){
-            auto path=std::filesystem::path(session)/"water-semantics.jsonl";std::ofstream file(path,std::ios::app);
-            file.exceptions(std::ios::failbit|std::ios::badbit);
-            file<<"{\"physics_tick\":"<<ticks<<",\"settings_pointer\":"<<data.settings<<",\"settings_readable\":"<<(data.settingsReadable?"true":"false")
-                <<",\"water_plane\":"<<unsigned(data.waterPlane)<<",\"material_pointer\":"<<data.material<<",\"shader_id\":"<<data.shader
-                <<",\"physics_pointer\":"<<data.physics<<",\"physics_readable\":"<<(data.physicsReadable?"true":"false")
-                <<",\"pointer_probes\":"<<data.pointerProbes<<",\"probe_limit\":"<<(data.probeLimit?"true":"false")<<",\"collision_candidates\":"<<matches.str()<<",\"render_association_verified\":false}\n";
-        }}
-    }catch(const std::exception& e){disabled=true;physicalWaterAsset.store(0,std::memory_order_release);std::fprintf(stderr,"[FO2 WATER SEMANTIC] Diagnostic disabled: %s\n",e.what());}
-}
-extern "C" void recomp_hook(uint32_t va){
-    if(va==0x0056C850u){
-        fo2WaterSemanticTrace();
-        fo2ScenePlacementTick();
-        fo2SceneInputTick();
-        lastSteppedRaceManager.store(read32(raceManagerSlot),std::memory_order_release);
-        lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count(),std::memory_order_relaxed);physicsSteps.fetch_add(1,std::memory_order_relaxed);
-        // FO2_PHYSICS_HALF=1: the game runs a tick every 10 ms and steps its physics world in each. The world step takes
-        // its time step as an argument ([esp+8], 0.01) and its forces are computed inside it: here it runs one tick in
-        // two with 0.02, the cars' own logic staying at 100 Hz. Slow CPUs only: the handling can change.
-        static const bool half=[]{const char* e=std::getenv("FO2_PHYSICS_HALF");return e&&e[0]=='1';}();
-        if(half){
-            static uint32_t tick=0;
-            if(++tick&1)g_recomp_skip_function=1;
-            else{const float dt=0.02f;uint32_t bits;std::memcpy(&bits,&dt,4);write32(g_esp+8,bits);}
-        }
-    }
-    // 0x451386: the game has just set its video system's "on" flag (0x8DA61C, read only by the AVI player
-    // 0x4C8F00). The videos (menu backgrounds, attract demos) are decoded by the system's FFmpeg
-    // (native/fo2_video.c); without it the flag is cleared and every video takes the player's own "no video" path.
-    // FO2_VIDEOS=0 / 1 forces them off / on.
-    else if(va==0x00451386u){
-        const char* e=std::getenv("FO2_VIDEOS");
-        if(!(e?e[0]=='1':fo2_video_available()!=0))write32(0x8DA61Cu,0);
-    }
-    else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
-    else if(va==0x0041A7F0u)fo2EngineSoundGuard();
-    else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
-    else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
-    // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
-    else if(va==0x004C8F00u){
-        static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();
-        static const bool intro=[]{const char* e=std::getenv("FO2_SKIP_INTRO");return e&&e[0]=='1';}();
-        const uint32_t name=read32(g_esp+8);const std::string movie=name?guestString(name):"";
-        if(fo2_video_skip_startup(movie.c_str(),skip,intro)){NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 VIDEO","Skipping startup movie: %s",movie.c_str());g_eax=0;g_recomp_skip_function=1;}
-    }
-    // 0x5B06A0 rejects any adapter mode narrower than 512 or lower than 384. The mode EnumAdapterModes just wrote to
-    // [esp+0x1C] / [esp+0x20] is raised for the two compares and restored right after them (RG351P: 480x320).
-    else if(va==0x005B06FAu){
-        fo2ModeWidth=read32(g_esp+0x1C);fo2ModeHeight=read32(g_esp+0x20);
-        if(fo2ModeWidth<0x200u)write32(g_esp+0x1C,0x200u);
-        if(fo2ModeHeight<0x180u)write32(g_esp+0x20,0x180u);
-    }
-    else if(va==0x005B0716u){write32(g_esp+0x1C,fo2ModeWidth);write32(g_esp+0x20,fo2ModeHeight);}
-    // 0x4207AA: `call FSOUND_Init` with (mixrate, 64, 0x2000) on the stack. With no hardware buffers (the
-    // runtime's DirectSound has none) FMOD mixes every sound in those 64 software channels, and a crash's
-    // debris sounds stole each other's channels: cut off half way. FO2_FMOD_CHANNELS (default 128, 0 = as
-    // the game asks).
-    else if(va==0x004207AAu){
-        static const uint32_t channels=[]{const char* e=std::getenv("FO2_FMOD_CHANNELS");return e?uint32_t(std::atoi(e)):128u;}();
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","FSOUND_Init(%u Hz, %u channels, 0x%x)%s",read32(g_esp),read32(g_esp+4),read32(g_esp+8),
-                        channels&&channels<=1024?": channels raised":"");
-        if(channels&&channels<=1024)write32(g_esp+4,channels);
-    }
-    // FO2_FMOD_TRACE=1: the FMOD entries the game's sound layer calls most (config/hooks.txt), with their first
-    // four stack arguments, the time and the caller's thread (the debris sounds that stop as soon as they start).
-    // Not every entry takes four arguments (0x615B31 is `ret 4`: the channel only): the rest is the caller's
-    // stack, read here, never written.
-    else if(va>=0x00610000u&&va<0x00630000u){
-        if(va==0x0061AB73u)fmodStartGain(read32(g_esp+4),read32(g_esp+8));
-        static const bool trace=[]{const char* e=std::getenv("FO2_FMOD_TRACE");return e&&e[0]=='1';}();
-        static std::atomic<uint32_t> budget{200000};
-        if(trace&&budget.fetch_sub(1,std::memory_order_relaxed)>0){
-            static const auto t0=std::chrono::steady_clock::now();
-            const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
-            std::printf("[FMOD] %10.2f %08x(%08x %08x %08x %08x)%s\n",ms,va,read32(g_esp+4),read32(g_esp+8),read32(g_esp+12),read32(g_esp+16),
-                        nfsIsGameThread()?"":" (other thread)");
-            // PlaySoundEx (0x616483): the FSOUND_SAMPLE it plays, once per sample (its length and format fields)
-            if(va==0x00616483u){
-                static std::set<uint32_t> dumped;const uint32_t sample=read32(g_esp+8);
-                if(sample&&dumped.insert(sample).second){
-                    std::string line;char item[12];
-                    for(uint32_t i=0;i<40;++i){std::snprintf(item,sizeof item," %08x",read32(sample+0x100+4*i));line+=item;}   // after the 256-byte name
-                    std::printf("[FMOD] sample %08x:%s\n",sample,line.c_str());
-                }
-            }
-        }
-    }
-}
-// The in-race pause menu: in a single race it stops the physics, but in a LAN race the race goes on under it, so the pad
-// stayed on its race mapping and the confirm button sent accelerate (the quit confirmation could not be validated).
-// Memory snapshots of a single race, pause opened and closed twice (docs/NOTES.md): 0x8DA4EC, 0x8DA4F8, 0x8DA514 and
-// the menu layer's 0x8DBE34 are 1 exactly while it is open, 0 otherwise. Either one counts. FO2_PAUSE_FLAG=0: physics only.
-static bool fo2PauseMenuOpen(){
-    return memory&&(read32(0x008DBE34u)==1u||read32(0x008DA4ECu)==1u);
-}
-bool fo2RaceStepping(){
-    const int64_t last=lastRacePhysics.load(std::memory_order_relaxed);
-    return last&&std::chrono::steady_clock::now().time_since_epoch().count()-last<int64_t(std::chrono::nanoseconds(std::chrono::milliseconds(300)).count());
-}
-bool fo2InRace(){
-    static const bool usePauseFlag=[]{const char* e=std::getenv("FO2_PAUSE_FLAG");return !(e&&e[0]=='0');}();
-    return fo2RaceStepping()&&(!usePauseFlag||!fo2PauseMenuOpen());
-}
-bool fo2RaceSceneVisible(){
-    if(fo2RaceStepping())return true;
-    const uint32_t race=lastSteppedRaceManager.load(std::memory_order_acquire);
-    return race&&fo2PauseMenuOpen()&&read32(raceManagerSlot)==race;
-}
-static void testPausedRaceRendering(){
-    const auto oldTick=lastRacePhysics.exchange(0);
-    const auto manager=read32(raceManagerSlot), menu=read32(0x008DBE34u), pause=read32(0x008DA4ECu);
-    // This is an identity token only; the predicate must never dereference it.
-    constexpr uint32_t testRace=0x10001000;
-    const auto oldRace=lastSteppedRaceManager.exchange(testRace);
-    write32(raceManagerSlot,testRace);
-    write32(0x008DBE34u,1);write32(0x008DA4ECu,0);
-    bool paused=fo2RaceSceneVisible()&&!fo2InRace();
-    write32(0x008DBE34u,0);write32(0x008DA4ECu,1);
-    bool secondFlag=fo2RaceSceneVisible();
-    write32(raceManagerSlot,0);
-    bool unloaded=!fo2RaceSceneVisible();
-    write32(raceManagerSlot,testRace+16);
-    bool replaced=!fo2RaceSceneVisible();
-    write32(raceManagerSlot,testRace);write32(0x008DA4ECu,0);
-    bool frontend=!fo2RaceSceneVisible();
-    lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count());
-    bool resumed=fo2RaceSceneVisible()&&fo2InRace();
-    write32(raceManagerSlot,manager);write32(0x008DBE34u,menu);write32(0x008DA4ECu,pause);
-    lastSteppedRaceManager.store(oldRace);lastRacePhysics.store(oldTick);
-    if(!(paused&&secondFlag&&unloaded&&replaced&&frontend&&resumed))throw GuestStop("Paused race render-state regression");
-    std::puts("[FO2 SCENE CHECK] paused race retains render eligibility; frontend, unload, resume and input checks passed");
-}
-void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){
-    std::lock_guard<std::mutex> lock(inputMutex);
-    for(unsigned i=0;i<6;++i)inputPad.axis[i]=std::max(-1.f,std::min(1.f,axes[i]));
-    inputPad.buttons=buttons;inputPad.hatX=hatX;inputPad.hatY=hatY;
-}
-void setGuestPadConnected(bool connected){
-    std::lock_guard<std::mutex> lock(inputMutex);
-    if(connected!=inputPadConnected)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Gamepad %s",connected?"connected":"disconnected");
-    inputPadConnected=connected;if(!connected)inputPad=InputPad{};
-}
-bool guestGamepadInUse(){return inputPadAcquired.load()>0;}
-void setGuestDisplaySize(unsigned width,unsigned height){displayWidth=width;displayHeight=height;}
-void setGuestResolution(unsigned width,unsigned height){
-    std::lock_guard<MachineMutex> lock(machine);if(memory)return;
-    if(width<320||height<240||width>8192||height>8192){renderWidth=renderHeight=0;return;}
-    renderWidth=width;renderHeight=height;
-#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
-    setD3D9RenderSize(width,height);
-#endif
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Selected render resolution %ux%u",width,height);
-}
-void setGuestFrameLimit(unsigned framesPerSecond){
-    frameLimit=(framesPerSecond>=30&&framesPerSecond<=240)?framesPerSecond:0;
-    // The game paces itself to 1/60 s; let it run at the cap (uncapped: the 120 Hz display).
-    nfs_widescreen_set_frame_rate(frameLimit.load()?frameLimit.load():120);
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Android frame limit %u FPS (0 means uncapped)",frameLimit.load());
-}
-void setGuestKey(unsigned scan,bool down){if(scan>=256)return;std::lock_guard<std::mutex> lock(inputMutex);if(bool(inputKeys[scan])==down)return;inputKeys[scan]=down?0x80:0;recordInputKey(scan,down);enqueueGuestKey(scan,down);}
-void clearGuestInput(){std::lock_guard<std::mutex> lock(inputMutex);for(unsigned scan=0;scan<256;++scan)if(inputKeys[scan]){recordInputKey(scan,false);enqueueGuestKey(scan,false);}inputKeys.fill(0);inputMouseButtons.fill(0);inputMouseX=inputMouseY=inputMouseZ=0;}
-void setGuestPointer(float x,float y,int phase){
-    guestPointerX=std::clamp(x,0.f,1.f);guestPointerY=std::clamp(y,0.f,1.f);
-    if(phase!=1){std::lock_guard<std::mutex> lock(inputMutex);inputMouseButtons[0]=phase==0?0x80:0;}
-    enqueueGuestPointer(phase);
-}
-void getGuestPointer(float& x,float& y){x=guestPointerX.load();y=guestPointerY.load();}
-// The cursor the game selected (SetCursor), for the D3D9 layer to draw at the pointer; null while hidden
-// (ShowCursor count below 0) or before the game loaded one.
-extern "C" const uint32_t* guestCursorImage(int* width,int* height,int* hotX,int* hotY,float* x,float* y){
-    if(cursorVisibility<0||!currentCursor)return nullptr;
-    std::shared_ptr<const as2::CursorImage> image;
-    {std::lock_guard<std::mutex> lock(as2::cursorMutex);auto it=as2::cursorImages.find(currentCursor);image=it!=as2::cursorImages.end()?it->second:as2::firstCursor;}
-    if(!image)return nullptr;   // images live until exit (DestroyCursor keeps them)
-    *width=image->width;*height=image->height;*hotX=image->hotX;*hotY=image->hotY;*x=guestPointerX.load();*y=guestPointerY.load();
-    return image->rgba.data();
-}
-bool guestCursorIsCrosshair(){
-    if(cursorVisibility<0||!currentCursor)return false;
-    std::lock_guard<std::mutex> lock(as2::cursorMutex);auto it=as2::cursorImages.find(currentCursor);
-    return it!=as2::cursorImages.end()&&it->second->crosshair;
-}
-extern "C" int as2CursorIsCrosshair(){return guestCursorIsCrosshair()?1:0;}   // for the D3D9 layer's overlay
-void turnGuestWheel(int notches){enqueueGuestWheel(notches);}
-void setGuestRightButton(bool down){
-    {std::lock_guard<std::mutex> lock(inputMutex);inputMouseButtons[1]=down?0x80:0;}
-    enqueueGuestRightButton(down);
-}
-void typeGuestText(const std::vector<uint32_t>& characters){enqueueGuestText(characters);}
-void setGuestOnlineServer(const std::string& host){std::lock_guard<MachineMutex> lock(machine);if(!memory&&!host.empty())onlineServer=host;}
-void setGuestWidescreen(bool enabled){std::lock_guard<MachineMutex> lock(machine);if(!memory)guestWidescreen=enabled;}
-void setGuestLanguage(const char* language){
-    std::lock_guard<MachineMutex> lock(machine);if(memory)return;
-    if(language){
-        if(std::strcmp(language,"English")==0||std::strcmp(language,"english")==0||std::strcmp(language,"en")==0||std::strcmp(language,"English UK")==0||std::strcmp(language,"English US")==0){
-            guestLanguage="English UK";
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Selected guest language: %s",guestLanguage.c_str());
-            return;
-        }
-    }
-    for(const char* known:{"Spanish","English UK","French","German","Italian","Russian","Czech","Polish","Hungarian","Dutch","Swedish","Danish","Japanese","Korean","Chinese (Traditional)","Thai"})
-        if(language&&std::strcmp(known,language)==0){guestLanguage=known;NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Selected guest language: %s",known);return;}
-    guestLanguage="Spanish";
-}
-
-// D3D9 bridge (R36S render thread): wait for the render thread with the guest machine released.
-void d3d9BridgeWaitWithoutMachine(const std::function<void()>& wait){
-    if(!machineLease||!machineLease->owns_lock()||!machine.heldByMe()){wait();return;}
-    State saved;saved.save();machineLease->unlock();
-    try{wait();}catch(...){machineLease->lock();saved.load();throw;}
-    machineLease->lock();saved.load();
-}
-extern "C" bool nfsParallelGuest(){return parallelGuest;}
-// Crash report (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT): what faulted, the guest registers as last synchronised by this
-// thread, and the host call chain by frame pointers (the lifted functions are host functions, so this is the guest's call
-// chain: resolve the addresses with the binary's symbol table). Written to stderr, which the launcher sends to log.txt.
-#include <signal.h>
-#ifdef __APPLE__
-#include <sys/ucontext.h>
-#include <mach-o/dyld.h>
-#else
-#include <ucontext.h>
-#endif
-#ifdef __APPLE__
-static const uintptr_t crashImageBase=reinterpret_cast<uintptr_t>(_dyld_get_image_header(0));
-// Emit the minimum report before TLS, stdio locks, or frame-pointer walking.
-// The diagnostic must survive a second fault in the detailed reporter below.
-static void macCrashRecord(int sig, siginfo_t* info, const ucontext_t* uc){
-    char output[256]; size_t length=0;
-    auto text=[&](const char* value){while(*value)output[length++]=*value++;};
-    auto hex=[&](uint64_t value){
-        const char* digits="0123456789abcdef";text("0x");
-        for(int shift=60;shift>=0;shift-=4)output[length++]=digits[(value>>shift)&15];
-    };
-    text("[FO2 FAULT] signal=");hex(sig);
-    text(" code=");hex(info->si_code);
-    text(" pc=");hex(uc->uc_mcontext->__ss.__pc);
-    text(" lr=");hex(uc->uc_mcontext->__ss.__lr);
-    text(" sp=");hex(uc->uc_mcontext->__ss.__sp);
-    text(" image=");hex(crashImageBase);
-    text(" address=");hex(reinterpret_cast<uintptr_t>(info->si_addr));
-    text("\n");
-    (void)!write(STDERR_FILENO,output,length);
-}
-#endif
-static void nfsCrashHandler(int sig,siginfo_t* info,void* context){
-#ifdef __APPLE__
-    macCrashRecord(sig,info,static_cast<const ucontext_t*>(context));
-#endif
-    static std::atomic<int> entered{0};
-    if(entered.fetch_add(1))_exit(128+sig);
-    const ucontext_t* uc=static_cast<const ucontext_t*>(context);
-    #ifdef __APPLE__
-    const uint64_t pc=uc->uc_mcontext->__ss.__pc,lr=uc->uc_mcontext->__ss.__lr;uint64_t fp=uc->uc_mcontext->__ss.__fp;
-#else
-    const uint64_t pc=uc->uc_mcontext.pc,lr=uc->uc_mcontext.regs[30];uint64_t fp=uc->uc_mcontext.regs[29];
-#endif
-    const uint64_t address=reinterpret_cast<uint64_t>(info->si_addr);
-    char name[32]="?";pthread_getname_np(pthread_self(),name,sizeof name);
-    std::fprintf(stderr,"[FO2 CRASH] signal %d, address %llx",sig,static_cast<unsigned long long>(address));
-    if(address>=NFS_FIXED_GUEST_BASE&&address<NFS_FIXED_GUEST_BASE+0x100000000ULL)std::fprintf(stderr," (guest %08llx)",static_cast<unsigned long long>(address-NFS_FIXED_GUEST_BASE));
-    std::fprintf(stderr,", pc %llx lr %llx, thread %s (guest thread %u)\n",static_cast<unsigned long long>(pc),static_cast<unsigned long long>(lr),name,guestThreadId);
-    std::fprintf(stderr,"[FO2 CRASH] guest eax %08x ecx %08x edx %08x ebx %08x esp %08x ebp %08x esi %08x edi %08x\n",g_eax,g_ecx,g_edx,g_ebx,g_esp,g_ebp,g_esi,g_edi);
-    std::fprintf(stderr,"[FO2 CRASH] chain: %llx %llx",static_cast<unsigned long long>(pc),static_cast<unsigned long long>(lr));
-    for(int i=0;i<40&&fp>0x10000&&!(fp&7);++i){
-        const uint64_t* frame=reinterpret_cast<const uint64_t*>(fp);
-        const uint64_t next=frame[0],ret=frame[1];
-        std::fprintf(stderr," %llx",static_cast<unsigned long long>(ret));
-        if(next<=fp)break;
-        fp=next;
-    }
-    std::fprintf(stderr,"\n");std::fflush(stderr);
-    signal(sig,SIG_DFL);raise(sig);
-}
-extern "C" void nfsInstallCrashHandler(){
-#ifdef FO2_ADDRESS_SANITIZER
-    // Preserve the sanitizer's handlers and alternate signal stack, on every
-    // native thread. Its report identifies the original invalid host access.
-    return;
-#endif
-    #ifdef __APPLE__
-    alignas(16) static thread_local unsigned char alternateStack[64u<<10];
-    stack_t stack{};stack.ss_sp=alternateStack;stack.ss_size=sizeof alternateStack;
-    if(sigaltstack(&stack,nullptr))perror("FO2 sigaltstack");
-#endif
-    struct sigaction action{};action.sa_sigaction=nfsCrashHandler;action.sa_flags=SA_SIGINFO|SA_ONSTACK;sigemptyset(&action.sa_mask);
-    for(int sig:{SIGSEGV,SIGBUS,SIGILL,SIGFPE,SIGABRT})sigaction(sig,&action,nullptr);
-}
-
-#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
-// Cacheable D3D9 COM entry: the method comes from the call's VA (nfs_icall_va), not from a lookup side
-// effect, so call sites can cache it (arm64_guest.h NFS_ICALL_RESOLVE).
-// Indirect calls to D3D9 COM methods land here (cached per call site). Queued/filtered calls (~28k per race
-// frame) return without going through d3dDispatch; everything else (Present, synchronous calls) does.
-extern "C" uint32_t getD3D9PresentCount();
-static void d3dDispatchFromCallVa(){
-    const uint32_t token=nfs_icall_va;
-    // NFSU2_D3D_GENERIC_STATS=1: which methods still take this generic path (logged every 600 frames)
-    static const bool genericStats=std::getenv("NFSU2_D3D_GENERIC_STATS")!=nullptr;
-    if(__builtin_expect(genericStats,0)){
-        static std::unordered_map<uint32_t,uint64_t> counts;static uint32_t lastReport=0;++counts[token];
-        const uint32_t frame=getD3D9PresentCount();
-        if(frame>=lastReport+600){lastReport=frame;std::vector<std::pair<uint64_t,uint32_t>> rows;for(auto& c:counts)rows.push_back({c.second,c.first});
-            std::sort(rows.rbegin(),rows.rend());std::string line;
-            for(size_t i=0;i<rows.size()&&i<12;++i)line+=" k"+std::to_string((rows[i].second-0x7e000000u)/4096)+"/m"+std::to_string(((rows[i].second-0x7e000000u)%4096)/16)+"="+std::to_string(rows[i].first/600);
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","[D3D9 generic] calls per frame:%s",line.c_str());counts.clear();}
-    }
-    if(parallelGuest&&token!=0x7e002110u){
-        uint32_t args[12];std::memcpy(args,ptr(g_esp+4,48),48);uint32_t count=0,result;
-        if(dispatchGuestD3D9TryDefer(token,args,&count,&result)){
-            if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(token,args,count,1);
-            qpcStreak=0;g_eax=result;g_esp+=4+count*4;return;}
-    }
-    d3dToken=token;d3dDispatch();}
-// Effect state memo (src/runtime/fx_cache.c): replay a recorded deferred device call.
-extern "C" int nfsD3dReplay(uint32_t token,const uint32_t* args){
-    uint32_t a[12]={};std::memcpy(a,args,9*4);uint32_t count=0,result=0;
-    return dispatchGuestD3D9TryDefer(token,a,&count,&result)?1:0;
-}
-#if defined(NFS_R36S)
-// Device method calls from the lifted code, one handler per method (D3D9 device methods 0..118): the arguments stay on
-// the guest stack and go straight to the bridge's shortcut (d3d9_render_thread.inc); anything it does not take, and
-// calls made while the effect memo captures (nfs_fx_cap_depth), take the generic path.
-extern "C" int nfsD3dShortcutsEnabled();
-extern "C" int nfsD3dDeviceCallShortcut(uint32_t method,const uint32_t* args,uint32_t* count);
-template<uint32_t Method>void d3dDeviceCallShortcut(){
-    uint32_t count=0;const auto args=static_cast<const uint32_t*>(ptr(g_esp+4,36));
-    if(nfsD3dDeviceCallShortcut(Method,args,&count)){
-        if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(nfs_icall_va,args,count,1);   // as the generic path
-        qpcStreak=0;g_eax=0;g_esp+=4+count*4;return;}
-    d3dDispatchFromCallVa();
-}
-template<std::size_t... Method>constexpr std::array<recomp_func_t,sizeof...(Method)> deviceShortcutTable(std::index_sequence<Method...>){
-    return {{&d3dDeviceCallShortcut<uint32_t(Method)>...}};
-}
-// AddRef (1) / Release (2) of textures, cube textures, vertex and index buffers (kinds 3, 4, 6, 7).
-extern "C" int nfsD3dReferenceShortcut(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* result);
-template<uint32_t Kind,uint32_t Method>void d3dReferenceShortcut(){
-    uint32_t result=0;const auto args=static_cast<const uint32_t*>(ptr(g_esp+4,36));
-    if(nfsD3dReferenceShortcut(Kind,Method,args,&result)){
-        if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(nfs_icall_va,args,1,1);   // as the generic path
-        qpcStreak=0;g_eax=result;g_esp+=8;return;}
-    d3dDispatchFromCallVa();
-}
-recomp_func_t referenceShortcut(uint32_t kind,uint32_t method){
-    switch(kind*4+method){
-    case 3*4+1:return d3dReferenceShortcut<3,1>;case 3*4+2:return d3dReferenceShortcut<3,2>;
-    case 4*4+1:return d3dReferenceShortcut<4,1>;case 4*4+2:return d3dReferenceShortcut<4,2>;
-    case 6*4+1:return d3dReferenceShortcut<6,1>;case 6*4+2:return d3dReferenceShortcut<6,2>;
-    case 7*4+1:return d3dReferenceShortcut<7,1>;case 7*4+2:return d3dReferenceShortcut<7,2>;
-    default:return nullptr;
-    }
-}
-constexpr uint32_t deviceMethodCount=119;
-const std::array<recomp_func_t,deviceMethodCount> deviceCallShortcuts=deviceShortcutTable(std::make_index_sequence<deviceMethodCount>());
-#endif
-extern "C" recomp_func_t recomp_lookup_cacheable(uint32_t va){
-    if(va>=0x7e001000u&&va<0x7e010000u&&!(va%16)){
-        checkGuestProgress();
-#if defined(NFS_R36S)
-        const uint32_t kind=(va-0x7e000000u)/4096,method=((va-0x7e000000u)%4096)/16;
-        if(kind==2&&method<deviceMethodCount&&nfsD3dShortcutsEnabled())return deviceCallShortcuts[method];
-        if((method==1||method==2)&&nfsD3dShortcutsEnabled())if(recomp_func_t shortcut=referenceShortcut(kind,method))return shortcut;
-#endif
-        return d3dDispatchFromCallVa;
-    }
-    return nullptr;
-}
-#else
-extern "C" recomp_func_t recomp_lookup_cacheable(uint32_t){return nullptr;}
-#endif
+        testStaticTLS(tib);

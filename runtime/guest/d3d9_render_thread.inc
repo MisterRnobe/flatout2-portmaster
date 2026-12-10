@@ -20,14 +20,18 @@
 extern "C" void d3d9NoteGameThread();
 
 namespace rt {
-enum Op:uint16_t {OpDevice,OpAddRef,OpRelease,OpStateBlock,OpSync,OpFunction,OpRefDelta,OpBufferUpdate,OpTexUpload,OpInstancedDraw,OpSurfaceUpload};
+enum Op:uint16_t {OpDevice,OpAddRef,OpRelease,OpStateBlock,OpSync,OpFunction,OpRefDelta,OpBufferUpdate,OpTexUpload,OpInstancedDraw,OpSurfaceUpload,
+#ifdef FO2_IOS
+    OpCarProbeCamera,
+#endif
+};
 struct SyncSlot {uint32_t token=0;const uint32_t* args=nullptr;uint32_t count=0;uint32_t result=0;std::exception_ptr error;std::function<void()> fn;std::atomic<bool> done{false};};
 struct Cmd {uint16_t op;uint16_t method;uint32_t a[9];const void* p0;const void* p1;void* obj;void* obj2;SyncSlot* sync;uint8_t rayOnly=0;};
 
-// Ring of queued calls (AS2_QUEUE_BITS, default 16: 65536 calls). A ring small enough for the L2 (12 bits)
+// Ring of queued calls (FO2_QUEUE_BITS, default 16: 65536 calls). A ring small enough for the L2 (12 bits)
 // was measured in Alien Shooter 2: the cache misses on the stores went, but the game thread then waited on a
 // full ring (sched_yield) for more than it saved.
-const uint32_t queueSize=[]{const char* e=std::getenv("AS2_QUEUE_BITS");int b=e?std::atoi(e):16;return 1u<<(b<10?10:b>16?16:b);}();
+const uint32_t queueSize=[]{const char* e=std::getenv("FO2_QUEUE_BITS");int b=e?std::atoi(e):16;return 1u<<(b<10?10:b>16?16:b);}();
 Cmd* queue=nullptr;
 std::atomic<uint32_t> head{0},tail{0};
 std::atomic<bool> running{false},sleeping{false};
@@ -361,6 +365,10 @@ void exec(const Cmd& c){
             device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(c.a[0]),static_cast<INT>(c.a[1]),c.a[2],c.a[3],c.a[4],c.a[5]);
         }
         break;}
+#ifdef FO2_IOS
+    case OpCarProbeCamera:
+        fo2render::setCarProbeCamera(*static_cast<const fo2render::CarProbeCamera*>(c.p0));break;
+#endif
     case OpSync:{SyncSlot& s=*c.sync;
         try{s.result=dispatchGuestD3D9Inner(s.token,s.args,&s.count);}catch(...){s.error=std::current_exception();}
         s.done.store(true,std::memory_order_release);{std::lock_guard<std::mutex> l(doneMutex);}doneCv.notify_all();break;}
@@ -617,7 +625,7 @@ bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
 // for upload. The copies are dropped by what can change pixels behind them: the device's copy calls
 // (UpdateSurface ... ColorFill), Reset, and a lock of the owning texture. A copy belongs to one native surface:
 // a handle reused by another object is caught there (the campaign creates and frees textures by the thousand,
-// so a global epoch would refill every copy every frame). AS2_ASYNC_SURFACE_LOCKS=0: the synchronous path.
+// so a global epoch would refill every copy every frame). FO2_ASYNC_SURFACE_LOCKS=0: the synchronous path.
 struct SurfaceShadow {uint32_t guest=0,pitch=0,rows=0,rowBytes=0,bpp=0,flags=0,parent=0,serial=0;IUnknown* native=nullptr;bool locked=false,stale=false;};
 std::unordered_map<uint32_t,SurfaceShadow> surfaceShadows;
 // Both allocators can reuse their addresses; object serial distinguishes lifetimes.
@@ -643,7 +651,7 @@ void sweepSurfaceShadows(){
 // pixels back into the native surface) runs on this thread; their LockRect stays synchronous, since it
 // must see a queued GetRenderTargetData. A handle reused by another object leaves the set (sweep).
 bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
-    static const bool on=[]{const char* e=std::getenv("AS2_ASYNC_SURFACE_LOCKS");return !(e&&e[0]=='0');}();
+    static const bool on=[]{const char* e=std::getenv("FO2_ASYNC_SURFACE_LOCKS");return !(e&&e[0]=='0');}();
     if(!on)return false;
     if(method==14){
         auto plain=plainSurfaces.find(args[0]);

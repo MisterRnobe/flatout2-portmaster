@@ -27,6 +27,10 @@ extern "C" int __llvm_profile_write_file(void) FO2_WEAK_IMPORT;  // clang profil
 #include "test_scenario.h"
 
 #include "guest_runtime.h"
+#ifdef FO2_IOS
+#include "ios_host.h"
+#include "../d3d9_metal/app_activity.h"
+#endif
 #include "guest_memory.h"
 #include "d3d9_bridge.h"
 #include "../render/commands.h"
@@ -82,7 +86,13 @@ struct R36SHostConfig {
 // Gamepad (see sdl_gamepad.h; same model as the Android port)
 // -----------------------------------------------------------------------------
 static SdlGamepad g_gamepad;
-static void padSetKey(unsigned scan, bool down) { setGuestKey(scan, down); }
+static void padSetKey(unsigned scan, bool down) {
+#ifdef FO2_IOS
+    fo2IOSPadKey(scan,down);
+#else
+    setGuestKey(scan,down);
+#endif
+}
 static void publishGamepad() {
     float axes[6];
     uint32_t buttons;
@@ -345,6 +355,10 @@ unsigned scanFromKeycode(SDL_Keycode key) {
         case SDLK_ESCAPE: return 0x01;
         case SDLK_SPACE: return 0x39;
         case SDLK_BACKSPACE: return 0x0e;
+#if defined(__APPLE__) && !defined(FO2_IOS)
+        // The PC lobby opens chat with forward Delete, absent on MacBook keyboards.
+        case SDLK_F12: case SDLK_DELETE: return 0xd3;
+#endif
         case SDLK_LSHIFT: case SDLK_RSHIFT: return 0x2a;
         case SDLK_LCTRL: case SDLK_RCTRL: return 0x1d;
         case SDLK_TAB: return 0x0f;
@@ -432,7 +446,12 @@ static void chooseResolution(R36SHostConfig& config) {
 extern "C" void nfsInstallCrashHandler();   // guest_runtime.cpp
 extern "C" void d3d9AddNotice(const char* text, uint32_t rgba, int seconds);   // d3d9_metal/adapter.cpp
 extern int fo2CheckMetalMemoryCPU();
+#ifdef FO2_IOS
+#include "ios_host.h"
+int fo2HostMain(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     // The port's version: "--version" prints it (the launcher's update check), and the game shows it for its first
     // seconds, with the update the launcher found (FO2_UPDATE_AVAILABLE=<tag>). FO2_PORT_VERSION_TEST replaces it (tests).
     const char* versionTest = std::getenv("FO2_PORT_VERSION_TEST");
@@ -453,7 +472,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,"Ray tracing requires a developer build.\n");
             return 2;
         }
-#else
+#elif !defined(FO2_IOS)
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-water")==0)return fo2render::checkMetalWaterTrace();
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing")==0)return fo2render::checkMetalRayTracing();
         if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-cpu")==0)return fo2render::checkMetalRayTracing(false);
@@ -515,7 +534,11 @@ int main(int argc, char** argv) {
     if(stuntLevel!=stuntScene||(sceneEnv&&*sceneEnv&&!stuntScene&&(!sceneMode||testLevel!="water-derby"))){
         std::fprintf(stderr,"Test scene and isolated level do not match\n");return 2;
     }
-    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene);
+    fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene
+#ifdef FO2_IOS
+        ,14
+#endif
+    );
     if(autoScenario.enabled())config.autoAdvance=false;
     int scenarioExitCode=0;
     auto writeScenario=[&](const char* state,uint32_t frame,double elapsed){
@@ -562,7 +585,10 @@ int main(int argc, char** argv) {
     }
 
     // Initialize SDL2
-    Uint32 sdlFlags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
+    Uint32 sdlFlags = SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
+#ifndef FO2_IOS
+    sdlFlags |= SDL_INIT_AUDIO;
+#endif
     if (SDL_Init(sdlFlags) < 0) {
         std::fprintf(stderr, "Failed to initialize SDL2: %s\n", SDL_GetError());
         return 1;
@@ -630,6 +656,10 @@ int main(int argc, char** argv) {
 #endif
 
     setD3D9HostWindow(static_cast<void*>(g_window));
+#ifdef FO2_IOS
+    // SDL creates the CAMetalLayer view during the host-window handover.
+    fo2IOSAttachControls(g_window, controller && SDL_GameControllerGetAttached(controller));
+#endif
     setD3D9RenderSize(config.targetWidth, config.targetHeight);
     acknowledgeD3D9Surface(true);
 
@@ -669,6 +699,12 @@ int main(int argc, char** argv) {
     const auto scenarioStarted=std::chrono::steady_clock::now();
     if(autoScenario.enabled())std::puts("[FO2 SCENARIO] auto-race: waiting for frontend; F9 cancels automatic input");
     uint32_t autoTick = 0;
+#ifdef FO2_IOS
+    const bool benchmark = std::getenv("FO2_IOS_BENCHMARK") != nullptr;
+    bool benchmarkMotionCapture = benchmark && std::getenv("FO2_CAR_PROBE_MOTION_CAPTURE");
+    double benchmarkReady = -1;
+    bool benchmarkStarted = false, benchmarkThrottle = false, benchmarkBrake = false;
+#endif
     while (g_running) {
         if (g_guestWorker.isFinished()) {
             std::printf("[NFSU2] Guest runtime terminated (%s). Exiting main loop.\n", g_guestWorker.status().c_str());
@@ -708,13 +744,40 @@ int main(int argc, char** argv) {
                 g_gamepad.button(button(update.press),true,false,padSetKey);publishGamepad();
                 std::printf("[FO2 SCENARIO] step %u/%u: %s\n",autoScenario.step(),autoScenario.steps(),update.press==1?"right":"confirm");
             }
-            if(update.capture){
+            if(update.capture
+#ifdef FO2_IOS
+                && (!benchmark || update.ready)
+#endif
+            ){
                 const char* capture=std::getenv("FO2_SSR_CAPTURE");
                 if(!capture || std::strcmp(capture,"0"))requestD3D9Screenshot();
             }
             if(update.ready&&sceneMode&&std::getenv("FO2_DERBY_BENCHMARK")&&std::strcmp(std::getenv("FO2_DERBY_BENCHMARK"),"1")==0)
                 fo2MetalStartDerbyBenchmark();
-            if(update.ready)writeScenario("ready",getD3D9PresentCount(),seconds);
+            if (update.ready) {
+                writeScenario("ready", getD3D9PresentCount(), seconds);
+#ifdef FO2_IOS
+                if (benchmark) benchmarkReady = seconds;
+#endif
+            }
+#ifdef FO2_IOS
+            if (benchmarkReady >= 0) {
+                const double sinceReady = seconds - benchmarkReady;
+                if (benchmarkMotionCapture && sinceReady >= 9) {
+                    requestD3D9Screenshot();
+                    benchmarkMotionCapture = false;
+                }
+                if (!benchmarkStarted && sinceReady >= 5) {
+                    benchmarkStarted = true;
+                    fo2MetalBeginRaceBenchmark();
+                }
+                // Same input timeline at every cap, using the saved bindings.
+                const bool throttle = sinceReady >= 4 && sinceReady < 10;
+                const bool brake = sinceReady >= 11 && sinceReady < 13;
+                if (throttle != benchmarkThrottle) padSetKey(0xc8, benchmarkThrottle = throttle);
+                if (brake != benchmarkBrake) padSetKey(0xd0, benchmarkBrake = brake);
+            }
+#endif
             if(update.cancelled){writeScenario("cancelled",getD3D9PresentCount(),seconds);scenarioExitCode=2;}
             if(update.failed){
                 writeScenario("failed",getD3D9PresentCount(),seconds);scenarioExitCode=2;
@@ -911,6 +974,9 @@ int main(int argc, char** argv) {
             }
         }
 
+#ifdef FO2_IOS
+        fo2IOSTick(controller && SDL_GameControllerGetAttached(controller));
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             switch (event.type) {
@@ -929,6 +995,10 @@ int main(int argc, char** argv) {
                         g_gamepad.releaseAll(padSetKey);
                         publishGamepad();
                         setGuestPadConnected(false);
+#ifdef FO2_IOS
+                        for (int i = 0; i < SDL_NumJoysticks() && !controller; ++i)
+                            controller = openPad(i);
+#endif
                     }
                     break;
 
@@ -974,12 +1044,19 @@ int main(int argc, char** argv) {
 
                 case SDL_KEYDOWN:
                 case SDL_KEYUP: {
+#ifdef FO2_IOS
+                    if (fo2IOSEditingTouchLayout()) break;
+#endif
                     bool down = (event.type == SDL_KEYDOWN);
                     unsigned scan = scanFromKeycode(physicalGameKey(event.key.keysym));
                     if (scan) {
+#ifdef FO2_IOS
+                        fo2IOSKeyboardKey(scan, down);
+#else
                         setGuestKey(scan, down);
                         if(sceneMode&&!event.key.repeat){static unsigned logged=0;if(logged++<64)
                           std::printf("[FO2 SCENE INPUT] physical scan=%02x down=%u\n",scan,unsigned(down));}
+#endif
                     }
 #if defined(FO2_METAL) && !defined(FO2_PRODUCTION)
                     if(event.key.keysym.sym==SDLK_F6 && down && !event.key.repeat)requestMetalDiagnosticMark();

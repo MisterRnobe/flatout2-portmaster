@@ -10,6 +10,7 @@
 #include "../render/reflection_weights.h"
 #include "../render/terrain_specular.h"
 #include "debug_views.h"
+#include "car_probe.h"
 #include "ssr.h"
 #include "trace_car_fixture.h"
 #include <algorithm>
@@ -45,26 +46,22 @@ static Bytes bytecode(std::initializer_list<uint32_t> words) {
   std::memcpy(b.data(), words.begin(), b.size());
   return b;
 }
-static Bytes terrainBytecode(){
-  return bytecode({0xffff0101,0x42,0xb00f0000,0x42,0xb00f0001,5,0x800f0000,
-      0xb0e40000,0xb0e40001,4,0x80170000,0x90e40000,0x80ff0000,0x80e40000,0xffff});
-}
 static auto testVS() {
   return translateShader(
       bytecode({0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x02000001,
-                0xc00f0000, 0x90e40000, 0x0000ffff}),
+                0x800f0000, 0x90e40000, 0x02000001, 0xc00f0000, 0x80e40000, 0x0000ffff}),
       true);
 }
 static auto testPS() {
   return translateShader(
-      bytecode({0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff}),
+      bytecode({0xffff0200, 0x02000001, 0x800f0000, 0xa0e40000, 0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff}),
       false);
 }
 // A literal-only pixel shader has no original MSL arguments. This was the first
 // desktop compiler failure: appending effects must not produce a leading comma.
 static auto testLiteralPS(bool fog = false) {
   return translateShader(
-      bytecode({0xffff0200, 0x05000051, 0xa00f0000, 0x3f800000, 0x3e800000,
+      bytecode({0xffff0200, 0x05000051, 0xa00f0000, 0x3f800000, 0x3e000000,
                 0x3f000000, 0x3f800000, 0x02000001, 0x800f0800, 0xa0e40000,
                 0x0000ffff}),
       false, 0, 0, fog);
@@ -72,9 +69,9 @@ static auto testLiteralPS(bool fog = false) {
 static auto testLegacyPS(unsigned dependent = 0, bool fog = false) {
   auto code =
       dependent ? bytecode({0xffff0101, 66, 0xb00f0000, dependent, 0xb00f0001,
-                            0xb0e40000, 1, 0x800f0000, 0xb0e40001, 0x0000ffff})
-                : bytecode({0xffff0101, 66, 0xb00f0000, 5, 0x800f0000,
-                            0xb0e40000, 0x90e40000, 0x0000ffff});
+                            0xb0e40000, 5, 0x800f0000, 0x90e40000, 0xb0e40001, 0x0000ffff})
+                : bytecode({0xffff0101, 66, 0xb00f0000, 1, 0x800f0001,
+                            0xb0e40000, 1, 0x800f0000, 0x80e40001, 0x0000ffff});
   return translateShader(code, false, 0, dependent == 82 ? 2 : 0, fog);
 }
 static void checkLegacyShaders(Renderer *renderer) {
@@ -122,26 +119,27 @@ static void checkMatrixShaders(Renderer *renderer) {
         renderer->validateShader(shader);
     }
 }
-static void cpuChecks() {
+static void cpuChecks(const char* directory = nullptr) {
   {
-    const auto bytes=terrainBytecode();
-    require(terrainSpecularProgram(shaderHash(bytes.data(),bytes.size()),bytes.size()),"Authored terrain program identity mismatch");
     require(!terrainSpecularProgram(0x40e19e2958b0afb0ull,60)&&!terrainSpecularProgram(0x40e19e2958b0afb1ull,64),"Unrelated terrain program accepted");
     require(terrainSpecularPass(3,0,true,true,false,false,false),"Opaque terrain specular pass rejected");
     require(!terrainSpecularPass(3,1,true,true,false,false,false)&&!terrainSpecularPass(1,0,true,true,false,false,false)&&
       !terrainSpecularPass(3,0,false,true,false,false,false)&&!terrainSpecularPass(3,0,true,false,false,false,false)&&
       !terrainSpecularPass(3,0,true,true,true,false,false)&&!terrainSpecularPass(3,0,true,true,false,true,false)&&
       !terrainSpecularPass(3,0,true,true,false,false,true),"Unsupported terrain pass accepted");
-    auto shader=translateShader(bytes,false);
-    require(shader->terrainSpecularMask,"Authored terrain mask not attached to translated shader");
-    auto variant=materialOutputSource(shader->source,true);
-    require(variant.find("clamp(t0.a*t1.a,0.0,1.0)")!=std::string::npos&&
-      variant.find("discard_fragment")!=std::string::npos&&shader->source.find("fo2material")==std::string::npos,
-      "Terrain mask lost authored alpha, alpha test or original shader preservation");
-    require(!translateShader(bytes,false,0,1)->terrainSpecularMask,"Cube variant accepted as 2D terrain mask");
+    if (auto bytes=loadShaderFixture(0x40e19e2958b0afb1ull,60,directory); !bytes.empty()) {
+      require(terrainSpecularProgram(shaderHash(bytes.data(),bytes.size()),bytes.size()),"Authored terrain program identity mismatch");
+      auto shader=translateShader(bytes,false);
+      require(shader->terrainSpecularMask,"Authored terrain mask not attached to translated shader");
+      auto variant=materialOutputSource(shader->source,true);
+      require(variant.find("clamp(t0.a*t1.a,0.0,1.0)")!=std::string::npos&&
+        variant.find("discard_fragment")!=std::string::npos&&shader->source.find("fo2material")==std::string::npos,
+        "Terrain mask lost authored alpha, alpha test or original shader preservation");
+      require(!translateShader(bytes,false,0,1)->terrainSpecularMask,"Cube variant accepted as 2D terrain mask");
+    }
     bool rejected=false;try{materialOutputSource(testPS()->source,true);}catch(...){rejected=true;}
     require(rejected,"Unknown terrain shader layout accepted");
-    std::puts("[Metal check] CPU terrain: authored specular program, render-state guards and two-texture alpha mask passed");
+    std::puts("[Metal check] CPU terrain: render-state and material layout guards passed");
   }
   {
     require(worldWaterProgram(0xf65220e267055268ull,164,12,true,true,false,false,false),"Verified WorldWater program rejected");
@@ -156,6 +154,8 @@ static void cpuChecks() {
   {
     require(classifyMaterial(0,true,true,1,1,1,32).cue==MaterialCue::Unknown,"Programmable shader incorrectly uses fixed material state");
     auto cube=classifyMaterial(1,true,false,0,0,0,0);require(cube.cue==MaterialCue::EnvironmentCube&&cube.reflectivity>0,"Sampled environment cube not classified");
+    require(classifyMaterial(2,true,true,1,1,1,32,MaterialCue::Unknown).reflectivity==0,
+            "Unknown cube shader received SSR");
     auto fixed=classifyMaterial(0,false,true,.5f,.3f,.2f,30);require(fixed.cue==MaterialCue::FixedSpecular&&fixed.reflectivity==.5f&&fixed.roughness==.25f,"Fixed specular material mapping failed");
     require(classifyMaterial(0,false,true,1,1,1,std::numeric_limits<float>::quiet_NaN()).cue==MaterialCue::Unknown,"Nonfinite material accepted");
     auto original=testPS();auto augmented=materialOutputSource(original->source);
@@ -323,7 +323,7 @@ static void cpuChecks() {
   require(invalid, "Invalid bytecode accepted");
   auto color = translateShader(
       bytecode({0xfffe0200, 0x0200001f, 0x8000000a, 0x900f0000, 0x02000001,
-                0xc00f0000, 0x90e40000, 0x0000ffff}),
+                0x800f0000, 0x90e40000, 0x02000001, 0xc00f0000, 0x80e40000, 0x0000ffff}),
       true, 1);
   require(color->source.find("input.v0.zyxw") != std::string::npos,
           "BGRA vertex input swizzle missing");
@@ -338,13 +338,16 @@ static void cpuChecks() {
             "and invalid input passed");
 }
 int checkMetalShaders(const char *directory, bool gpu) {
-  cpuChecks();
-  auto car=traceCarFixtureDraw();auto carSource=traceCarMaterialSource(*car.vs,*car.ps);
+  cpuChecks(directory);
+  auto car=traceCarFixtureDraw(directory);
   require(parseWaterReflectionGain(nullptr)==1&&parseWaterReflectionGain("1")==1&&parseWaterReflectionGain("4")==4&&
           parseWaterReflectionGain("999")==8&&parseWaterReflectionGain("-2")==1&&parseWaterReflectionGain("nan")==1&&
           parseWaterReflectionGain("inf")==1&&parseWaterReflectionGain("4junk")==1,"Water reflection gain input bounds failed");
-  require(carSource.find("discard_fragment")==std::string::npos&&carSource.find("bias(")==std::string::npos,"RT car source requires derivative-free samples");
-  std::filesystem::create_directories("work/metal/msl");std::ofstream("work/metal/msl/trace-car-material.metal")<<carSource;
+  if (car.vs) {
+    const auto carSource=traceCarMaterialSource(*car.vs,*car.ps);
+    require(carSource.find("discard_fragment")==std::string::npos&&carSource.find("bias(")==std::string::npos,"RT car source requires derivative-free samples");
+    std::filesystem::create_directories("work/metal/msl");std::ofstream("work/metal/msl/trace-car-material.metal")<<carSource;
+  }
   std::unique_ptr<Renderer> renderer;
   if (gpu) {
     renderer = std::make_unique<Renderer>();
@@ -402,6 +405,11 @@ int checkMetalShaders(const char *directory, bool gpu) {
             variant->source=materialOutputSource(cube->source,false,cube->rtSurface);
             auto write=variant->source.substr(variant->source.rfind("output.fo2material="));
             if(expected.mask)require(write.find(std::string("fo2fx[24]*clamp(")+expected.mask+",")!=std::string::npos,"Authored RT gloss mask missing");
+            const auto ssr=classifyMaterial(cube->samplerMask&cube->cubeSamplerMask,true,true,1,1,1,32,cube->rtSurface);
+            require(ssr.cue==expected.cue && ssr.reflectivity==(expected.cue==MaterialCue::DiffuseLighting?0.f:.3f),
+                    "SSR reflection mask misclassified a captured surface shader");
+            if(cube->hash==8836698353132911498ull)
+              require(ssr.reflectivity==0,"Skinned driver receives SSR");
             auto hint=rtSurfaceMaterial(expected.cue);
             require((hint.reflectivity==0)==(expected.cue==MaterialCue::DiffuseLighting),"RT lighting cube incorrectly contributes mirror color");
             variant->hash=shaderHash(variant->source.data(),variant->source.size());
@@ -492,6 +500,8 @@ static std::shared_ptr<Shader> sourceShader(std::string source,const char* entry
   s->hash=shaderHash(s->source.data(),s->source.size());return s;
 }
 static void checkTerrain(Renderer& renderer){
+  auto bytes=loadShaderFixture(0x40e19e2958b0afb1ull,60);
+  if(bytes.empty())return;
   Draw d;d.color=image();d.materialTarget=image();d.count=3;
   d.raster.viewport[2]=d.raster.viewport[3]=16;d.raster.depthOn=d.raster.depthWrite=false;
   d.vs=sourceShader(R"MSL(#include <metal_stdlib>
@@ -500,7 +510,7 @@ struct TerrainTestOut{float4 position [[position]];float4 t0 [[user(texcoord0)]]
 vertex TerrainTestOut terrainTestVS(uint i [[vertex_id]]){
 return {float4(i==1?3.0:-1.0,i==2?3.0:-1.0,0,1),float4(.5),float4(.5),float4(.2)};}
 )MSL","terrainTestVS",true);
-  auto original=translateShader(terrainBytecode(),false);
+  auto original=translateShader(bytes,false);
   auto variant=sourceShader(materialOutputSource(original->source,true),"fo2_fragment");
   variant->samplerMask=original->samplerMask;
   d.textures[0]=image(1,1);d.textures[1]=image(1,1);
@@ -545,12 +555,10 @@ return float4(ssrRoughRadiance(scene,depth,p.xy/16.0,c[1].x,c),1);}
   std::puts("[Metal check] rough SSR: sharp/rough radiance and depth-edge rejection passed");
 }
 static void checkPhysicalPuddleMask(Renderer& renderer){
-  auto program=bytecode({0xffff0101,0x42,0xb00f0000,0x42,0xb00f0001,0x5,0x81170000,0xb0e40000,0x90e40000,
-    0x40000005,0x80080000,0xb0ff0000,0x90ff0000,0x12,0x80070000,0x80ff0000,0xb0e40001,0x80e40000,
-    0x5,0x80080001,0xb0ff0000,0xb0ff0001,0x4,0x80170000,0x90e40001,0x80ff0001,0x80e40000,
-    0x40000002,0x80180000,0x80ff0000,0x80ff0001,0xffff});
   for(bool terrain:{false,true}){
-  auto original=translateShader(terrain?terrainBytecode():program,false,0,terrain?0:2);require(original->physicalWaterFamily==(terrain?2:1),"Physical puddle pixel program identity");
+  auto program=terrain ? loadShaderFixture(0x40e19e2958b0afb1ull,60) : loadShaderFixture(0xb20adcd636eb7f43ull,128);
+  if(program.empty())continue;
+  auto original=translateShader(program,false,0,terrain?0:2);require(original->physicalWaterFamily==(terrain?2:1),"Physical puddle pixel program identity");
   auto normal=std::make_shared<Shader>(*original);normal->gpu.reset();normal->source=physicalWaterNormalSource(original->source,terrain);normal->hash=shaderHash(normal->source.data(),normal->source.size());
   Draw d;d.color=image();d.count=3;d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=d.raster.viewport[3]=16;
   d.vs=sourceShader(R"MSL(#include <metal_stdlib>

@@ -1,8 +1,14 @@
+#ifndef FO2_IOS
 extern "C" int fo2_scene_ai_hook_version __attribute__((weak));
+#endif
 // Isolated scene scripts and read-only verification of the real car transforms.
 static bool fo2SceneMode(){
+#ifdef FO2_IOS
+    return false;
+#else
     static const bool on=[]{const char* scene=std::getenv("FO2_TEST_SCENE"),*level=std::getenv("FO2_TEST_LEVEL");
       return scene&&std::string(scene)=="derby-puddle"&&level&&std::string(level)=="water-derby";}();return on;
+#endif
 }
 static bool fo2StuntSceneMode(){
     static const bool enabled=[]{
@@ -48,6 +54,7 @@ bool fo2TestSceneCurtain(){return fo2SceneCurtain.load(std::memory_order_acquire
 bool fo2TestSceneChecked(){return fo2SceneChecked.load(std::memory_order_acquire);}
 bool fo2TestSceneReady(){return fo2SceneVerified.load(std::memory_order_acquire);}
 static void fo2SceneLoad(){
+#ifndef FO2_IOS
     if(fo2SceneScript||!fo2SceneMode())return;
     auto load=[](const char* name){auto path=std::filesystem::path(hostGameRoot)/name;
       auto n=std::filesystem::file_size(path);if(!n||n>16384)throw GuestStop("Invalid isolated scene script size");
@@ -63,6 +70,7 @@ static void fo2SceneLoad(){
     if(!(ai>>park)||(park!=0&&park!=1))throw GuestStop("Invalid scene AI parking option");fo2SceneParkRequested=park==1;
     if(fo2SceneParkRequested&&(!&fo2_scene_ai_hook_version||fo2_scene_ai_hook_version!=1))throw GuestStop("Scene AI hook missing: refresh_scene_ai_hook.py and rebuild guest objects");
     fo2SceneScript=std::make_unique<fo2test::SceneScript>(load("fo2-scene-frontend.lua"),load("fo2-scene-grid.lua"),true);
+#endif
 }
 static bool fo2SceneParkAi(uint32_t player){
     const bool enabled=fo2SceneAiSelfTest||(fo2SceneMode()&&fo2SceneParkRequested&&fo2SceneScript&&fo2SceneScript->injected());
@@ -72,6 +80,7 @@ static bool fo2SceneParkAi(uint32_t player){
       std::printf("[FO2 SCENE AI] parked %zu/7 AI controllers; player=%08x\n",fo2SceneParkedPlayers.size(),player);
     return parked;
 }
+#ifndef FO2_IOS
 static void testSceneAiLifted(){
     if(!&fo2_scene_ai_hook_version||fo2_scene_ai_hook_version!=1)
       throw GuestStop("Scene AI fixture needs refreshed guest objects");
@@ -113,6 +122,7 @@ static void testSceneAiLifted(){
       restore();std::puts("[FO2 SCENE AI CHECK] lifted AI hook, ret4 stack cleanup, five inputs, unchanged physics/guards, human/shared-car and membership exclusion passed");
     }catch(...){restore();throw;}
 }
+#endif
 static void fo2SceneInputTick(){
     if(!fo2SceneMode())return;static unsigned ticks=0;if(++ticks%500||ticks>6000)return;
     auto field=[](uint32_t p,uint32_t offset){return p&&p<=UINT32_MAX-offset-4&&memory->readable(p+offset,4)?read32(p+offset):0u;};

@@ -3,6 +3,14 @@ namespace fo2render {
 inline const char *debugViewSource=R"MSL(
 #include <metal_stdlib>
 using namespace metal;
+constant float kCarProbeBodyCue=13;
+float3 probeDirection(float3 v,constant float4* c){
+    return c[4].xyz*v.x+c[5].xyz*v.y+c[6].xyz*v.z;
+}
+float2 probeUV(float3 direction){
+    return float2(atan2(direction.x,-direction.z)*(.5/M_PI_F)+.5,
+                  .5-asin(clamp(direction.y,-1.0,1.0))/M_PI_F);
+}
 struct DebugVertex { float4 position [[position]]; };
 vertex DebugVertex debugVS(uint i [[vertex_id]]) {
     return {float4(i==1?3.0:-1.0,i==2?3.0:-1.0,0,1)};

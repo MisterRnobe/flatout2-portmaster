@@ -597,6 +597,7 @@ int checkMetalWaterTrace(){@autoreleasepool{
  // An independently colored car material must supply blue radiance despite
  // the red screen, including hits which project beyond the screen edge.
  auto carDraw=traceCarFixtureDraw();
+ traceRequire(bool(carDraw.vs),"Water RT car check requires local car shader captures in FO2_SHADER_FIXTURES");
  auto set=[&](Draw& draw,bool vertex,unsigned reg,std::array<float,4> value){size_t at=0;auto shader=vertex?draw.vs:draw.ps;auto& bytes=vertex?draw.vsConstants:draw.psConstants;
    for(auto u:shader->uniforms)if(u.kind==0){if(reg>=u.index&&reg<u.index+u.count){std::memcpy(bytes.data()+at+(reg-u.index)*16,value.data(),16);return;}at+=u.count*16;}
    throw std::runtime_error("Car fixture missing constant");};

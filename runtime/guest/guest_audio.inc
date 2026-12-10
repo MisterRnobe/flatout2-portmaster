@@ -81,6 +81,14 @@ void serviceGuestSound(){
 }
 #elif defined(NFS_SDL_AUDIO)
 static SDL_AudioDeviceID s_sdlAudioDevice = 0;
+#ifdef FO2_IOS
+// The main thread owns the native output during play. The guest can request it
+// or shut it down while the main thread is servicing foreground transitions.
+static std::mutex sdlAudioOutputMutex;
+static bool sdlAudioWanted = false;
+static bool sdlAudioSuspended = false;
+static std::chrono::steady_clock::time_point sdlAudioRetry;
+#endif
 static void sdlAudioCallback(void*, Uint8* stream, int len) {
     unsigned frames = unsigned(len / (sizeof(float) * 2));
     soundMixer.render(reinterpret_cast<float*>(stream), frames);
@@ -97,14 +105,13 @@ static void sdlAudioCallback(void*, Uint8* stream, int len) {
                 stale += v->staleGranules; played += v->playedGranules; v->staleGranules = v->playedGranules = 0;
                 if (v->fifoActive) { underruns += v->fifoUnderruns; v->fifoUnderruns = 0; queueMs = unsigned(v->fifoAvail * 1000 / v->frequency); targetMs = unsigned(v->fifoTarget * 1000 / v->frequency); } }
         }
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO, "NFSU2", "[AS2 AUDIO] peak %.3f, %u voices, %u playing (%zu bytes); stream stretches replayed %llu of %llu; queue %u ms (target %u), %llu dry spells",
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO, "NFSU2", "[FO2 AUDIO] peak %.3f, %u voices, %u playing (%zu bytes); stream stretches replayed %llu of %llu; queue %u ms (target %u), %llu dry spells",
                         peak, voices, playing, bytes, (unsigned long long)stale, (unsigned long long)played, queueMs, targetMs, (unsigned long long)underruns);
         rendered = 0; peak = 0;
     }
 }
 void serviceGuestSound() {}
-bool startSoundStream() {
-    if (s_sdlAudioDevice) return true;
+bool openSDLAudioOutput() {
     if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
             NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "SDL audio init failed: %s", SDL_GetError());
@@ -121,6 +128,10 @@ bool startSoundStream() {
     desired.callback = sdlAudioCallback;
     s_sdlAudioDevice = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
     if (!s_sdlAudioDevice) {
+#ifdef FO2_IOS
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "[FO2 IOS AUDIO] SDL audio output unavailable: %s", SDL_GetError());
+        return false;
+#else
         // No sound device (seen on an R50S: "ALSA: Couldn't open audio device"): SDL's dummy driver keeps the callback, and so
         // the play cursors, running in real time. The game then runs silent instead of losing DirectSound and crashing.
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "SDL audio device open failed: %s; trying the silent (dummy) output", SDL_GetError());
@@ -132,11 +143,29 @@ bool startSoundStream() {
             return false;
         }
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN, "NFSU2", "NO SOUND: the game runs with a silent output");
+#endif
     }
-    soundMixer.rate = unsigned(obtained.freq);
+    {
+        std::lock_guard<std::mutex> lock(soundMixer.mutex);
+        soundMixer.rate = unsigned(obtained.freq);
+    }
     SDL_PauseAudioDevice(s_sdlAudioDevice, 0);
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO, "NFSU2", "SDL2 stereo float audio started: %u Hz", soundMixer.rate);
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO, "NFSU2", "SDL2 stereo float audio started: %u Hz", unsigned(obtained.freq));
     return true;
+}
+void closeSDLAudioOutput() {
+    if (!s_sdlAudioDevice) return;
+    SDL_CloseAudioDevice(s_sdlAudioDevice);
+    s_sdlAudioDevice = 0;
+}
+bool startSoundStream() {
+#ifdef FO2_IOS
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    sdlAudioWanted = true;
+    return true; // Logically create DirectSound even if iOS temporarily denies output.
+#else
+    return s_sdlAudioDevice || openSDLAudioOutput();
+#endif
 }
 #else
 void serviceGuestSound(){}
@@ -146,7 +175,16 @@ void shutdownGuestSound(){
 #ifdef __ANDROID__
     if(soundStream){AAudioStream_requestStop(soundStream);AAudioStream_close(soundStream);soundStream=nullptr;}
 #elif defined(NFS_SDL_AUDIO)
-    if(s_sdlAudioDevice){SDL_CloseAudioDevice(s_sdlAudioDevice);s_sdlAudioDevice=0;}
+#ifdef FO2_IOS
+    {
+        std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+        sdlAudioWanted = false;
+        sdlAudioRetry = {};
+        closeSDLAudioOutput();
+    }
+#else
+    closeSDLAudioOutput();
+#endif
 #endif
     for(auto& item:soundObjects){auto& object=item.second;if(object.voice)soundMixer.remove(object.voice);
         if(object.guestSamples)heaps->free(GuestHeaps::process,object.guestSamples);
@@ -168,11 +206,11 @@ bool soundFormat(uint32_t address,PcmVoice& voice){
 void directSoundCreate(){
     if(!arg(1)){ret(0x80004003,3);return;}write32(arg(1),0);
     if(arg(2)){ret(0x80040110,3);return;}
-    // A device GUID (Alien Shooter 2 passes one, e.g. DSDEVID_DefaultPlayback) gets the one output there
+    // A device GUID (e.g. DSDEVID_DefaultPlayback) gets the one output there
     // is, the host's default playback device, rather than DSERR_NODRIVER and a silent game.
     if(arg(0))NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","DirectSoundCreate for device %08x-...: the default output",read32(arg(0)));
-    // AS2_SOUND_TRACE: the code addresses on the guest stack (who set the sound system up, with what)
-    static const bool trace=std::getenv("AS2_SOUND_TRACE")!=nullptr;
+    // FO2_SOUND_TRACE: the code addresses on the guest stack (who set the sound system up, with what)
+    static const bool trace=std::getenv("FO2_SOUND_TRACE")!=nullptr;
     if(trace){std::string line;char item[16];
         for(uint32_t i=0;i<128;++i){std::snprintf(item,sizeof item," %08x",read32(g_esp+4*i));line+=item;if(i%16==15){std::printf("[FO2] DirectSoundCreate stack%s\n",line.c_str());line.clear();}}}
     if(!startSoundStream()){NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","DirectSoundCreate: host audio stream failed");ret(0x88780078,3);return;}
@@ -318,8 +356,8 @@ void soundDispatchBody(){
     uint32_t kind=(soundToken-soundMethodBase)/0x1000,method=((soundToken-soundMethodBase)%0x1000)/16,self=arg(0);
     auto found=soundObjects.find(self);if(found==soundObjects.end()||found->second.kind!=kind)throw GuestStop("Invalid DirectSound object");
     auto& object=found->second;
-    // AS2_SOUND_TRACE=1: every call in order, with its first arguments (the first 400 calls)
-    static const bool soundTrace=std::getenv("AS2_SOUND_TRACE")!=nullptr;static unsigned traced=0;
+    // FO2_SOUND_TRACE=1: every call in order, with its first arguments (the first 400 calls)
+    static const bool soundTrace=std::getenv("FO2_SOUND_TRACE")!=nullptr;static unsigned traced=0;
     if(soundTrace&&traced<400){++traced;NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","DS trace kind=%u method=%u self=%08x a1=%08x a2=%08x a3=%08x",kind,method,self,arg(1),arg(2),arg(3));}
     else if(++soundMethodCalls[soundToken]<=3)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","DirectSound kind=%u method=%u",kind,method);
     if(method==0){
@@ -349,7 +387,7 @@ void soundDispatchBody(){
             if(!(flags&1)){created.guestSamples=allocate(bytes);std::memcpy(ptr(created.guestSamples,bytes),voice->samples.data(),bytes);}
             AUDIO_LOG("CreateSoundBuffer #%u: flags=0x%x bytes=%u %u Hz %u ch %u bit%s",buffer,flags,bytes,voice->rate,voice->channels,voice->bits,(flags&1)?" (primary)":"");
             write32(output,buffer);ret(0,4);return;}
-        case 5:{  // DuplicateSoundBuffer(original, duplicate*): Alien Shooter 2 plays one sound several times at once.
+        case 5:{  // DuplicateSoundBuffer(original, duplicate*): a game can play one sound several times at once.
             // The copy has the original's format, data, volume and pan, and its own play position and state.
             uint32_t original=arg(1),output=arg(2);if(!output){ret(0x80004003,3);return;}write32(output,0);
             auto source=soundObjects.find(original);

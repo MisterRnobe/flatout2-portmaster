@@ -2,6 +2,7 @@
 """Build the lifted game with native Metal for Apple Silicon."""
 import concurrent.futures, os, subprocess, sys, shutil
 from pathlib import Path
+from refresh_guest_hooks import refresh as refresh_guest_hooks
 root=Path(__file__).resolve().parent.parent
 os.chdir(root)
 import argparse
@@ -30,7 +31,7 @@ appdef=defs(['RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','NFS_PARALLEL_GUEST','NFS
 appinc=inc([sdk/'dxvk',rt/'host',rt/'guest',rt/'native',out/'include',sdk/'recomp32',sdk/'win32hle','/opt/homebrew/include','/opt/homebrew/include/SDL2',sdk,gen,root/'work/metal/include',mojo])+sum((['-isystem',str(p)] for p in [dx,dx/'windows',dx/'directx']),[])
 if args.production: appdef.append('-DFO2_PRODUCTION')
 units=[]
-for src in ['host/main.cpp','guest/guest_runtime.cpp','guest/d3d9_bridge.cpp','native/as2_native.c','native/fo2_video.c']:
+for src in ['host/main.cpp','guest/guest_runtime.cpp','guest/d3d9_bridge.cpp','native/port_native.c','native/fo2_video.c']:
     units.append((rt/src,appdef+appinc))
 for src in ['d3d9_metal/adapter.cpp','d3d9_metal/shaders.cpp','d3d9_metal/renderer.mm','d3d9_metal/checks.cpp']:
     units.append((rt/src,appdef+appinc+(['-fobjc-arc'] if src.endswith('.mm') else [])))
@@ -40,15 +41,18 @@ guestflags=defs(['NFS_FIXED_GUEST_BASE='+guestbase,'RECOMP_TLS=__thread','RECOMP
 guest_sources=sorted(gen.glob('*recomp_*.c'))
 if not guest_sources:
     raise SystemExit('Run scripts/lift_macos.py to generate the guest sources first')
+refreshed_units=refresh_guest_hooks(gen)
 reuse_guest=args.host_only and not args.sanitize_address
-guest_objects=[guestobj/(p.stem+'.o') for p in guest_sources]
+guest_objects=[]
 if reuse_guest:
+    # Recompile refreshed hooks and reuse the other guest objects.
+    guest_objects=[guestobj/(p.stem+'.o') for p in guest_sources if p not in refreshed_units]
     if any(not p.is_file() for p in guest_objects):
         raise SystemExit('Run scripts/build_macos.py once before using --host-only')
-else:
-    # D3DX is cold shader/compiler code; keep its x87 stack global rather than
-    # applying local-window guesses across the recovered alias boundaries.
-    units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'] if p.name.startswith('d3dx_') else guestflags) for p in guest_sources]
+    guest_sources=refreshed_units
+# D3DX is cold shader/compiler code; keep its x87 stack global rather than
+# applying local-window guesses across the recovered alias boundaries.
+units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'] if p.name.startswith('d3dx_') else guestflags) for p in guest_sources]
 def compile_unit(unit):
     src,flags=unit; unitobj=guestobj if src.parent==gen else obj;unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
     if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0023'):

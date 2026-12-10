@@ -1,4 +1,4 @@
-// FlatOut 2: the Win32 imports of FlatOut2.exe that neither the NFSU2 runtime nor as2_imports.inc has.
+// FlatOut 2: the Win32 imports of FlatOut2.exe that neither the NFSU2 runtime nor win32_extra_imports.inc has.
 // Mostly answers that steer the game away from what the handheld does not have (WinMM wave devices, CD
 // audio, network adapters, ACM codecs) or bookkeeping (keyboard hooks, time). Included after fo2_msvcrt.inc;
 // handlers are stdcall: ret(value, argument count).
@@ -27,8 +27,12 @@ void systemTimeToFileTime(){  // SYSTEMTIME (UTC) -> 100 ns ticks since 1601
     std::memcpy(ptr(arg(1),8),&ticks,8);ret(1,2);
 }
 void getUserDefaultLangID(){
+#ifdef FO2_IOS
+    ret(guestUserLanguageID,0);
+#else
     const char* selected=std::getenv("FO2_GAME_LANGID");
-    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : 0x409,0);
+    ret(selected ? uint32_t(std::strtoul(selected,nullptr,10)) : guestUserLanguageID,0);
+#endif
 }
 
 // --- kernel32 odds and ends -----------------------------------------------------------------------------
@@ -43,14 +47,14 @@ void openFile(){  // (name, OFSTRUCT*, style): only OF_EXIST (0x4000) probes are
     if(arg(2)&0x4000){ret(std::filesystem::exists(path,error)?1:uint32_t(-1),3);return;}
     logOnce("OpenFile (not OF_EXIST)");lastError=2;ret(uint32_t(-1),3);
 }
-void windowsDirectory(const char* dir){ret(as2::putString(arg(0),arg(1),dir)-1,2);}
+void windowsDirectory(const char* dir){ret(win32x::putString(arg(0),arg(1),dir)-1,2);}
 void getSystemDirectoryA(){windowsDirectory("C:\\WINDOWS\\system32");}
 void getWindowsDirectoryA(){windowsDirectory("C:\\WINDOWS");}
-void getTempPathA(){ret(as2::putString(arg(1),arg(0),"C:\\nfsu2\\Savegame\\")-1,2);}
+void getTempPathA(){ret(win32x::putString(arg(1),arg(0),"C:\\nfsu2\\Savegame\\")-1,2);}
 void deviceIoControl(){lastError=1;ret(0,8);}
 void isBadCodePtr(){ret(0,1);}
 void terminateThread(){logOnce("TerminateThread");ret(1,2);}
-void expandEnvironmentStringsA(){ret(as2::putString(arg(1),arg(2),guestString(arg(0))),3);}
+void expandEnvironmentStringsA(){ret(win32x::putString(arg(1),arg(2),guestString(arg(0))),3);}
 void isDBCSLeadByte(){ret(0,1);}
 void disableThreadLibraryCalls(){ret(1,1);}
 void formatMessageA(){lastError=317;ret(0,7);}
@@ -66,7 +70,7 @@ void toUnicode(){  // (vk, scan, state[256], out, size, flags): printable ASCII 
     const uint32_t vk=arg(0);
     if(arg(4)&&((vk>=0x30&&vk<=0x39)||(vk>=0x41&&vk<=0x5a)||vk==0x20)){
         const bool shift=(*static_cast<uint8_t*>(ptr(arg(2)+0x10,1))&0x80)!=0;
-        as2::write16(arg(3),uint16_t(vk>=0x41&&vk<=0x5a&&!shift?vk+32:vk));ret(1,6);return;
+        win32x::write16(arg(3),uint16_t(vk>=0x41&&vk<=0x5a&&!shift?vk+32:vk));ret(1,6);return;
     }
     ret(0,6);
 }
@@ -84,7 +88,7 @@ void setWindowsHookExA(){
 void unhookWindowsHookEx(){if(arg(0)&&arg(0)==keyboardHookHandle){keyboardHookProc=0;keyboardHookHandle=0;}ret(1,1);}
 void callNextHookEx(){ret(0,4);}
 void getKeyboardLayout(){ret(0x04090409u,1);}
-void getClassNameA(){ret(as2::putString(arg(1),arg(2),"FlatOut2")-1,3);}
+void getClassNameA(){ret(win32x::putString(arg(1),arg(2),"FlatOut2")-1,3);}
 void unregisterClassA(){ret(1,2);}
 void getTitleBarInfo(){lastError=1;ret(0,2);}
 void sendDlgItemMessageW(){ret(0,5);}
@@ -97,10 +101,10 @@ void regCreateKeyExA(){  // the game's settings key: opened like RegOpenKeyEx, r
 void regEnumKeyA(){ret(259,4);}   // ERROR_NO_MORE_ITEMS
 void coInitializeEx(){ret(0,2);}
 void clsidFromString(){  // "{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" (UTF-16)
-    std::string s;for(uint32_t i=0;i<38;++i)s+=char(as2::read16(arg(0)+i*2)&0x7f);
+    std::string s;for(uint32_t i=0;i<38;++i)s+=char(win32x::read16(arg(0)+i*2)&0x7f);
     unsigned d1,d2,d3,b[8];
     if(std::sscanf(s.c_str(),"{%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}",&d1,&d2,&d3,&b[0],&b[1],&b[2],&b[3],&b[4],&b[5],&b[6],&b[7])!=11){ret(0x800401f3u,2);return;}
-    write32(arg(1),d1);as2::write16(arg(1)+4,uint16_t(d2));as2::write16(arg(1)+6,uint16_t(d3));
+    write32(arg(1),d1);win32x::write16(arg(1)+4,uint16_t(d2));win32x::write16(arg(1)+6,uint16_t(d3));
     for(int i=0;i<8;++i)*static_cast<uint8_t*>(ptr(arg(1)+8+i,1))=uint8_t(b[i]);
     ret(0,2);
 }
@@ -209,7 +213,21 @@ void wsaSendTo(){   // (socket, WSABUF*, count, sent*, flags, to, toLength, over
     if(arg(5)){addressLength=net::guestAddress(arg(5),arg(6),address);if(!addressLength){ret(net::fail(net::wsaEfault),9);return;}}
     static int shown=0;if(shown<40&&addressLength){++shown;std::printf("[FO2 NET] send %zu bytes to %s\n",message.size(),net::describe(address).c_str());}
     const ssize_t sent=::sendto(socket->fd,message.data(),message.size(),MSG_DONTWAIT|MSG_NOSIGNAL,addressLength?reinterpret_cast<sockaddr*>(&address):nullptr,addressLength);
-    if(sent<0){++wsaov::sendErrors;wsaov::report();ret(net::failErrno(),9);return;}
+    if(sent<0){
+        const int error=errno;
+        static unsigned logged=0;
+        if(net::hardError(sent)&&logged<24){
+            ++logged;
+            std::printf("[FO2 NET] WSASendTo %08x -> %s: errno=%d (%s) WSA=%u\n",arg(0),
+                        addressLength?net::describe(address).c_str():"connected",error,
+                        std::strerror(error),net::wsaError(error));
+#ifdef __APPLE__
+            net::joinLog("udp-send-error socket=%08x endpoint=%s errno=%d",
+                         arg(0),addressLength?net::describe(address).c_str():"connected",error);
+#endif
+        }
+        ++wsaov::sendErrors;wsaov::report();ret(net::fail(net::wsaError(error)),9);return;
+    }
     if(addressLength)net::traceDatagram(*socket,true,message.data(),size_t(sent),address);
     ++wsaov::sentPackets;wsaov::sentBytes+=uint64_t(sent);wsaov::report();
     if(arg(3))write32(arg(3),uint32_t(sent));
@@ -281,14 +299,21 @@ void wsafdIsSet(){  // (socket, fd_set*)
     for(uint32_t i=0;i<count&&i<64;++i)if(read32(arg(1)+4+i*4)==arg(0)){ret(1,2);return;}
     ret(0,2);
 }
-// GetAdaptersInfo(IP_ADAPTER_INFO*, size*): the first network interface that is up, not loopback, with an IPv4 address.
+// GetAdaptersInfo(IP_ADAPTER_INFO*, size*): report the preferred active IPv4 interface.
 void getAdaptersInfo(){
     constexpr uint32_t size=640;
     if(!wsaov::lanOn()){ret(232,2);return;}   // ERROR_NO_DATA
     if(!arg(1)){ret(87,2);return;}
     ifaddrs* list=nullptr;const ifaddrs* found=nullptr;
-    if(::getifaddrs(&list)==0)for(const ifaddrs* i=list;i;i=i->ifa_next)
-        if(i->ifa_addr&&i->ifa_addr->sa_family==AF_INET&&(i->ifa_flags&IFF_UP)&&!(i->ifa_flags&IFF_LOOPBACK)){found=i;break;}
+    if (::getifaddrs(&list) == 0) for (const ifaddrs* i = list; i; i = i->ifa_next) {
+        if (!net::isActiveIPv4(*i)) continue;
+        if (!found) found = i;
+#ifdef FO2_IOS
+        if (!net::isLanIPv4(*i)) continue;
+        found = i;
+#endif
+        break;
+    }
     if(!found){if(list)::freeifaddrs(list);ret(232,2);return;}   // ERROR_NO_DATA
     if(!arg(0)||read32(arg(1))<size){write32(arg(1),size);::freeifaddrs(list);ret(111,2);return;}   // ERROR_BUFFER_OVERFLOW
     auto* out=static_cast<char*>(ptr(arg(0),size));std::memset(out,0,size);
@@ -311,6 +336,9 @@ void getAdaptersInfo(){
     inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_addr)->sin_addr,text,sizeof text);std::snprintf(out+432,16,"%s",text);
     if(found->ifa_netmask){inet_ntop(AF_INET,&reinterpret_cast<const sockaddr_in*>(found->ifa_netmask)->sin_addr,text,sizeof text);std::snprintf(out+448,16,"%s",text);}
     std::printf("[FO2 NET] adapter %s\n",found->ifa_name);
+#ifdef __APPLE__
+    net::joinLog("advertised-ipv4 interface=%s address=%s mask=%s",found->ifa_name,out+432,out+448);
+#endif
     ::freeifaddrs(list);
     ret(0,2);
 }
