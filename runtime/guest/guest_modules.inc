@@ -61,6 +61,9 @@ uint32_t loadGuestModule(const std::string& name){
     std::ifstream stream(gamePath(std::string("C:\\nfsu2\\")+name),std::ios::binary);
     if(!stream){NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","%s is missing from the game folder",name.c_str());return 0;}
     std::vector<unsigned char> file((std::istreambuf_iterator<char>(stream)),{});
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+    if(name=="d3dx9_30.dll")startupSurfaceModuleDigest=startupSurfaceDigest(file.data(),file.size());
+#endif
     auto dos=fileStruct<pe_dos_header>(file,0);
     if(dos.e_magic!=0x5a4d||dos.e_lfanew<0)throw GuestStop(name+": invalid DOS header");
     auto nt=fileStruct<pe_nt_headers32>(file,dos.e_lfanew);auto opt=nt.OptionalHeader;
@@ -128,6 +131,14 @@ void bindGuestModuleImports(){
         }
         uint32_t va;
         if(!guestModuleExport(handle,pending.name,va))throw GuestStop(pending.dll+" has no export "+pending.name);
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+        if(pending.dll=="d3dx9_30.dll"&&pending.name=="D3DXLoadSurfaceFromMemory"&&
+           va==0x00abe805u&&startupSurfaceCacheEnabled()){
+            liftedLoadSurface=va;
+            va=importBase+uint32_t(imports.size())*16;
+            imports.push_back({pending.dll+"!"+pending.name,loadStartupSurface});
+        }
+#endif
         write32(pending.slot,va);
     }
     if(!pendingModuleImports.empty())
