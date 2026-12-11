@@ -531,6 +531,11 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     UIApplication.sharedApplication.idleTimerDisabled=YES;
     actions=[FO2Actions new];
     const fs::path documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject.fileSystemRepresentation;
+    NSString* caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject;
+    if (caches.length) {
+        const auto cache = fs::path(caches.fileSystemRepresentation) / "startup-surfaces-v1";
+        setenv("FO2_STARTUP_SURFACE_CACHE_DIR", cache.c_str(), 1);
+    }
     gamePath = (fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata").string();
     resultPath = (documents / "ios-last-result.json").string();
     NSString* stamp=[NSString stringWithFormat:@"%lld-%d",(long long)NSDate.date.timeIntervalSince1970,getpid()];

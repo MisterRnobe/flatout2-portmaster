@@ -530,7 +530,7 @@ int fo2CheckMetalBridgeResetCPU(){
 #endif
 
 
-#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+#if defined(FO2_METAL) && defined(__APPLE__)
 static CompressedView startupSurfaceView(uint32_t address) {
     auto object = objects.find(address);
     if (object == objects.end() || object->second.kind != Kind::Surface ||

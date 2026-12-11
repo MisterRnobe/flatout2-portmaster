@@ -13,10 +13,14 @@ bool startupSurfaceCacheEnabled() {
 std::filesystem::path startupSurfaceCacheDir() {
     if (const char* path = std::getenv("FO2_STARTUP_SURFACE_CACHE_DIR"); path && *path)
         return path;
+#ifdef FO2_IOS
+    return {}; // The iOS host supplies its sandbox cache path.
+#else
     std::array<char, 4096> path{};
     if (confstr(_CS_DARWIN_USER_CACHE_DIR, path.data(), path.size()) > path.size() || !path[0])
         return {};
     return std::filesystem::path(path.data()) / "FlatOut2Metal" / "startup-surfaces-v1";
+#endif
 }
 
 StartupDigest startupSurfaceDigest(const void* bytes, size_t count) {
