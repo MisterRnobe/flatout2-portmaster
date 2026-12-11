@@ -286,6 +286,24 @@ static void cpuChecks(const char* directory = nullptr) {
     validateDrawBuffers(d);
   }
 
+  {
+    Draw d;
+    d.count = 490;
+    d.strides[0] = 20;
+    d.attributes = {{3, 0, 16, Element::Float2}};
+    d.streams[0] = std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(9800);
+    bool rejected = false;
+    try {
+      validateDrawBuffers(d);
+    } catch (const VertexFetchOutOfBounds &error) {
+      rejected = std::string(error.what()).find("needs 9804 bytes, buffer has 9800") != std::string::npos;
+    }
+    require(rejected, "Four-byte vertex overrun was not classified");
+    --d.count;
+    validateDrawBuffers(d);
+  }
+
   checkLegacyShaders(nullptr);
   checkMatrixShaders(nullptr);
   fo2CheckMetalFixedShaders(nullptr);

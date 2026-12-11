@@ -1102,7 +1102,9 @@ void Renderer::draw(const Draw &input) {
     }catch(const std::exception& e){static unsigned logged=0;if(logged++<8)std::fprintf(stderr,"[FO2 RT POPULATION] Extra draw rejected: %s; ordinary rendering retained\n",e.what());}
     return; // No color/depth/material attachment, water replay or normal draw.
   }
-  auto started = std::chrono::steady_clock::now();
+  if (!input.color || !input.count) return;
+  const auto started = std::chrono::steady_clock::now();
+  validateDrawBuffers(input);
   std::array<float,3> physicalNormal{};std::shared_ptr<Buffer> physicalIndices;bool physical=false;
   bool cleanPoolOverlay=false;
   @autoreleasepool {
@@ -1113,7 +1115,6 @@ void Renderer::draw(const Draw &input) {
     auto pixelShader=d.ps;auto materialTarget=d.materialTarget;
     std::array<float,64> materialEffects;
     const float* effectValues=d.effects.data();
-    if(!input.color||!input.count)return;
     // Capture completed scene color before the first qualified native HUD draw.
     // Earlier water/opaque snapshots can precede lightmaps and postprocessing.
     if(d.hudBoundary&&!impl->lateSceneReady&&impl->debugEnabled&&impl->debugCaptureColor){
@@ -1150,7 +1151,6 @@ void Renderer::draw(const Draw &input) {
         impl->poolOverlayReported=true;
       }
     }
-    validateDrawBuffers(d);
     if(impl->traceCapture.enabled()&&fo2MetalRaceActive()&&d.captureMaterial&&impl->sceneDraw(d)&&
        !d.raster.blendOn&&!d.effects[0]&&!d.raster.fill)
       impl->traceCapture.record(d);

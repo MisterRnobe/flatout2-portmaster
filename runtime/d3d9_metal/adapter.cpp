@@ -16,6 +16,7 @@
 #include "../render/command_payload.h"
 #include "../render/reference_deltas.h"
 #include "../render/shader_capture.h"
+#include "../render/validate.h"
 #include "d3d9_stubs.h"
 #include "effects.h"
 #include "shader_fixture.h"
@@ -2718,7 +2719,24 @@ HRESULT Device::draw(D3DPRIMITIVETYPE t, UINT start, UINT n, INT base,
   captureMaterial(d);
   renderer->setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask,
       (debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)&&debugMaterials());
-  renderer->draw(d);
+  try {
+    renderer->draw(d);
+  } catch (const VertexFetchOutOfBounds &error) {
+    static std::atomic<unsigned> reports{0};
+    if (reports.load(std::memory_order_relaxed) < 16 &&
+        reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+      std::fprintf(stderr,
+          "[FO2 METAL] rejected draw frame=%u primitive=%u count=%u indexed=%d "
+          "index_start=%u index_size=%u index_bytes=%zu base_vertex=%d vertex_start=%u "
+          "transient=%d vs=%llx ps=%llx: %s\n",
+          unsigned(presentCount.load()), unsigned(t), d.count, int(bool(d.indices)),
+          d.indexStart, d.indexSize, d.indices ? d.indices->bytes.size() : size_t{0},
+          d.baseVertex, d.vertexStart, int(d.streams[0] && d.streams[0]->transient),
+          static_cast<unsigned long long>(d.vs->hash), static_cast<unsigned long long>(d.ps->hash),
+          error.what());
+    }
+    return D3DERR_INVALIDCALL;
+  }
   return D3D_OK;
 }
 HRESULT Device::DrawPrimitiveUP(D3DPRIMITIVETYPE t, UINT n, const void *data,
@@ -3111,6 +3129,8 @@ int fo2CheckMetalAdapter() {
   check(device->Clear(0, nullptr,
                       D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0,
                       1, 0));
+  if (device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices, sizeof(Vertex) - 4) != D3DERR_INVALIDCALL)
+    throw std::runtime_error("D3D9 draw with a four-byte vertex overrun was not rejected");
   check(
       device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices, sizeof(Vertex)));
   IDirect3DSurface9 *source = nullptr;
