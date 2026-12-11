@@ -4,6 +4,20 @@
 #include <cstring>
 #include <stdexcept>
 namespace fo2render {
+struct VertexFetchOutOfBounds : std::runtime_error {
+  VertexFetchOutOfBounds(const Draw &draw, const Attribute &attribute, uint64_t index,
+                         uint64_t end, unsigned size)
+      : std::runtime_error("Metal vertex stream " + std::to_string(attribute.stream) +
+            " needs " + std::to_string(end) + " bytes, buffer has " +
+            std::to_string(draw.streams[attribute.stream]->bytes.size()) +
+            "; vertex=" + std::to_string(index) +
+            " stride=" + std::to_string(draw.strides[attribute.stream]) +
+            " stream_offset=" + std::to_string(draw.offsets[attribute.stream]) +
+            " attribute=" + std::to_string(attribute.slot) +
+            " attribute_offset=" + std::to_string(attribute.offset) +
+            " element=" + std::to_string(unsigned(attribute.type)) +
+            " element_bytes=" + std::to_string(size)) {}
+};
 inline void validateDrawBuffers(const Draw &draw) {
   if (!draw.count || !draw.instanceCount)
     return;
@@ -48,13 +62,11 @@ inline void validateDrawBuffers(const Draw &draw) {
     uint64_t index = draw.strides[a.stream] ? uint64_t(last) : 0;
     if (draw.perInstanceMask & (1u << a.stream))
       index = (draw.instanceCount - 1) / std::max(1u, draw.stepRates[a.stream]);
+    const unsigned size = sizes[type];
     uint64_t end = uint64_t(draw.offsets[a.stream]) +
-                   index * draw.strides[a.stream] + a.offset + sizes[type];
+                   index * draw.strides[a.stream] + a.offset + size;
     if (end > draw.streams[a.stream]->bytes.size())
-      throw std::runtime_error(
-          "Metal vertex stream " + std::to_string(a.stream) + " needs " +
-          std::to_string(end) + " bytes, buffer has " +
-          std::to_string(draw.streams[a.stream]->bytes.size()));
+      throw VertexFetchOutOfBounds(draw, a, index, end, size);
   }
 }
 } // namespace fo2render
