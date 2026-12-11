@@ -52,7 +52,7 @@ extern "C" void nfsInstallCrashHandler();
 #include <chrono>
 #if defined(__APPLE__)
 #include <execinfo.h>
-#if defined(FO2_METAL) && !defined(FO2_IOS)
+#ifdef FO2_METAL
 #include <CommonCrypto/CommonDigest.h>
 #endif
 #include <dlfcn.h>
@@ -991,7 +991,7 @@ uint32_t callGuest(uint32_t va, const std::vector<uint32_t>& args, uint32_t clea
         uint32_t result=g_eax; machine.reacquire(held); saved.load(); return result;
     } catch (...) { machine.reacquire(held); saved.load(); throw; }
 }
-#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+#if defined(FO2_METAL) && defined(__APPLE__)
 #include "startup_surface_cache.inc"
 #endif
 #include "guest_modules.inc"
