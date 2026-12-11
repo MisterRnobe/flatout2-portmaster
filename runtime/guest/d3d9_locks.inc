@@ -80,3 +80,15 @@ HRESULT lockSurface(uint32_t address,uint32_t output,const RECT* rect,uint32_t f
     D3DSURFACE_DESC desc{};HRESULT status=surface->GetDesc(&desc);if(FAILED(status))return status;
     static const bool logLocks=[]{const char* startup=std::getenv("FO2_STARTUP_TRACE");return (std::getenv("FO2_LOCK_LOG")||std::getenv("AS2_LOCK_LOG"))||(startup&&startup[0]=='1');}();static uint32_t logged=0;
     if(logLocks&&logged<300&&++logged)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","[AS2 LOCK] surface %08x %ux%u fmt=%u flags=%x rect=%d,%d-%d,%d",address,desc.Width,desc.Height,unsigned(desc.Format),flags,
+        rect?int(rect->left):-1,rect?int(rect->top):-1,rect?int(rect->right):-1,rect?int(rect->bottom):-1);
+    D3DLOCKED_RECT lock{};status=surface->LockRect(&lock,rect,flags);if(FAILED(status))return status;return lockPixels(address,0,desc,lock,rect,flags,output);
+}
+template<class Buffer,class Desc>HRESULT lockBuffer(uint32_t address,uint32_t offset,uint32_t size,uint32_t output,uint32_t flags){
+    if(!output||resourceLocks.count(lockKey(address,0)))return D3DERR_INVALIDCALL;
+    auto buffer=nativeObject<Buffer>(address);if(!buffer)return D3DERR_INVALIDCALL;
+    Desc desc{};HRESULT status=buffer->GetDesc(&desc);if(FAILED(status))return status;
+    void* native=nullptr;status=buffer->Lock(offset,size,&native,flags);if(FAILED(status))return status;
+    if(!size)size=desc.Size-offset;uint32_t temporary=allocateGuest(size);
+    if(!(flags&D3DLOCK_DISCARD))std::memcpy(pointer(temporary),native,size);
+    resourceLocks.emplace(lockKey(address,0),ResourceLock{native,temporary,size,size,size,1,flags});write(output,temporary);return D3D_OK;
+}

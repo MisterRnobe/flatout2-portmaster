@@ -1588,3 +1588,1120 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
         write32(tib,0xffffffff); write32(tib+4,stackBase+stackSize); write32(tib+8,stackBase); write32(tib+0x18,tib);
         initializeStaticTLS(tib);
         testStaticTLS(tib);
+        testGuestScheduling();
+        testGuestInput();
+        testGuestSoundCaps();
+        // These call the guest's own imports by name: a test whose import FlatOut2.exe does not have is skipped.
+        for (auto test : {testGuestTimers, testGuestFileTime, testGuestCriticalSections}) {
+            try { test(); }
+            catch (const GuestStop& stop) {
+                if (std::string(stop.what()).find("import unavailable") == std::string::npos) throw;
+                NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Self-test skipped: %s",stop.what());
+            }
+        }
+        testGeneratedCallbacks();
+        testGuestWindowDestruction();
+#if 0   // NFSU2's GetRacingResolution self-test
+        if(renderWidth.load()&&renderHeight.load()){
+            uint32_t outputs=allocate(12);write32(outputs+8,0xdeadbeef);
+            callGuest(NFS_VA(0x005BF2E0),{outputs,outputs+4});
+            if(read32(outputs)!=renderWidth.load()||read32(outputs+4)!=renderHeight.load()||read32(outputs+8)!=0xdeadbeef)throw GuestStop("Guest resolution ABI failed");
+            for(uint32_t i=0;i<6;++i){write32(0x870d1c,i);callGuest(NFS_VA(0x005BF2E0),{outputs,outputs+4});
+                if(read32(outputs)!=guestRenderModes[i].width||read32(outputs+4)!=guestRenderModes[i].height||read32(outputs+8)!=0xdeadbeef)throw GuestStop("Guest resolution slot/guard check failed");}
+            write32(0x870d1c,5);firstGameResolution=true;
+            heaps->free(GuestHeaps::process,outputs);
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Guest resolution outputs, guard and stdcall stack passed");
+        }
+#endif
+        fresh.load();
+        bindGuestModuleImports();   // d3dx9_30.dll: mapped, DllMain run, the exe's IAT slots pointed at its exports
+        if (checkOnly) {
+            testGuestSocketAddresses();
+            testGuestSocketSelect();
+            testLiftedD3DXCompiler();
+            testPausedRaceRendering();
+            testOffcameraLiftedScope();
+#ifndef FO2_IOS
+            testSceneAiLifted();
+#endif
+            joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
+#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+            shutdownD3D9Bridge();
+#endif
+            original.load();
+            return "Runtime check passed";
+        }
+        // Restore a clean CPU state before executing the real CRT entry.
+        fresh.load();
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Entering actual lifted CRT entry %08x",entry);
+#if defined(NFS_PARALLEL_GUEST)
+        {
+            const char* e=std::getenv("NFSU2_PARALLEL_GUEST");
+            if(!(e&&e[0]=='0')){
+                // Imports that touch only the calling thread's state or a clock run without the machine.
+                static const char* lockFree[]={"!GetLastError","!SetLastError","!TlsGetValue","!TlsSetValue","!GetCurrentThreadId",
+                    "!GetTickCount","!timeGetTime","!QueryPerformanceCounter","!QueryPerformanceFrequency"};
+                unsigned marked=0;
+                for(auto& import:imports)for(const char* suffix:lockFree){
+                    const size_t n=std::strlen(suffix);
+                    if(import.name.size()>=n&&import.name.compare(import.name.size()-n,n,suffix)==0){import.lockFree=true;++marked;}
+                }
+                // Mutexes and Sleep: their own locking / no shared state (guest_threads.inc). Free threads only.
+                for(auto& import:imports){
+                    auto ends=[&](const char* suffix){const size_t n=std::strlen(suffix);return import.name.size()>=n&&import.name.compare(import.name.size()-n,n,suffix)==0;};
+                    if(ends("!WaitForSingleObject"))import.freeFunction=waitSingleFree;
+                    else if(ends("!ReleaseMutex"))import.freeFunction=releaseMutex;
+                    else if(ends("!Sleep"))import.freeFunction=sleepShim;
+                    else if(ends("!EnterCriticalSection"))import.freeFunction=enterCritical;
+                    else if(ends("!LeaveCriticalSection"))import.freeFunction=leaveCritical;
+                    if(import.freeFunction)++marked;
+                }
+                const char* list=std::getenv("NFSU2_PARALLEL_THREADS");std::string entries=list?list:NFS_SOUND_THREAD_ENTRY;
+                for(size_t at=0;at<entries.size();){size_t end=entries.find_first_of(",; ",at);if(end==std::string::npos)end=entries.size();
+                    if(end>at)freeThreadEntries.push_back(static_cast<uint32_t>(std::strtoul(entries.substr(at,end-at).c_str(),nullptr,16)));at=end+1;}
+                parallelGuest=true;
+                NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Parallel guest threads enabled (%u lock-free imports; NFSU2_PARALLEL_GUEST=0 disables)",marked);
+            }
+        }
+#endif
+        uint32_t result=callGuest(entry,{});
+        joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
+#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+        shutdownD3D9Bridge();
+#endif
+        original.load();
+        return "Entrada guest terminada: "+std::to_string(result);
+    } catch (const std::exception& e) {
+        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Guest integration boundary: %s",e.what());
+        joinGuestThreads(guard);machineLease=nullptr;shutdownGuestSound();
+#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+        shutdownD3D9Bridge();
+#endif
+        original.load();
+        return std::string("Arranque guest detenido: ")+e.what();
+    }
+}
+void requestGuestRuntimeStop() {stopRequested=true;}
+void flushGuestFiles(){
+    std::unique_lock<MachineMutex> lock(machine);
+    for(auto& entry:fileHandles){
+        const int flags=::fcntl(entry.second,F_GETFL);
+        if(flags>=0&&(flags&O_ACCMODE)!=O_RDONLY)::fsync(entry.second);
+    }
+}
+// Quitting (Select+Start, the window closing): wait until the game has no file open for writing (a save or
+// profile being written), at most timeoutMs, then fsync whatever is open and sync the whole card. The guest
+// is held at a runtime call while the handles are inspected (machine lock), so no write is half done; ending
+// the process in the middle of a save, without a flush, is what left saves and card filesystems damaged.
+void quiesceGuestFilesForExit(int timeoutMs){
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
+    int writable=-1;
+    for(;;){
+        {
+            std::unique_lock<MachineMutex> lock(machine);
+            writable=0;
+            for(auto& entry:fileHandles){
+                const int fl=::fcntl(entry.second,F_GETFL);
+                if(fl>=0&&(fl&O_ACCMODE)!=O_RDONLY)++writable;
+            }
+            if(!writable||std::chrono::steady_clock::now()>=deadline){
+                for(auto& entry:fileHandles)::fsync(entry.second);
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    ::sync();
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Exit: files flushed (%d still open for writing), card synced",writable);
+}
+void setGuestPaused(bool paused) {guestPaused=paused;}
+bool guestDrivingControls() {return inputDrivingMode.load();}
+extern "C" int nfsGuestDriving(){return inputDrivingMode.load()?1:0;}
+extern "C" void nfsGuestFramePresented(){guestFramePresented();}
+#ifdef FO2_IOS
+void fo2SuspendGuestAudio(bool suspended) {
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    if (sdlAudioSuspended == suspended) return;
+    sdlAudioSuspended = suspended;
+    sdlAudioRetry = {};
+    if (suspended && s_sdlAudioDevice) {
+        closeSDLAudioOutput();
+        std::printf("[FO2 IOS AUDIO] output closed\n");
+    }
+}
+void fo2ServiceGuestAudio() {
+    std::lock_guard<std::mutex> lock(sdlAudioOutputMutex);
+    if (!sdlAudioWanted || sdlAudioSuspended || s_sdlAudioDevice ||
+        std::chrono::steady_clock::now() < sdlAudioRetry) return;
+    if (openSDLAudioOutput()) {
+        std::printf("[FO2 IOS AUDIO] output opened device=%u\n", unsigned(s_sdlAudioDevice));
+    } else {
+        // UIKit can be active before the system grants a playback session.
+        sdlAudioRetry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
+}
+static std::atomic<int64_t> lastStuntSkipPromptNs{0};
+static std::atomic<int64_t> lastStuntFlightHudNs{0};
+static constexpr int64_t stuntHudFreshnessNs = 250'000'000;
+static int64_t stuntHudTimeNs() {
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
+#endif
+// FO2_CPUID_EDX_OFF=<hex>: CPUID leaf 1 EDX bits the guest does not see (26 = SSE2: its video decoder then
+// takes another IDCT path). g_cpuid_edx1 is the lifted code's mask (recomp_types.h, constant-initialized).
+extern "C" uint32_t g_cpuid_edx1;
+static const int cpuidMaskInit=[]{
+    if(const char* e=std::getenv("FO2_CPUID_EDX_OFF"))g_cpuid_edx1&=~uint32_t(std::strtoul(e,nullptr,16));
+    return 0;}();
+// config/hooks.txt: 0x56C850 is FlatOut 2's physics step, which runs only while a race is on (not in the menus,
+// nor in the race's pause menu). The pad's buttons mean different keys there (host/sdl_gamepad.h).
+std::atomic<int64_t> lastRacePhysics{0};
+// The game installs this pointer at 0x47067B and clears it at 0x470743.
+static constexpr uint32_t raceManagerSlot=0x00696dc8u;
+static std::atomic<uint32_t> lastSteppedRaceManager{0};
+static std::atomic<uint32_t> raceRule{0};
+extern "C" int fo2_video_available(void);      // native/fo2_video.c
+extern "C" void fo2_video_close(uint32_t player);
+static uint32_t fo2ModeWidth=0,fo2ModeHeight=0;   // the adapter mode being filtered (recomp_hook, 0x5B06FA / 0x5B0716)
+extern "C" { uint32_t g_recomp_skip_function=0; } // a skippable function returns at once after its hook (config/skippable.txt)
+// A fourth chase camera, closer and higher than camera 1 of the same car (FO2_CAM4=0 disables). 0x524260 feeds Lua a
+// script 512 bytes at a time; at 0x524276 eax is the count just read and esi the buffer. A car's camera.ini starts with
+// "Cameras=" and has five cameras (the other camera files have another count); at its end this text is read as more of
+// the file. Only the language itself is used: the game does not open every Lua library.
+#include "test_scene_runtime.inc"
+static fo2test::WaterLevelScript waterLevelScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-canal";}());
+static fo2test::AutoRaceMenuScript autoRaceMenuScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return !fo2SceneMode()&&level&&(std::string(level)=="water-canal"||std::string(level)=="water-derby");}(),[]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-derby";}());
+static std::atomic<bool> waterLevelInjectedReady{false};
+bool fo2TestLevelInjected(){return waterLevelInjectedReady.load(std::memory_order_acquire);}
+static void fo2TestLevelRead(){
+    const uint32_t count=g_eax,buffer=g_esi;
+    if(count>512)return;
+    if(fo2SceneMode()||fo2StuntSceneMode()){
+      fo2SceneLoad();
+      auto& script=fo2StuntSceneMode()?fo2StuntFrontend():*fo2SceneScript;
+      auto scene=script.read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
+      if(!scene.empty()){std::memcpy(ptr(buffer,scene.size()),scene.data(),scene.size());g_eax=scene.size();
+        std::puts("[FO2 SCENE] Isolated profile/race or start-grid script appended");}return;
+    }
+    auto extra=waterLevelScript.read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
+    waterLevelInjectedReady.store(waterLevelScript.injected(),std::memory_order_release);
+    if(!extra.empty()){std::memcpy(ptr(buffer,extra.size()),extra.data(),extra.size());g_eax=extra.size();
+      std::printf("[FO2 SCENARIO] Water Canal 1 installed into the isolated first race slot\n");}
+    auto menu=autoRaceMenuScript.read(buffer,std::string_view(g_eax?static_cast<const char*>(ptr(buffer,g_eax)):"",g_eax));
+    if(!menu.empty()){std::memcpy(ptr(buffer,menu.size()),menu.data(),menu.size());g_eax=menu.size();
+      std::puts("[FO2 SCENARIO] Direct single-race startup installed (FO2_TEST_LEVEL); Career selection disabled");}
+}
+static constexpr uint32_t openSpySelectPC = 4607880, openSpySelectZoom = 4607881;
+// The game hashes its data at startup. Keep both of GameSpy's checksum
+// representations when the menu recreates the instance to change catalogs.
+static void fo2TransferOpenSpyChecksum(bool restore) {
+    constexpr uint32_t digestSlot = 0x008D7800u, textSlot = 0x008D77FCu;
+    static std::array<uint8_t, 20> digest{};
+    static std::array<char, 41> text{};
+    static bool saved = false;
+    const uint32_t digestAddress = read32(digestSlot);
+    const uint32_t textAddress = read32(textSlot);
+    if (!digestAddress || !textAddress || (restore && !saved)) return;
+    void* guestDigest = ptr(digestAddress, digest.size());
+    void* guestText = ptr(textAddress, text.size());
+    if (restore) {
+        std::memcpy(guestDigest, digest.data(), digest.size());
+        std::memcpy(guestText, text.data(), text.size());
+#ifdef __APPLE__
+        net::joinLog("data-checksum restored after GameSpy recreation");
+#endif
+    } else {
+        std::memcpy(digest.data(), guestDigest, digest.size());
+        std::memcpy(text.data(), guestText, text.size());
+        saved = true;
+    }
+}
+
+static constexpr char openSpyPC[] = "flatout2pc", openSpyZoom[] = "flatout2zp";
+static_assert(sizeof openSpyPC == sizeof openSpyZoom);
+
+static void* fo2OpenSpyGameId() {
+    // The guest's GameSpy services share this game-name string.
+    constexpr uint32_t gameIdAddress = 0x00677530u;
+    if (imageSize < gameIdAddress - imageBase + sizeof openSpyPC) return nullptr;
+    void* gameId = ptr(gameIdAddress, sizeof openSpyPC);
+    if (std::memcmp(gameId, openSpyPC, sizeof openSpyPC) == 0 ||
+        std::memcmp(gameId, openSpyZoom, sizeof openSpyZoom) == 0)
+        return gameId;
+    return nullptr;
+}
+
+static void fo2SelectOpenSpyCatalog(bool zoom) {
+    void* gameId = fo2OpenSpyGameId();
+    if (!gameId) return;
+    const char* selected = zoom ? openSpyZoom : openSpyPC;
+    std::memcpy(gameId, selected, sizeof openSpyPC);
+#ifdef __APPLE__
+    net::joinLog("catalog=%s", selected);
+#endif
+}
+
+static bool fo2OnlineEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("FO2_ONLINE");
+        return !value || value[0] != '0';
+    }();
+    return enabled;
+}
+
+static std::string fo2MultiplayerMenu() {
+    if (!fo2OnlineEnabled()) {
+        std::puts("[FO2] online play off (FO2_ONLINE=0)");
+        return R"lua(
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  function menu_multiplayer.create(self)
+    create(self)
+    table.remove(self.items, 2)
+  end
+end
+)lua";
+    }
+    // The guest uses a UTF-16 byte string for literal menu captions.
+    std::u16string_view online = u"Online";
+    switch (guestUserLanguageID & 0x3ff) {
+        case 0x05: online = u"Hra online"; break;
+        case 0x0a: online = u"En línea"; break;
+        case 0x0c: online = u"En ligne"; break;
+        case 0x0e: online = u"Online játék"; break;
+        case 0x15: online = u"Gra online"; break;
+        case 0x19: online = u"Онлайн"; break;
+        case 0x1e: online = u"在线"; break;
+        case 0x1f: online = u"線上"; break;
+        // English, German and Italian use “Online”.
+    }
+    std::string script = "\nlocal online = \"";
+    for (char16_t unit : online) {
+        char escaped[9];
+        std::snprintf(escaped, sizeof escaped, "\\%03u\\%03u", unsigned(unit & 0xff), unsigned(unit >> 8));
+        script += escaped;
+    }
+    script += R"lua("
+if PC and menu_multiplayer then
+  local create = menu_multiplayer.create
+  local activeCatalog = nil
+  local function enterOnline(catalog, original)
+    if activeCatalog ~= catalog then
+      if GameSpy.HasInstance() then GameSpy.DeleteInstance() end
+      GetPaletteColor(catalog)
+      activeCatalog = catalog
+    end
+    original()
+  end
+  function menu_multiplayer.create(self)
+    create(self)
+    local original = self.items[2][2]
+    self.items[2][1] = online .. ConvertToWString(" (PC)")
+    self.items[2][2] = function() enterOnline(4607880, original) end
+    table.insert(self.items, 3, MENUITEM(online .. ConvertToWString(" (Zoom Platform)"),
+      function() enterOnline(4607881, original) end, ICON(self,"icon_online")))
+  end
+end
+)lua";
+    return script;
+}
+
+#ifdef FO2_IOS
+// The Lua callback carries an iOS request through the numeric GetPaletteColor
+// binding. Its argument is narrowed to float before conversion to an index,
+// so use an integer representable exactly in binary32. The hook consumes the
+// reserved argument before the array lookup.
+static constexpr uint32_t touchLayoutPaletteRequest = 4607794;
+static constexpr uint32_t lobbyChatOn = 4607795, lobbyChatOff = 4607796, lobbyChatPoll = 4607797;
+static constexpr uint32_t lobbyChatFirstUnit = 4607800, lobbyChatMaxUnits = 79;
+static std::mutex openSpyChecksumMutex;
+static std::array<uint8_t, 20> openSpyDigest{};
+static std::array<char, 2 * openSpyDigest.size() + 1> openSpyChecksum{};
+static void fo2StoreOpenSpyDataChecksum() {
+    // The guest computed this SHA-1 over its original game data. Keep the
+    // text form used by both discovery and QR independently of the guest's
+    // working buffer, which returned corrupt bytes in Simulator traces.
+    constexpr char hexDigits[] = "0123456789abcdef";
+    std::lock_guard lock(openSpyChecksumMutex);
+    std::memcpy(openSpyDigest.data(), ptr(g_eax,openSpyDigest.size()), openSpyDigest.size());
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) {
+        openSpyChecksum[2 * i] = hexDigits[openSpyDigest[i] >> 4];
+        openSpyChecksum[2 * i + 1] = hexDigits[openSpyDigest[i] & 0x0f];
+    }
+    net::joinLog("data-checksum=%s", openSpyChecksum.data());
+}
+
+static void fo2RestorePeerDataChecksum() {
+    std::lock_guard lock(openSpyChecksumMutex);
+    if (!openSpyChecksum.front()) return;
+    const uint8_t key = *static_cast<const uint8_t*>(ptr(0x00698764u,1));
+    auto* digest = static_cast<uint8_t*>(ptr(read32(0x008D7800u),openSpyDigest.size()));
+    for (size_t i = 0; i < openSpyDigest.size(); ++i) digest[i] = openSpyDigest[i] ^ key;
+}
+
+
+static std::atomic<bool> touchLayoutRequested{false};
+static std::atomic<bool> lobbyChatAvailable{false};
+static std::mutex lobbyChatMutex;
+static std::vector<uint32_t> lobbyChatPending;
+static thread_local std::vector<uint32_t> lobbyChatLine;
+static thread_local int lobbyChatPollColor = -1;
+bool fo2TakeTouchLayoutRequest() {
+    return touchLayoutRequested.exchange(false, std::memory_order_relaxed);
+}
+bool fo2LobbyChatAvailable() { return lobbyChatAvailable.load(std::memory_order_relaxed); }
+void fo2SubmitLobbyChat(std::vector<uint32_t> characters) {
+    std::lock_guard lock(lobbyChatMutex);
+    if (fo2LobbyChatAvailable()) lobbyChatPending = std::move(characters);
+}
+#endif
+static void fo2MenuScriptRead() {
+#ifdef FO2_IOS
+    static constexpr std::string_view options = R"lua(
+if PC then
+  local create = menu_options.create
+  function menu_options.create(self)
+    create(self)
+    table.insert(self.defaultitems, MENUITEM(ConvertToWString("Touch Layout"),
+      function() GetPaletteColor(4607794) end, ICON(self,"icon_controller_options")))
+  end
+end
+)lua";
+    static constexpr std::string_view lobby = R"lua(
+if PC and menu_multiplayer_lobby and SetLobbyHelpButtons then
+  local menu = menu_multiplayer_lobby
+  local init, deinit, update = menu.init, menu.deinit, menu.update
+  function menu.init(self)
+    init(self)
+    GetPaletteColor(4607795)
+  end
+  function menu.deinit(self)
+    GetPaletteColor(4607796)
+    deinit(self)
+  end
+  function menu.update(self, time)
+    update(self, time)
+    if (Mode ~= LOBBY and Mode ~= CHAT) or Exiting or LeavingLobby or SessionError
+        or GUI:IsMenuAnimating() then return end
+    local length = GetPaletteColor(4607797)[1]
+    if length == 0 then return end
+    local units = {}
+    for i = 1, length do
+      local unit = GetPaletteColor(4607799 + i)
+      units[i] = string.char(unit[1], unit[2])
+    end
+    local line = table.concat(units) .. string.char(0, 0)
+    Session:GetTextChat():AddLocalLine(line, Session:GetLocalPlayer(1).UId)
+  end
+end
+)lua";
+#endif
+    static thread_local uint32_t scriptBuffer = 0, scriptFile = 0;
+    static const std::string multiplayer = fo2MultiplayerMenu();
+    static thread_local std::string_view remaining;
+    // At 0x524294 the original bytes have already reached the checksum callback.
+    // The Lua reader returns its byte count through the third argument.
+    const uint32_t sizeOut = read32(g_esp + 0x10);
+    const uint32_t buffer = g_esi, count = read32(sizeOut);
+    if (buffer < 4 || count > 512) return;
+    if (count) {
+        const std::string_view chunk(static_cast<const char*>(ptr(buffer, count)), count);
+        const uint32_t file = read32(buffer - 4);
+        if (buffer != scriptBuffer || file != scriptFile) remaining = {};
+#ifdef FO2_IOS
+        if (chunk.find("--// OptionsMenu.bed") != std::string_view::npos) {
+            remaining = options;
+        } else if (chunk.find("--// MultiplayerLobby.bed") != std::string_view::npos) {
+            remaining = lobby;
+        } else
+#endif
+        if (chunk.find("--// MultiplayerMenu.bed") != std::string_view::npos &&
+            (!fo2OnlineEnabled() || fo2OpenSpyGameId())) {
+            remaining = multiplayer;
+        } else {
+            return;
+        }
+        scriptBuffer = buffer;
+        scriptFile = file;
+        return;
+    }
+    if (buffer != scriptBuffer || read32(buffer - 4) != scriptFile || remaining.empty()) return;
+    const uint32_t added = std::min<size_t>(512, remaining.size());
+    std::memcpy(ptr(buffer, added), remaining.data(), added);
+    write32(sizeOut, added);
+    remaining.remove_prefix(added);
+}
+static char16_t fo2ChatCyrillicUnit(char16_t unit) {
+    if (unit >= 0xc0 && unit <= 0xff) return unit + (u'А' - 0xc0);
+    if (unit == 0xa8) return u'Ё';
+    if (unit == 0xb8) return u'ё';
+    return 0;
+}
+
+static bool fo2ChatAsciiLetter(char16_t c) {
+    return (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+}
+
+static bool fo2ChatWholeWord(std::u16string_view line, size_t start, size_t end) {
+    return (!start || !fo2ChatAsciiLetter(line[start - 1])) &&
+           (end == line.size() || !fo2ChatAsciiLetter(line[end]));
+}
+
+static bool fo2ChatHasLegacyWord(std::u16string_view line) {
+    constexpr std::u16string_view vowels = u"аеёиоуыэюяАЕЁИОУЫЭЮЯ";
+    for (size_t start = 0, end = 0; start < line.size(); start = end) {
+        bool hasVowel = false, hasConsonant = false, hasLowercase = false;
+        end = start;
+        while (end < line.size()) {
+            const char16_t decoded = fo2ChatCyrillicUnit(line[end]);
+            if (!decoded) break;
+            const bool vowel = vowels.find(decoded) != vowels.npos;
+            hasVowel |= vowel;
+            hasConsonant |= !vowel;
+            hasLowercase |= decoded >= u'а' || decoded == u'ё';
+            ++end;
+        }
+        if (end == start) { ++end; continue; }
+        if (end - start >= 3 && hasVowel && hasConsonant && hasLowercase &&
+            fo2ChatWholeWord(line, start, end)) return true;
+    }
+    return false;
+}
+
+static constexpr size_t fo2ChatMaxUnits = 80;
+static thread_local bool fo2LegacyChatSender = false;
+
+static void fo2FindChatSenderEncoding() {
+    // At the Lua getter's call to TextChat::GetLine, eax is the chat and ecx
+    // the zero-based line index. Use the same bounded ring as the getter.
+    fo2LegacyChatSender = false;
+    constexpr uint32_t capacity = 32, stride = 0xb0;
+    const uint32_t count = read32(g_eax);
+    if (count > capacity || g_ecx >= count) return;
+    const uint32_t base = read32(g_eax + 0x16b4), first = read32(g_eax + 0x16b8);
+    if (first < base || first - base >= capacity * stride || (first - base) % stride ||
+        !memory->readable(base, capacity * stride)) return;
+    const uint32_t firstSlot = (first - base) / stride;
+    const auto entry = [&](uint32_t index) { return base + ((index + firstSlot) % capacity) * stride; };
+    const uint32_t current = entry(g_ecx);
+    const uint32_t senderLow = read32(current), senderHigh = read32(current + 4);
+    const auto legacyAt = [](uint32_t address) {
+        std::array<char16_t, fo2ChatMaxUnits> raw;
+        std::memcpy(raw.data(), ptr(address + 8, sizeof(raw)), sizeof(raw));
+        const auto end = std::find(raw.begin(), raw.end(), 0);
+        return fo2ChatHasLegacyWord({raw.data(), size_t(end - raw.begin())});
+    };
+    // The Windows editor can place ANSI bytes in wide slots. A longer word
+    // from the same sender disambiguates short messages such as "çà" and "ÿ".
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t address = entry(i);
+        if (read32(address) == senderLow && read32(address + 4) == senderHigh && legacyAt(address)) {
+            fo2LegacyChatSender = true;
+            return;
+        }
+    }
+}
+
+static void fo2LogReceivedChat() {
+    // The validated chat packet has just been decoded into a guest wide string.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (length > fo2ChatMaxUnits) return;
+    const uint32_t address = read32(g_eax + 0x18) < 8 ? g_eax + 4 : read32(g_eax + 4);
+    std::array<uint16_t, fo2ChatMaxUnits> raw{};
+    if (length) std::memcpy(raw.data(), ptr(address, length * sizeof(raw[0])), length * sizeof(raw[0]));
+    char units[fo2ChatMaxUnits * 5 + 1]{};
+    for (uint32_t i = 0; i < length; ++i) std::snprintf(units + i * 5, 6, " %04X", unsigned(raw[i]));
+    std::printf("[FO2 CHAT RX] sender=%08X%08X units=%u utf16:%s\n",
+                read32(g_esp + 8), read32(g_esp + 4), length, units);
+}
+
+static void fo2RepairChatEncoding() {
+    // GetLineText owns the temporary copy. Keep the network text and history raw.
+    const uint32_t length = read32(g_eax + 0x14);
+    if (!length || length > fo2ChatMaxUnits) return;
+    std::array<char16_t, fo2ChatMaxUnits> line;
+    const size_t bytes = length * sizeof(line[0]);
+    auto* guestLine = ptr(g_esi, bytes);
+    std::memcpy(line.data(), guestLine, bytes);
+    bool changed = false;
+    if (fo2LegacyChatSender) {
+        for (size_t start = 0, end = 0; start < length; start = end) {
+            end = start;
+            while (end < length && fo2ChatCyrillicUnit(line[end])) ++end;
+            if (start == end) { ++end; continue; }
+            if (!fo2ChatWholeWord({line.data(), length}, start, end)) continue;
+            for (size_t i = start; i < end; ++i) line[i] = fo2ChatCyrillicUnit(line[i]);
+            changed = true;
+        }
+    }
+    // The stock chat font omits Ё/ё. Its Latin Ë/ë have the same appearance.
+    for (size_t i = 0; i < length; ++i) {
+        if (line[i] != u'Ё' && line[i] != u'ё') continue;
+        line[i] = line[i] == u'Ё' ? u'Ë' : u'ë';
+        changed = true;
+    }
+    if (changed) std::memcpy(guestLine, line.data(), bytes);
+}
+
+static void fo2CameraScriptRead(){
+    static const bool on=[]{const char* e=std::getenv("FO2_CAM4");return !e||e[0]!='0';}();
+    if(!on)return;
+    static const char text[]=
+        "\nlocal n=0 while Cameras[n+1] do n=n+1 end\n"
+        "if n==5 then\n"
+        "local a=Cameras[1] local p=a.PositionFrames[1].Offset local t=a.TargetFrames[1].Offset\n"
+        "Cameras[6]=Cameras[5] Cameras[5]=Cameras[4]\n"
+        "Cameras[4]={AnimationType=a.AnimationType,PositionType=a.PositionType,TargetType=a.TargetType,ZoomType=a.ZoomType,"
+        "TrackerType=a.TrackerType,NearClipping=a.NearClipping,FarClipping=a.FarClipping,MinDisplayTime=a.MinDisplayTime,"
+        "MaxDisplayTime=a.MaxDisplayTime,LodLevel=a.LodLevel,"
+        "PositionFrames={[1]={Offset={p[1],p[2]+0.30,p[3]*0.96}}},"
+        "TargetFrames={[1]={Offset={t[1],t[2]+0.35,t[3]}}},ZoomFrames=a.ZoomFrames,TrackerData=a.TrackerData}\n"
+        "end\n";
+    static uint32_t file=0;static size_t done=0;
+    const uint32_t buffer=g_esi;
+    if(g_eax>=8){if(std::memcmp(ptr(buffer,8),"Cameras=",8)==0){file=buffer;done=0;}return;}
+    if(g_eax||buffer!=file)return;
+    const size_t left=sizeof text-1-done,count=std::min<size_t>(left,0x200);
+    if(!count){file=0;return;}
+    std::memcpy(ptr(buffer,uint32_t(count)),text+done,count);
+    done+=count;g_eax=uint32_t(count);
+    static bool told=false;if(!told){told=true;std::printf("[FO2] camera 4 added to the cars' camera files\n");}
+}
+// 0x41A7F0 (eax = a car's engine sound state, [esp+4] = milliseconds since its last update) smooths the engine speed (+0x64),
+// the load (+0x68) and a start-up wobble (+0xA0, +0xA4) from one update to the next, and divides by that time. A state value
+// that is not finite once stays so for the whole race: every band of the engine sound is then played at volume 0 (user
+// report: the player's car silent in about one race in three, its jet flames missing too). FO2_ENGINE_GUARD: 1 (default) a
+// time step that is not positive becomes 1 ms and non-finite state is put back to rest; 2 only logs; 0 off.
+static void fo2EngineSoundGuard(){
+    static const int mode=[]{const char* e=std::getenv("FO2_ENGINE_GUARD");return e?std::atoi(e):1;}();
+    if(!mode)return;
+    const uint32_t o=g_eax;
+    const auto rf=[](uint32_t va){uint32_t raw=read32(va);float v;std::memcpy(&v,&raw,4);return v;};
+    const auto wf=[](uint32_t va,float v){uint32_t raw;std::memcpy(&raw,&v,4);write32(va,raw);};
+    static int logged=0;
+    const float dt=rf(g_esp+4);
+    if(!(dt>0.0f)){
+        if(logged<12){++logged;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","[FO2 ENGINE] state %08x: time step %g ms%s",o,double(dt),mode==1?", 1 ms used":"");}
+        if(mode==1)wf(g_esp+4,1.0f);
+    }
+    for(uint32_t at=0x60;at<0xC4;at+=4){
+        const float v=rf(o+at);
+        if(std::isfinite(v))continue;
+        if(logged<12){++logged;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","[FO2 ENGINE] state %08x +%02x = %g (target speed %g, speed %g, load %g, wobble %g %g, time step %g)%s",
+            o,at,double(v),double(rf(o+0x24)),double(rf(o+0x64)),double(rf(o+0x68)),double(rf(o+0xA0)),double(rf(o+0xA4)),double(dt),mode==1?": repaired":"");}
+        if(mode!=1)continue;
+        if(at==0x64){float t=rf(o+0x24);const float lo=rf(o+0x34),hi=rf(o+0x38);if(!std::isfinite(t))t=lo;if(std::isfinite(lo)&&t<lo)t=lo;if(std::isfinite(hi)&&t>hi)t=hi;wf(o+at,std::isfinite(t)?t:0.0f);}
+        else wf(o+at,0.0f);
+    }
+}
+// Opt-in, read-only semantic water observation at the existing physics hook.
+// Never changes game memory or promotes collision candidates to render water.
+#include "offcamera_car_runtime.inc"
+static std::atomic<uint32_t> physicalWaterAsset{0};
+extern "C" uint32_t fo2WaterPhysicalAsset(){return physicalWaterAsset.load(std::memory_order_acquire);}
+static void fo2WaterSemanticTrace(){
+    static const char* signaturesPath=std::getenv("FO2_WATER_PHYSICS_SIGNATURES");
+    static bool disabled=false;static uint64_t ticks=0;static unsigned records=0;static uint32_t previousWorld=0,previousSettings=0;static auto previousCall=std::chrono::steady_clock::time_point{};
+    if(!signaturesPath||!*signaturesPath||disabled)return;
+    try{
+        static const auto signatures=fo2water::loadSignatures(signaturesPath);
+        auto reader=[](uint32_t address,void* destination,size_t size){
+            if(!memory||!memory->readable(address,size))return false;
+            std::memcpy(destination,ptr(address,size),size);return true;
+        };
+        uint32_t physics=0;if(!reader(g_esp+4,&physics,4))return;
+        uint32_t settings=0;reader(0x008DA758u,&settings,4);auto now=std::chrono::steady_clock::now();
+        bool changed=physics!=previousWorld||settings!=previousSettings||(previousCall.time_since_epoch().count()&&now-previousCall>std::chrono::seconds(2));
+        previousCall=now;if(changed){previousWorld=physics;previousSettings=settings;physicalWaterAsset.store(0,std::memory_order_release);}
+        if(++ticks%500!=1&&!changed)return;
+        auto data=fo2water::observe(physics,signatures,reader,false);
+        physicalWaterAsset.store(fo2water::activeCollisionAsset(data),std::memory_order_release);
+        if(records>=128)return;++records;
+        std::ostringstream matches;matches<<'[';
+        for(size_t i=0;i<data.collision.size();++i){if(i)matches<<',';
+            matches<<"{\"asset_index\":"<<data.collision[i].asset<<",\"world_offset\":"<<data.collision[i].offset<<",\"object_pointer\":"<<data.collision[i].object<<",\"indirect\":"<<(data.collision[i].indirect?"true":"false")<<'}';}
+        matches<<']';
+        std::printf("[FO2 WATER SEMANTIC] tick=%llu settings=%08x readable=%d WaterPlane=%u material=%08x shader=%u physics=%08x readable=%d collision-candidates=%s\n",
+            (unsigned long long)ticks,data.settings,int(data.settingsReadable),unsigned(data.waterPlane),data.material,data.shader,
+            data.physics,int(data.physicsReadable),matches.str().c_str());
+        if(const char* session=std::getenv("FO2_METAL_SESSION_DIR")){if(*session){
+            auto path=std::filesystem::path(session)/"water-semantics.jsonl";std::ofstream file(path,std::ios::app);
+            file.exceptions(std::ios::failbit|std::ios::badbit);
+            file<<"{\"physics_tick\":"<<ticks<<",\"settings_pointer\":"<<data.settings<<",\"settings_readable\":"<<(data.settingsReadable?"true":"false")
+                <<",\"water_plane\":"<<unsigned(data.waterPlane)<<",\"material_pointer\":"<<data.material<<",\"shader_id\":"<<data.shader
+                <<",\"physics_pointer\":"<<data.physics<<",\"physics_readable\":"<<(data.physicsReadable?"true":"false")
+                <<",\"pointer_probes\":"<<data.pointerProbes<<",\"probe_limit\":"<<(data.probeLimit?"true":"false")<<",\"collision_candidates\":"<<matches.str()<<",\"render_association_verified\":false}\n";
+        }}
+    }catch(const std::exception& e){disabled=true;physicalWaterAsset.store(0,std::memory_order_release);std::fprintf(stderr,"[FO2 WATER SEMANTIC] Diagnostic disabled: %s\n",e.what());}
+}
+extern "C" void recomp_hook(uint32_t va){
+    if (va == 0x004622DAu && (g_eax == openSpySelectPC || g_eax == openSpySelectZoom)) {
+        fo2SelectOpenSpyCatalog(g_eax == openSpySelectZoom);
+        g_eax = 34; // Valid palette index. Lua discards the returned color.
+        return;
+    }
+#ifdef FO2_IOS
+    if (va == 0x004C9B80u) {
+        // RenderViews(context, camera, viewIndex). Capture only the main single-player view.
+        static const bool probe = fo2render::carProbeRequested();
+        if (probe && memory && g_esp <= UINT32_MAX-16 && memory->readable(g_esp+4,12) && read32(g_esp+12)==0) {
+            const uint32_t context=read32(g_esp+4), camera=read32(g_esp+8);
+            if(context<=UINT32_MAX-0x1c0 && camera<=UINT32_MAX-0xc0 &&
+               memory->readable(context+0x1bc,4) && read32(context+0x1bc)==1 &&
+               memory->readable(camera+0x80,64)){
+                std::array<float,16> matrix;
+                std::memcpy(matrix.data(),ptr(camera+0x80,64),64);
+                d3d9QueueCarProbeCamera(fo2render::carProbeCameraFromGuest(matrix.data()));
+            }
+        }
+        return;
+    }
+    if (va == 0x004622DAu) {
+        if (g_eax == touchLayoutPaletteRequest) {
+            g_eax = 34;
+            touchLayoutRequested.store(true, std::memory_order_relaxed);
+        } else if (g_eax == lobbyChatOn || g_eax == lobbyChatOff) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatAvailable.store(g_eax == lobbyChatOn, std::memory_order_relaxed);
+            lobbyChatPending.clear();
+            lobbyChatLine.clear();
+            g_eax = 34;
+        } else if (g_eax == lobbyChatPoll) {
+            std::lock_guard lock(lobbyChatMutex);
+            lobbyChatLine.clear();
+            lobbyChatLine.swap(lobbyChatPending);
+            lobbyChatPollColor = int(lobbyChatLine.size() << 16);
+            g_eax = 34;
+        } else if (g_eax >= lobbyChatFirstUnit && g_eax < lobbyChatFirstUnit + lobbyChatMaxUnits) {
+            const auto index = g_eax - lobbyChatFirstUnit;
+            const auto unit = index < lobbyChatLine.size() ? lobbyChatLine[index] : 0;
+            // The lobby's WString is a Lua byte string with little-endian
+            // UTF-16 units. Carry one unit in the red and green channels.
+            lobbyChatPollColor = int(((unit & 0xff) << 16) | (unit & 0xff00));
+            g_eax = 34;
+        }
+        return;
+    }
+    if (va == 0x004622E1u) {
+        if (lobbyChatPollColor >= 0) g_edi = std::exchange(lobbyChatPollColor, -1);
+        return;
+    }
+    if (va == 0x004BF19Bu) {
+        // EDX contains the local stunt player's phase (player + 0x4F0).
+        // The next comparison selects either Launch or Aerobatics/Nudge.
+        lastStuntFlightHudNs.store(g_edx == 3 ? stuntHudTimeNs() : 0,
+                                  std::memory_order_relaxed);
+        return;
+    }
+    if (va == 0x004B99C8u) {
+        // PRESS_TO_END (localization ID 2093) is drawn repeatedly while active.
+        // Publish directly: HUD work and Present can run on different threads.
+        const int64_t now = stuntHudTimeNs();
+        const int64_t previous = lastStuntSkipPromptNs.exchange(now, std::memory_order_relaxed);
+        if (!previous || now - previous >= stuntHudFreshnessNs)
+            std::printf("[FO2 IOS HUD] stunt end prompt drawn\n");
+        return;
+    }
+#endif
+    if(va==0x0056C850u){
+        fo2WaterSemanticTrace();
+        fo2ScenePlacementTick();
+        fo2SceneInputTick();
+        lastSteppedRaceManager.store(read32(raceManagerSlot),std::memory_order_release);
+        // GameFlow: 0x425575/0x436B14 load the root at 0x8E8410 and
+        // compare root+0x4AC with GR_STUNT (2). Sample on the guest thread,
+        // where allocation/lifetime changes are serialized by machine.
+        uint32_t flow=memory&&memory->readable(0x008E8410u,4)?read32(0x008E8410u):0;
+        raceRule.store(flow&&flow<=UINT32_MAX-0x4ACu&&memory->readable(flow+0x4ACu,4)?read32(flow+0x4ACu):0,std::memory_order_relaxed);
+        lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count(),std::memory_order_relaxed);physicsSteps.fetch_add(1,std::memory_order_relaxed);
+        // FO2_PHYSICS_HALF=1: the game runs a tick every 10 ms and steps its physics world in each. The world step takes
+        // its time step as an argument ([esp+8], 0.01) and its forces are computed inside it: here it runs one tick in
+        // two with 0.02, the cars' own logic staying at 100 Hz. Slow CPUs only: the handling can change.
+        static const bool half=[]{const char* e=std::getenv("FO2_PHYSICS_HALF");return e&&e[0]=='1';}();
+        if(half){
+            static uint32_t tick=0;
+            if(++tick&1)g_recomp_skip_function=1;
+            else{const float dt=0.02f;uint32_t bits;std::memcpy(&bits,&dt,4);write32(g_esp+8,bits);}
+        }
+    }
+    // 0x451386: the game has just set its video system's "on" flag (0x8DA61C, read only by the AVI player
+    // 0x4C8F00). The videos (menu backgrounds, attract demos) are decoded by the system's FFmpeg
+    // (native/fo2_video.c); without it the flag is cleared and every video takes the player's own "no video" path.
+    // FO2_VIDEOS=0 / 1 forces them off / on.
+    else if(va==0x00451386u){
+        const char* e=std::getenv("FO2_VIDEOS");
+        if(!(e?e[0]=='1':fo2_video_available()!=0))write32(0x8DA61Cu,0);
+    }
+    else if(va==0x00409520u){if(fo2SceneParkAi(g_ecx))g_recomp_skip_function=1;}
+    else if(va==0x0041A7F0u)fo2EngineSoundGuard();
+    else if(va==0x004FF087u)fo2LogReceivedChat();
+    else if(va==0x004FF405u)fo2FindChatSenderEncoding();
+    else if(va==0x004FF41Au)fo2RepairChatEncoding();
+    else if(va==0x004C8320u)fo2_video_close(g_esi);   // the player (esi) closes its streams
+    else if(va==0x00524276u){fo2CameraScriptRead();fo2TestLevelRead();}
+    else if(va==0x00524294u)fo2MenuScriptRead();
+    else if(va==0x005021D8u||va==0x00502185u)fo2TransferOpenSpyChecksum(va==0x00502185u);
+#ifdef FO2_IOS
+    else if(va==0x00502A20u)fo2StoreOpenSpyDataChecksum();
+    else if(va==0x004E571Fu||va==0x004EEA29u)fo2RestorePeerDataChecksum();
+    else if(va==0x00502AF3u){
+        std::lock_guard lock(openSpyChecksumMutex);
+        if(openSpyChecksum.front())
+            std::memcpy(ptr(g_eax,openSpyChecksum.size()),openSpyChecksum.data(),openSpyChecksum.size());
+    }
+#endif
+    // 0x4C8F00 (player*, file name, flags): the Zoom release's logo takes the place of the first boot movie.
+    else if(va==0x004C8F00u){
+        static const bool skip=[]{const char* e=std::getenv("FO2_SKIP_LOGO");return !e||e[0]!='0';}();
+        static const bool intro=[]{const char* e=std::getenv("FO2_SKIP_INTRO");return e&&e[0]=='1';}();
+        const uint32_t name=read32(g_esp+8);const std::string movie=name?guestString(name):"";
+        if(fo2_video_skip_startup(movie.c_str(),skip,intro)){NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 VIDEO","Skipping startup movie: %s",movie.c_str());g_eax=0;g_recomp_skip_function=1;}
+    }
+    // 0x5B06A0 rejects any adapter mode narrower than 512 or lower than 384. The mode EnumAdapterModes just wrote to
+    // [esp+0x1C] / [esp+0x20] is raised for the two compares and restored right after them (RG351P: 480x320).
+    else if(va==0x005B06FAu){
+        fo2ModeWidth=read32(g_esp+0x1C);fo2ModeHeight=read32(g_esp+0x20);
+        if(fo2ModeWidth<0x200u)write32(g_esp+0x1C,0x200u);
+        if(fo2ModeHeight<0x180u)write32(g_esp+0x20,0x180u);
+    }
+    else if(va==0x005B0716u){write32(g_esp+0x1C,fo2ModeWidth);write32(g_esp+0x20,fo2ModeHeight);}
+    // 0x4207AA: `call FSOUND_Init` with (mixrate, 64, 0x2000) on the stack. With no hardware buffers (the
+    // runtime's DirectSound has none) FMOD mixes every sound in those 64 software channels, and a crash's
+    // debris sounds stole each other's channels: cut off half way. FO2_FMOD_CHANNELS (default 128, 0 = as
+    // the game asks).
+    else if(va==0x004207AAu){
+        static const uint32_t channels=[]{const char* e=std::getenv("FO2_FMOD_CHANNELS");return e?uint32_t(std::atoi(e)):128u;}();
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","FSOUND_Init(%u Hz, %u channels, 0x%x)%s",read32(g_esp),read32(g_esp+4),read32(g_esp+8),
+                        channels&&channels<=1024?": channels raised":"");
+        if(channels&&channels<=1024)write32(g_esp+4,channels);
+    }
+    // FO2_FMOD_TRACE=1: the FMOD entries the game's sound layer calls most (config/hooks.txt), with their first
+    // four stack arguments, the time and the caller's thread (the debris sounds that stop as soon as they start).
+    // Not every entry takes four arguments (0x615B31 is `ret 4`: the channel only): the rest is the caller's
+    // stack, read here, never written.
+    else if(va>=0x00610000u&&va<0x00630000u){
+        if(va==0x0061AB73u)fmodStartGain(read32(g_esp+4),read32(g_esp+8));
+        static const bool trace=[]{const char* e=std::getenv("FO2_FMOD_TRACE");return e&&e[0]=='1';}();
+        static std::atomic<uint32_t> budget{200000};
+        if(trace&&budget.fetch_sub(1,std::memory_order_relaxed)>0){
+            static const auto t0=std::chrono::steady_clock::now();
+            const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+            std::printf("[FMOD] %10.2f %08x(%08x %08x %08x %08x)%s\n",ms,va,read32(g_esp+4),read32(g_esp+8),read32(g_esp+12),read32(g_esp+16),
+                        nfsIsGameThread()?"":" (other thread)");
+            // PlaySoundEx (0x616483): the FSOUND_SAMPLE it plays, once per sample (its length and format fields)
+            if(va==0x00616483u){
+                static std::set<uint32_t> dumped;const uint32_t sample=read32(g_esp+8);
+                if(sample&&dumped.insert(sample).second){
+                    std::string line;char item[12];
+                    for(uint32_t i=0;i<40;++i){std::snprintf(item,sizeof item," %08x",read32(sample+0x100+4*i));line+=item;}   // after the 256-byte name
+                    std::printf("[FMOD] sample %08x:%s\n",sample,line.c_str());
+                }
+            }
+        }
+    }
+}
+// The in-race pause menu: in a single race it stops the physics, but in a LAN race the race goes on under it, so the pad
+// stayed on its race mapping and the confirm button sent accelerate (the quit confirmation could not be validated).
+// Memory snapshots of a single race, pause opened and closed twice (docs/NOTES.md): 0x8DA4EC, 0x8DA4F8, 0x8DA514 and
+// the menu layer's 0x8DBE34 are 1 exactly while it is open, 0 otherwise. Either one counts. FO2_PAUSE_FLAG=0: physics only.
+bool fo2PauseMenuOpen(){
+#ifdef FO2_IOS
+    static const bool on=[]{const char* e=std::getenv("FO2_PAUSE_FLAG");return !(e&&e[0]=='0');}();
+    if(!on)return false;
+#endif
+    return guestImageMapped.load(std::memory_order_acquire)&&
+           (read32(0x008DBE34u)==1u||read32(0x008DA4ECu)==1u);
+}
+bool fo2RaceStepping(){
+    const int64_t last=lastRacePhysics.load(std::memory_order_relaxed);
+    return last&&std::chrono::steady_clock::now().time_since_epoch().count()-last<int64_t(std::chrono::nanoseconds(std::chrono::milliseconds(300)).count());
+}
+bool fo2InRace(){
+    static const bool usePauseFlag=[]{const char* e=std::getenv("FO2_PAUSE_FLAG");return !(e&&e[0]=='0');}();
+    return fo2RaceStepping()&&(!usePauseFlag||!fo2PauseMenuOpen());
+}
+bool fo2RaceSceneVisible(){
+    if(fo2RaceStepping())return true;
+    const uint32_t race=lastSteppedRaceManager.load(std::memory_order_acquire);
+    return race&&fo2PauseMenuOpen()&&read32(raceManagerSlot)==race;
+}
+static void testPausedRaceRendering(){
+    const auto oldTick=lastRacePhysics.exchange(0);
+    const auto manager=read32(raceManagerSlot), menu=read32(0x008DBE34u), pause=read32(0x008DA4ECu);
+    // This is an identity token only; the predicate must never dereference it.
+    constexpr uint32_t testRace=0x10001000;
+    const auto oldRace=lastSteppedRaceManager.exchange(testRace);
+    write32(raceManagerSlot,testRace);
+    write32(0x008DBE34u,1);write32(0x008DA4ECu,0);
+    bool paused=fo2RaceSceneVisible()&&!fo2InRace();
+    write32(0x008DBE34u,0);write32(0x008DA4ECu,1);
+    bool secondFlag=fo2RaceSceneVisible();
+    write32(raceManagerSlot,0);
+    bool unloaded=!fo2RaceSceneVisible();
+    write32(raceManagerSlot,testRace+16);
+    bool replaced=!fo2RaceSceneVisible();
+    write32(raceManagerSlot,testRace);write32(0x008DA4ECu,0);
+    bool frontend=!fo2RaceSceneVisible();
+    lastRacePhysics.store(std::chrono::steady_clock::now().time_since_epoch().count());
+    bool resumed=fo2RaceSceneVisible()&&fo2InRace();
+    write32(raceManagerSlot,manager);write32(0x008DBE34u,menu);write32(0x008DA4ECu,pause);
+    lastSteppedRaceManager.store(oldRace);lastRacePhysics.store(oldTick);
+    if(!(paused&&secondFlag&&unloaded&&replaced&&frontend&&resumed))throw GuestStop("Paused race render-state regression");
+    std::puts("[FO2 SCENE CHECK] paused race retains render eligibility; frontend, unload, resume and input checks passed");
+}
+bool fo2StuntEvent(){return fo2InRace()&&raceRule.load(std::memory_order_relaxed)==2;}
+#ifdef FO2_IOS
+bool fo2StuntSkipPromptVisible() {
+    const int64_t last = lastStuntSkipPromptNs.load(std::memory_order_relaxed);
+    // Avoid flicker on frames that take longer than the usual 30 FPS budget.
+    return last && stuntHudTimeNs() - last < stuntHudFreshnessNs;
+}
+bool fo2StuntFlightControlsVisible() {
+    const int64_t last = lastStuntFlightHudNs.load(std::memory_order_relaxed);
+    return last && stuntHudTimeNs() - last < stuntHudFreshnessNs;
+}
+#endif
+void setGuestPad(const float axes[6],uint32_t buttons,int hatX,int hatY){
+    std::lock_guard<std::mutex> lock(inputMutex);
+    for(unsigned i=0;i<6;++i)inputPad.axis[i]=std::max(-1.f,std::min(1.f,axes[i]));
+    inputPad.buttons=buttons;inputPad.hatX=hatX;inputPad.hatY=hatY;
+}
+void setGuestPadConnected(bool connected){
+    std::lock_guard<std::mutex> lock(inputMutex);
+    if(connected!=inputPadConnected)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Gamepad %s",connected?"connected":"disconnected");
+    inputPadConnected=connected;if(!connected)inputPad=InputPad{};
+}
+bool guestGamepadInUse(){return inputPadAcquired.load()>0;}
+void setGuestDisplaySize(unsigned width,unsigned height){displayWidth=width;displayHeight=height;}
+void setGuestResolution(unsigned width,unsigned height){
+    std::lock_guard<MachineMutex> lock(machine);if(memory)return;
+    if(width<320||height<240||width>8192||height>8192){renderWidth=renderHeight=0;return;}
+    renderWidth=width;renderHeight=height;
+#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+    setD3D9RenderSize(width,height);
+#endif
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Selected render resolution %ux%u",width,height);
+}
+void setGuestFrameLimit(unsigned framesPerSecond){
+    frameLimit=(framesPerSecond>=30&&framesPerSecond<=240)?framesPerSecond:0;
+    // The game paces itself to 1/60 s; let it run at the cap (uncapped: the 120 Hz display).
+    nfs_widescreen_set_frame_rate(frameLimit.load()?frameLimit.load():120);
+    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Android frame limit %u FPS (0 means uncapped)",frameLimit.load());
+}
+void setGuestKey(unsigned scan,bool down){if(scan>=256)return;std::lock_guard<std::mutex> lock(inputMutex);if(bool(inputKeys[scan])==down)return;inputKeys[scan]=down?0x80:0;recordInputKey(scan,down);enqueueGuestKey(scan,down);}
+void clearGuestInput(){std::lock_guard<std::mutex> lock(inputMutex);for(unsigned scan=0;scan<256;++scan)if(inputKeys[scan]){recordInputKey(scan,false);enqueueGuestKey(scan,false);}inputKeys.fill(0);inputMouseButtons.fill(0);inputMouseX=inputMouseY=inputMouseZ=0;}
+void setGuestPointer(float x,float y,int phase){
+    guestPointerX=std::clamp(x,0.f,1.f);guestPointerY=std::clamp(y,0.f,1.f);
+    if(phase!=1){std::lock_guard<std::mutex> lock(inputMutex);inputMouseButtons[0]=phase==0?0x80:0;}
+    enqueueGuestPointer(phase);
+}
+void getGuestPointer(float& x,float& y){x=guestPointerX.load();y=guestPointerY.load();}
+// The cursor the game selected (SetCursor), for the D3D9 layer to draw at the pointer; null while hidden
+// (ShowCursor count below 0) or before the game loaded one.
+extern "C" const uint32_t* guestCursorImage(int* width,int* height,int* hotX,int* hotY,float* x,float* y){
+    if(cursorVisibility<0||!currentCursor)return nullptr;
+    std::shared_ptr<const win32x::CursorImage> image;
+    {std::lock_guard<std::mutex> lock(win32x::cursorMutex);auto it=win32x::cursorImages.find(currentCursor);image=it!=win32x::cursorImages.end()?it->second:win32x::firstCursor;}
+    if(!image)return nullptr;   // images live until exit (DestroyCursor keeps them)
+    *width=image->width;*height=image->height;*hotX=image->hotX;*hotY=image->hotY;*x=guestPointerX.load();*y=guestPointerY.load();
+    return image->rgba.data();
+}
+bool guestCursorIsCrosshair(){
+    if(cursorVisibility<0||!currentCursor)return false;
+    std::lock_guard<std::mutex> lock(win32x::cursorMutex);auto it=win32x::cursorImages.find(currentCursor);
+    return it!=win32x::cursorImages.end()&&it->second->crosshair;
+}
+extern "C" int as2CursorIsCrosshair(){return guestCursorIsCrosshair()?1:0;}   // for the D3D9 layer's overlay
+void turnGuestWheel(int notches){enqueueGuestWheel(notches);}
+void setGuestRightButton(bool down){
+    {std::lock_guard<std::mutex> lock(inputMutex);inputMouseButtons[1]=down?0x80:0;}
+    enqueueGuestRightButton(down);
+}
+void typeGuestText(const std::vector<uint32_t>& characters){enqueueGuestText(characters);}
+void setGuestOnlineServer(const std::string& host){std::lock_guard<MachineMutex> lock(machine);if(!memory&&!host.empty())onlineServer=host;}
+void setGuestWidescreen(bool enabled){std::lock_guard<MachineMutex> lock(machine);if(!memory)guestWidescreen=enabled;}
+void setGuestUserLanguageID(uint16_t languageID) {
+    std::lock_guard<MachineMutex> lock(machine);
+    if (!memory) guestUserLanguageID = languageID;
+}
+void setGuestLanguage(const char* language){
+    std::lock_guard<MachineMutex> lock(machine);if(memory)return;
+    if(language){
+        if(std::strcmp(language,"English")==0||std::strcmp(language,"english")==0||std::strcmp(language,"en")==0||std::strcmp(language,"English UK")==0||std::strcmp(language,"English US")==0){
+            guestLanguage="English UK";
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Selected guest language: %s",guestLanguage.c_str());
+            return;
+        }
+    }
+    for(const char* known:{"Spanish","English UK","French","German","Italian","Russian","Czech","Polish","Hungarian","Dutch","Swedish","Danish","Japanese","Korean","Chinese (Traditional)","Thai"})
+        if(language&&std::strcmp(known,language)==0){guestLanguage=known;NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Selected guest language: %s",known);return;}
+    guestLanguage="Spanish";
+}
+
+// D3D9 bridge (R36S render thread): wait for the render thread with the guest machine released.
+void d3d9BridgeWaitWithoutMachine(const std::function<void()>& wait){
+    if(!machineLease||!machineLease->owns_lock()||!machine.heldByMe()){wait();return;}
+    State saved;saved.save();machineLease->unlock();
+    try{wait();}catch(...){machineLease->lock();saved.load();throw;}
+    machineLease->lock();saved.load();
+}
+extern "C" bool nfsParallelGuest(){return parallelGuest;}
+// Crash report (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT): what faulted, the guest registers as last synchronised by this
+// thread, and the host call chain by frame pointers (the lifted functions are host functions, so this is the guest's call
+// chain: resolve the addresses with the binary's symbol table). Written to stderr, which the launcher sends to log.txt.
+#include <signal.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>
+#include <mach-o/dyld.h>
+#else
+#include <ucontext.h>
+#endif
+#ifdef __APPLE__
+static const uintptr_t crashImageBase=reinterpret_cast<uintptr_t>(_dyld_get_image_header(0));
+// Emit the minimum report before TLS, stdio locks, or frame-pointer walking.
+// The diagnostic must survive a second fault in the detailed reporter below.
+static void macCrashRecord(int sig, siginfo_t* info, const ucontext_t* uc){
+    char output[256]; size_t length=0;
+    auto text=[&](const char* value){while(*value)output[length++]=*value++;};
+    auto hex=[&](uint64_t value){
+        const char* digits="0123456789abcdef";text("0x");
+        for(int shift=60;shift>=0;shift-=4)output[length++]=digits[(value>>shift)&15];
+    };
+    text("[FO2 FAULT] signal=");hex(sig);
+    text(" code=");hex(info->si_code);
+    text(" pc=");hex(uc->uc_mcontext->__ss.__pc);
+    text(" lr=");hex(uc->uc_mcontext->__ss.__lr);
+    text(" sp=");hex(uc->uc_mcontext->__ss.__sp);
+    text(" image=");hex(crashImageBase);
+    text(" address=");hex(reinterpret_cast<uintptr_t>(info->si_addr));
+    text("\n");
+    (void)!write(STDERR_FILENO,output,length);
+}
+#endif
+static void nfsCrashHandler(int sig,siginfo_t* info,void* context){
+#ifdef __APPLE__
+    macCrashRecord(sig,info,static_cast<const ucontext_t*>(context));
+#endif
+    static std::atomic<int> entered{0};
+    if(entered.fetch_add(1))_exit(128+sig);
+    const ucontext_t* uc=static_cast<const ucontext_t*>(context);
+    #ifdef __APPLE__
+    const uint64_t pc=uc->uc_mcontext->__ss.__pc,lr=uc->uc_mcontext->__ss.__lr;uint64_t fp=uc->uc_mcontext->__ss.__fp;
+#else
+    const uint64_t pc=uc->uc_mcontext.pc,lr=uc->uc_mcontext.regs[30];uint64_t fp=uc->uc_mcontext.regs[29];
+#endif
+    const uint64_t address=reinterpret_cast<uint64_t>(info->si_addr);
+    char name[32]="?";pthread_getname_np(pthread_self(),name,sizeof name);
+    std::fprintf(stderr,"[FO2 CRASH] signal %d, address %llx",sig,static_cast<unsigned long long>(address));
+    if(address>=NFS_FIXED_GUEST_BASE&&address<NFS_FIXED_GUEST_BASE+0x100000000ULL)std::fprintf(stderr," (guest %08llx)",static_cast<unsigned long long>(address-NFS_FIXED_GUEST_BASE));
+    std::fprintf(stderr,", pc %llx lr %llx, thread %s (guest thread %u)\n",static_cast<unsigned long long>(pc),static_cast<unsigned long long>(lr),name,guestThreadId);
+    std::fprintf(stderr,"[FO2 CRASH] guest eax %08x ecx %08x edx %08x ebx %08x esp %08x ebp %08x esi %08x edi %08x\n",g_eax,g_ecx,g_edx,g_ebx,g_esp,g_ebp,g_esi,g_edi);
+    std::fprintf(stderr,"[FO2 CRASH] chain: %llx %llx",static_cast<unsigned long long>(pc),static_cast<unsigned long long>(lr));
+    for(int i=0;i<40&&fp>0x10000&&!(fp&7);++i){
+        const uint64_t* frame=reinterpret_cast<const uint64_t*>(fp);
+        const uint64_t next=frame[0],ret=frame[1];
+        std::fprintf(stderr," %llx",static_cast<unsigned long long>(ret));
+        if(next<=fp)break;
+        fp=next;
+    }
+    std::fprintf(stderr,"\n");std::fflush(stderr);
+    signal(sig,SIG_DFL);raise(sig);
+}
+extern "C" void nfsInstallCrashHandler(){
+#ifdef FO2_ADDRESS_SANITIZER
+    // Preserve the sanitizer's handlers and alternate signal stack, on every
+    // native thread. Its report identifies the original invalid host access.
+    return;
+#endif
+    #ifdef __APPLE__
+    alignas(16) static thread_local unsigned char alternateStack[64u<<10];
+    stack_t stack{};stack.ss_sp=alternateStack;stack.ss_size=sizeof alternateStack;
+    if(sigaltstack(&stack,nullptr))perror("FO2 sigaltstack");
+#endif
+    struct sigaction action{};action.sa_sigaction=nfsCrashHandler;action.sa_flags=SA_SIGINFO|SA_ONSTACK;sigemptyset(&action.sa_mask);
+    for(int sig:{SIGSEGV,SIGBUS,SIGILL,SIGFPE,SIGABRT})sigaction(sig,&action,nullptr);
+}
+
+#if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+// Cacheable D3D9 COM entry: the method comes from the call's VA (nfs_icall_va), not from a lookup side
+// effect, so call sites can cache it (arm64_guest.h NFS_ICALL_RESOLVE).
+// Indirect calls to D3D9 COM methods land here (cached per call site). Queued/filtered calls (~28k per race
+// frame) return without going through d3dDispatch; everything else (Present, synchronous calls) does.
+extern "C" uint32_t getD3D9PresentCount();
+static void d3dDispatchFromCallVa(){
+    const uint32_t token=nfs_icall_va;
+    // NFSU2_D3D_GENERIC_STATS=1: which methods still take this generic path (logged every 600 frames)
+    static const bool genericStats=std::getenv("NFSU2_D3D_GENERIC_STATS")!=nullptr;
+    if(__builtin_expect(genericStats,0)){
+        static std::unordered_map<uint32_t,uint64_t> counts;static uint32_t lastReport=0;++counts[token];
+        const uint32_t frame=getD3D9PresentCount();
+        if(frame>=lastReport+600){lastReport=frame;std::vector<std::pair<uint64_t,uint32_t>> rows;for(auto& c:counts)rows.push_back({c.second,c.first});
+            std::sort(rows.rbegin(),rows.rend());std::string line;
+            for(size_t i=0;i<rows.size()&&i<12;++i)line+=" k"+std::to_string((rows[i].second-0x7e000000u)/4096)+"/m"+std::to_string(((rows[i].second-0x7e000000u)%4096)/16)+"="+std::to_string(rows[i].first/600);
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","[D3D9 generic] calls per frame:%s",line.c_str());counts.clear();}
+    }
+    if(parallelGuest&&token!=0x7e002110u){
+        uint32_t args[12];std::memcpy(args,ptr(g_esp+4,48),48);uint32_t count=0,result;
+        if(dispatchGuestD3D9TryDefer(token,args,&count,&result)){
+            if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(token,args,count,1);
+            qpcStreak=0;g_eax=result;g_esp+=4+count*4;return;}
+    }
+    d3dToken=token;d3dDispatch();}
+// Effect state memo (src/runtime/fx_cache.c): replay a recorded deferred device call.
+extern "C" int nfsD3dReplay(uint32_t token,const uint32_t* args){
+    uint32_t a[12]={};std::memcpy(a,args,9*4);uint32_t count=0,result=0;
+    return dispatchGuestD3D9TryDefer(token,a,&count,&result)?1:0;
+}
+#if defined(NFS_R36S)
+// Device method calls from the lifted code, one handler per method (D3D9 device methods 0..118): the arguments stay on
+// the guest stack and go straight to the bridge's shortcut (d3d9_render_thread.inc); anything it does not take, and
+// calls made while the effect memo captures (nfs_fx_cap_depth), take the generic path.
+extern "C" int nfsD3dShortcutsEnabled();
+extern "C" int nfsD3dDeviceCallShortcut(uint32_t method,const uint32_t* args,uint32_t* count);
+template<uint32_t Method>void d3dDeviceCallShortcut(){
+    uint32_t count=0;const auto args=static_cast<const uint32_t*>(ptr(g_esp+4,36));
+    if(nfsD3dDeviceCallShortcut(Method,args,&count)){
+        if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(nfs_icall_va,args,count,1);   // as the generic path
+        qpcStreak=0;g_eax=0;g_esp+=4+count*4;return;}
+    d3dDispatchFromCallVa();
+}
+template<std::size_t... Method>constexpr std::array<recomp_func_t,sizeof...(Method)> deviceShortcutTable(std::index_sequence<Method...>){
+    return {{&d3dDeviceCallShortcut<uint32_t(Method)>...}};
+}
+// AddRef (1) / Release (2) of textures, cube textures, vertex and index buffers (kinds 3, 4, 6, 7).
+extern "C" int nfsD3dReferenceShortcut(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* result);
+template<uint32_t Kind,uint32_t Method>void d3dReferenceShortcut(){
+    uint32_t result=0;const auto args=static_cast<const uint32_t*>(ptr(g_esp+4,36));
+    if(nfsD3dReferenceShortcut(Kind,Method,args,&result)){
+        if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(nfs_icall_va,args,1,1);   // as the generic path
+        qpcStreak=0;g_eax=result;g_esp+=8;return;}
+    d3dDispatchFromCallVa();
+}
+recomp_func_t referenceShortcut(uint32_t kind,uint32_t method){
+    switch(kind*4+method){
+    case 3*4+1:return d3dReferenceShortcut<3,1>;case 3*4+2:return d3dReferenceShortcut<3,2>;
+    case 4*4+1:return d3dReferenceShortcut<4,1>;case 4*4+2:return d3dReferenceShortcut<4,2>;
+    case 6*4+1:return d3dReferenceShortcut<6,1>;case 6*4+2:return d3dReferenceShortcut<6,2>;
+    case 7*4+1:return d3dReferenceShortcut<7,1>;case 7*4+2:return d3dReferenceShortcut<7,2>;
+    default:return nullptr;
+    }
+}
+constexpr uint32_t deviceMethodCount=119;
+const std::array<recomp_func_t,deviceMethodCount> deviceCallShortcuts=deviceShortcutTable(std::make_index_sequence<deviceMethodCount>());
+#endif
+extern "C" recomp_func_t recomp_lookup_cacheable(uint32_t va){
+    if(va>=0x7e001000u&&va<0x7e010000u&&!(va%16)){
+        checkGuestProgress();
+#if defined(NFS_R36S)
+        const uint32_t kind=(va-0x7e000000u)/4096,method=((va-0x7e000000u)%4096)/16;
+        if(kind==2&&method<deviceMethodCount&&nfsD3dShortcutsEnabled())return deviceCallShortcuts[method];
+        if((method==1||method==2)&&nfsD3dShortcutsEnabled())if(recomp_func_t shortcut=referenceShortcut(kind,method))return shortcut;
+#endif
+        return d3dDispatchFromCallVa;
+    }
+    return nullptr;
+}
+#else
+extern "C" recomp_func_t recomp_lookup_cacheable(uint32_t){return nullptr;}
+#endif
