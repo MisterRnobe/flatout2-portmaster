@@ -288,7 +288,15 @@ static void cpuChecks(const char* directory = nullptr) {
 
   {
     Draw d;
-    d.count = 490;
+    d.primitive = Primitive::TriangleStrip;
+    d.count = 550;
+    d.indexStart = 5392;
+    d.indices = std::make_shared<Buffer>();
+    d.indices->bytes.resize(131068);
+    auto *lastIndex = d.indices->bytes.data() +
+                      (d.indexStart + d.count - 1) * d.indexSize;
+    uint16_t lastVertex = 489;
+    std::memcpy(lastIndex, &lastVertex, sizeof(lastVertex));
     d.strides[0] = 20;
     d.attributes = {{3, 0, 16, Element::Float2}};
     d.streams[0] = std::make_shared<Buffer>();
@@ -299,8 +307,9 @@ static void cpuChecks(const char* directory = nullptr) {
     } catch (const VertexFetchOutOfBounds &error) {
       rejected = std::string(error.what()).find("needs 9804 bytes, buffer has 9800") != std::string::npos;
     }
-    require(rejected, "Four-byte vertex overrun was not classified");
-    --d.count;
+    require(rejected, "Four-byte indexed vertex overrun was not classified");
+    --lastVertex;
+    std::memcpy(lastIndex, &lastVertex, sizeof(lastVertex));
     validateDrawBuffers(d);
   }
 

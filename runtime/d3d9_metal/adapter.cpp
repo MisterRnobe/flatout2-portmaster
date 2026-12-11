@@ -3129,10 +3129,34 @@ int fo2CheckMetalAdapter() {
   check(device->Clear(0, nullptr,
                       D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0,
                       1, 0));
-  if (device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices, sizeof(Vertex) - 4) != D3DERR_INVALIDCALL)
-    throw std::runtime_error("D3D9 draw with a four-byte vertex overrun was not rejected");
-  check(
-      device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices, sizeof(Vertex)));
+  {
+    constexpr UINT vertexBytes = sizeof(vertices) + sizeof(Vertex) - 4;
+    IDirect3DVertexBuffer9 *rawVertices = nullptr;
+    check(device->CreateVertexBuffer(vertexBytes, 0, 0, D3DPOOL_DEFAULT,
+                                     &rawVertices, nullptr));
+    auto vertexBuffer = adopt(rawVertices);
+    void *mapped = nullptr;
+    check(vertexBuffer->Lock(0, sizeof(vertices), &mapped, 0));
+    std::memcpy(mapped, vertices, sizeof(vertices));
+    check(vertexBuffer->Unlock());
+
+    const uint16_t indices[] = {0, 1, 3, 0, 1, 2};
+    IDirect3DIndexBuffer9 *rawIndices = nullptr;
+    check(device->CreateIndexBuffer(sizeof(indices), 0, D3DFMT_INDEX16,
+                                    D3DPOOL_DEFAULT, &rawIndices, nullptr));
+    auto indexBuffer = adopt(rawIndices);
+    check(indexBuffer->Lock(0, sizeof(indices), &mapped, 0));
+    std::memcpy(mapped, indices, sizeof(indices));
+    check(indexBuffer->Unlock());
+    check(device->SetStreamSource(0, vertexBuffer.get(), 0, sizeof(Vertex)));
+    check(device->SetIndices(indexBuffer.get()));
+    if (device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 1) !=
+        D3DERR_INVALIDCALL)
+      throw std::runtime_error("D3D9 indexed draw with a four-byte vertex overrun was not rejected");
+    check(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 3, 1));
+    check(device->SetIndices(nullptr));
+    check(device->SetStreamSource(0, nullptr, 0, 0));
+  }
   IDirect3DSurface9 *source = nullptr;
   check(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &source));
   auto back = adopt(source);
