@@ -25,3 +25,9 @@ void d3d9BridgeWaitWithoutMachine(const std::function<void()>& wait);
 #include "../render/car_probe.h"
 void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera&);
 #endif
+
+#if defined(FO2_METAL) && defined(__APPLE__)
+// Transfer a full 2048x2048 compressed startup texture level.
+uint32_t startupSurfaceFormat(uint32_t address);
+bool transferStartupSurface(uint32_t address, uint32_t format, uint8_t* bytes, bool upload);
+#endif

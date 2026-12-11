@@ -530,6 +530,51 @@ int fo2CheckMetalBridgeResetCPU(){
 #endif
 
 
+#if defined(FO2_METAL) && defined(__APPLE__)
+static CompressedView startupSurfaceView(uint32_t address) {
+    auto object = objects.find(address);
+    if (object == objects.end() || object->second.kind != Kind::Surface ||
+        !object->second.parent || resourceLocks.count(lockKey(address, 0))) return {};
+    auto view = object->second.compressed;
+    if (!view.texture || view.level != 0 || view.face != 0 || view.texture->faces != 1 ||
+        view.texture->width != 2048 || view.texture->height != 2048) return {};
+    return view;
+}
+uint32_t startupSurfaceFormat(uint32_t address) {
+    std::lock_guard<std::recursive_mutex> guard(objectsMutex);
+    auto view = startupSurfaceView(address);
+    return view.texture ? view.texture->format : 0;
+}
+bool transferStartupSurface(uint32_t address, uint32_t format, uint8_t* bytes, bool upload) {
+    bool success = false;
+    rt::runOnRenderThread([&]{
+        std::lock_guard<std::recursive_mutex> guard(objectsMutex);
+        auto view = startupSurfaceView(address);
+        if (!view.texture || view.texture->format != format) return;
+        auto& blocks = view.texture->bytes(0, 0);
+        if (!upload) {
+            std::memcpy(bytes, blocks.data(), blocks.size());
+            success = true;
+            return;
+        }
+        // Use the ordinary compressed LockRect/UnlockRect path to update both
+        // the guest-visible DXT blocks and the decoded Metal texture.
+        const uint32_t output = allocateGuest(8);
+        if (!output) return;
+        const HRESULT result = lockSurface(address, output, nullptr, D3DLOCK_DISCARD);
+        freeGuest(output);
+        if (FAILED(result)) return;
+        auto& lock = resourceLocks.at(lockKey(address, 0));
+        std::memcpy(pointer(lock.guest), bytes, blocks.size());
+        copyLockBack(address, 0);
+        auto* surface = static_cast<IDirect3DSurface9*>(objects.at(address).native);
+        success = SUCCEEDED(surface->UnlockRect());
+        releaseLock(address, 0);
+    });
+    return success;
+}
+#endif
+
 bool dispatchGuestD3D9TryDefer(uint32_t token,const uint32_t* args,uint32_t* argumentCount,uint32_t* result){
 #if defined(NFS_R36S)
     if(!rt::enabled)return false;
