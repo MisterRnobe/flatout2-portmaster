@@ -24,6 +24,10 @@ set(SDL_METAL ON CACHE BOOL "" FORCE)
 add_subdirectory("${ROOT}/work/ios/SDL" "sdl")
 set(FO2_GUEST_BASE "0x7000000000" CACHE STRING "Fixed base shared by every host/guest translation unit")
 option(FO2_EXTENDED_MEMORY "Request extended addressing/increased memory capabilities" OFF)
+option(FO2_IOS_SCENE_PREVIEW "Enable native HDR scene on Home Screen launches" OFF)
+if(FO2_IOS_SCENE_PREVIEW)
+  set_property(SOURCE "${RT}/guest/guest_runtime.cpp" "${RT}/host/ios_host.mm" APPEND PROPERTY COMPILE_DEFINITIONS FO2_IOS_SCENE_PREVIEW)
+endif()
 if(FO2_EXTENDED_MEMORY)
   set(IOS_ENTITLEMENTS "${CMAKE_CURRENT_LIST_DIR}/FlatOut2.entitlements")
 else()
@@ -50,34 +54,47 @@ foreach(UNIT recomp_0004.c recomp_0010.c recomp_0012.c recomp_0013.c recomp_0014
 endforeach()
 add_library(fo2_guest STATIC ${GUEST})
 target_compile_definitions(fo2_guest PRIVATE ${COMMON_DEFINES} RECOMP_LOCAL_REGS
-    RECOMP_MEM_QUAL= NFS_X87_LOCAL)
+    RECOMP_MEM_QUAL= NFS_X87_LOCAL FO2_STATE_HOOKS=1)
 target_compile_options(fo2_guest PRIVATE -O2 -fno-strict-aliasing -ffp-contract=off
     -fno-math-errno -fno-stack-protector -w -fwrapv -fexceptions -g0
     -fvisibility=hidden -include "${RT}/guest/arm64_guest.h")
 foreach(SOURCE IN LISTS GUEST)
   get_filename_component(NAME "${SOURCE}" NAME)
-  if(NAME MATCHES "^d3dx_")
+  if(NAME STREQUAL "recomp_0010.c" OR NAME STREQUAL "recomp_0020.c")
+    set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS "NFS_X87_LW;FO2_RT_SCENE_OBSERVER=1")
+  elseif(NAME MATCHES "^d3dx_")
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_NATIVE_TAIL)
   else()
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_X87_LW)
   endif()
 endforeach()
 target_include_directories(fo2_guest PRIVATE "${ROOT}/work/ios/include" "${SDK}/recomp32" "${GEN}")
-set(MOJO_DEFINES SUPPORT_PROFILE_METAL=1 MOJOSHADER_DEPTH_CLIPPING MOJOSHADER_FLIP_RENDERTARGET)
-foreach(PROFILE ARB1 ARB1_NV HLSL D3D BYTECODE SPIRV GLSPIRV GLSL GLSL120 GLSLES GLSLES3)
-  list(APPEND MOJO_DEFINES "SUPPORT_PROFILE_${PROFILE}=0")
-endforeach()
-add_library(fo2_mojo STATIC "${MOJO}/mojoshader.c" "${MOJO}/mojoshader_common.c"
-    "${MOJO}/profiles/mojoshader_profile_common.c" "${MOJO}/profiles/mojoshader_profile_metal.c")
-target_compile_definitions(fo2_mojo PRIVATE ${MOJO_DEFINES})
-target_include_directories(fo2_mojo PRIVATE "${MOJO}")
+# Only the compatibility profile consumes translated shaders.
+if(NOT FO2_IOS_SCENE_PREVIEW)
+  set(MOJO_DEFINES SUPPORT_PROFILE_METAL=1 MOJOSHADER_DEPTH_CLIPPING MOJOSHADER_FLIP_RENDERTARGET)
+  foreach(PROFILE ARB1 ARB1_NV HLSL D3D BYTECODE SPIRV GLSPIRV GLSL GLSL120 GLSLES GLSLES3)
+    list(APPEND MOJO_DEFINES "SUPPORT_PROFILE_${PROFILE}=0")
+  endforeach()
+  add_library(fo2_mojo STATIC "${MOJO}/mojoshader.c" "${MOJO}/mojoshader_common.c"
+      "${MOJO}/profiles/mojoshader_profile_common.c" "${MOJO}/profiles/mojoshader_profile_metal.c")
+  target_compile_definitions(fo2_mojo PRIVATE ${MOJO_DEFINES})
+  target_include_directories(fo2_mojo PRIVATE "${MOJO}")
+endif()
 add_executable(FlatOut2 MACOSX_BUNDLE
     "${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/ios_touch_icons.mm" "${RT}/host/main.cpp"
     "${RT}/guest/guest_runtime.cpp" "${RT}/guest/d3d9_bridge.cpp"
     "${RT}/native/port_native.c" "${RT}/native/fo2_video.c"
-    "${RT}/d3d9_metal/adapter.cpp" "${RT}/d3d9_metal/shaders.cpp"
+    "${RT}/d3d9_metal/adapter.cpp"
     "${RT}/d3d9_metal/renderer.mm" "${RT}/d3d9_metal/checks.cpp")
-target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES} ${MOJO_DEFINES}
+if(FO2_IOS_SCENE_PREVIEW)
+  target_compile_definitions(FlatOut2 PRIVATE FO2_NATIVE_ONLY)
+else()
+  target_sources(FlatOut2 PRIVATE "${RT}/d3d9_metal/shaders.cpp")
+  target_compile_definitions(FlatOut2 PRIVATE ${MOJO_DEFINES})
+  target_include_directories(FlatOut2 PRIVATE "${MOJO}")
+  target_link_libraries(FlatOut2 PRIVATE fo2_mojo)
+endif()
+target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES}
     FO2_IOS FO2_PRODUCTION FO2_STATIC_VP3 FO2_METAL FO2_D3DX_LIFTED NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)
 target_compile_options(FlatOut2 PRIVATE -O2 -gline-tables-only -fno-strict-aliasing -ffp-contract=off
     -D_DARWIN_C_SOURCE -include "${RT}/host/macos_compat.h")
@@ -88,7 +105,7 @@ set_source_files_properties("${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layou
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(FlatOut2 PRIVATE "${SDK}/dxvk" "${RT}/host" "${RT}/guest"
     "${RT}/native" "${ROOT}/work/ios/include" "${ROOT}/work/metal/include"
-    "${SDK}/recomp32" "${SDK}/win32hle" "${SDK}" "${GEN}" "${MOJO}")
+    "${SDK}/recomp32" "${SDK}/win32hle" "${SDK}" "${GEN}")
 target_include_directories(FlatOut2 SYSTEM PRIVATE "${DX}" "${DX}/windows" "${DX}/directx")
 # The compatibility SDK also vendors Linux SDL headers. Always select the
 # headers/configuration of the SDL library built for this exact iOS SDK.
@@ -97,8 +114,8 @@ target_include_directories(FlatOut2 BEFORE PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include-config-$<LOWER_CASE:$<CONFIG>>/SDL2"
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include"
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include/SDL2")
-target_link_libraries(FlatOut2 PRIVATE fo2_guest fo2_mojo SDL2::SDL2main SDL2::SDL2-static
-    "-framework Metal" "-framework Foundation" "-framework QuartzCore"
+target_link_libraries(FlatOut2 PRIVATE fo2_guest SDL2::SDL2main SDL2::SDL2-static
+    "-framework Metal" "-framework MetalFX" "-framework Foundation" "-framework QuartzCore"
     "-framework UIKit" "-framework AVFoundation" "-framework CoreGraphics" "-framework GameController" z)
 set(VIDEO "${CMAKE_CURRENT_BINARY_DIR}/video/install")
 target_include_directories(FlatOut2 PRIVATE "${VIDEO}/include")

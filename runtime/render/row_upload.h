@@ -39,4 +39,16 @@ inline void copyUploadRows(void *destination, uint64_t destinationBytes,
                 static_cast<const uint8_t *>(source) +
                     size_t(row) * size_t(sourcePitch), rowBytes);
 }
+// Full mip level or surface. The source pitch may include alignment bytes.
+struct PixelUpload {
+  const void* pixels;
+  uint64_t bytes;
+  uint32_t pitch,rows,rowBytes;
+
+  void copyTo(void* destination,uint64_t capacity,uint32_t expectedPitch,uint32_t expectedRows) const {
+    if (!rows || !rowBytes || rows!=expectedRows || rowBytes!=expectedPitch)
+      throw std::runtime_error("Incomplete texture level upload");
+    copyUploadRows(destination,capacity,expectedPitch,pixels,bytes,pitch,rowBytes,rows);
+  }
+};
 } // namespace fo2render

@@ -1,4 +1,9 @@
 #include "../render/commands.h"
+#include "../render/geometry_storage.h"
+#include "../render/material_geometry.h"
+#include "../scene/live.h"
+#include "../scene/sprites.h"
+#include "../scene/lit_material.h"
 #include "../render/particle_strip.h"
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
@@ -9,10 +14,16 @@
 #include "../render/water_replacement.h"
 #include "../render/reflection_weights.h"
 #include "../render/terrain_specular.h"
+#include "vehicle_pass.h"
+#include "../guest/material_parameters.h"
+#include "overlay.h"
 #include "debug_views.h"
 #include "car_probe.h"
 #include "ssr.h"
+#ifndef FO2_NATIVE_ONLY
+#include "shader_translation.h"
 #include "trace_car_fixture.h"
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
@@ -22,12 +33,15 @@
 #include <limits>
 #include <stdexcept>
 extern int fo2CheckMetalAdapter();
+extern void fo2BindLitFixture(fo2render::Draw&,fo2scene::LitMaterial,const float*,const float*);
+extern void fo2BindSpriteFixture(fo2render::Draw&,fo2scene::Sprite);
 extern int fo2CheckMetalFixedShaders(fo2render::Renderer *);
 namespace fo2render {
 static void require(bool ok, const char *text) {
   if (!ok)
     throw std::runtime_error(text);
 }
+#ifndef FO2_NATIVE_ONLY
 // The water-layer GPU fixture uses the same named output interface as the
 // translated normal shaders, so the optional metadata attachment can be added.
 static constexpr const char* waterNormalTestSource=R"MSL(#include <metal_stdlib>
@@ -477,6 +491,7 @@ int checkMetalShaders(const char *directory, bool gpu) {
               gpu ? " (GPU compilation)" : " (CPU translation)");
   return failed ? 1 : 0;
 }
+#endif
 static std::shared_ptr<Image> image(unsigned w = 16, unsigned h = 16,
                                     bool depth = false) {
   auto p = std::make_shared<Image>();
@@ -495,6 +510,7 @@ static void nearPixel(const Bytes &pixels, unsigned x, unsigned y,
                                std::to_string(c) + " got " +
                                std::to_string(pixels[(y * 16 + x) * 4 + c]));
 }
+#ifndef FO2_NATIVE_ONLY
 static std::shared_ptr<Shader> sourceShader(std::string source,const char* entry,bool vertex=false){
   auto s=std::make_shared<Shader>();s->source=std::move(source);s->entry=entry;s->vertex=vertex;
   s->hash=shaderHash(s->source.data(),s->source.size());return s;
@@ -959,9 +975,396 @@ static void checkWater(Renderer& renderer,const Draw& fixture,bool stencil=false
   nearPixel(renderer.read(d.color),7,12,{255,0,0,255},"Water capture must not modify original game depth");
   std::puts("[Metal check] water: separate receiver depth/normal, opaque occlusion, bounded coverage, HUD and untouched game depth passed");
 }
+#endif
+static Draw passGeometry(const void* data,size_t bytes,unsigned stride) {
+    Draw d;
+    d.color=image();
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(bytes);
+    std::memcpy(d.streams[0]->bytes.data(),data,bytes);
+    d.strides[0]=stride;
+    d.count=3;
+    d.raster.depthOn=d.raster.depthWrite=false;
+    d.raster.viewport[2]=d.raster.viewport[3]=16;
+    return d;
+}
+
+static void checkOverlays(Renderer& renderer) {
+    using O=fo2scene::Overlay;
+    float vs[16]{},ps[32]{};
+    for (unsigned i=0;i<4;i++) vs[5*i]=1;
+    ps[3]=.25f;
+    std::fill_n(ps+28,4,.5f);
+    auto sample=[](Draw& d) {
+        d.textures[0]=image(1,1);
+        d.textures[0]->rgba[0]={200,100,60,160};
+        d.textures[1]=image(1,1);
+        d.textures[1]->rgba[0]={128,255,0,64};
+    };
+    struct Vertex { float x,y,z; uint32_t color=0x80c86432; float u=0,v=0; };
+    Vertex v[]={{-1,-1,0},{3,-1,0},{-1,3,0}};
+    auto draw=passGeometry(v,sizeof v,sizeof(Vertex));
+    overlay::bind<O::Color>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Color));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{200,100,50,128},"Overlay vertex BGRA");
+    sample(draw);
+    overlay::bind<O::Flare>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Flare));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{100,100,0,80},"Overlay flare RGB and vertex alpha");
+    const float uv[][7]={{-1,-1,0,0,0,0,0},{3,-1,0,0,0,0,0},{-1,3,0,0,0,0,0}};
+    draw=passGeometry(uv,sizeof uv,28);
+    sample(draw);
+    overlay::bind<O::Masked>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Masked));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{200,100,60,40},"Overlay second texture alpha");
+    draw=passGeometry(uv,sizeof uv,28);
+    overlay::bind<O::Visibility>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Visibility));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{64,64,64,64},"Overlay visibility constant");
+    draw=passGeometry(v,sizeof v,sizeof(Vertex));
+    sample(draw);
+    overlay::bind<O::AlphaVisibility>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::AlphaVisibility));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{64,64,64,160},"Visibility from texture alpha");
+    draw.effects[0]=1;draw.effects[1]=5;draw.effects[2]=.8f;
+    float zero[4]={};
+    renderer.clear(draw.color,{},1,zero,1,0);
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{0,0,0,0},"Visibility alpha rejection");
+    const float clip[][6]={{-1,-1,0,1,0,0},{3,-1,0,1,0,0},{-1,3,0,1,0,0}};
+    draw=passGeometry(clip,sizeof clip,24);
+    sample(draw);
+    overlay::bind<O::Filter>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Filter));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{100,50,30,80},"Overlay filter weight");
+    std::puts("[Metal check] Overlay color, flare, alpha mask, visibility and filter passed");
+}
+
+static void checkBlendedVehicles(Renderer& renderer) {
+    struct Vertex { float x,y,z,nx=0,ny=0,nz=1; uint32_t color=0x4001bf00; float u=0,v=0; };
+    static_assert(sizeof(Vertex)==36);
+    Vertex v[]={{-1,-1,.5f},{3,-1,.5f},{-1,3,.5f}};
+    float vs[256*4]{},ps[12]{};
+    for (unsigned i=0;i<4;i++) {
+        for (unsigned row:{0u,4u,33u,37u,41u}) vs[row*4+5*i]=1;
+        ps[4+i]=1;
+    }
+    vs[37*4+3]=2;
+    vs[32*4]=vs[32*4+2]=1021.8f;
+    vs[32*4+1]=vs[32*4+3]=1;
+    vs[15*4+2]=1;
+    for (int i=17;i<=19;i++) vs[i*4+3]=1;
+    vs[95*4]=.5f;
+    vs[95*4+3]=1;
+    auto d=passGeometry(v,sizeof v,36);
+    float zero[4]{};
+    auto render=[&] {
+        renderer.clear(d.color,{},1,zero,1,0);
+        renderer.draw(d);
+        return renderer.read(d.color);
+    };
+    vehiclePass::driverMask(d,fo2guest::driverParameters(vs),fo2guest::driverShadowIntensity(vs));
+    auto mask=render();
+    nearPixel(mask,8,8,{0,0,0,0},"Driver mask weighted translation");
+    nearPixel(mask,13,8,{128,0,0,255},"Driver mask intensity");
+    d=passGeometry(v,sizeof v,36);
+    d.textures[0]=image(1,1);
+    d.textures[0]->rgba[0]={100,60,20,128};
+    d.textures[1]=image(1,1);
+    d.textures[1]->faces=6;
+    d.textures[1]->rgba.assign(6,Bytes{0,0,0,0});
+    fo2BindLitFixture(d,fo2scene::LitMaterial::Driver,vs,ps);
+    auto driver=render();
+    nearPixel(driver,8,8,{0,0,0,0},"Driver follows mask pose");
+    nearPixel(driver,13,8,{100,60,20,128},"Lit driver with two bone weights");
+    d.textures[2]=image(1,1);
+    d.textures[2]->rgba[0]={20,100,60,64};
+    d.textures[3]=d.textures[1];
+    vs[8*4+2]=10;
+    vs[32*4]=vs[32*4+1]=0;
+    vehiclePass::fadedPaint(d,fo2guest::vehicleParameters(vs,fo2guest::VehicleSurface::FadedPaint),fo2guest::litPixelParameters(ps));
+    nearPixel(render(),8,8,{80,70,30,112},"Paint damage and fade alpha");
+    std::puts("[Metal check] Driver pose, mask and blended paint passed");
+}
+
+static void checkVehiclePasses(Renderer& renderer) {
+    float vs[36*4]{},ps[8*4]{};
+    for (unsigned i=0;i<4;i++) {
+        vs[5*i]=vs[16+5*i]=1;
+        vs[32*4+i]=.75f;
+        ps[7*4+i]=.25f;
+    }
+    const float hull[][3]={{-1,-1,.5f},{3,-1,.5f},{-1,3,.5f}};
+    auto mask=passGeometry(hull,sizeof hull,12);
+    vehiclePass::mask(mask,fo2guest::shadowMaskParameters(vs));
+    renderer.draw(mask);
+    nearPixel(renderer.read(mask.color),8,8,{191,191,191,191},"Car mask intensity without depth");
+
+    const float surface[][6]={{-1,-1,.5f,0,0,0},{3,-1,.5f,0,2,0},{-1,3,.5f,0,0,2}};
+    auto ground=passGeometry(surface,sizeof surface,24);
+    std::fill_n(vs+32*4,4,0.f);
+    vehiclePass::projection(ground,fo2guest::shadowProjectionParameters(vs),fo2guest::shadowWeight(ps));
+    ground.textures[0]=mask.color;
+    // Distinct texels catch an omitted or duplicated sampler.
+    for (unsigned i=1;i<4;i++) {
+        ground.textures[i]=image(1,1);
+        ground.textures[i]->rgba[0]=Bytes(4,i==1 ? 64 : i==2 ? 128 : 255);
+    }
+    ground.raster.blendOn=true;
+    ground.raster.src=Blend::Zero;
+    ground.raster.dst=Blend::SrcColor;
+    float road[]={1,.5f,.25f,1};
+    renderer.clear(ground.color,{},1,road,1,0);
+    renderer.draw(ground);
+    nearPixel(renderer.read(ground.color),8,8,{160,80,40,160},"Four projected shadow taps multiply the road");
+
+    const float windows[][8]={{-1,-1,.5f,0,0,1,0,0},{3,-1,.5f,0,0,1,0,0},{-1,3,.5f,0,0,1,0,0}};
+    auto glass=passGeometry(windows,sizeof windows,32);
+    vs[8*4+2]=10;
+    vs[15*4+2]=1;
+    vs[32*4+3]=vs[33*4]=.5f;
+    vehiclePass::glass(glass,fo2guest::vehicleParameters(vs,fo2guest::VehicleSurface::Glass));
+    glass.textures[1]=image(1,1);
+    glass.textures[1]->faces=6;
+    glass.textures[1]->rgba.assign(6,Bytes{255,0,0,0});
+    glass.raster.blendOn=true;
+    glass.raster.src=Blend::One;
+    glass.raster.dst=Blend::SrcAlpha;
+    float blue[]={0,0,1,1};
+    renderer.clear(glass.color,{},1,blue,1,0);
+    renderer.draw(glass);
+    nearPixel(renderer.read(glass.color),8,8,{131,0,64,64},"Glass reflection and destination transmission");
+    struct Pane { float x,y,z,nx=0,ny=0,nz=1; uint32_t color=0x0080ff00; float u=0,v=0; };
+    Pane panes[]={{-1,-1,.5f},{3,-1,.5f},{-1,3,.5f}};
+    auto window=passGeometry(panes,sizeof panes,sizeof(Pane));
+    vs[32*4]=.5f;
+    vs[22*4+2]=1;
+    vehiclePass::window(window,fo2guest::vehicleParameters(vs,fo2guest::VehicleSurface::Window));
+    window.textures[0]=image(1,1);
+    window.textures[0]->rgba[0]={100,50,20,128};
+    window.textures[1]=image(1,1);
+    window.textures[1]->faces=6;
+    window.textures[1]->rgba.assign(6,Bytes{20,60,100,128});
+    renderer.draw(window);
+    nearPixel(renderer.read(window.color),8,8,{80,90,89,128},"Window tint, reflection and highlight");
+    std::puts("[Metal check] Vehicle glass, textured window, mask and projected shadow passed");
+}
+static void checkLitMaterials(Renderer& renderer) {
+    using Kind=fo2scene::LitMaterial;
+    float vertices[][8]={{-1,-1,.5f,0,0,1,0,0},{3,-1,.5f,0,0,1,0,0},{-1,3,.5f,0,0,1,0,0}};
+    Draw d;
+    d.color=image();
+    d.textures[0]=image(1,1);
+    d.textures[0]->rgba[0]={96,64,32,128};
+    auto cube=image(1,1);
+    cube->faces=6;
+    cube->rgba.assign(6,Bytes{0,0,0,255});
+    d.textures[1]=cube;
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(sizeof vertices);
+    std::memcpy(d.streams[0]->bytes.data(),vertices,sizeof vertices);
+    d.strides[0]=32;
+    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
+    d.count=3;
+    auto& r=d.raster;
+    r.depthOn=r.depthWrite=false;
+    r.viewport[2]=r.viewport[3]=16;
+    float vs[33][4]{},ps[3][4]{};
+    for (unsigned i=0;i<4;i++) vs[i][i]=vs[i+4][i]=ps[1][i]=1;
+    for (unsigned i=0;i<3;i++) {
+        vs[17+i][3]=.25f;
+        ps[2][i]=.5f;
+    }
+    vs[15][2]=vs[20][2]=vs[22][2]=1;
+    vs[8][2]=10000;
+    auto run=[&](Kind kind) {
+        fo2BindLitFixture(d,kind,vs[0],ps[0]);
+        float blue[]={0,0,.25f,1};
+        renderer.clear(d.color,{},1,blue,1,0);
+        renderer.draw(d);
+        return renderer.read(d.color);
+    };
+    nearPixel(run(Kind::Window),8,8,{96,64,160,128},"Vertex-lit window with cube alpha");
+    const float plain[][5]={{-1,-1,.5f,0,0},{3,-1,.5f,1,0},{-1,3,.5f,0,1}};
+    auto textured=passGeometry(plain,sizeof plain,20);
+    textured.textures[0]=d.textures[0];
+    fo2BindLitFixture(textured,Kind::Texture,vs[0],ps[0]);
+    renderer.draw(textured);
+    nearPixel(renderer.read(textured.color),8,8,{96,64,32,128},"Position and UV texture sample");
+    d.effects[0]=1;d.effects[1]=5;d.effects[2]=192.f/255;
+    nearPixel(run(Kind::Diffuse),8,8,{0,0,64,255},"Reject translucent depth fragment");
+    d.effects[2]=8.f/255;
+    nearPixel(run(Kind::Diffuse),8,8,{96,64,32,128},"Lit diffuse edge");
+    vs[32][3]=1;
+    auto sheared=run(Kind::Sheared);
+    nearPixel(sheared,14,13,{0,0,64,255},"Sheared vertex position");
+    nearPixel(sheared,8,8,{96,64,32,128},"Sheared material lighting");
+    vs[32][3]=0;
+    vs[21][0]=.5f;
+    nearPixel(run(Kind::Directional),8,8,{96,32,16,128},"Directional vertex lighting");
+    nearPixel(run(Kind::Specular),8,8,{96,64,160,128},"Alpha-masked specular highlight");
+    d.effects[0]=0;
+    r.blendOn=true;r.src=Blend::One;r.dst=Blend::InvSrcAlpha;
+    d.textures[2]=image(1,1);
+    nearPixel(run(Kind::Lamp),8,8,{48,32,48,128},"Unlit lens");
+    d.textures[2]=image(1,1);
+    d.textures[2]->rgba[0]={128,0,0,0};
+    nearPixel(run(Kind::Lamp),8,8,{176,32,48,128},"Brake emission after texture change");
+    std::puts("[Metal check] Lit alpha, specular and lamp emission passed");
+}
+static void checkGeometryVersions(Renderer& renderer) {
+    struct Vertex { float x,y,z; uint32_t color; float u,v; };
+    Vertex v[]={{-1,-1,.5f,0xffff0000,0,0},{3,-1,.5f,0xffff0000,0,0},{-1,3,.5f,0xffff0000,0,0}};
+    uint16_t indices[]={0,1,2};
+    GeometryStorage vb(sizeof v,0,true),ib(sizeof indices,2,true);
+    auto draw=[&] {
+        Draw d;
+        d.color=image();
+        d.raster.depthOn=d.raster.depthWrite=false;
+        d.raster.viewport[2]=d.raster.viewport[3]=16;
+        d.textures[0]=image(1,1);
+        d.textures[0]->rgba[0]={255,255,255,255};
+        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+        fo2BindSpriteFixture(d,fo2scene::Sprite::Modulate);
+        MaterialGeometry geometry{vb.data,ib.data,0,sizeof(Vertex),ib.indexBytes};
+        if (!geometry.bind(d,{1,0,0,1,0,0,3})) throw std::runtime_error("Geometry binding failed");
+        float clear[]={0,0,1,1};
+        renderer.clear(d.color,{},1,clear,1,0);
+        renderer.draw(d);
+        return d.color;
+    };
+    vb.upload(0,v,sizeof v,true);
+    ib.upload(0,indices,sizeof indices,true);
+    auto first=draw();
+    for (auto& vertex:v) vertex.color=0xff00ff00;
+    vb.upload(0,v,sizeof v,true);
+    auto second=draw();
+    ib.upload(4,indices,2,false); // Degenerate triangle, leaving the blue clear.
+    auto third=draw();
+    // Only synchronize after encoding all three draws.
+    nearPixel(renderer.read(first),8,8,{255,0,0,255},"Original GPU vertex version");
+    nearPixel(renderer.read(second),8,8,{0,255,0,255},"Replacement vertices, original indices");
+    nearPixel(renderer.read(third),8,8,{0,0,255,255},"Updated index range");
+    std::puts("[Metal check] Ordered vertex and index uploads passed");
+}
+
+static void checkSprites(Renderer& renderer) {
+    using fo2scene::Sprite;
+    struct Vertex {float x,y,z;uint32_t color;float u,v;};
+    constexpr uint32_t color=0x80602010;
+    Vertex vertices[]={{-1,-1,.5f,color,0,0},{3,-1,.5f,color,0,0},{-1,3,.5f,color,0,0}};
+    Draw d;
+    d.color=image();
+    d.textures[0]=image(1,1);
+    d.textures[0]->rgba[0]={255,255,255,255};
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(sizeof vertices);
+    std::memcpy(d.streams[0]->bytes.data(),vertices,sizeof vertices);
+    d.strides[0]=sizeof(Vertex);
+    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+    d.count=3;
+    auto& r=d.raster;
+    r.depthOn=r.depthWrite=false;
+    r.viewport[2]=r.viewport[3]=16;
+    auto run=[&](Sprite kind) {
+        fo2BindSpriteFixture(d,kind);
+        float blue[]={0,0,.25f,1};
+        renderer.clear(d.color,{},1,blue,1,0);
+        renderer.draw(d);
+        return renderer.read(d.color);
+    };
+    nearPixel(run(Sprite::Tinted2x),8,8,{96,32,16,64},"Static2x vertex tint and alpha");
+    nearPixel(run(Sprite::Static2x),8,8,{192,64,32,128},"Static2x leaves alpha unchanged");
+    d.effects[0]=1;d.effects[1]=5;d.effects[2]=128.f/255;
+    nearPixel(run(Sprite::Static2x),8,8,{0,0,64,255},"Alpha threshold");
+    d.effects[0]=0;
+    r.blendOn=true;r.src=r.dst=Blend::One;
+    nearPixel(run(Sprite::Modulate),8,8,{96,32,80,128},"Additive sprites");
+    r.blendOn=false;
+    d.textures[0].reset();
+    nearPixel(run(Sprite::Modulate),8,8,{0,0,0,128},"Unbound overlay preserves vertex alpha");
+    std::puts("[Metal check] Static2x, additive sprites and unbound overlay passed");
+}
+static void checkVehicleParts(Renderer& renderer) {
+    using Part=fo2scene::VehiclePart;
+    fo2scene::Packet packet{};
+    packet.projection=fo2scene::identity;
+    packet.projection[11]=1;
+    packet.projection[14]=-1;
+    packet.projection[15]=0;
+    // Leave the track light invalid to exercise the LDR path even with FO2_SCENE_HDR set.
+    packet.lighting.ambient={1,1,1};
+    float vertices[][8]={{-1,-1,2,0,0,-1,0,0},{0,1,2,0,0,-1,0,0},{1,-1,2,0,0,-1,0,0}};
+    fo2scene::Mesh mesh{};
+    mesh.world=fo2scene::identity;
+    mesh.vertices=3;mesh.triangles=1;mesh.stride=32;mesh.uvOffset=24;
+    mesh.updatedVertices.resize(sizeof vertices);
+    std::memcpy(mesh.updatedVertices.data(),vertices,sizeof vertices);
+    mesh.updatedIndices={0,0,1,0,2,0};
+    require(packet.add(std::move(mesh)),"Vehicle fixture geometry");
+    auto color=image(),depth=image(16,16,true),cube=image(1,1);
+    cube->faces=6;
+    cube->rgba.assign(6,Bytes(4,0));
+    auto draw=[&](Part part,uint8_t alpha) {
+        packet.material.part=part;
+        auto map=image(1,1);
+        map->rgba[0]={255,0,0,alpha};
+        float blue[]={0,0,1,1};
+        renderer.clear(color,depth,3,blue,1,0);
+        require(renderer.drawScene(packet,color,depth,map,{},{},{nullptr,cube,nullptr}),"Vehicle part pipeline");
+        return renderer.read(color);
+    };
+    nearPixel(draw(Part::Tire,8),8,8,{0,0,255,255},"Tire alpha cutout");
+    auto rubber=draw(Part::Tire,128);
+    nearPixel(rubber,8,8,{117,0,127,255},"Tire blending");
+    nearPixel(draw(Part::Windshield,0),8,8,{0,0,143,255},"Windshield transmission");
+    nearPixel(draw(Part::Driver,0),8,8,{234,0,0,255},"Driver opaque shading");
+    for (auto part:{Part::ShearSpring,Part::ScaleSpring})
+        nearPixel(draw(part,128),8,8,{117,0,127,255},"Spring blending");
+    std::puts("[Metal check] Native tires, windshield, driver and springs passed");
+}
+static void checkSceneAA(Renderer& renderer) {
+  for (unsigned mode=0;mode<6;mode++) {
+    unsigned w=mode==0 ? 1 : 41,h=mode==0 ? 1 : 27;
+    auto src=image(w,h),dst=image(w,h);
+    auto& pixels=src->rgba[0];
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+      size_t i=(y*w+x)*4;
+      bool bright=mode==1 ? y>=12 : mode==2 ? x==20 : mode==3 ? y>=5+x/3 :
+                  mode==4 ? x>=y+4 : mode==5 ? x==y+3 : true;
+      pixels[i]=pixels[i+1]=pixels[i+2]=bright ? 255 : 0;
+      pixels[i+3]=uint8_t(x*7+y);
+    }
+    renderer.checkSceneAA(src,dst);
+    auto out=renderer.read(dst);
+    unsigned changed=0;
+    for (size_t i=0;i<out.size();i+=4) {
+      require(out[i+3]==pixels[i+3],"SMAA changed alpha");
+      if (out[i]!=pixels[i]) {
+        ++changed;
+        require(std::abs(int(out[i])-int(pixels[i]))<=128,"SMAA erased a thin feature");
+        require(out[i]==out[i+1] && out[i]==out[i+2],"SMAA introduced a color cast");
+      }
+    }
+    require(mode<3 ? !changed : changed>12,"SMAA straight or diagonal edge response");
+  }
+  std::puts("[Metal check] SMAA: resize, straight edges, stairs, wires and alpha passed");
+}
 int checkMetalRenderer() {
+#ifndef FO2_NATIVE_ONLY
   cpuChecks();
+#endif
   Renderer renderer;
+  checkSceneAA(renderer);
+  checkBlendedVehicles(renderer);
+  checkVehiclePasses(renderer);
+  checkOverlays(renderer);
+  checkLitMaterials(renderer);
+  checkGeometryVersions(renderer);
+  checkSprites(renderer);
+  checkVehicleParts(renderer);
+  Renderer().checkSceneMotion();
+#ifndef FO2_NATIVE_ONLY
   fo2CheckMetalFixedShaders(&renderer);
   renderer.validateShader(testLiteralPS());
   renderer.validateShader(testLiteralPS(true));
@@ -1202,6 +1605,7 @@ fragment float4 nullCubePS(texturecube<float> image [[texture(0)]],sampler smp [
   std::puts("[Metal check] GPU: triangle, constants, depth, color mask, "
             "scissor, copy, partial clear, blend, alpha test, views, readback "
             "and submit passed");
+#endif
   return fo2CheckMetalAdapter();
 }
 } // namespace fo2render

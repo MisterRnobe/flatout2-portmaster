@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
 #include "ios_host.h"
@@ -35,6 +36,11 @@ UIStackView* launcherOptions;
 UISegmentedControl* renderControl;
 UISegmentedControl* fpsControl;
 UISwitch* ssrControl;
+#ifdef FO2_IOS_SCENE_PREVIEW
+UISegmentedControl* aaControl;
+constexpr std::array<std::string_view,3> aaModes{"SMAA","TAA","MetalFX"};
+NSString* const aaPreference = @"FO2SceneAA";
+#endif
 constexpr std::array<std::string_view, 3> renderSizes{"960x540", "1280x720", "1920x1080"};
 constexpr std::array<std::string_view, 2> fpsLimits{"30", "60"};
 NSString* const renderPreference = @"FO2RenderSize";
@@ -372,8 +378,21 @@ void showLauncher() {
     play.accessibilityIdentifier = @"launcher-play";
     [play.heightAnchor constraintEqualToConstant:46].active = YES;
 
+    UIStackView* rate = launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl);
+#ifdef FO2_IOS_SCENE_PREVIEW
+    aaControl = [[UISegmentedControl alloc] initWithItems:@[@"SMAA", @"TAA", @"MetalFX"]];
+    aaControl.accessibilityIdentifier = @"launcher-aa";
+    bool supported = [MTLFXTemporalScalerDescriptor supportsDevice:MTLCreateSystemDefaultDevice()];
+    [aaControl setEnabled:supported forSegmentAtIndex:2];
+    NSInteger saved = savedOption(aaModes, aaPreference);
+    aaControl.selectedSegmentIndex = saved==2 && !supported ? 0 : saved;
+    UIStackView* quality = launcherSetting(NSLocalizedString(@"Anti-aliasing", nil), aaControl);
+    rate = [[UIStackView alloc] initWithArrangedSubviews:@[rate, quality]];
+    rate.spacing = 12;
+    rate.distribution = UIStackViewDistributionFillProportionally;
+#endif
     launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
-        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl), reflections, play]];
+        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), rate, reflections, play]];
     launcherOptions.axis = UILayoutConstraintAxisVertical;
     launcherOptions.spacing = 12;
     UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
@@ -625,6 +644,15 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
         [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
         [defaults setBool:ssr forKey:ssrPreference];
+#ifdef FO2_IOS_SCENE_PREVIEW
+        auto aa=aaControl.selectedSegmentIndex;
+        if (aa>=0 && size_t(aa)<aaModes.size()) {
+            [defaults setObject:[NSString stringWithUTF8String:aaModes[aa].data()] forKey:aaPreference];
+            setenv("FO2_SCENE_METALFX",aa==2 ? "1" : "0",1);
+            setenv("FO2_SCENE_TAA",aa==1 ? "1" : "0",1);
+            std::printf("[FO2 IOS] scene AA: %s\n",aaModes[aa].data());
+        }
+#endif
     }
     writeResult(mode,"running",-1);
     CheckJob job;

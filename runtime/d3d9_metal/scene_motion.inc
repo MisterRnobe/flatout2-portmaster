@@ -1,0 +1,118 @@
+// Retain slices only until the current command buffer's HDR resolve. Previous
+// frames are represented by owned CPU snapshots, never recycled uniform pages.
+struct MotionDraw {
+    SceneParams params;
+    fo2scene::Matrix previous;
+    UniformSlice vb,ib,old;
+    uint64_t key;
+    uint32_t count;
+    bool strip;
+};
+struct alignas(16) MotionFrame {
+    fo2scene::Matrix camera,projection,oldCamera,oldProjection;
+    float viewport[4],jitter[4];
+};
+static_assert(sizeof(MotionFrame)==288);
+fo2scene::MotionHistory history;
+std::vector<MotionDraw> moving;
+id<MTLTexture> velocity=nil;
+id<MTLRenderPipelineState> cameraMotion=nil,objectMotion=nil,showMotion=nil;
+id<MTLDepthStencilState> equalDepth=nil;
+MTLPixelFormat motionDepth=MTLPixelFormatInvalid;
+bool motionActive=false,motionDone=false,motionFailed=false;
+uint64_t motionFrames=0,motionMatched=0,motionObjects=0,motionBodies=0,motionRims=0,motionChanged=0,driverPoses=0,springPoses=0,motionReplays=0;
+static int motionMode() {
+    static const int mode=[] {
+        auto s=std::getenv("FO2_SCENE_MOTION");
+        if (s && !std::strcmp(s,"debug")) return 2;
+        return s && !std::strcmp(s,"1") ? 1 : 0;
+    }();
+    return mode;
+}
+bool beginMotion(const fo2scene::Packet& packet) {
+    if ((!motionMode() && !temporalEnabled() && !fxActive) || motionFailed || motionDone || !unifiedActive || !passDepth) return false;
+    if (!motionActive) {
+        history.begin({packet.camera,packet.projection,unsigned(passDepth.width),unsigned(passDepth.height),frames});
+        beginTemporal();
+        motionActive=true;
+    }
+    return true;
+}
+bool prepareMotion() {
+    auto width=passDepth.width,height=passDepth.height;
+    if (!velocity || velocity.width!=width || velocity.height!=height)
+        velocity=postImage(width,height,MTLPixelFormatRG16Float);
+    if (!velocity) return false;
+    if (!cameraMotion) cameraMotion=postState(@"cameraMotionFS",velocity.pixelFormat);
+    if (motionMode()==2 && !showMotion) showMotion=postState(@"showMotionFS",hdrOutput.pixelFormat);
+    if (!cameraMotion || (motionMode()==2 && !showMotion)) return false;
+    if (!objectMotion || motionDepth!=passDepth.pixelFormat) {
+        motionDepth=passDepth.pixelFormat;
+        auto d=[MTLRenderPipelineDescriptor new];
+        d.vertexFunction=[nativeLibrary newFunctionWithName:@"objectMotionVS"];
+        d.fragmentFunction=[nativeLibrary newFunctionWithName:@"objectMotionFS"];
+        d.colorAttachments[0].pixelFormat=velocity.pixelFormat;
+        d.depthAttachmentPixelFormat=motionDepth;
+        NSError* err=nil;
+        objectMotion=[device newRenderPipelineStateWithDescriptor:d error:&err];
+        if (!objectMotion) { NSLog(@"Object motion pipeline: %@",err);return false; }
+        auto ds=[MTLDepthStencilDescriptor new];
+        ds.depthCompareFunction=MTLCompareFunctionEqual;
+        ds.depthWriteEnabled=NO;
+        equalDepth=[device newDepthStencilStateWithDescriptor:ds];
+    }
+    return equalDepth!=nil;
+}
+void finishMotion() {
+    if (!motionActive) return;
+    motionActive=false;
+    if (!prepareMotion()) {
+        motionFailed=true;
+        moving.clear();
+        NSLog(@"Scene motion vectors disabled");
+        return;
+    }
+    auto& a=history.current;
+    auto width=a.width,height=a.height;
+    auto& b=history.valid ? history.previous : a;
+    MotionFrame frame{a.camera,a.projection,b.camera,b.projection,{1.f/width,1.f/height,float(history.valid),0},{jitterX,jitterY,0,0}};
+    auto p=[MTLRenderPassDescriptor renderPassDescriptor];
+    p.colorAttachments[0].texture=velocity;
+    p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+    p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    auto e=[command renderCommandEncoderWithDescriptor:p];
+    e.label=@"Camera and sky motion";
+    [e setRenderPipelineState:cameraMotion];
+    [e setFragmentTexture:passDepth atIndex:0];
+    [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+    ++passes;
+    if (history.valid && !moving.empty()) {
+        p.colorAttachments[0].loadAction=MTLLoadActionLoad;
+        p.depthAttachment.texture=passDepth;
+        p.depthAttachment.loadAction=MTLLoadActionLoad;
+        p.depthAttachment.storeAction=MTLStoreActionStore;
+        e=[command renderCommandEncoderWithDescriptor:p];
+        e.label=@"Visible rigid and deforming object motion";
+        [e setViewport:MTLViewport{jitterX,jitterY,double(width),double(height),0,1}];
+        [e setDepthStencilState:equalDepth];
+        [e setRenderPipelineState:objectMotion];
+        [e setVertexBytes:&frame length:sizeof(frame) atIndex:4];
+        [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+        for (auto& draw:moving) {
+            if (draw.params.attributes && history.now.at(draw.key).ambiguous) draw.params.attributes=0;
+            [e setVertexBuffer:draw.vb.buffer offset:draw.vb.offset atIndex:0];
+            [e setVertexBytes:&draw.params length:sizeof(draw.params) atIndex:1];
+            [e setVertexBuffer:draw.old.buffer offset:draw.old.offset atIndex:2];
+            [e setVertexBytes:draw.previous.data() length:64 atIndex:3];
+            [e drawIndexedPrimitives:draw.strip?MTLPrimitiveTypeTriangleStrip:MTLPrimitiveTypeTriangle
+                indexCount:draw.count indexType:MTLIndexTypeUInt16 indexBuffer:draw.ib.buffer indexBufferOffset:draw.ib.offset];
+        }
+        [e endEncoding];
+        ++passes;
+    }
+    moving.clear();
+    motionDone=true;
+    ++motionFrames;
+}

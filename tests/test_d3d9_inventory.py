@@ -1,0 +1,38 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from d3d9_inventory import names, summarize
+
+
+class InventoryTest(unittest.TestCase):
+    def test_sdk_slots(self):
+        slots = names()
+        self.assertEqual(slots[2, 44], 'Device.SetTransform')
+        self.assertEqual(slots[2, 109], 'Device.SetPixelShaderConstantF')
+        self.assertEqual(slots[3, 19], 'Texture.LockRect')
+        self.assertEqual(slots[5, 2], 'Surface.Release')
+        self.assertEqual(slots[2, 118], 'Device.CreateQuery')
+
+    def test_counts(self):
+        frames, calls, active = summarize([
+            'other message',
+            '[FO2 D3D9] frame=1 frontend factory/0/0=2',
+            '[FO2 D3D9] frame=2 race deferred/2/44=10 shortcut/2/44=7',
+            '[FO2 D3D9] frame=3 race shortcut/2/44=3',
+            '[FO2 D3D9] frame=4 race',
+        ])
+        self.assertEqual(frames, {'frontend': 1, 'race': 3})
+        self.assertEqual(calls['race', 'shortcut', 2, 44], 10)
+        self.assertEqual(active['race', 'shortcut', 2, 44], 2)
+        self.assertEqual(active['race', 'deferred', 2, 44], 1)
+        self.assertEqual(sum(calls.values()), 22)
+
+    def test_missing_frame(self):
+        with self.assertRaises(ValueError):
+            summarize(['[FO2 D3D9] frame=2 race'])
+
+
+if __name__ == '__main__':
+    unittest.main()

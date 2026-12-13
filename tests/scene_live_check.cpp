@@ -1,0 +1,67 @@
+#include "../runtime/scene/live.h"
+#include <cassert>
+#include <cstdio>
+using namespace fo2scene;
+int main() {
+    Mesh part{};
+    part.stride=32;part.uvOffset=24;
+    assert(vehiclePartLayout(part));
+    part.uvOffset=0;
+    assert(!vehiclePartLayout(part));
+    part.uvOffset=24;part.stride=40;
+    assert(!vehiclePartLayout(part));
+    float points[9]={1,2,3,4,5,6,7,8,9};
+    uint16_t ids[3]={0,1,2};
+    resources.upload(1,false,36,0,points,36,false,false);
+    resources.upload(2,true,6,0,ids,6,false,false);
+    Mesh m{3,1,12,0,0,0,1,2,0,identity};
+    assert(bodyModeSupported("standard","off"));
+    assert(bodyModeSupported(nullptr,nullptr) && bodyModeSupported("standard",""));
+    assert(bodyModeSupported("ssr",nullptr) && !bodyModeSupported("rt",nullptr));
+    assert(bodyModeSupported("ssr","ssr-mask") && !bodyModeSupported("standard","depth"));
+    auto body=m;
+    body.stride=36; body.uvOffset=28;
+    assert(bodyLayout(body));
+    body.uvOffset=24;
+    assert(!bodyLayout(body));
+    body.stride=32;
+    assert(!bodyLayout(body));
+    Packet a,b;
+    assert(a.add(Mesh(m)));
+    assert(b.add(Mesh(m)));
+    assert(a.items[0].vertex==b.items[0].vertex);
+    float v=42;
+    resources.upload(1,false,36,4,&v,4,false,true);
+    Packet c;
+    assert(c.add(Mesh(m)));
+    assert(c.items[0].vertex!=a.items[0].vertex);
+    assert(!std::memcmp(a.items[0].vertices().data(),points,36));
+    assert(!std::memcmp(c.items[0].vertices().data()+4,&v,4));
+    resources.retire(1);
+    assert(!b.add(Mesh(m)));
+    resources.upload(1,false,36,4,&v,4,true,true);
+    assert(resources.get(1,false)->bytes[3]==0);
+    assert(!resources.get(1,true));
+    ids[2]=3;
+    resources.upload(2,true,6,0,ids,6,false,false);
+    assert(!b.add(Mesh(m)));
+    assert(a.items[0].valid());
+    m.updatedIndices={0,0,1,0,2,0};
+    m.ib=0;
+    assert(b.add(Mesh(m)));
+    m.start=UINT32_MAX;
+    assert(!b.add(Mesh(m)));
+    Streams cache;
+    std::vector<uint8_t> bytes{1,2};
+    assert(!cache.resolve(7,false,bytes));
+    assert(!cache.resolve(7,false,bytes));
+    cache.advance();
+    auto stable=cache.resolve(7,false,bytes);
+    assert(stable && bytes.empty());
+    bytes={3,4};
+    assert(!cache.resolve(7,false,bytes));
+    assert(stable->bytes[0]==1);
+    for (unsigned i=0;i<20;++i) cache.advance();
+    assert(!cache.resolve(7,false,bytes));
+    std::puts("Scene lifetime, partial updates, index bounds and handle recycling passed");
+}

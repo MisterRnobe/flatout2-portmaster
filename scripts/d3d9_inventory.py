@@ -1,0 +1,68 @@
+"""Summarize one FO2_D3D9_INVENTORY=1 run, including frames with zero calls."""
+import argparse
+from collections import Counter
+from pathlib import Path
+import re
+
+SDK = Path(__file__).resolve().parents[1] / 'runtime/sdk/include/dxvk/native/directx/d3d9.h'
+# Indexed by Kind in d3d9_bridge.cpp. The SDK repeats inherited slots.
+KINDS = ('', '', 'Device', 'Texture', 'CubeTexture', 'Surface', 'VertexBuffer',
+         'IndexBuffer', 'VertexShader', 'PixelShader', 'VertexDeclaration',
+         'StateBlock', 'Query', 'SwapChain', 'VolumeTexture', 'Volume')
+
+
+def names():
+    methods = {(0, 0): 'Direct3DCreate9'}
+    tables = re.split(r'DECLARE_INTERFACE_\(IDirect3D(\w*?)9,', SDK.read_text())
+    for name, body in zip(tables[1::2], tables[2::2]):
+        if name not in KINDS[1:]:
+            continue
+        kind = KINDS.index(name, 1)
+        slots = re.findall(r'^\s*STDMETHOD(?:_\([^,]+,\s*|\()(\w+)\)', body.split('};', 1)[0], re.M)
+        for index, slot in enumerate(slots):
+            methods[kind, index] = f"{name or 'D3D9'}.{slot}"
+    return methods
+
+
+def summarize(lines):
+    frames = Counter()
+    calls = Counter()
+    active = Counter()
+    for line in lines:
+        match = re.search(r'\[FO2 D3D9\] frame=(\d+) (race|frontend)(.*)', line)
+        if not match:
+            continue
+        number, phase, data = match.groups()
+        if int(number) != sum(frames.values()) + 1:
+            raise ValueError(f'Unexpected frame {number}. Supply a complete log from one run.')
+        frames[phase] += 1
+        for entry in data.split():
+            path, count = entry.split('=')
+            route, kind, method = path.split('/')
+            key = phase, route, int(kind), int(method)
+            calls[key] += int(count)
+            active[key] += 1
+    return frames, calls, active
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log', type=Path)
+    args = parser.parse_args()
+    with args.log.open(errors='replace') as source:
+        frames, calls, active = summarize(source)
+    if not frames:
+        parser.error('No FO2 D3D9 frames found')
+    methods = names()
+    for phase, total in frames.items():
+        print(f'{phase} ({total} frames)')
+        print('   calls   active   /frame  route     slot    method')
+        for key, count in calls.most_common():
+            section, route, kind, method = key
+            if section == phase:
+                slot = f'{kind}/{method}'
+                print(f'{count:8} {active[key]:8} {count/total:8.3f}  {route:9} {slot:7} {methods.get((kind, method), "?")}')
+
+
+if __name__ == '__main__':
+    main()

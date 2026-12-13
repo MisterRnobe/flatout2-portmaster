@@ -179,6 +179,16 @@ choices. The first launch defaults to 960×540 at 30 FPS with SSR off.
 The graphics mode is fixed when you tap **Play**. The in-game overlay shows
 the frame rate and `STANDARD` or `SSR`.
 All three render sizes keep the 16:9 Metal presentation.
+
+With the CMake option `FO2_IOS_SCENE_PREVIEW=ON`, the app uses native Metal
+shaders without MojoShader. Unsupported draws are logged and skipped.
+The launcher also saves
+a choice of SMAA (default), TAA or MetalFX. MetalFX is available on devices
+that support temporal scaling. At 1920×1080 it renders the unified scene
+at 1280×720 and reconstructs it before the HUD. SSR is independent of this
+choice. It uses visible scene color and depth for reflections on supported
+surfaces and cannot recover objects outside the frame.
+
 Automated play and race use the default unless passed `--ios-render=1280x720`
 and/or `--ios-fps=60`; these overrides leave the saved launcher choices intact.
 The iOS build uses rasterization and the launcher’s optional SSR. The lifted

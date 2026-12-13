@@ -29,9 +29,9 @@ case 34:{*argumentCount=6;return device->StretchRect(nativeObject<IDirect3DSurfa
 case 35:{*argumentCount=4;return device->ColorFill(nativeObject<IDirect3DSurface9>(args[1]),static_cast<const RECT*>(pointer(args[2])),static_cast<D3DCOLOR>(args[3]));}
 case 36:{*argumentCount=7;IDirect3DSurface9* object5=nullptr;if(args[6])throw std::runtime_error("D3D9 shared resource handles pending");HRESULT status=device->CreateOffscreenPlainSurface(static_cast<UINT>(args[1]),static_cast<UINT>(args[2]),static_cast<D3DFORMAT>(args[3]),static_cast<D3DPOOL>(args[4]),args[5]?&object5:nullptr,nullptr);if(args[5])write(args[5],SUCCEEDED(status)?wrap(object5,Kind::Surface):0);return status;}
 case 37:{*argumentCount=3;return device->SetRenderTarget(static_cast<DWORD>(args[1]),nativeObject<IDirect3DSurface9>(args[2]));}
-case 38:{*argumentCount=3;IDirect3DSurface9* object2=nullptr;HRESULT status=device->GetRenderTarget(static_cast<DWORD>(args[1]),args[2]?&object2:nullptr);if(args[2])write(args[2],SUCCEEDED(status)?wrap(object2,Kind::Surface):0);return status;}
+case 38:*argumentCount=3;return queryGuestTarget(device,method,args);
 case 39:{*argumentCount=2;return device->SetDepthStencilSurface(nativeObject<IDirect3DSurface9>(args[1]));}
-case 40:{*argumentCount=2;IDirect3DSurface9* object1=nullptr;HRESULT status=device->GetDepthStencilSurface(args[1]?&object1:nullptr);if(args[1]){uint32_t address=SUCCEEDED(status)?wrap(object1,Kind::Surface):0;write(args[1],address);retainInitialDepthDescriptor(args[1],address);}return status;}
+case 40:*argumentCount=2;return queryGuestTarget(device,method,args);
 case 41:{*argumentCount=1;return device->BeginScene();}
 case 42:{*argumentCount=1;return device->EndScene();}
 case 43:{*argumentCount=7;return device->Clear(static_cast<DWORD>(args[1]),static_cast<const D3DRECT*>(pointer(args[2])),static_cast<DWORD>(args[3]),static_cast<D3DCOLOR>(args[4]),floatValue(args[5]),static_cast<DWORD>(args[6]));}
@@ -77,12 +77,12 @@ case 82:{*argumentCount=7;return device->DrawIndexedPrimitive(static_cast<D3DPRI
 case 83:{*argumentCount=5;return device->DrawPrimitiveUP(static_cast<D3DPRIMITIVETYPE>(args[1]),static_cast<UINT>(args[2]),static_cast<const void*>(pointer(args[3])),static_cast<UINT>(args[4]));}
 case 84:{*argumentCount=9;return device->DrawIndexedPrimitiveUP(static_cast<D3DPRIMITIVETYPE>(args[1]),static_cast<UINT>(args[2]),static_cast<UINT>(args[3]),static_cast<UINT>(args[4]),static_cast<const void*>(pointer(args[5])),static_cast<D3DFORMAT>(args[6]),static_cast<const void*>(pointer(args[7])),static_cast<UINT>(args[8]));}
 case 85:{*argumentCount=7;return device->ProcessVertices(static_cast<UINT>(args[1]),static_cast<UINT>(args[2]),static_cast<UINT>(args[3]),nativeObject<IDirect3DVertexBuffer9>(args[4]),nativeObject<IDirect3DVertexDeclaration9>(args[5]),static_cast<DWORD>(args[6]));}
-case 86:{*argumentCount=3;IDirect3DVertexDeclaration9* object2=nullptr;noteVertexDeclaration(static_cast<const D3DVERTEXELEMENT9*>(pointer(args[1])));HRESULT status=device->CreateVertexDeclaration(static_cast<const D3DVERTEXELEMENT9*>(pointer(args[1])),args[2]?&object2:nullptr);if(args[2])write(args[2],SUCCEEDED(status)?wrap(object2,Kind::Declaration):0);return status;}
+case 86:*argumentCount=3;return createGuestProgram(device,method,args);
 case 87:{*argumentCount=2;return device->SetVertexDeclaration(nativeObject<IDirect3DVertexDeclaration9>(args[1]));}
 case 88:{*argumentCount=2;IDirect3DVertexDeclaration9* object1=nullptr;HRESULT status=device->GetVertexDeclaration(args[1]?&object1:nullptr);if(args[1])write(args[1],SUCCEEDED(status)?wrap(object1,Kind::Declaration):0);return status;}
 case 89:{*argumentCount=2;return device->SetFVF(static_cast<DWORD>(args[1]));}
 case 90:{*argumentCount=2;return device->GetFVF(static_cast<DWORD*>(pointer(args[1])));}
-case 91:{*argumentCount=3;IDirect3DVertexShader9* object2=nullptr;HRESULT status=device->CreateVertexShader(static_cast<const DWORD*>(pointer(args[1])),args[2]?&object2:nullptr);if(args[2])write(args[2],SUCCEEDED(status)?wrap(object2,Kind::VertexShader):0);return status;}
+case 91:*argumentCount=3;return createGuestProgram(device,method,args);
 case 92:{*argumentCount=2;return device->SetVertexShader(nativeObject<IDirect3DVertexShader9>(args[1]));}
 case 93:{*argumentCount=2;IDirect3DVertexShader9* object1=nullptr;HRESULT status=device->GetVertexShader(args[1]?&object1:nullptr);if(args[1])write(args[1],SUCCEEDED(status)?wrap(object1,Kind::VertexShader):0);return status;}
 case 94:{*argumentCount=4;return device->SetVertexShaderConstantF(static_cast<UINT>(args[1]),static_cast<const float*>(pointer(args[2])),static_cast<UINT>(args[3]));}
@@ -97,7 +97,7 @@ case 102:{*argumentCount=3;return device->SetStreamSourceFreq(static_cast<UINT>(
 case 103:{*argumentCount=3;return device->GetStreamSourceFreq(static_cast<UINT>(args[1]),static_cast<UINT*>(pointer(args[2])));}
 case 104:{*argumentCount=2;return device->SetIndices(nativeObject<IDirect3DIndexBuffer9>(args[1]));}
 case 105:{*argumentCount=2;IDirect3DIndexBuffer9* object1=nullptr;HRESULT status=device->GetIndices(args[1]?&object1:nullptr);if(args[1])write(args[1],SUCCEEDED(status)?wrap(object1,Kind::IndexBuffer):0);return status;}
-case 106:{*argumentCount=3;IDirect3DPixelShader9* object2=nullptr;HRESULT status=device->CreatePixelShader(static_cast<const DWORD*>(pointer(args[1])),args[2]?&object2:nullptr);if(args[2])write(args[2],SUCCEEDED(status)?wrap(object2,Kind::PixelShader):0);return status;}
+case 106:*argumentCount=3;return createGuestProgram(device,method,args);
 case 107:{*argumentCount=2;return device->SetPixelShader(nativeObject<IDirect3DPixelShader9>(args[1]));}
 case 108:{*argumentCount=2;IDirect3DPixelShader9* object1=nullptr;HRESULT status=device->GetPixelShader(args[1]?&object1:nullptr);if(args[1])write(args[1],SUCCEEDED(status)?wrap(object1,Kind::PixelShader):0);return status;}
 case 109:{*argumentCount=4;return device->SetPixelShaderConstantF(static_cast<UINT>(args[1]),static_cast<const float*>(pointer(args[2])),static_cast<UINT>(args[3]));}

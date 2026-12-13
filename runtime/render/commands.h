@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+namespace fo2scene { struct Packet; }
 namespace fo2render {
 using Bytes = std::vector<uint8_t>;
 struct Buffer {
@@ -17,6 +18,7 @@ struct Buffer {
   std::shared_ptr<void> gpu;
 };
 struct Image {
+  MaterialCue trackMaterial=MaterialCue::Unknown;
   std::shared_ptr<Image> parent;
   uint32_t baseLevel = 0, baseFace = 0;
   uint32_t width = 1, height = 1, levels = 1, faces = 1;
@@ -53,7 +55,7 @@ struct Shader {
   bool vertex = false;
   bool terrainSpecularMask = false;
   MaterialCue rtSurface = MaterialCue::Unknown;
-  bool driverSkin = false, traceMatrixPosition = false;
+  bool driverSkin = false, nativeDriverParameters = false, traceMatrixPosition = false;
   bool propDiffuseUV = false, propVertexColor = false;
   uint8_t physicalWaterFamily = 0;
   std::string source, entry;
@@ -138,10 +140,18 @@ struct Raster {
   float depthBias = 0, slopeBias = 0;
 };
 // Constant buffers must match the packed MSL uniforms of each shader.
+// Optional authored replacements. All maps share the body UVs. Parameters
+// store roughness, metallic and clearcoat in RGB. No model-specific defaults.
+struct VehicleMaps {
+  std::shared_ptr<Image> paint,damage,normal,parameters;
+};
 struct Draw {
+  std::shared_ptr<const VehicleMaps> vehicleMaps;
   std::shared_ptr<Image> color, depth, materialTarget;
   MaterialHint material;
   bool captureMaterial=false,waterBasisValid=false,hudBoundary=false;
+  enum class Origin { Device, Scene, Renderer };
+  Origin origin=Origin::Device;
   bool rayOnly=false;
   bool rayOnlyDetached=false;
   uint32_t physicalWaterAsset=0; // Semantic collision identity captured with this draw.
@@ -175,8 +185,13 @@ public:
   void attach(void *sdlWindow);
   void resize(uint32_t, uint32_t);
   void overlay(const std::shared_ptr<Image> &, const char *);
+  void checkSceneMotion();
+  void checkSceneAA(const std::shared_ptr<Image>&,const std::shared_ptr<Image>&);
   void validateShader(const std::shared_ptr<Shader> &);
   void draw(const Draw &);
+  bool drawScene(const fo2scene::Packet&,const std::shared_ptr<Image>&,const std::shared_ptr<Image>&,
+                 const std::shared_ptr<Image>&,const std::shared_ptr<Image>&,
+                 const std::array<std::shared_ptr<Image>,2>&,const std::array<std::shared_ptr<Image>,3>&);
   void clear(const std::shared_ptr<Image> &, const std::shared_ptr<Image> &,
              uint32_t, const float *, float, uint32_t,
              const uint32_t *rect = nullptr);
@@ -193,16 +208,14 @@ public:
   std::string deviceName() const;
   uint64_t frames() const;
 };
-std::shared_ptr<Shader> translateShader(const std::vector<uint8_t> &, bool,
-                                        uint32_t colorMask = 0,
-                                        uint32_t cubeMask = 0,
-                                        bool vertexFog = false);
-Bytes packConstants(const Shader &, const float *, const int32_t *,
-                    const uint32_t *);
+#ifndef FO2_NATIVE_ONLY
 int checkMetalShaders(const char *directory, bool gpu);
+#endif
 int checkMetalRenderer();
+#ifndef FO2_NATIVE_ONLY
 int checkMetalWaterTrace();
 int checkMetalRayTracing(bool gpu=true);
 int checkMetalRayTracingScene(const char* directory,bool gpu=true);
 int replayTraceMismatch(const char* directory);
+#endif
 } // namespace fo2render

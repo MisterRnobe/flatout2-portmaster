@@ -1,5 +1,6 @@
 #pragma once
 #include "trace_mesh_cache.h"
+#include "material_parameters.h"
 #include "trace_prop_material.h"
 #include "trace_scene.h"
 #include "trace_car_material.h"
@@ -29,7 +30,8 @@ inline std::array<std::array<double,4>,4> tracePositionMatrix(const Draw& d,unsi
 // c33..36. Only the raw mesh is cached; palette, indices and weights are read
 // from the submitted draw before any buffer can be reused by the next frame.
 inline std::shared_ptr<const TraceMesh> traceDriverPose(const Draw& d,const TraceMesh& raw){
-  if(d.vsConstants.size()!=256*16 || raw.positions.size()>16384)
+  const bool native=d.vs && d.vs->nativeDriverParameters;
+  if(d.vsConstants.size()!=(native ? sizeof(DriverParameters) : 256*16) || raw.positions.size()>16384)
     throw std::runtime_error("Unexpected driver palette or vertex count");
   const Attribute* color=nullptr;
   for(const auto& a:d.attributes)if(a.slot==2)color=&a;
@@ -37,8 +39,14 @@ inline std::shared_ptr<const TraceMesh> traceDriverPose(const Draw& d,const Trac
     throw std::runtime_error("Missing driver bone attributes");
   const auto stride=d.strides[color->stream];
   if(uint64_t(color->offset)+4>stride)throw std::runtime_error("Invalid driver bone stride");
-  std::array<std::array<float,4>,256> registers;
-  std::memcpy(registers.data(),d.vsConstants.data(),sizeof registers);
+  DriverParameters pose{};
+  if (native) {
+    std::memcpy(&pose,d.vsConstants.data(),sizeof pose);
+  } else {
+    // The translated RT program still supplies its original register file.
+    std::memcpy(pose.boneScale,d.vsConstants.data()+32*16,sizeof pose.boneScale);
+    std::memcpy(pose.bones,d.vsConstants.data()+37*16,sizeof pose.bones);
+  }
   auto posed=std::make_shared<TraceMesh>(raw);
   auto sources=traceSourceIndices(d,raw.positions.size());
   const auto& bytes=d.streams[color->stream]->bytes;
@@ -46,16 +54,16 @@ inline std::shared_ptr<const TraceMesh> traceDriverPose(const Draw& d,const Trac
     uint64_t at=uint64_t(d.offsets[color->stream])+color->offset+uint64_t(sources[i])*stride;
     if(at>bytes.size()||bytes.size()-at<4)throw std::runtime_error("Invalid driver bone vertex");
     const auto* bgra=bytes.data()+at;
-    const auto& scale=registers[32];
+    const auto& scale=pose.boneScale;
     // Match the translated VS's D3DCOLOR swizzle and truncating address register.
     const float offsets[]={float(bgra[0])/255*scale[2],float(bgra[2])/255*scale[0]};
     const float weights[]={float(bgra[1])/255*scale[1],float(bgra[3])/255*scale[3]};
     std::array<float,4> world{};
     for(unsigned bone=0;bone<2;++bone){
       if(!(offsets[bone]>=0 && offsets[bone]<216))throw std::runtime_error("Driver bone address out of range");
-      unsigned base=37+unsigned(offsets[bone]);
+      unsigned base=unsigned(offsets[bone]);
       for(unsigned r=0;r<4;++r){
-        const auto& row=registers[base+r];
+        const auto& row=pose.bones[base+r];
         const auto& v=raw.positions[i];
         world[r]+=weights[bone]*(v[0]*row[0]+v[1]*row[1]+v[2]*row[2]+row[3]);
       }
@@ -96,11 +104,11 @@ struct LiveTracePart {
   std::shared_ptr<const TraceMesh> mesh;
   std::array<std::array<double,4>,4> rows;
   std::array<float,4> projection;uint32_t meshId=0;
-  std::shared_ptr<const TraceCarMaterial> car;
+  std::shared_ptr<const TraceCarMaterial> car{};
   bool rayOnly=false;
   bool detached=false;
   bool driver=false;
-  std::shared_ptr<const TracePropMaterial> prop;
+  std::shared_ptr<const TracePropMaterial> prop{};
   bool poolTile=false;
 };
 struct LiveTraceCarRange {std::shared_ptr<const TraceCarMaterial> material;uint32_t firstTriangle=0,triangles=0,baseVertex=0,vertices=0;};
@@ -166,7 +174,7 @@ struct LiveTraceLimits {uint32_t draws=traceSceneMaxDraws,inputElements=1500000,
 // Each frame starts empty. Immutable raw meshes and copied draw matrices may
 // be merged/transformed later by the worker; no game buffers cross threads.
 class LiveTraceScene {
-  struct Group {std::shared_ptr<Image> color,depth;TraceScene scene;std::vector<LiveTracePart> parts;size_t triangles=0;};
+  struct Group {std::shared_ptr<Image> color,depth;TraceScene scene;std::vector<LiveTracePart> parts{};size_t triangles=0;};
   bool on=false,armed=false;uint32_t warmup=0,completed=0,interval=120,sampleLimit=3;
   uint32_t initialWarmup=120;bool warming=true;LiveTraceLimits limits;
   uint32_t inputWork=0,vertexWork=0,triangleWork=0;
@@ -281,7 +289,7 @@ public:
     if(!d.vs||(!d.vs->driverSkin&&!(wholeScene&&d.vs->traceMatrixPosition)&&!traceLinearProgram(*d.vs,wholeScene||d.physicalWaterAsset==stuntPoolCollision))){++stats.unknown;return;}
     if(!d.debugProjection.valid){++stats.invalid;return;}
     try{
-      auto rows=tracePositionMatrix(d,d.vs->driverSkin?33:0);auto projection=traceMatrixProjection(rows);
+      auto rows=tracePositionMatrix(d,d.vs->driverSkin && !d.vs->nativeDriverParameters ? 33 : 0);auto projection=traceMatrixProjection(rows);
       if(!traceProjectionMatches(projection,d.debugProjection.values)){++stats.otherProjection;return;}
       size_t group=0;while(group<groups.size()&&(groups[group].color!=d.color||groups[group].depth!=d.depth))++group;
       if(group==groups.size()){

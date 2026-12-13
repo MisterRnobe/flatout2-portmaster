@@ -1,0 +1,105 @@
+// Called after the native library and depth state exist. All resources are
+// encoded on the same command queue as the subsequent color pass.
+if (useShadow && impl->sunView.lock()!=packet.shadow) {
+    auto renderSun=[&]()->bool {
+        if (!impl->sunPipeline) {
+            NSError* error=nil;
+            auto desc=[MTLRenderPipelineDescriptor new];
+            desc.vertexFunction=[impl->nativeLibrary newFunctionWithName:@"sunVS"];
+            desc.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+            impl->sunPipeline=[impl->device newRenderPipelineStateWithDescriptor:desc error:&error];
+            if (!impl->sunPipeline) {
+                NSLog(@"Sun pipeline unavailable: %@",error);
+                return false;
+            }
+            auto map=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                 width:2*fo2scene::shadowSize height:fo2scene::shadowSize mipmapped:NO];
+            map.storageMode=MTLStorageModePrivate;
+            map.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+            impl->sunMap=[impl->device newTextureWithDescriptor:map];
+            if (!impl->sunMap) return false;
+        }
+        id<MTLTexture> alphaMaps[2]={nil,nil};
+        if (packet.shadow->foliage) {
+            if (!impl->leafPipeline) {
+                NSError* error=nil;
+                auto desc=[MTLRenderPipelineDescriptor new];
+                desc.vertexFunction=[impl->nativeLibrary newFunctionWithName:@"leafVS"];
+                desc.fragmentFunction=[impl->nativeLibrary newFunctionWithName:@"leafDepthFS"];
+                desc.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+                impl->leafPipeline=[impl->device newRenderPipelineStateWithDescriptor:desc error:&error];
+                if (!impl->leafPipeline) {
+                    NSLog(@"Leaf depth pipeline unavailable: %@",error);
+                    return false;
+                }
+            }
+            for (unsigned i=0;i<2;++i) alphaMaps[i]=impl->image(leaves[i]);
+        }
+        // Upload streamed/deformed geometry only once even when both tiles use it.
+        struct Geometry { Slice vb,ib; };
+        std::vector<Geometry> geometry;
+        geometry.reserve(packet.shadow->items.size());
+        for (auto& item:packet.shadow->items) {
+            auto& m=item.mesh;
+            auto vb=bind(item.vertex,item.vertices(),size_t(item.first())*m.stride,size_t(m.vertices)*m.stride);
+            auto ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
+            if (!vb.buffer || !ib.buffer) return false;
+            geometry.push_back({vb,ib});
+        }
+        impl->endPass();
+        impl->begin();
+        auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+        pass.depthAttachment.texture=impl->sunMap;
+        pass.depthAttachment.loadAction=MTLLoadActionClear;
+        pass.depthAttachment.clearDepth=1;
+        pass.depthAttachment.storeAction=MTLStoreActionStore;
+        auto shadowEncoder=[impl->command renderCommandEncoderWithDescriptor:pass];
+        if (!shadowEncoder) return false;
+        shadowEncoder.label=@"Native sun shadows";
+        [shadowEncoder setRenderPipelineState:impl->sunPipeline];
+        [shadowEncoder setDepthStencilState:impl->nativeDepth];
+        [shadowEncoder setDepthBias:1 slopeScale:1.25f clamp:0];
+        static const bool leavesOnly=[] {
+            auto mode=std::getenv("FO2_SCENE_SHADOWS");
+            return mode && !std::strcmp(mode,"foliage");
+        }();
+        constexpr unsigned size=fo2scene::shadowSize;
+        for (unsigned tile=0;tile<2;++tile) {
+            [shadowEncoder setViewport:MTLViewport{double(tile*size),0,size,size,0,1}];
+            [shadowEncoder setScissorRect:MTLScissorRect{tile*size,0,size,size}];
+            [shadowEncoder setVertexBytes:packet.shadow->projections[tile].data() length:64 atIndex:2];
+            int current=-1;
+            for (size_t i:packet.shadow->draws[tile]) {
+                unsigned leaf=packet.shadow->cutouts[i];
+                if (leavesOnly && !leaf) continue;
+                if (leaf>2 || (leaf && !alphaMaps[leaf-1])) continue;
+                if (current!=int(leaf)) {
+                    [shadowEncoder setRenderPipelineState:(leaf ? impl->leafPipeline : impl->sunPipeline)];
+                    if (leaf) [shadowEncoder setFragmentTexture:alphaMaps[leaf-1] atIndex:0];
+                    current=int(leaf);
+                }
+                auto& item=packet.shadow->items[i];
+                auto& m=item.mesh;
+                auto& vb=geometry[i].vb;
+                auto& ib=geometry[i].ib;
+                struct alignas(16) SunParams {
+                    fo2scene::Matrix world;
+                    uint32_t stride,minimum,pad[2];
+                } params{m.world,m.stride/4,m.minimum,{}};
+                [shadowEncoder setVertexBuffer:vb.buffer offset:vb.offset atIndex:0];
+                [shadowEncoder setVertexBytes:&params length:sizeof(params) atIndex:1];
+                [shadowEncoder drawIndexedPrimitives:m.strip?MTLPrimitiveTypeTriangleStrip:MTLPrimitiveTypeTriangle
+                    indexCount:item.count() indexType:MTLIndexTypeUInt16
+                    indexBuffer:ib.buffer indexBufferOffset:ib.offset];
+            }
+        }
+        [shadowEncoder endEncoding];
+        return true;
+    };
+    if (renderSun()) impl->sunView=packet.shadow;
+    else {
+        impl->sunFailed=true;
+        NSLog(@"Sun shadows disabled, continuing with direct lighting");
+        return drawScene(packet,color,depth,baseColor,detail,leaves,bodyMaps);
+    }
+}

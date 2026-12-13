@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 namespace fo2test {
@@ -8,9 +9,9 @@ namespace fo2test {
 // isolated water scenario. Use the game's single-race event path directly;
 // never confirm the default Career item or infer success from arbitrary physics.
 class AutoRaceMenuScript {
-  bool enabled_,derby_;uint32_t buffer_=0;size_t offset_=0;
+  bool enabled_,derby_,forest_;uint32_t buffer_=0;size_t offset_=0;
 public:
-  explicit AutoRaceMenuScript(bool enabled,bool derby=false):enabled_(enabled),derby_(derby){}
+  explicit AutoRaceMenuScript(bool enabled,bool derby=false,bool forest=false):enabled_(enabled),derby_(derby),forest_(forest){}
   std::string read(uint32_t buffer,std::string_view chunk){
     if(!enabled_)return {};
     if(!chunk.empty()){
@@ -18,8 +19,11 @@ public:
       return {};
     }
     if(!buffer_||buffer_!=buffer)return {};
-    const std::string id=derby_?"56":"16";
-    const std::string path=derby_?"data/Tracks/Derby/Derby5/A/":"data/Tracks/Canal/Canal1/A/";
+    const auto car=std::getenv("FO2_TEST_FLATMOBILE");
+    const auto rocket=std::getenv("FO2_TEST_ROCKET");
+    const std::string selection=rocket && std::string_view(rocket)=="1" ? "43" : car && std::string_view(car)=="1" ? "40" : "cars[1].index";
+    const std::string id=forest_?"1":derby_?"56":"16";
+    const std::string path=forest_?"data/Tracks/Forest/Forest1/A/":derby_?"data/Tracks/Derby/Derby5/A/":"data/Tracks/Canal/Canal1/A/";
     const std::string text=
       "\nif menu_singleplayer and menu_singleplayer.update then\n"
       "local previous=menu_singleplayer.update\n"
@@ -28,7 +32,7 @@ public:
       "local cars=CarlistAllUnlocked()\nif cars and cars[1] and cars[1].index then\n"
       "FO2TestRaceStarted=true\nGameFlow.ClearRace()\n"
       "db.GameFlow.PreRace.Mode=GM_SINGLE_RACE\n"
-      "db.GameFlow.PreRace.Car=cars[1].index\n"
+      "db.GameFlow.PreRace.Car="+selection+"\n"
       "db.GameFlow.PreRace.CarSkin=1\ndb.GameFlow.PreRace.Level="+id+"\n"
       "Event:PostEvent(event(EVENT_RACE_BEGIN))\nend\nend\nend\nend\n";
     if(offset_>=text.size()){buffer_=0;return {};}
