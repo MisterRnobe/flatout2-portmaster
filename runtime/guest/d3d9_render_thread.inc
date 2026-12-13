@@ -1,15 +1,8 @@
-// R36S: D3D9 render thread (included by d3d9_bridge.cpp after dispatchGuestD3D9Inner).
-//
-// The dedicated render thread processes D3D9 calls and owns the backend's render state:
-//  - "deferred" calls (state setters, shader constants, draws, Present, texture AddRef/Release, state
-//    block Capture/Apply) are queued and return D3D_OK at once. Arguments are resolved to native
-//    objects and any data they point at (matrices, constants, user-pointer vertices...) is copied
-//    into a per-frame arena, because the guest may reuse that memory as soon as the call returns.
-//  - every other call is synchronous: the queue drains, the call runs on the render thread through the
-//    normal dispatcher, and the guest waits for its result.
-// The guest builds frame N+1 while the render thread executes frame N (at most one frame in flight:
-// Present N waits for Present N-1). The render thread owns GPU work. Enqueue-time lookups use the bridge maps while it executes deferred commands.
-// NFSU2_RENDER_THREAD=0 disables it.
+// Guest-side ABI translation and the render FIFO. Asynchronous draws,
+// transfers, state changes and presentation use native commands. Guest
+// pointers are resolved or copied before submission. Queries requiring
+// immediate results still use the synchronous compatibility dispatcher.
+// The guest may build one frame ahead. NFSU2_RENDER_THREAD=0 disables it.
 #if defined(NFS_R36S)
 #include <condition_variable>
 #include <deque>
@@ -20,13 +13,33 @@
 extern "C" void d3d9NoteGameThread();
 
 namespace rt {
-enum Op:uint16_t {OpDevice,OpAddRef,OpRelease,OpStateBlock,OpSync,OpFunction,OpRefDelta,OpBufferUpdate,OpTexUpload,OpInstancedDraw,OpSurfaceUpload,
+enum Op:uint16_t {OpPresent,OpClear,OpTransfer,OpDraw,OpRelease,OpStateBlock,OpSync,OpFunction,OpBufferUpdate,OpTexUpload,OpInstancedDraw,OpSurfaceUpload,OpScene,OpMaterialBatch,OpBindVertices,OpBindIndices,OpStateUpdate,
 #ifdef FO2_IOS
     OpCarProbeCamera,
 #endif
+    OpCount
 };
 struct SyncSlot {uint32_t token=0;const uint32_t* args=nullptr;uint32_t count=0;uint32_t result=0;std::exception_ptr error;std::function<void()> fn;std::atomic<bool> done{false};};
-struct Cmd {uint16_t op;uint16_t method;uint32_t a[9];const void* p0;const void* p1;void* obj;void* obj2;SyncSlot* sync;uint8_t rayOnly=0;};
+struct Cmd {
+    uint16_t op,detail;
+    uint32_t a[9];
+    const void* p0;
+    const void* p1;
+    void* obj;
+    void* obj2;
+    SyncSlot* sync;
+    uint8_t rayOnly=0;
+    template<class T> void store(const T& value) {
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T)<=sizeof a);
+        std::memcpy(a,&value,sizeof value);
+    }
+    template<class T> T load() const {
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T)<=sizeof a);
+        T value;
+        std::memcpy(&value,a,sizeof value);
+        return value;
+    }
+};
 
 // Ring of queued calls (FO2_QUEUE_BITS, default 16: 65536 calls). A ring small enough for the L2 (12 bits)
 // was measured in Alien Shooter 2: the cache misses on the stores went, but the game thread then waited on a
@@ -44,6 +57,18 @@ bool enabled=false;
 struct Arena {std::vector<uint8_t> buf;size_t used=0;};
 Arena arenas[2];
 int arenaIndex=0;
+// Stable addresses while the previous frame is consumed. Release after the
+// existing Present fence, even for groups that never emitted a draw.
+struct SceneGroup {
+    fo2scene::Packet packet;
+    IUnknown *base,*detail;
+    std::array<IUnknown*,2> leaves;
+    std::array<IUnknown*,3> body;
+    fo2scene::PostGate* post;
+};
+std::deque<SceneGroup> sceneGroups[2];
+fo2scene::PostGate postGates[2];
+bool postFailed=false;
 
 // Redundant-call filter on the game thread. The game re-sets the same render/sampler/stage states,
 // shaders and textures constantly (~18k state calls per race frame); a shadow of what was last queued
@@ -55,8 +80,8 @@ struct Shadow {
     uint32_t ss[16][16];bool ssValid[16][16];
     uint32_t tss[8][33];bool tssValid[8][33];
     uint32_t tex[16];uint64_t texEpoch[16];bool texValid[16];
-    uint32_t vs,ps,decl,fvf,ib;uint64_t vsE,psE,declE,ibE;bool vsValid,psValid,declValid,fvfValid,ibValid;
-    uint32_t sb[4][3];uint64_t sbE[4];bool sbValid[4];
+    uint32_t vs,ps,decl,fvf;uint64_t vsE,psE,declE;bool vsValid,psValid,declValid,fvfValid;
+    fo2guest::BufferBindings buffers;
     float vsc[256][4];bool vscValid[256];
     float psc[32][4];bool pscValid[32];
 };
@@ -66,9 +91,9 @@ void forgetShadow(){
     if(!shadow){shadow=new Shadow;std::memset(shadow,0,sizeof(Shadow));return;}
     Shadow& s=*shadow;
     std::memset(s.rsValid,0,sizeof s.rsValid);std::memset(s.ssValid,0,sizeof s.ssValid);std::memset(s.tssValid,0,sizeof s.tssValid);
-    std::memset(s.texValid,0,sizeof s.texValid);std::memset(s.sbValid,0,sizeof s.sbValid);
+    std::memset(s.texValid,0,sizeof s.texValid);s.buffers.invalidate();
     std::memset(s.vscValid,0,sizeof s.vscValid);std::memset(s.pscValid,0,sizeof s.pscValid);
-    s.vsValid=s.psValid=s.declValid=s.fvfValid=s.ibValid=false;
+    s.vsValid=s.psValid=s.declValid=s.fvfValid=false;
 }
 uint64_t filtered=0;
 // GetViewport (Alien Shooter 2: ~26 a frame) answered from the last viewport set or read, without a synchronous
@@ -80,11 +105,7 @@ std::unordered_map<uint32_t,IUnknown*> plainSurfaces;   // CreateOffscreenPlainS
 struct BlockViewport {bool has=false,known=false;D3DVIEWPORT9 value{};};
 std::unordered_map<uint32_t,BlockViewport> blockViewports;
 bool recordingBlock=false;BlockViewport recorded;
-// Reference counts: the game AddRefs/Releases textures thousands of times per frame in pairs. Only the
-// net change per object reaches the render thread, at the next synchronous call or Present (a final
-// Release is always synchronous, so no object can be destroyed while queued commands use it).
-std::vector<Object*> refDirty;  // objects with a pending refDelta (Object nodes are stable; erasure is synchronous)
-void flushRefDeltas();
+
 
 void drain();
 void* allocateData(size_t bytes){
@@ -133,16 +154,14 @@ void push(const Cmd& c,bool urgent=false){
     // writing now (push was 6% of the game thread in a race). The render thread does the same for reading (loop).
     {const char* ahead=reinterpret_cast<const char*>(&queue[(h+4)&(queueSize-1)]);__builtin_prefetch(ahead,1,3);__builtin_prefetch(ahead+64,1,3);}
     queue[h&(queueSize-1)]=c;
-#ifdef FO2_METAL
     queue[h&(queueSize-1)].rayOnly=static_cast<uint8_t>(fo2OffcameraRayOnlyDraw());
-#endif
     head.store(h+1,std::memory_order_release);
     if(urgent||((h+1)&255u)==0)wake();
 }
-void flushRefDeltas(){
-    if(refDirty.empty())return;
-    fo2render::flushReferenceDeltas(refDirty,[](IUnknown* native,int32_t delta){
-        Cmd c{};c.op=OpRefDelta;c.obj=native;c.a[0]=static_cast<uint32_t>(delta);push(c);
+// Transfer the handle's single owner to the FIFO after its last use.
+void retireQueued(uint32_t handle){
+    retireGuestObject(handle,[](IUnknown* native){
+        Cmd c{};c.op=OpRelease;c.obj=native;push(c);
     });
 }
 void drain(){
@@ -161,6 +180,9 @@ struct DecodeJob {
     std::vector<uint8_t> pixels;   // RGBA8
     std::vector<uint8_t> rgb565;   // the same pixels as RGB565 when every texel is opaque, else empty
     bool done=false;bool started=false;  // under DecodePool::mutex
+    // Unlike the native wrapper, the guest handle may retire before execution.
+    std::shared_ptr<CompressedTexture> shadow;
+    bool submitted=false;
 };
 class DecodePool {
     std::mutex mutex;std::condition_variable workAvailable,jobFinished;
@@ -205,6 +227,14 @@ public:
 DecodePool decodePool;
 std::vector<uint8_t> instancePayload;   // nfsD3dDrawInstanced scratch (game thread)
 uint64_t statPushed=0,statSyncs=0;
+struct BindingStats { unsigned vertices=0,indices=0,elided=0; };
+BindingStats bindingStats;
+struct StateStats { unsigned direct=0,noTable=0,noSlot=0,tableHits=0,tableMisses=0,otherHandles=0,texture=0,constants=0,program=0,pipeline=0,legacy=0,blocks=0,directBlocks=0,cached=0,reads=0; };
+StateStats stateStats;
+struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; };
+ReferenceStats referenceStats;
+struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0; };
+ResourceStats resourceStats;
 std::unordered_map<uint32_t,uint32_t> syncCounts;  // per token, logged every 600 frames
 struct HudRec;void hudRecordInvalidate();extern bool hudRecording;
 extern bool capActive,capBad;
@@ -214,7 +244,7 @@ uint32_t syncCall(uint32_t token,const uint32_t* args,uint32_t* count){
     if(hudRecording)hudRecordInvalidate();
     if(passMode==2)passConflict=true;
     if(capActive)capBad=true;
-    flushRefDeltas();forgetShadow();++statSyncs;
+    forgetShadow();++statSyncs;
     SyncSlot slot;slot.token=token;slot.args=args;
     Cmd c{};c.op=OpSync;c.sync=&slot;push(c,true);
     nfsWaitAdd(5,1);syncCounts[token]++;
@@ -226,113 +256,107 @@ uint32_t syncCall(uint32_t token,const uint32_t* args,uint32_t* count){
     waitDone([&]{return slot.done.load(std::memory_order_acquire);},50,1);
     if(slot.error)std::rethrow_exception(slot.error);
     if(token==methodBase+2*4096+48*16&&slot.result==0&&args[1]){std::memcpy(&viewportShadow,pointer(args[1]),sizeof(D3DVIEWPORT9));viewportKnown=true;}
-    if(syncKind==2&&slot.result==0){
-        if(syncMethod==59&&args[2])   // created with the current state captured
-            blockViewports[*static_cast<const uint32_t*>(pointer(args[2]))]=BlockViewport{args[1]==D3DSBT_ALL,viewportKnown,viewportShadow};
-        if(syncMethod==60){recordingBlock=true;recorded=BlockViewport{};}
-        if(syncMethod==61&&args[1]){recordingBlock=false;blockViewports[*static_cast<const uint32_t*>(pointer(args[1]))]=recorded;}
-    }
+    if(syncKind==11 && syncMethod==2 && !slot.result)blockViewports.erase(args[0]);
     if(syncKind==2&&(syncMethod==37||syncMethod==47))viewportKnown=false;   // set through this path: read it back
     *count=slot.count;return slot.result;
 }
-void runOnRenderThread(std::function<void()> fn){
+void submitFunction(std::function<void()> fn,bool invalidate){
     if(hudRecording)hudRecordInvalidate();
     if(!enabled){fn();return;}
-    flushRefDeltas();forgetShadow();
+    if(invalidate)forgetShadow();
     SyncSlot slot;slot.fn=std::move(fn);
     Cmd c{};c.op=OpFunction;c.sync=&slot;push(c,true);
     waitDone([&]{return slot.done.load(std::memory_order_acquire);});
     if(slot.error)std::rethrow_exception(slot.error);
 }
 
-UINT vertexCount(D3DPRIMITIVETYPE t,UINT n){
-    switch(t){case D3DPT_POINTLIST:return n;case D3DPT_LINELIST:return n*2;case D3DPT_LINESTRIP:return n+1;
-        case D3DPT_TRIANGLELIST:return n*3;case D3DPT_TRIANGLESTRIP:case D3DPT_TRIANGLEFAN:return n+2;default:return 0;}
-}
-float f32(uint32_t bits){float v;std::memcpy(&v,&bits,4);return v;}
+void runOnRenderThread(std::function<void()> fn){submitFunction(std::move(fn),true);}
 
-void execDevice(const Cmd& c){
-    auto d=static_cast<IDirect3DDevice9*>(c.obj);const uint32_t* a=c.a;
-    switch(c.method){
-    case 17:d->Present(static_cast<const RECT*>(c.p0),static_cast<const RECT*>(c.p1),reinterpret_cast<HWND>(c.obj2),nullptr);
-        presentsDone.fetch_add(1,std::memory_order_release);{std::lock_guard<std::mutex> l(doneMutex);}doneCv.notify_all();break;
-    case 30:{POINT p{LONG(int32_t(a[6])),LONG(int32_t(a[7]))};   // UpdateSurface (tryDeferImpl): obj2 source, p1 destination
-        d->UpdateSurface(static_cast<IDirect3DSurface9*>(c.obj2),static_cast<const RECT*>(c.p0),static_cast<IDirect3DSurface9*>(const_cast<void*>(c.p1)),a[8]?&p:nullptr);break;}
-    case 32:d->GetRenderTargetData(static_cast<IDirect3DSurface9*>(c.obj2),static_cast<IDirect3DSurface9*>(const_cast<void*>(c.p1)));break;
-    case 34:{const RECT* r=static_cast<const RECT*>(c.p0);   // StretchRect (tryDeferImpl): obj2 source, p1 destination
-        d->StretchRect(static_cast<IDirect3DSurface9*>(c.obj2),(a[6]&1)?&r[0]:nullptr,static_cast<IDirect3DSurface9*>(const_cast<void*>(c.p1)),(a[6]&2)?&r[1]:nullptr,static_cast<D3DTEXTUREFILTERTYPE>(a[5]));break;}
-    case 37:d->SetRenderTarget(a[1],static_cast<IDirect3DSurface9*>(c.obj2));break;
-    case 39:d->SetDepthStencilSurface(static_cast<IDirect3DSurface9*>(c.obj2));break;
-    case 41:d->BeginScene();break;
-    case 42:d->EndScene();break;
-    case 43:d->Clear(a[1],static_cast<const D3DRECT*>(c.p0),a[3],a[4],f32(a[5]),a[6]);break;
-    case 44:d->SetTransform(static_cast<D3DTRANSFORMSTATETYPE>(a[1]),static_cast<const D3DMATRIX*>(c.p0));break;
-    case 46:d->MultiplyTransform(static_cast<D3DTRANSFORMSTATETYPE>(a[1]),static_cast<const D3DMATRIX*>(c.p0));break;
-    case 47:d->SetViewport(static_cast<const D3DVIEWPORT9*>(c.p0));break;
-    case 49:d->SetMaterial(static_cast<const D3DMATERIAL9*>(c.p0));break;
-    case 51:d->SetLight(a[1],static_cast<const D3DLIGHT9*>(c.p0));break;
-    case 53:d->LightEnable(a[1],a[2]);break;
-    case 55:d->SetClipPlane(a[1],static_cast<const float*>(c.p0));break;
-    case 57:d->SetRenderState(static_cast<D3DRENDERSTATETYPE>(a[1]),a[2]);break;
-    case 65:d->SetTexture(a[1],static_cast<IDirect3DBaseTexture9*>(c.obj2));break;
-    case 67:d->SetTextureStageState(a[1],static_cast<D3DTEXTURESTAGESTATETYPE>(a[2]),a[3]);break;
-    case 69:d->SetSamplerState(a[1],static_cast<D3DSAMPLERSTATETYPE>(a[2]),a[3]);break;
-    case 75:d->SetScissorRect(static_cast<const RECT*>(c.p0));break;
-    case 77:d->SetSoftwareVertexProcessing(a[1]);break;
-    case 81:d->DrawPrimitive(static_cast<D3DPRIMITIVETYPE>(a[1]),a[2],a[3]);break;
-    case 82:d->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(a[1]),static_cast<INT>(a[2]),a[3],a[4],a[5],a[6]);break;
-    case 83:d->DrawPrimitiveUP(static_cast<D3DPRIMITIVETYPE>(a[1]),a[2],c.p0,a[4]);break;
-    case 84:d->DrawIndexedPrimitiveUP(static_cast<D3DPRIMITIVETYPE>(a[1]),a[2],a[3],a[4],c.p0,static_cast<D3DFORMAT>(a[6]),c.p1,a[8]);break;
-    case 87:d->SetVertexDeclaration(static_cast<IDirect3DVertexDeclaration9*>(c.obj2));break;
-    case 89:d->SetFVF(a[1]);break;
-    case 92:d->SetVertexShader(static_cast<IDirect3DVertexShader9*>(c.obj2));break;
-    case 94:d->SetVertexShaderConstantF(a[1],static_cast<const float*>(c.p0),a[3]);break;
-    case 96:d->SetVertexShaderConstantI(a[1],static_cast<const int*>(c.p0),a[3]);break;
-    case 98:d->SetVertexShaderConstantB(a[1],static_cast<const BOOL*>(c.p0),a[3]);break;
-    case 100:d->SetStreamSource(a[1],static_cast<IDirect3DVertexBuffer9*>(c.obj2),a[3],a[4]);break;
-    case 102:d->SetStreamSourceFreq(a[1],a[2]);break;
-    case 104:d->SetIndices(static_cast<IDirect3DIndexBuffer9*>(c.obj2));break;
-    case 107:d->SetPixelShader(static_cast<IDirect3DPixelShader9*>(c.obj2));break;
-    case 109:d->SetPixelShaderConstantF(a[1],static_cast<const float*>(c.p0),a[3]);break;
-    case 111:d->SetPixelShaderConstantI(a[1],static_cast<const int*>(c.p0),a[3]);break;
-    case 113:d->SetPixelShaderConstantB(a[1],static_cast<const BOOL*>(c.p0),a[3]);break;
-    }
+UINT vertexCount(D3DPRIMITIVETYPE t,UINT n) {
+    fo2render::DrawRange range;
+    return fo2guest::drawRange(t,0,n,0,false,range) ? range.count : 0;
+}
+void finishPresent() {
+    presentsDone.fetch_add(1,std::memory_order_release);
+    {std::lock_guard<std::mutex> l(doneMutex);}
+    doneCv.notify_all();
 }
 // OpInstancedDraw payload: the register numbers (uint16), then the per-instance data from a 16-byte boundary.
 inline size_t instanceDataOffset(uint32_t registerCount){return (size_t(registerCount)*2+15)&~size_t(15);}
 void exec(const Cmd& c){
-#ifdef FO2_METAL
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
-#endif
     switch(c.op){
-    case OpDevice:execDevice(c);break;
-    case OpAddRef:static_cast<IUnknown*>(c.obj)->AddRef();break;
-    case OpRefDelta:{int32_t d=static_cast<int32_t>(c.a[0]);auto o=static_cast<IUnknown*>(c.obj);for(;d>0;--d)o->AddRef();for(;d<0;++d)o->Release();break;}
+    case OpPresent:
+        backendPresent(static_cast<IDirect3DDevice9*>(c.obj));
+        finishPresent();
+        break;
+    case OpClear:
+        backendClear(static_cast<IDirect3DDevice9*>(c.obj),c.load<fo2render::ClearRegion>(),c.p0);
+        break;
+    case OpTransfer:
+        backendTransfer(static_cast<IDirect3DDevice9*>(c.obj),c.load<fo2render::SurfaceTransfer>(),
+                        c.obj2,const_cast<void*>(c.p1),c.p0);
+        break;
+    case OpDraw:
+        backendDraw(static_cast<IDirect3DDevice9*>(c.obj),c.load<fo2render::DrawRange>(),c.p0,c.p1);
+        break;
+    case OpStateUpdate: {
+        backendApplyState(static_cast<IDirect3DDevice9*>(c.obj),c.load<fo2render::StateUpdate>());
+        break;
+    }
+    case OpBindVertices:
+        backendBindStream(static_cast<IDirect3DDevice9*>(c.obj),0,
+                          static_cast<IDirect3DVertexBuffer9*>(c.obj2),0,c.a[0]);
+        break;
+    case OpBindIndices:
+        backendBindIndices(static_cast<IDirect3DDevice9*>(c.obj),static_cast<IDirect3DIndexBuffer9*>(c.obj2));
+        break;
+    case OpMaterialBatch: {
+        const auto batch=c.load<fo2scene::MaterialBatch>();
+        if (!fo2DrawMaterialBatch(static_cast<IUnknown*>(c.obj),batch)) {
+            fo2render::DrawRange range;
+            range.primitive=batch.strip ? fo2render::Primitive::TriangleStrip : fo2render::Primitive::Triangles;
+            range.start=batch.start;range.count=batch.count();range.base=batch.base;range.indexed=batch.indexed;
+            backendDraw(static_cast<IDirect3DDevice9*>(c.obj),range);
+        }
+        break;
+    }
+    case OpScene: {
+        auto& group=*static_cast<const SceneGroup*>(c.p0);
+        fo2scene::seededPost=false;
+        if (fo2DrawScene(static_cast<IUnknown*>(c.obj),group.packet,group.base,group.detail,group.leaves,group.body)) {
+            if (fo2scene::seededPost) group.post->seeded=true;
+        } else if (!fo2scene::unavailable.exchange(true))
+            std::fprintf(stderr,"[FO2 NATIVE] Incompatible render target, restoring guest pass loop\n");
+        break;
+    }
     case OpRelease:static_cast<IUnknown*>(c.obj)->Release();break;
-    case OpBufferUpdate:{  // a[0] offset, a[1] size, a[2] lock flags, a[3] 1 = index buffer; p0 the bytes
-        void* dst=nullptr;HRESULT hr=c.a[3]?static_cast<IDirect3DIndexBuffer9*>(c.obj)->Lock(c.a[0],c.a[1],&dst,c.a[2]&~D3DLOCK_READONLY)
-                                           :static_cast<IDirect3DVertexBuffer9*>(c.obj)->Lock(c.a[0],c.a[1],&dst,c.a[2]&~D3DLOCK_READONLY);
-        if(SUCCEEDED(hr)&&dst){std::memcpy(dst,c.p0,c.a[1]);
-            if(c.a[3])static_cast<IDirect3DIndexBuffer9*>(c.obj)->Unlock();else static_cast<IDirect3DVertexBuffer9*>(c.obj)->Unlock();}
-        break;}
-    case OpTexUpload:{  // a[0] level, a[1] size, a[2] pitch, a[3] rows, a[4] row bytes; p0 the bytes; obj2 the DXT shadow
+    case OpBufferUpdate: {
+        auto* geometry=static_cast<BackendGeometry*>(c.obj);
+        if (!geometry->upload(c.a[0],c.p0,c.a[1],c.a[2]&D3DLOCK_DISCARD))
+            throw std::runtime_error("Invalid queued geometry upload");
+        geometry->lastLockFlags=c.a[2]&~D3DLOCK_READONLY;
+        break;
+    }
+    case OpTexUpload:{  // a[0] level, a[1] size, a[2] pitch, a[3] rows, a[4] row bytes; p0 the bytes; obj2 the owned DXT job
         auto tex=static_cast<IDirect3DTexture9*>(c.obj);const uint32_t level=c.a[0];D3DLOCKED_RECT lr{};
         if(c.obj2){
-            auto& t=*static_cast<CompressedTexture*>(c.obj2);auto& raw=t.bytes(0,level);
-            std::memcpy(raw.data(),c.p0,std::min<size_t>(raw.size(),c.a[1]));
-            const uint32_t w=t.mipWidth(level),h=t.mipHeight(level);
-            std::vector<uint8_t> pixels;
-            if(c.p1){  // decoded by a worker: uploaded as it is, or through LockRect/UnlockRect when the texture needs that
-                std::unique_ptr<DecodeJob> job(static_cast<DecodeJob*>(const_cast<void*>(c.p1)));decodePool.finish(job.get());
-                if(job->pixels.size()==size_t(w)*h*4&&backendUploadDecodedLevel(tex,level,job->pixels.data(),job->rgb565.empty()?nullptr:job->rgb565.data()))break;
-                pixels=std::move(job->pixels);
-            }
-            else pixels=decodeDXT(t.mode(),w,h,raw.data(),raw.size());
+            std::unique_ptr<DecodeJob> job(static_cast<DecodeJob*>(c.obj2));
+            if(job->submitted)decodePool.finish(job.get());
+            auto& t=*job->shadow;
+            auto& raw=t.bytes(0,level);
+            std::memcpy(raw.data(),job->raw,job->size);
+            const uint32_t w=job->width,h=job->height;
+            auto pixels=job->submitted ? std::move(job->pixels) : decodeDXT(job->mode,w,h,raw.data(),raw.size());
+            if(pixels.size()!=size_t(w)*h*4)throw std::runtime_error("Invalid decoded texture size");
+            if(backendUploadDecodedLevel(tex,level,w,h,pixels.data(),job->rgb565.empty()?nullptr:job->rgb565.data()))break;
             if(SUCCEEDED(tex->LockRect(level,&lr,nullptr,0))&&lr.pBits){
                 for(uint32_t row=0;row<h;++row)std::memcpy(static_cast<uint8_t*>(lr.pBits)+size_t(row)*lr.Pitch,pixels.data()+size_t(row)*w*4,size_t(w)*4);
                 tex->UnlockRect(level);
             }
-        }else if(SUCCEEDED(tex->LockRect(level,&lr,nullptr,0))&&lr.pBits){
+        }
+        else if(backendUploadTexture(tex,level,{c.p0,c.a[1],c.a[2],c.a[3],c.a[4]}))break;
+        else if(SUCCEEDED(tex->LockRect(level,&lr,nullptr,0))&&lr.pBits){
             D3DSURFACE_DESC desc{};
             if(FAILED(tex->GetLevelDesc(level,&desc)))throw std::runtime_error("D3D9 upload missing texture level");
             const uint32_t rows=blockCompressed(desc.Format)?(desc.Height+3)/4:desc.Height;
@@ -344,6 +368,7 @@ void exec(const Cmd& c){
         break;}
     case OpSurfaceUpload:{  // a[0] pitch, a[1] rows, a[2] row bytes; p0 the whole surface (surfaceLockAsync)
         auto surface=static_cast<IDirect3DSurface9*>(c.obj);D3DLOCKED_RECT lr{};
+        if(backendUploadSurface(surface,{c.p0,uint64_t(c.a[0])*c.a[1],c.a[0],c.a[1],c.a[2]}))break;
         if(SUCCEEDED(surface->LockRect(&lr,nullptr,D3DLOCK_DISCARD))&&lr.pBits){
             D3DSURFACE_DESC desc{};
             if(FAILED(surface->GetDesc(&desc)))throw std::runtime_error("D3D9 upload missing surface description");
@@ -354,15 +379,24 @@ void exec(const Cmd& c){
             surface->UnlockRect();
         }
         break;}
-    case OpStateBlock:{static const bool noBlock=[]{const char* e=std::getenv("FO2_EXP_NOBLOCK");return e&&e[0]=='1';}();if(noBlock)break;}if(c.method==4)static_cast<IDirect3DStateBlock9*>(c.obj)->Capture();else static_cast<IDirect3DStateBlock9*>(c.obj)->Apply();break;
-    case OpInstancedDraw:{  // a[0..5] DrawIndexedPrimitive arguments, a[6] registers per instance, a[7] instances; p0 registers then data
-        auto device=static_cast<IDirect3DDevice9*>(c.obj);const uint32_t count=c.a[6],instances=c.a[7];
+    case OpStateBlock: {
+        static const bool noBlock=[]{const char* e=std::getenv("FO2_EXP_NOBLOCK");return e&&e[0]=='1';}();
+        using A=fo2render::BlockAction;
+        const auto action=A(c.detail);
+        if (!noBlock || (action!=A::Apply && action!=A::Capture))
+            backendStateBlock(static_cast<IDirect3DDevice9*>(c.obj),static_cast<IDirect3DStateBlock9*>(c.obj2),
+                              action,fo2render::StateScope(c.a[0]));
+        break;
+    }
+    case OpInstancedDraw: {
+        auto device=static_cast<IDirect3DDevice9*>(c.obj);
+        const auto range=c.load<fo2render::DrawRange>();
+        const uint32_t count=c.detail,instances=c.a[8];
         const auto registers=static_cast<const uint16_t*>(c.p0);
         const auto data=reinterpret_cast<const float*>(static_cast<const uint8_t*>(c.p0)+instanceDataOffset(count));
-        if(backendDrawIndexedInstanced(device,c.a,registers,count,instances,data))break;
         for(uint32_t i=0;i<instances;++i){  // no instanced variant: the same draws one by one
-            for(uint32_t j=0;j<count;++j)device->SetVertexShaderConstantF(registers[j],data+(size_t(i)*count+j)*4,1);
-            device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(c.a[0]),static_cast<INT>(c.a[1]),c.a[2],c.a[3],c.a[4],c.a[5]);
+            for(uint32_t j=0;j<count;++j)backendVertexConstantsF(device,registers[j],data+(size_t(i)*count+j)*4,1);
+            backendDraw(device,range);
         }
         break;}
 #ifdef FO2_IOS
@@ -395,28 +429,24 @@ void loop(){
         const Cmd& c=queue[t&(queueSize-1)];
         // FO2_RT_PROF=1: wall time of each queued command by kind, to find where this thread blocks in the driver
         static const bool prof=[]{const char* e=std::getenv("FO2_RT_PROF");return e&&e[0]=='1';}();
-        const uint16_t pop=c.op,pmethod=c.method;
+        const uint16_t pop=c.op,pmethod=c.detail;
         const auto p0=prof?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point();
         try{exec(c);}catch(const std::exception& e){
-#ifdef FO2_METAL
             static bool reported=false;
             if(!reported){reported=true;NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSU2","Metal rendering failed; stopping guest: %s",e.what());}
             // A failed Present must still release the producer's frame wait.
-            if(c.op==OpDevice&&c.method==17){presentsDone.fetch_add(1,std::memory_order_release);{std::lock_guard<std::mutex> l(doneMutex);}doneCv.notify_all();}
+            if(c.op==OpPresent)finishPresent();
             requestGuestRuntimeStop();
-#else
-            NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSU2","render thread: %s",e.what());
-#endif
         }
         tail.store(t+1,std::memory_order_release);
         if(prof){
-            struct Acc{uint64_t ns=0,n=0,slow=0,slowNs=0;};static Acc acc[16][160];static auto last=std::chrono::steady_clock::now();static uint64_t lastPresents=0;
+            struct Acc{uint64_t ns=0,n=0,slow=0,slowNs=0;};static Acc acc[OpCount][160];static auto last=std::chrono::steady_clock::now();static uint64_t lastPresents=0;
             const auto p1=std::chrono::steady_clock::now();const uint64_t d=std::chrono::duration_cast<std::chrono::nanoseconds>(p1-p0).count();
-            Acc& a=acc[pop&15][pmethod<160?pmethod:159];a.ns+=d;++a.n;if(d>300000){++a.slow;a.slowNs+=d;}
+            Acc& a=acc[pop][pmethod<160?pmethod:159];a.ns+=d;++a.n;if(d>300000){++a.slow;a.slowNs+=d;}
             if(p1-last>std::chrono::seconds(4)){
                 const uint64_t pd=presentsDone.load();const double f=double(pd-lastPresents?pd-lastPresents:1);lastPresents=pd;last=p1;
                 std::string line;char b[160];
-                for(int k=0;k<8;++k){Acc* best=nullptr;int bo=0,bm=0;for(int o=0;o<16;++o)for(int m=0;m<160;++m)if(acc[o][m].ns&&(!best||acc[o][m].ns>best->ns)){best=&acc[o][m];bo=o;bm=m;}
+                for(int k=0;k<8;++k){Acc* best=nullptr;int bo=0,bm=0;for(int o=0;o<OpCount;++o)for(int m=0;m<160;++m)if(acc[o][m].ns&&(!best||acc[o][m].ns>best->ns)){best=&acc[o][m];bo=o;bm=m;}
                     if(!best)break;std::snprintf(b,sizeof b," op%d/m%d %.2fms n=%.0f slow=%.1f(%.2fms);",bo,bm,best->ns/1e6/f,best->n/f,best->slow/f,best->slowNs/1e6/f);line+=b;*best=Acc();}
                 for(auto& row:acc)for(auto& x:row)x=Acc();
                 std::printf("[FO2 RTPROF] %.0f frames, per frame:%s\n",f,line.c_str());
@@ -470,11 +500,8 @@ Object* cachedObject(uint32_t address){
     if(o)e={address,curEpoch,o};
     return o;
 }
-// Dynamic vertex/index buffers: Lock/Unlock without waiting for the render thread. Each dynamic buffer gets a
-// permanent guest-memory copy (filled once from the native buffer); Lock returns a pointer into it, Unlock
-// queues the locked range (copied into the frame arena) as a native Lock/memcpy/Unlock on the render thread.
-// The game locked a dynamic buffer every race frame, and each synchronous call made the game thread wait
-// until the render thread had finished the whole previous frame. Static buffers keep the synchronous path.
+// Dynamic buffers retain a guest mirror. Static uploads initially use a temporary.
+// Unlock copies the modified range into the frame arena for ordered consumption.
 struct BufferShadow {uint32_t guest=0,size=0,offset=0,lockSize=0,flags=0;bool locked=false;bool dynamic=false;bool touched=false;uint32_t temp=0;};
 std::unordered_map<uint32_t,BufferShadow> bufferShadows;
 void forgetBufferShadow(uint32_t address){
@@ -483,22 +510,23 @@ void forgetBufferShadow(uint32_t address){
 }
 // A breakpoint for gdb: FO2_VB_LOCK_LOG=1 calls it on some locks of the big dynamic vertex buffers.
 extern "C" __attribute__((noinline)) void fo2_lock_mark(uint32_t size){(void)size;__asm__("");}
+// Read the current revision once when a lock gains a permanent guest mirror.
+void readBufferShadow(BackendGeometry* geometry,void* host,uint32_t bytes) {
+    runOnRenderThread([&]{
+        if (!geometry->read(host,bytes)) throw std::runtime_error("Invalid geometry mirror read");
+    });
+}
 bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t* result){
+    if((args[4]&D3DLOCK_READONLY)&&(args[4]&D3DLOCK_DISCARD))return false;
     Object* o=cachedObject(args[0]);if(!o||static_cast<uint32_t>(o->kind)!=kind)return false;
+    if (!o->geometry) return false;
     auto it=bufferShadows.find(args[0]);
     if(it==bufferShadows.end()){
-        uint32_t usage=0,size=0;
-        if(kind==6){D3DVERTEXBUFFER_DESC d{};if(FAILED(static_cast<IDirect3DVertexBuffer9*>(o->native)->GetDesc(&d)))return false;usage=d.Usage;size=d.Size;}
-        else{D3DINDEXBUFFER_DESC d{};if(FAILED(static_cast<IDirect3DIndexBuffer9*>(o->native)->GetDesc(&d)))return false;usage=d.Usage;size=d.Size;}
-        BufferShadow sh;sh.size=size;sh.dynamic=(usage&D3DUSAGE_DYNAMIC)&&size&&size<=(4u<<20);
+        const auto size=o->geometry->size;
+        BufferShadow sh;sh.size=size;sh.dynamic=o->geometry->dynamic && size && size<=(4u<<20);
         if(sh.dynamic){
             sh.guest=allocateGuest(size);if(!sh.guest)return false;
-            // Current contents, once (the render thread owns the native buffer).
-            void* host=pointer(sh.guest);IUnknown* native=o->native;
-            runOnRenderThread([&]{void* src=nullptr;
-                HRESULT hr=kind==6?static_cast<IDirect3DVertexBuffer9*>(native)->Lock(0,0,&src,D3DLOCK_READONLY):static_cast<IDirect3DIndexBuffer9*>(native)->Lock(0,0,&src,D3DLOCK_READONLY);
-                if(SUCCEEDED(hr)&&src){std::memcpy(host,src,size);if(kind==6)static_cast<IDirect3DVertexBuffer9*>(native)->Unlock();else static_cast<IDirect3DIndexBuffer9*>(native)->Unlock();}
-                else std::memset(host,0,size);});
+            readBufferShadow(o->geometry,pointer(sh.guest),size);
         }
         it=bufferShadows.emplace(args[0],sh).first;
     }
@@ -519,11 +547,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
         if(!off&&relocks&&sh.touched&&!sh.locked&&!sh.temp&&sh.size&&sh.size<=(4u<<20)&&args[3]){
             sh.guest=allocateGuest(sh.size);
             if(sh.guest){
-                void* host=pointer(sh.guest);IUnknown* native=o->native;const uint32_t bytes=sh.size;
-                runOnRenderThread([&]{void* src=nullptr;
-                    HRESULT hr=kind==6?static_cast<IDirect3DVertexBuffer9*>(native)->Lock(0,0,&src,D3DLOCK_READONLY):static_cast<IDirect3DIndexBuffer9*>(native)->Lock(0,0,&src,D3DLOCK_READONLY);
-                    if(SUCCEEDED(hr)&&src){std::memcpy(host,src,bytes);if(kind==6)static_cast<IDirect3DVertexBuffer9*>(native)->Unlock();else static_cast<IDirect3DIndexBuffer9*>(native)->Unlock();}
-                    else std::memset(host,0,bytes);});
+                readBufferShadow(o->geometry,pointer(sh.guest),sh.size);
                 sh.dynamic=true;
                 return lockBufferAsync(kind,args,count,result);
             }
@@ -548,6 +572,16 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
     sh.offset=offset;sh.lockSize=size;sh.flags=args[4];sh.locked=true;
     write(args[3],sh.guest+offset);*result=D3D_OK;return true;
 }
+void queueBufferUpload(BackendGeometry* geometry,const BufferShadow& sh,const void* source){
+    if (!geometry) throw std::runtime_error("Missing native geometry on unlock");
+    Cmd c{};
+    c.op=OpBufferUpdate;
+    // OpRelease for this wrapper always follows its pending uploads.
+    c.obj=geometry;
+    c.a[0]=sh.offset;c.a[1]=sh.lockSize;c.a[2]=sh.flags;
+    c.p0=copyData(source,sh.lockSize);
+    push(c);
+}
 bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t* result){
     auto it=bufferShadows.find(args[0]);if(it==bufferShadows.end())return false;
     BufferShadow& sh=it->second;
@@ -555,8 +589,9 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
         if(!sh.temp||!sh.locked)return false;
         *count=1;sh.locked=false;*result=D3D_OK;
         Object* o=cachedObject(args[0]);
-        if(o){Cmd c{};c.op=OpBufferUpdate;c.obj=o->native;c.a[0]=sh.offset;c.a[1]=sh.lockSize;c.a[2]=sh.flags;c.a[3]=kind==7;
-            c.p0=copyData(pointer(sh.temp),sh.lockSize);push(c);}
+        if(o)queueBufferUpload(o->geometry,sh,pointer(sh.temp));
+        if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,sh.size,sh.offset,
+            pointer(sh.temp),sh.lockSize,sh.flags&D3DLOCK_DISCARD,false);
         freeGuest(sh.temp);sh.temp=0;return true;
     }
     *count=1;
@@ -564,8 +599,9 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
     sh.locked=false;*result=D3D_OK;
     if(sh.flags&D3DLOCK_READONLY||!sh.lockSize)return true;
     Object* o=cachedObject(args[0]);if(!o)return true;
-    Cmd c{};c.op=OpBufferUpdate;c.obj=o->native;c.a[0]=sh.offset;c.a[1]=sh.lockSize;c.a[2]=sh.flags;c.a[3]=kind==7;
-    c.p0=copyData(pointer(sh.guest+sh.offset),sh.lockSize);push(c);return true;
+    if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,sh.size,sh.offset,
+        pointer(sh.guest+sh.offset),sh.lockSize,sh.flags&D3DLOCK_DISCARD,true);
+    queueBufferUpload(o->geometry,sh,pointer(sh.guest+sh.offset));return true;
 }
 // Texture uploads (streamed world textures while driving): LockRect/UnlockRect of a whole level that was
 // never locked before (or is locked with DISCARD) no longer wait for the render thread. Lock hands out a
@@ -573,6 +609,16 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
 // the render thread stores them (DXT shadow + CPU decode for the Mali, which has no DXT) and uploads.
 // Each synchronous lock/unlock used to wait for the render thread to finish the whole queued frame: the
 // game thread spent 75-165 ms in them on frames that streamed 10-30 textures (NFSU2 HITCH lines, v14).
+void prepareDecode(Cmd& c,std::shared_ptr<CompressedTexture> compressed,bool threaded){
+    const auto level=c.a[0];
+    const auto bytes=compressed->bytes(0,level).size();
+    if(bytes!=c.a[1])throw std::runtime_error("Incomplete DXT level upload");
+    auto* job=new DecodeJob{compressed->mode(),compressed->mipWidth(level),compressed->mipHeight(level),
+                            static_cast<const uint8_t*>(c.p0),bytes,{},{},false,false,
+                            std::move(compressed),threaded};
+    c.obj2=job;
+    if(threaded)decodePool.submit(job);
+}
 struct TexLock {uint32_t guest=0,size=0,pitch=0,rows=0,rowBytes=0;};
 std::unordered_map<uint64_t,TexLock> texLocks;
 std::unordered_set<uint64_t> texTouched;  // texture levels locked at least once: their contents matter
@@ -598,7 +644,9 @@ bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
             try{L.rowBytes=rowBytes(d.Format,d.Width);}catch(...){return false;}
             L.rows=blockCompressed(d.Format)?(d.Height+3)/4:d.Height;L.pitch=(L.rowBytes+3)&~3u;
         }
-        L.size=L.pitch*L.rows;if(!L.size||L.size>(8u<<20))return false;
+        const uint64_t bytes=uint64_t(L.pitch)*L.rows;
+        if(!bytes||bytes>(8u<<20))return false;
+        L.size=uint32_t(bytes);
         L.guest=allocateGuest(L.size);if(!L.guest)return false;std::memset(pointer(L.guest),0,L.size);
         texLocks[key]=L;write(out,L.pitch);write(out+4,L.guest);*count=5;*result=D3D_OK;return true;
     }
@@ -606,15 +654,10 @@ bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
     TexLock L=it->second;texLocks.erase(it);
     Object* o=cachedObject(args[0]);
     if(o&&o->kind==Kind::Texture){
-        Cmd c{};c.op=OpTexUpload;c.obj=o->native;c.obj2=o->compressed.texture.get();
+        Cmd c{};c.op=OpTexUpload;c.obj=o->native;
         c.a[0]=level;c.a[1]=L.size;c.a[2]=L.pitch;c.a[3]=L.rows;c.a[4]=L.rowBytes;
         c.p0=copyData(pointer(L.guest),L.size);
-        if(CompressedTexture* compressed=o->compressed.texture.get();compressed&&decodePool.enabled()){
-            // the same bytes the render thread copies into the shadow (c.p0 lives until the command has run)
-            const size_t levelBytes=std::min<size_t>(compressed->bytes(0,level).size(),L.size);
-            c.p1=new DecodeJob{compressed->mode(),compressed->mipWidth(level),compressed->mipHeight(level),static_cast<const uint8_t*>(c.p0),levelBytes,{},{},false,false};
-            decodePool.submit(static_cast<DecodeJob*>(const_cast<void*>(c.p1)));
-        }
+        if(o->compressed.texture)prepareDecode(c,o->compressed.texture,decodePool.enabled());
         push(c);
     }
     freeGuest(L.guest);*count=2;*result=D3D_OK;return true;
@@ -729,7 +772,7 @@ inline bool filterState(uint32_t method,const uint32_t* args,uint32_t* count){
     case 94:case 109:{*count=4;if(!args[2])return false;
         // Constants equal to what was last queued for those registers are dropped.
         const bool vs=method==94;const uint32_t limit=vs?256u:32u;
-        if(args[1]+args[3]<=limit&&args[3]){
+        if(args[1]<limit && args[3]<=limit-args[1] && args[3]){
             float (*regs)[4]=vs?sh.vsc:sh.psc;bool* valid=vs?sh.vscValid:sh.pscValid;
             const void* src=pointer(args[2]);bool same=true;
             for(uint32_t r=0;r<args[3]&&same;++r)same=valid[args[1]+r];
@@ -737,13 +780,8 @@ inline bool filterState(uint32_t method,const uint32_t* args,uint32_t* count){
             std::memcpy(regs[args[1]],src,size_t(args[3])*16);for(uint32_t r=0;r<args[3];++r)valid[args[1]+r]=true;
         }
         return false;}
-    case 100:*count=5;
-        if(args[1]<4){uint32_t* v=sh.sb[args[1]];
-            if(sh.sbValid[args[1]]&&v[0]==args[2]&&v[1]==args[3]&&v[2]==args[4]&&sh.sbE[args[1]]==handlesRetiredEpoch)return true;
-            v[0]=args[2];v[1]=args[3];v[2]=args[4];sh.sbE[args[1]]=handlesRetiredEpoch;sh.sbValid[args[1]]=true;}
-        return false;
-    case 104:*count=2;if(sh.ibValid&&sh.ib==args[1]&&sh.ibE==handlesRetiredEpoch)return true;
-        sh.ib=args[1];sh.ibE=handlesRetiredEpoch;sh.ibValid=true;return false;
+    case 100:*count=5;return sh.buffers.redundantStream(args[1],args[2],args[3],args[4],handlesRetiredEpoch);
+    case 104:*count=2;return sh.buffers.redundantIndices(args[1],handlesRetiredEpoch);
     }
     return false;
 }
@@ -756,13 +794,9 @@ uint64_t statAsyncCreates=0,statAsyncReleases=0;
 static bool asyncBuffersOn(){static const bool on=[]{const char* e=std::getenv("NFSU2_ASYNC_BUFFERS");return !(e&&e[0]=='0');}();return on;}
 bool createBufferAsync(IUnknown* deviceObject,uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
     if(!asyncBuffersOn()||!args[5]||args[6]||!args[1]||args[1]>(16u<<20))return false;
-    auto device=static_cast<IDirect3DDevice9*>(deviceObject);
-    IUnknown* native=nullptr;HRESULT status;
-    backendDeferBufferCreation(true);
-    if(method==26){IDirect3DVertexBuffer9* b=nullptr;status=device->CreateVertexBuffer(args[1],args[2],args[3],static_cast<D3DPOOL>(args[4]),&b,nullptr);native=b;}
-    else{IDirect3DIndexBuffer9* b=nullptr;status=device->CreateIndexBuffer(args[1],args[2],static_cast<D3DFORMAT>(args[3]),static_cast<D3DPOOL>(args[4]),&b,nullptr);native=b;}
-    backendDeferBufferCreation(false);
-    if(FAILED(status)||!native)return false;
+    (void)deviceObject;
+    auto* native=backendCreateGeometry(method==27,args[1],args[2],args[3],static_cast<D3DPOOL>(args[4]));
+    if(!native)return false;
     const uint32_t handle=wrap(native,method==26?Kind::VertexBuffer:Kind::IndexBuffer);
     write(args[5],handle);
     // A new buffer's contents are zeros: give dynamic ones their lock shadow now, so the first Lock does not
@@ -785,9 +819,7 @@ bool createTextureAsync(IUnknown* deviceObject,const uint32_t* args,uint32_t* co
     // This path decodes DXT uploads on the CPU and uses an RGBA texture.
     const D3DFORMAT nativeFormat=compressedFormat(requestedFormat)?D3DFMT_A8B8G8R8:requestedFormat;
     auto device=static_cast<IDirect3DDevice9*>(deviceObject);IDirect3DTexture9* texture=nullptr;
-    backendDeferTextureCreation(true);
-    const HRESULT status=device->CreateTexture(width,height,levels,usage,nativeFormat,pool,&texture,nullptr);
-    backendDeferTextureCreation(false);
+    const HRESULT status=backendCreateTexture(device,width,height,levels,usage,nativeFormat,pool,&texture);
     if(FAILED(status)||!texture)return false;
     const uint32_t handle=wrap(texture,Kind::Texture);
     if(nativeFormat!=requestedFormat){
@@ -797,6 +829,8 @@ bool createTextureAsync(IUnknown* deviceObject,const uint32_t* args,uint32_t* co
     write(outTexture,handle);*count=9;*result=D3D_OK;++statAsyncTextureCreates;return true;
 }
 // The game's device (one): its guest handle and native object, valid while handlesRetiredEpoch is unchanged.
+// Preserve the lifted ECX/EDX value without looking up a guest method per mesh.
+uint32_t deviceTable=0,deviceSerial=0;
 uint32_t deviceHandle=0;IUnknown* deviceNative=nullptr;uint64_t deviceHandleEpoch=~0ull;
 // ---- Render target and depth surface queries without waiting (FlatOut 2) ----
 // A race frame asks GetRenderTarget ~2x and GetDepthStencilSurface ~1x (its post effects), each a synchronous call
@@ -813,27 +847,14 @@ std::vector<uint32_t> heldSurfaces;
 void holdSurface(uint32_t h){
     Object* o=cachedObject(h);if(!o||o->kind!=Kind::Surface)return;
     for(uint32_t held:heldSurfaces)if(held==h)return;
-    if(!o->refQueued){o->refQueued=true;refDirty.push_back(o);}
-    ++o->refDelta;++o->references;heldSurfaces.push_back(h);
+    ++o->references;heldSurfaces.push_back(h);
 }
-void releaseHeldSurfaces(){   // before Reset: the default surfaces must have no references left
-    std::vector<uint32_t> released;released.swap(heldSurfaces);
-    for(uint32_t h:released){Object* o=cachedObject(h);if(!o)continue;
-        if(!o->refQueued){o->refQueued=true;refDirty.push_back(o);}
-        --o->refDelta;--o->references;}
-    // Queue native releases before erasing nodes referenced by refDirty. A
-    // wrapper whose only reference was this hold must not survive Reset:
-    // unbinding the old target can now destroy its native surface.
-    flushRefDeltas();
-    std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-    for(uint32_t h:released){
-        auto found=objects.find(h);
-        if(found==objects.end()||found->second.references||found->second.children)continue;
-        const uint32_t parent=found->second.parent;
-        retireGuestObject(h);
-        if(parent){auto owner=objects.find(parent);
-            if(owner!=objects.end()&&!--owner->second.children&&!owner->second.references)retireGuestObject(parent);}
+void releaseHeldSurfaces(){
+    for(uint32_t h:heldSurfaces){
+        auto* o=cachedObject(h);
+        if(o && !--o->references)retireQueued(h);
     }
+    heldSurfaces.clear();
 }
 void noteSurfaceQuery(uint32_t method,const uint32_t* args){
     auto at=[](uint32_t address){uint32_t v;std::memcpy(&v,pointer(address),4);return v;};
@@ -843,8 +864,7 @@ void noteSurfaceQuery(uint32_t method,const uint32_t* args){
 // The guest surface h handed out with one more reference; false if it is no longer a live surface.
 bool handOutSurface(uint32_t h,uint32_t out){
     Object* o=cachedObject(h);if(!o||o->kind!=Kind::Surface)return false;
-    if(!o->refQueued){o->refQueued=true;refDirty.push_back(o);}
-    ++o->refDelta;++o->references;write(out,h);return true;
+    ++o->references;write(out,h);return true;
 }
 uint32_t streamBind[4][3]={};   // SetStreamSource as the game issued it: buffer handle, offset, stride
 // FO2_SPARKS=0: FlatOut 2's particle strips (sparks, dust: 24-byte vertices, triangle strips from a big dynamic
@@ -861,70 +881,268 @@ bool particleStrip(uint32_t type,uint32_t vertices){
     auto it=bufferShadows.find(handle);
     return it!=bufferShadows.end()&&it->second.dynamic&&it->second.size>=(512u<<10);
 }
-// A device method call queued for the render thread, after the redundant-call filter: every deferrable method but
-// Present and the resource creations. false = not deferrable here (the caller makes it a synchronous call).
-__attribute__((always_inline)) inline bool queueDeviceCall(uint32_t method,const uint32_t* args,uint32_t* count,IUnknown* device){
-    if(method==100&&args[1]<4){streamBind[args[1]][0]=args[2];streamBind[args[1]][1]=args[3];streamBind[args[1]][2]=args[4];}
-    else if(method==83||method==84)streamBind[0][0]=0;   // a UP draw unsets stream 0
-    else if(method==81){
-        static const bool sparks=[]{const char* e=std::getenv("FO2_SPARKS");return !(e&&e[0]=='0');}();
-        if(!sparks&&particleStrip(args[1],vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[3]))){*count=4;return true;}
+// One encoder for lifted state setters, captured effect replay and device
+// calls. No guest address or method number crosses the queue in this command.
+inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t* args,
+                       uint32_t* count,IUnknown* device) {
+    using F=fo2render::StateField;
+    *count=spec.words;
+    if (!recordingBlock && spec.field==F::Stream && args[1]<4) {
+        auto& stream=streamBind[args[1]];
+        stream[0]=args[2];stream[1]=args[3];stream[2]=args[4];
     }
-    if(filterState(method,args,count)){++filtered;return true;}
-#ifdef FO2_METAL
-    // Native bindings own references too. Apply pending guest references
-    // before an unbind can release the last native reference.
-    if(!refDirty.empty())flushRefDeltas();
-#endif
-    Cmd c{};c.op=OpDevice;c.method=static_cast<uint16_t>(method);c.obj=device;
-    for(int i=0;i<9;++i)c.a[i]=args[i];
-        switch(method){
-        case 3:*count=1;return true;  // TestCooperativeLevel: never lost here (was a synchronous call every frame)
-        case 37:*count=3;c.obj2=cachedNative<IDirect3DSurface9>(args[2]);viewportKnown=false;
-            if(args[1]<4){knownTarget[args[1]]=args[2];targetKnown[args[1]]=true;}  // resets the viewport to the target
-            if(args[1]==0&&c.obj2){D3DSURFACE_DESC d{};if(SUCCEEDED(static_cast<IDirect3DSurface9*>(c.obj2)->GetDesc(&d))){viewportShadow={0,0,d.Width,d.Height,0.f,1.f};viewportKnown=true;}}
-            break;
-        case 39:*count=2;c.obj2=cachedNative<IDirect3DSurface9>(args[1]);
-            knownDepth=args[1];depthKnown=true;break;
-        case 41:case 42:*count=1;break;
-        case 43:*count=7;c.p0=args[2]&&args[1]?copyData(pointer(args[2]),size_t(args[1])*sizeof(D3DRECT)):nullptr;break;
-        case 44:case 46:*count=3;if(!args[2])return false;c.p0=copyData(pointer(args[2]),sizeof(D3DMATRIX));break;
-        case 47:*count=2;if(!args[1])return false;c.p0=copyData(pointer(args[1]),sizeof(D3DVIEWPORT9));
-            if(recordingBlock){recorded.has=recorded.known=true;std::memcpy(&recorded.value,c.p0,sizeof(D3DVIEWPORT9));}  // recorded, not applied
-            else{std::memcpy(&viewportShadow,c.p0,sizeof(D3DVIEWPORT9));viewportKnown=true;}
-            break;
-        case 49:*count=2;if(!args[1])return false;c.p0=copyData(pointer(args[1]),sizeof(D3DMATERIAL9));break;
-        case 51:*count=3;if(!args[2])return false;c.p0=copyData(pointer(args[2]),sizeof(D3DLIGHT9));break;
-        case 53:*count=3;break;
-        case 55:*count=3;if(!args[2])return false;c.p0=copyData(pointer(args[2]),4*sizeof(float));break;
-        case 57:*count=3;break;
-        case 65:*count=3;c.obj2=cachedNative<IDirect3DBaseTexture9>(args[2]);break;
-        case 67:*count=4;break;
-        case 69:*count=4;break;
-        case 75:*count=2;if(!args[1])return false;c.p0=copyData(pointer(args[1]),sizeof(RECT));break;
-        case 77:*count=2;break;
-        case 81:*count=4;break;
-        case 82:*count=7;break;
-        case 83:{*count=5;if(!args[3])return false;shadow->sbValid[0]=false;
-            size_t bytes=size_t(vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[2]))*args[4];
-            c.p0=copyData(pointer(args[3]),bytes);break;}
-        case 84:{*count=9;if(!args[5]||!args[7])return false;shadow->sbValid[0]=false;shadow->ibValid=false;
-            size_t idx=size_t(vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[4]))*(args[6]==D3DFMT_INDEX16?2:4);
-            size_t vtx=(size_t(args[2])+args[3])*args[8];
-            copyPair(c,pointer(args[5]),idx,pointer(args[7]),vtx);break;}
-        case 87:*count=2;c.obj2=cachedNative<IDirect3DVertexDeclaration9>(args[1]);break;
-        case 89:*count=2;break;
-        case 92:*count=2;c.obj2=cachedNative<IDirect3DVertexShader9>(args[1]);break;
-        case 107:*count=2;c.obj2=cachedNative<IDirect3DPixelShader9>(args[1]);break;
-        case 94:case 109:*count=4;if(!args[2])return false;c.p0=copyData(pointer(args[2]),size_t(args[3])*16);break;
-        case 96:case 111:*count=4;if(!args[2])return false;c.p0=copyData(pointer(args[2]),size_t(args[3])*16);break;
-        case 98:case 113:*count=4;if(!args[2])return false;c.p0=copyData(pointer(args[2]),size_t(args[3])*4);break;
-        case 100:*count=5;c.obj2=cachedNative<IDirect3DVertexBuffer9>(args[2]);break;
-        case 102:*count=3;break;
-        case 104:*count=2;c.obj2=cachedNative<IDirect3DIndexBuffer9>(args[1]);break;
-        default:return false;
+    if (!recordingBlock && filterState(method,args,count)) { ++filtered;return true; }
+    fo2render::StateUpdate u{spec.field};
+    switch (spec.field) {
+    case F::Texture:
+        u.slot=args[1];u.resource=cachedNative<IDirect3DBaseTexture9>(args[2]);
+        ++stateStats.texture;break;
+    case F::VertexProgram: u.resource=cachedNative<IDirect3DVertexShader9>(args[1]);++stateStats.program;break;
+    case F::PixelProgram: u.resource=cachedNative<IDirect3DPixelShader9>(args[1]);++stateStats.program;break;
+    case F::VertexFloat: case F::VertexInt: case F::VertexBool:
+    case F::PixelFloat: case F::PixelInt: case F::PixelBool: {
+        const bool scalar=spec.field==F::VertexBool || spec.field==F::PixelBool;
+        if (!args[2]) return false;
+        u.slot=args[1];u.value=args[3];
+        u.data=copyData(pointer(args[2]),size_t(u.value)*(scalar ? 4 : 16));
+        ++stateStats.constants;break;
+    }
+    case F::ColorTarget: {
+        u.slot=args[1];u.resource=cachedNative<IDirect3DSurface9>(args[2]);
+        viewportKnown=false;
+        if (u.slot<4) { knownTarget[u.slot]=args[2];targetKnown[u.slot]=true; }
+        if (!u.slot && u.resource) {
+            D3DSURFACE_DESC d{};
+            if (SUCCEEDED(static_cast<IDirect3DSurface9*>(u.resource)->GetDesc(&d))) {
+                viewportShadow={0,0,d.Width,d.Height,0.f,1.f};viewportKnown=true;
+            }
         }
-        ++statPushed;push(c);return true;
+        break;
+    }
+    case F::DepthTarget:
+        u.resource=cachedNative<IDirect3DSurface9>(args[1]);
+        knownDepth=args[1];depthKnown=true;break;
+    case F::Viewport:
+        if (!args[1]) return false;
+        u.data=copyData(pointer(args[1]),sizeof(D3DVIEWPORT9));
+        if (recordingBlock) {
+            recorded.has=recorded.known=true;
+            std::memcpy(&recorded.value,u.data,sizeof recorded.value);
+        } else {
+            std::memcpy(&viewportShadow,u.data,sizeof viewportShadow);viewportKnown=true;
+        }
+        break;
+    case F::Scissor: case F::Material:
+        if (!args[1]) return false;
+        u.data=copyData(pointer(args[1]),spec.field==F::Scissor ? sizeof(RECT) : sizeof(D3DMATERIAL9));break;
+    case F::Transform: case F::MultiplyTransform:
+        if (!args[2]) return false;
+        u.key=args[1];u.data=copyData(pointer(args[2]),sizeof(D3DMATRIX));break;
+    case F::Declaration: u.resource=cachedNative<IDirect3DVertexDeclaration9>(args[1]);break;
+    case F::VertexFormat: u.value=args[1];break;
+    case F::Raster: u.key=args[1];u.value=args[2];break;
+    case F::Sampler: case F::TextureStage: u.slot=args[1];u.key=args[2];u.value=args[3];break;
+    case F::Stream:
+        u.slot=args[1];u.resource=cachedNative<IDirect3DVertexBuffer9>(args[2]);
+        u.key=args[3];u.value=args[4];break;
+    case F::StreamRate: u.slot=args[1];u.value=args[2];break;
+    case F::Indices: u.resource=cachedNative<IDirect3DIndexBuffer9>(args[1]);break;
+    case F::None: return false;
+    }
+    if (spec.field!=F::Texture && spec.field!=F::VertexProgram && spec.field!=F::PixelProgram &&
+        !(spec.field>=F::VertexFloat && spec.field<=F::PixelBool)) ++stateStats.pipeline;
+    Cmd c{};c.op=OpStateUpdate;c.obj=device;
+    c.store(u);
+    ++statPushed;push(c);
+    return true;
+}
+// Translate the guest ABI before submitting. Calls requiring synchronous
+// results stay on the guest compatibility path.
+inline bool queueDeviceCall(uint32_t method,const uint32_t* args,uint32_t* count,IUnknown* device) {
+    const auto spec=fo2guest::stateMethod(method);
+    if (spec.words) return queueState(spec,method,args,count,device);
+    if (method==3 || method==41 || method==42) { *count=1;return true; }
+    if (method==77) { *count=2;return true; } // Software vertex processing is always disabled.
+    if (method==51 || method==53 || method==55) { ++stateStats.legacy;return false; }
+    if (method!=43 && (method<81 || method>84)) return false;
+    Cmd c{};c.obj=device;
+    if (method==43) {
+        *count=7;
+        if (args[1] && !args[2]) return false;
+        fo2render::ClearRegion region{args[1],args[3],args[4],0,args[6]};
+        std::memcpy(&region.depth,&args[5],sizeof region.depth);
+        c.op=OpClear;c.store(region);
+        if (region.count) c.p0=copyData(pointer(args[2]),size_t(region.count)*sizeof(D3DRECT));
+    } else {
+        const bool indexed=method==82 || method==84,immediate=method>=83;
+        *count=immediate ? (indexed ? 9 : 5) : (indexed ? 7 : 4);
+        const auto start=immediate ? 0u : args[indexed ? 5 : 2];
+        const auto n=args[immediate ? (indexed ? 4 : 2) : (indexed ? 6 : 3)];
+        fo2render::DrawRange range;
+        if (!fo2guest::drawRange(args[1],start,n,indexed && !immediate ? int32_t(args[2]) : 0,indexed,range))
+            return false;
+        if (immediate) {
+            const uint32_t indexSize=!indexed ? 0 : args[6]==D3DFMT_INDEX16 ? 2 : args[6]==D3DFMT_INDEX32 ? 4 : 0;
+            const auto vertices=indexed ? uint64_t(args[2])+args[3] : range.count;
+            const auto data=args[indexed ? 7 : 3];
+            if (!data || (indexed && !args[5]) ||
+                !fo2guest::inlineGeometry(range,args[indexed ? 8 : 4],vertices,indexSize)) return false;
+            copyPair(c,pointer(data),range.vertexBytes,indexed ? pointer(args[5]) : nullptr,range.indexBytes);
+            streamBind[0][0]=0;
+            shadow->buffers.streams[0].valid=false;
+            if (indexed) shadow->buffers.indexValid=false;
+        } else if (!indexed) {
+            static const bool sparks=[]{const char* e=std::getenv("FO2_SPARKS");return !(e&&e[0]=='0');}();
+            if (!sparks && particleStrip(args[1],range.count)) return true;
+        }
+        c.op=OpDraw;c.store(range);
+    }
+    ++statPushed;push(c);return true;
+}
+// Guest outputs and handle creation cannot be replayed as setters.
+void invalidateReplay(){
+    if(hudRecording)hudRecordInvalidate();
+    if(passMode==2)passConflict=true;
+    if(capActive)capBad=true;
+}
+// A recorded setter never changes the live cache. Reads during recording
+// therefore see the same state as the render thread's active device.
+bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
+    using F=fo2render::StateField;
+    auto& sh=*shadow;
+    fo2render::StateRead read{F::None};
+    const void* cached=nullptr;
+    uint32_t out=0,bytes=4;
+    Kind kind{};
+    switch(method){
+    case 45:read={F::Transform,0,args[1]};out=args[2];*count=3;break;
+    case 50:read.field=F::Material;out=args[1];*count=2;break;
+    case 64:read={F::Texture,args[1]};kind=Kind::Texture;out=args[2];*count=3;break;
+    case 88:read.field=F::Declaration;kind=Kind::Declaration;out=args[1];*count=2;break;
+    case 93:read.field=F::VertexProgram;kind=Kind::VertexShader;out=args[1];*count=2;break;
+    case 101:
+        if(!args[3] || !args[4])return false;
+        read={F::Stream,args[1]};kind=Kind::VertexBuffer;out=args[2];*count=5;break;
+    case 103:read={F::StreamRate,args[1]};out=args[2];*count=3;break;
+    case 105:read.field=F::Indices;kind=Kind::IndexBuffer;out=args[1];*count=2;break;
+    case 108:read.field=F::PixelProgram;kind=Kind::PixelShader;out=args[1];*count=2;break;
+    case 97:case 99:case 112:case 114:
+        read={method==97 ? F::VertexInt : method==99 ? F::VertexBool :
+              method==112 ? F::PixelInt : F::PixelBool,args[1],0,args[3]};
+        out=args[2];*count=4;break;
+    case 48:
+        read.field=F::Viewport;out=args[1];*count=2;bytes=sizeof viewportShadow;
+        if(viewportKnown)cached=&viewportShadow;
+        break;
+    case 76:
+        read.field=F::Scissor;out=args[1];*count=2;bytes=sizeof(RECT);break;
+    case 58:
+        read={F::Raster,0,args[1]};out=args[2];*count=3;
+        if(read.key<256 && sh.rsValid[read.key])cached=&sh.rs[read.key];
+        break;
+    case 66:case 68:
+        read={method==66 ? F::TextureStage : F::Sampler,args[1],args[2]};out=args[3];*count=4;
+        if(method==66 && read.slot<8 && read.key<33 && sh.tssValid[read.slot][read.key])
+            cached=&sh.tss[read.slot][read.key];
+        if(method==68 && read.slot<16 && read.key<16 && sh.ssValid[read.slot][read.key])
+            cached=&sh.ss[read.slot][read.key];
+        break;
+    case 90:
+        read.field=F::VertexFormat;out=args[1];*count=2;
+        if(sh.fvfValid)cached=&sh.fvf;
+        break;
+    case 95:case 110:{
+        const bool vertex=method==95;
+        read={vertex ? F::VertexFloat : F::PixelFloat,args[1],0,args[3]};out=args[2];*count=4;
+        const auto limit=vertex ? 256u : 32u;
+        if(read.slot<limit && read.count<=limit-read.slot){
+            const auto* valid=vertex ? sh.vscValid : sh.pscValid;
+            if(std::all_of(valid+read.slot,valid+read.slot+read.count,[](bool v){return v;}))
+                cached=vertex ? sh.vsc[read.slot] : sh.psc[read.slot];
+        }
+        bytes=read.count*16;
+        break;
+    }
+    default:return false;
+    }
+    if(!out)return false;
+    invalidateReplay();
+    if(cached){
+        std::memcpy(pointer(out),cached,bytes);
+        ++stateStats.cached;
+    }else{
+        ++stateStats.reads;++statSyncs;
+        auto* device=static_cast<IDirect3DDevice9*>(deviceNative);
+        BackendBinding binding;
+        void* destination=kind==Kind{} ? pointer(out) : &binding;
+        submitFunction([&]{*result=backendReadState(device,read,destination);},false);
+        if(kind!=Kind{}){
+            if(!*result && read.field==F::Stream){
+                write(args[3],binding.offset);write(args[4],binding.stride);
+            }
+            write(out,kind==Kind::Texture ? wrapTexture(static_cast<IDirect3DBaseTexture9*>(binding.object))
+                                          : wrap(binding.object,kind));
+        }
+        if(!*result && method==48){
+            std::memcpy(&viewportShadow,pointer(out),sizeof viewportShadow);viewportKnown=true;
+        }
+    }
+    return true;
+}
+bool queueBlock(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
+    using A=fo2render::BlockAction;
+    using S=fo2render::StateScope;
+    if(method==4 || method==5){
+        Object* block=cachedObject(args[0]);if(!block||block->kind!=Kind::StateBlock)return false;
+        if(method==5)forgetShadow();  // Apply changes device state behind the shadow
+        {   // the viewport: unchanged by a block without one, restored by one that has it
+            auto vb=blockViewports.find(args[0]);
+            if(method==4&&vb!=blockViewports.end()&&vb->second.has){vb->second.known=viewportKnown;vb->second.value=viewportShadow;}
+            if(method==5){
+                if(vb==blockViewports.end())viewportKnown=false;
+                else if(vb->second.has){viewportKnown=vb->second.known;viewportShadow=vb->second.value;}
+            }
+        }
+        Cmd c{};c.op=OpStateBlock;
+        c.detail=uint16_t(method==4 ? fo2render::BlockAction::Capture : fo2render::BlockAction::Apply);
+        c.obj2=static_cast<IDirect3DStateBlock9*>(block->native);
+        *count=1;push(c);++stateStats.blocks;return true;
+    }
+    const bool begin=method==60,finish=method==61;
+    *count=begin ? 1 : finish ? 2 : 3;
+    const auto out=begin ? 0u : args[*count-1];
+    if((begin && recordingBlock) || (finish && !recordingBlock) || (!begin && !out) ||
+       (method==59 && (args[1]<D3DSBT_ALL || args[1]>D3DSBT_VERTEXSTATE))){
+        // Direct hooks can only return success. Let normal dispatch report errors.
+        if(!result)return false;
+        invalidateReplay();
+        if(out)write(out,0);
+        *result=D3DERR_INVALIDCALL;
+        return true;
+    }
+    invalidateReplay();
+    Cmd c{};c.op=OpStateBlock;c.obj=static_cast<IDirect3DDevice9*>(deviceNative);
+    if(begin){
+        c.detail=uint16_t(A::Begin);
+        recordingBlock=true;recorded={};
+    }else{
+        auto* block=backendReserveBlock(static_cast<IDirect3DDevice9*>(deviceNative));
+        c.obj2=block;
+        const auto handle=wrap(block,Kind::StateBlock);
+        if(finish){
+            c.detail=uint16_t(A::Finish);
+            recordingBlock=false;
+            blockViewports[handle]=recorded;
+        }else{
+            c.detail=uint16_t(A::Snapshot);
+            c.a[0]=uint32_t(args[1]==D3DSBT_PIXELSTATE ? S::Pixel :
+                            args[1]==D3DSBT_VERTEXSTATE ? S::Vertex : S::All);
+            blockViewports[handle]={args[1]!=D3DSBT_PIXELSTATE,viewportKnown,viewportShadow};
+        }
+        write(out,handle);
+    }
+    push(c);++stateStats.blocks;
+    return true;
 }
 bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
     *result=0;
@@ -940,11 +1158,14 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
         if(args[0]!=deviceHandle||deviceHandleEpoch!=curEpoch){
             std::lock_guard<std::recursive_mutex> lock(objectsMutex);
             auto found=objects.find(args[0]);if(found==objects.end()||found->second.kind!=Kind::Device)return false;
+            std::memcpy(&deviceTable,pointer(args[0]),sizeof deviceTable);
+            deviceSerial=found->second.serial;
             deviceHandle=args[0];deviceNative=found->second.native;deviceHandleEpoch=curEpoch;
         }
         if(method==26||method==27)return createBufferAsync(deviceNative,method,args,count,result);
         if(method==23)return createTextureAsync(deviceNative,args,count,result);
-        if(method==48){if(!viewportKnown||!args[1])return false;std::memcpy(pointer(args[1]),&viewportShadow,sizeof(D3DVIEWPORT9));*count=2;return true;}
+        if(method>=59 && method<=61)return queueBlock(method,args,count,result);
+        if(readState(method,args,count,result))return true;
         if(asyncBuffersOn()&&(method==30||method==32||method==36)){
             // Alien Shooter 2's ground streaming (~1 of each a frame), without waiting for the render thread:
             // CreateOffscreenPlainSurface makes a CPU-only surface (no GL), so it runs here; UpdateSurface and
@@ -955,20 +1176,27 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
             if(hudRecording)hudRecordInvalidate();
             if(passMode==2)passConflict=true;
             if(capActive)capBad=true;
-            Cmd c{};c.op=OpDevice;c.method=static_cast<uint16_t>(method);c.obj=deviceNative;
-            for(int i=0;i<9;++i)c.a[i]=args[i];
-            if(method==30){
-                c.obj2=cachedNative<IDirect3DSurface9>(args[1]);c.p1=cachedNative<IDirect3DSurface9>(args[3]);
-                c.p0=args[2]?copyData(pointer(args[2]),sizeof(RECT)):nullptr;
-                c.a[8]=0;if(args[4]){POINT p;std::memcpy(&p,pointer(args[4]),sizeof p);c.a[6]=uint32_t(p.x);c.a[7]=uint32_t(p.y);c.a[8]=1;}
-                *count=5;
-            }else{c.obj2=cachedNative<IDirect3DSurface9>(args[1]);c.p1=cachedNative<IDirect3DSurface9>(args[2]);*count=3;}
+            using Transfer=fo2render::SurfaceTransfer;
+            Cmd c{};c.op=OpTransfer;c.obj=deviceNative;
+            Transfer transfer{method==30 ? Transfer::Kind::Upload : Transfer::Kind::Readback};
+            c.obj2=cachedNative<IDirect3DSurface9>(args[1]);
+            c.p1=cachedNative<IDirect3DSurface9>(args[method==30 ? 3 : 2]);
+            *count=method==30 ? 5 : 3;
+            if (method==30) {
+                if (args[2]) c.p0=copyData(pointer(args[2]),sizeof(RECT));
+                if (args[4]) {
+                    POINT point;
+                    std::memcpy(&point,pointer(args[4]),sizeof point);
+                    transfer.x=point.x;transfer.y=point.y;
+                }
+            }
+            c.store(transfer);
             if(!c.obj2||!c.p1)return false;
             dropSurfaceShadows(0);   // the destination's pixels change behind any guest copy
             push(c);*result=D3D_OK;return true;
         }
         if(asyncTargetsOn()){
-            if(method==16){for(auto& k:targetKnown)k=false;depthKnown=false;releaseHeldSurfaces();flushRefDeltas();}   // Reset: synchronous, recreates the defaults
+            if(method==16){for(auto& k:targetKnown)k=false;depthKnown=false;releaseHeldSurfaces();}   // Reset: synchronous, recreates the defaults
             if(method==38&&args[1]<4&&args[2]&&targetKnown[args[1]]){
                 const uint32_t h=knownTarget[args[1]];*count=3;
                 if(!h){write(args[2],0);*result=D3DERR_NOTFOUND;return true;}
@@ -982,14 +1210,17 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
                 depthKnown=false;return false;
             }
             if(method==34){   // StretchRect(source, source rect, destination, destination rect, filter)
-                Cmd c{};c.op=OpDevice;c.method=34;c.obj=deviceNative;
-                for(int i=0;i<9;++i)c.a[i]=args[i];
+                Cmd c{};c.op=OpTransfer;c.obj=deviceNative;
                 c.obj2=cachedNative<IDirect3DSurface9>(args[1]);c.p1=cachedNative<IDirect3DSurface9>(args[3]);
                 if(!c.obj2||!c.p1)return false;
-                RECT rects[2]{};c.a[6]=0;
-                if(args[2]){std::memcpy(&rects[0],pointer(args[2]),sizeof(RECT));c.a[6]|=1;}
-                if(args[4]){std::memcpy(&rects[1],pointer(args[4]),sizeof(RECT));c.a[6]|=2;}
-                c.p0=copyData(rects,sizeof rects);
+                using Transfer=fo2render::SurfaceTransfer;
+                c.store(Transfer{Transfer::Kind::Blit,args[2]!=0,args[4]!=0,args[5]==D3DTEXF_LINEAR});
+                if (args[2] || args[4]) {
+                    RECT rects[2]{};
+                    if (args[2]) std::memcpy(rects,pointer(args[2]),sizeof(RECT));
+                    if (args[4]) std::memcpy(rects+1,pointer(args[4]),sizeof(RECT));
+                    c.p0=copyData(rects,sizeof rects);
+                }
                 if(hudRecording)hudRecordInvalidate();
                 if(passMode==2)passConflict=true;
                 if(capActive)capBad=true;
@@ -1004,16 +1235,27 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
             return queued;
         }
         // Present
-        Cmd c{};c.op=OpDevice;c.method=17;c.obj=deviceNative;
-        for(int i=0;i<9;++i)c.a[i]=args[i];
-        {if(args[4])return false;*count=5;
+        Cmd c{};c.op=OpPresent;c.obj=deviceNative;
+        {if(args[4] || !dxvkAndroidGetWindowHandle())return false;*count=5;
             static bool noted=false;if(!noted){noted=true;d3d9NoteGameThread();}
-            copyPair(c,args[1]?pointer(args[1]):nullptr,args[1]?sizeof(RECT):0,
-                       args[2]?pointer(args[2]):nullptr,args[2]?sizeof(RECT):0);
-            c.obj2=dxvkAndroidGetWindowHandle();if(!c.obj2)return false;
-            flushRefDeltas();
             uint64_t frame=presentsQueued.fetch_add(1)+1;push(c,true);
             if(frame%60==0)sweepSurfaceShadows();
+            if (frame%120==0 && fo2scene::coverage::inventory()) {
+                std::fprintf(stderr,"[FO2 BINDS] vertices=%u indices=%u elided=%u\n",
+                             bindingStats.vertices,bindingStats.indices,bindingStats.elided);
+                bindingStats={};
+                std::fprintf(stderr,"[FO2 STATE] direct=%u textures=%u constants=%u programs=%u pipeline=%u legacy=%u blocks=%u directBlocks=%u cached=%u reads=%u noTable=%u noSlot=%u tableHits=%u tableMisses=%u otherHandles=%u\n",
+                    stateStats.direct,stateStats.texture,stateStats.constants,stateStats.program,stateStats.pipeline,stateStats.legacy,stateStats.blocks,stateStats.directBlocks,stateStats.cached,stateStats.reads,
+                    stateStats.noTable,stateStats.noSlot,stateStats.tableHits,stateStats.tableMisses,stateStats.otherHandles);
+                stateStats={};
+                std::fprintf(stderr,"[FO2 REFS] added=%u released=%u shortcut=%u finalRelease=%u\n",
+                             referenceStats.added,referenceStats.released,referenceStats.shortcut,referenceStats.finalRelease);
+                referenceStats={};
+                std::fprintf(stderr,"[FO2 RESOURCES] buffers=%u textures=%u locks=%u unlocks=%u rects=%u uploads=%u slow=%u openRects=%zu\n",
+                             resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
+                             resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size());
+                resourceStats={};
+            }
             if(frame%240==0){static uint64_t f0=0,p0=0,s0=0;
                 std::fprintf(stderr,"[D3D9 queue] per frame: queued=%.0f filtered=%.0f sync=%.1f\n",(statPushed-p0)/240.0,(filtered-f0)/240.0,(statSyncs-s0)/240.0);
                 f0=filtered;p0=statPushed;s0=statSyncs;
@@ -1026,6 +1268,12 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
             // The wait releases the guest machine so the game's other threads (sound) can run meanwhile.
             d3d9BridgeWaitWithoutMachine([&]{nfsEmulatePace();waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
             arenaIndex^=1;arenas[arenaIndex].used=0;
+            sceneGroups[arenaIndex].clear();
+            if (postGates[arenaIndex].missed() && !postFailed) {
+                postFailed=true;
+                std::fprintf(stderr,"[FO2 POST] Native HDR did not start, restoring guest postprocessing\n");
+            }
+            postGates[arenaIndex]={};
             return true;}
     }
     // Descriptions (Surface GetDesc, texture GetLevelDesc) read immutable object data: answered on this
@@ -1039,48 +1287,22 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
     if(kind==3&&(method==19||method==20)){dropSurfaceShadows(args[0]);return textureLockAsync(method,args,count,result);}
     if((kind==6||kind==7)&&method==11)return lockBufferAsync(kind,args,count,result);
     if((kind==6||kind==7)&&method==12)return unlockBufferAsync(kind,args,count,result);
-    if(kind==11&&(method==4||method==5)){  // state block Capture / Apply (~120-150 a frame)
-        Object* block=cachedObject(args[0]);if(!block||block->kind!=Kind::StateBlock)return false;
-        if(method==5)forgetShadow();  // Apply changes device state behind the shadow
-        {   // the viewport: unchanged by a block without one, restored by one that has it
-            auto vb=blockViewports.find(args[0]);
-            if(method==4&&vb!=blockViewports.end()&&vb->second.has){vb->second.known=viewportKnown;vb->second.value=viewportShadow;}
-            if(method==5){
-                if(vb==blockViewports.end())viewportKnown=false;
-                else if(vb->second.has){viewportKnown=vb->second.known;viewportShadow=vb->second.value;}
-            }
-        }
-#ifdef FO2_METAL
-        if(!refDirty.empty())flushRefDeltas();
-#endif
-        Cmd c{};c.op=OpStateBlock;c.method=static_cast<uint16_t>(method);c.obj=block->native;*count=1;push(c);return true;
-    }
-    // AddRef/Release: the guest-visible count is the bridge's own (see dispatchGuestD3D9Inner); only the
-    // native count change is queued. Releases that retire the guest wrapper run synchronously.
+    if(kind==11&&(method==4||method==5))return queueBlock(method,args,count,result);
+    // Intermediate changes never leave the guest thread.
     if(method==1||method==2){
         Object* op=cachedObject(args[0]);if(!op||static_cast<uint32_t>(op->kind)!=kind)return false;
         Object& o=*op;
         if(method==2&&o.references<=1){
-            // Buffers, textures without surface wrappers, and surfaces (Alien Shooter 2 frees ~2 of each a
-            // frame while it streams its ground tiles). A surface of a texture retires its parent's wrapper
-            // too when that was the last one (the parent's native reference went with its own last Release).
-            const bool kindOk=kind==6||kind==7||kind==5||(kind==3&&!o.parent);
-            if(o.references!=1||!kindOk||o.children||!asyncBuffersOn())return false;
-            flushRefDeltas();                       // o may have a pending count change (refDirty points at it)
-            IUnknown* native=o.native;const uint32_t parent=o.parent;
+            const bool kindOk=kind==6||kind==7||kind==5||kind==3||kind==4||kind==11;
+            if(o.references!=1||!kindOk||(kind!=11&&!asyncBuffersOn()))return false;
             if(kind==5)plainSurfaces.erase(args[0]);
-            retireGuestObject(args[0]);             // erases o and its buffer shadow; bumps handlesRetiredEpoch
-            Cmd c{};c.op=OpRelease;c.obj=native;push(c);
-            if(parent){
-                std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-                auto owner=objects.find(parent);
-                if(owner!=objects.end()&&!--owner->second.children&&!owner->second.references)retireGuestObject(parent);
-            }
+            if(kind==11)blockViewports.erase(args[0]);
+            --o.references;
+            retireQueued(args[0]);
             *count=1;*result=0;++statAsyncReleases;return true;
         }
-        if(!o.refQueued){o.refQueued=true;refDirty.push_back(&o);}
-        if(method==1){*count=1;++o.refDelta;*result=++o.references;return true;}
-        *count=1;--o.refDelta;*result=--o.references;return true;
+        if(method==1){*count=1;*result=++o.references;return true;}
+        *count=1;*result=--o.references;return true;
     }
     return false;
 }
@@ -1269,13 +1491,33 @@ extern "C" uint32_t nfsCapBytesSize(){return static_cast<uint32_t>(rt::capBytes.
 extern "C" int nfsD3dShortcutsEnabled(){static const bool on=[]{const char* e=std::getenv("NFSU2_D3D_SHORTCUTS");return !(e&&e[0]=='0');}();return on;}
 // AddRef/Release of textures and buffers (D3DX changes a texture's count every time an effect sets it: ~1500 calls
 // a frame): the count change only, as tryDeferImpl does. A Release that would retire the object goes the generic way.
+// A zero result declines without changing ownership. Preserve both the
+// lifted table register (high word) and the guest reference count (EAX).
+uint64_t fo2ResourceRef(uint32_t handle,bool release) {
+    using namespace rt;
+    if (!enabled || passMode || hudRecording || capActive) return 0;
+    auto* o=cachedObject(handle);
+    if (!o || !o->guestTable || !o->references ||
+        (o->kind!=Kind::Texture && o->kind!=Kind::Cube &&
+         o->kind!=Kind::VertexBuffer && o->kind!=Kind::IndexBuffer)) return 0;
+    if (release) {
+        if (o->references==1) return 0;
+        --o->references;
+        ++referenceStats.released;
+    } else {
+        if (o->references==UINT32_MAX) return 0;
+        ++o->references;
+        ++referenceStats.added;
+    }
+    return (uint64_t(o->guestTable)<<32) | o->references;
+}
 extern "C" int nfsD3dReferenceShortcut(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* result){
     using namespace rt;
     if(!enabled)return 0;
     Object* object=cachedObject(args[0]);if(!object||static_cast<uint32_t>(object->kind)!=kind)return 0;
-    if(method==2&&object->references<=1)return 0;
-    if(!object->refQueued){object->refQueued=true;refDirty.push_back(object);}
-    if(method==1){++object->refDelta;*result=++object->references;}else{--object->refDelta;*result=--object->references;}
+    if(method==2&&object->references<=1){++referenceStats.finalRelease;return 0;}
+    ++referenceStats.shortcut;
+    if(method==1){*result=++object->references;}else{*result=--object->references;}
     if(passMode)passNote(kind,method,args,true);
     if(hudRecording)hudRecordCall(kind,method,args,true);
     if(capActive)capRecord(kind,method,args,true);
@@ -1287,19 +1529,19 @@ extern "C" int nfsD3dReferenceShortcut(uint32_t kind,uint32_t method,const uint3
 // device's register file does. 0 = not queued (render thread off, or something is being recorded): draw them singly.
 extern "C" int nfsD3dDrawInstanced(const uint32_t* dip,uint32_t registerCount,const uint16_t* registers,uint32_t instances,const float* data){
     using namespace rt;
-#ifdef FO2_METAL
     // Preserve each instance's world-pointer provenance and current geometry.
     if(fo2_rt_scene_enabled)return 0;
-#endif
     static const bool off=[]{const char* e=std::getenv("NFSU2_INSTANCING");return e&&e[0]=='0';}();
-    if(off||!enabled||!shadow||!deviceNative||passMode||hudRecording||capActive||!registerCount||registerCount>16||instances<2||instances>64)return 0;
+    if(off||recordingBlock||!enabled||!shadow||!deviceNative||passMode||hudRecording||capActive||!registerCount||registerCount>16||instances<2||instances>64)return 0;
     const size_t dataBytes=size_t(instances)*registerCount*16,payloadBytes=instanceDataOffset(registerCount)+dataBytes;
     std::vector<uint8_t>& payload=instancePayload;payload.assign(payloadBytes,0);
     std::memcpy(payload.data(),registers,size_t(registerCount)*2);
     std::memcpy(payload.data()+instanceDataOffset(registerCount),data,dataBytes);
     Cmd c{};c.op=OpInstancedDraw;c.obj=deviceNative;
-    for(int i=0;i<6;++i)c.a[i]=dip[i];
-    c.a[6]=registerCount;c.a[7]=instances;c.p0=copyData(payload.data(),payloadBytes);
+    fo2render::DrawRange range;
+    if (!fo2guest::drawRange(dip[0],dip[4],dip[5],int32_t(dip[1]),true,range)) return 0;
+    static_assert(sizeof range<=8*sizeof(uint32_t));
+    c.store(range);c.detail=registerCount;c.a[8]=instances;c.p0=copyData(payload.data(),payloadBytes);
     for(uint32_t j=0;j<registerCount;++j){
         const uint32_t reg=registers[j];if(reg>=256)continue;
         std::memcpy(shadow->vsc[reg],data+(size_t(instances-1)*registerCount+j)*4,16);shadow->vscValid[reg]=true;

@@ -1,4 +1,4 @@
-#include "../runtime/guest/offcamera_car_scene.h"
+#include "../runtime/guest/scene_shadows.h"
 #include "../runtime/render/ray_only_scope.h"
 #include <cassert>
 #include <cstdio>
@@ -23,7 +23,58 @@ struct Fixture {
     node(0x63000,0x64000,90);node(0x64000,0x65000);put(0x64118,1);node(0x65000);
   }
 };
+static void shadowCheck(){
+  Fixture f;
+  f.put(f.context+0x1b4,0x90000);
+  f.put(0x650f0,0x70000);
+  f.put(0x70030,0x71000); f.put(0x70034,0x71004); f.put(0x71000,0x72000);
+  f.put(0x72000,0x73000); f.put(0x72010,12); f.put(0x72014,4);
+  f.put(0x72018,(1<<16)|3); f.put(0x7201c,3);
+  f.put(0x7202c,0x74000); f.put(0x72030,0x75000);
+  f.put(0x75000,1<<16); f.put(0x75004,2);
+  fo2scene::Lighting light;
+  light.valid=true; light.toSun={0,1,0};
+  auto read=[&](uint32_t a,void* out,size_t n){return f.read(a,out,n);};
+  auto gather=[&]{return fo2guest::shadowView(read,0x90000,fo2scene::identity,light,f.context,f.camera);};
+  auto before=f.bytes;
+  auto view=gather();
+  assert(f.bytes==before && view && view->offscreen==1);
+  assert(view->draws[0].size()==1 && view->draws[1].empty());
+  f.matrix(0x65080,14);
+  view=gather();
+  assert(view && view->draws[0].size()==1 && view->draws[1].size()==1);
+  f.matrix(0x65080,40);
+  view=gather();
+  assert(view && view->draws[0].empty() && view->draws[1].size()==1);
+  f.matrix(0x65080,70);
+  assert(!gather());
+  f.matrix(0x65080,10);
+  f.put(0x72008,0x10000);
+  assert(!gather());
+  f.put(0x72008,0);
+  f.put(0x6510c,UINT32_MAX); f.put(0x65108,2); f.put(0x650fc,0x40a00000);
+  uint32_t range[2];
+  assert(fo2guest::shadowModel(read,0x65000,5,range));
+  assert(!fo2guest::shadowModel(read,0x65000,6,range));
+  f.put(0x6510c,2);
+  assert(!fo2guest::shadowModel(read,0x65000,1,range));
+}
 int main(){
+  {
+    Fixture ownersFixture;
+    ownersFixture.part();
+    ownersFixture.put(0x10018,0x11008);
+    ownersFixture.put(0x11004,0x41000);
+    ownersFixture.put(0x4133c,0x54000);
+    ownersFixture.put(0x54338,0x68000);
+    ownersFixture.node(0x68000);
+    std::unordered_map<uint32_t,uint8_t> owners;
+    fo2offcamera::select(ownersFixture.context,ownersFixture.camera,
+        [&](uint32_t a,void* out,size_t n){return ownersFixture.read(a,out,n);},0,&owners);
+    assert(owners.at(0x61080)==1 && owners.at(0xa2080)==1 && owners.at(0x68080)==2);
+    assert(!owners.count(0x62080));
+  }
+  shadowCheck();
   Fixture f;auto s=f.select();assert(s.cars==1&&s.visited==6&&s.visible==1&&s.hidden==1&&s.distant==1&&s.unsupported==1);
   assert(s.nodes.size()==1&&s.nodes[0].address==0x65000&&s.nodes[0].world==0x65080&&s.nodes[0].car==f.car);
   auto unchanged=f.bytes;s=f.select();assert(f.bytes==unchanged); // Selection never changes original lists/flags.

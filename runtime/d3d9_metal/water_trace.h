@@ -2,7 +2,9 @@
 #include "../render/live_trace_scene.h"
 #include "../render/reflection_mode.h"
 #include "trace_car_shading.h"
+#ifndef FO2_NATIVE_ONLY
 #include "trace_car_fixture.h"
+#endif
 #include "trace_prop_shading.h"
 #include "primary_trace.h"
 namespace fo2render {
@@ -529,6 +531,7 @@ public:
  }}
 };
 
+#ifndef FO2_NATIVE_ONLY
 int checkMetalWaterTrace(){@autoreleasepool{
  auto device=MTLCreateSystemDefaultDevice();if(!device||!device.supportsRaytracing){std::puts("[FO2 RT WATER CHECK] unavailable");return 77;}
  auto queue=[device newCommandQueue];traceRequire(queue!=nil,"Water fixture queue missing");
@@ -756,4 +759,5 @@ int checkMetalWaterTrace(){@autoreleasepool{
  traceRequire(staleRejected,"Water RT accepted stale frame");
  std::puts("[FO2 RT WATER CHECK] passed: reflected wall, independent CPU ray, non-water, foreground/water occlusion, finite range, D3D9 half-pixel bias, stale-frame rejection, continuous pool prop visibility, offscreen textured car material and exact worklist/full-grid/64-material agreement");return 0;
 }}
+#endif
 }

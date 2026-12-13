@@ -1,4 +1,4 @@
-struct ResourceLock {void* native;uint32_t guest,size,pitch,rowBytes,rows,flags;CompressedView compressed{};RECT rectangle{};uint32_t nativePitch{};};
+struct ResourceLock {void* native;uint32_t guest,size,pitch,rowBytes,rows,flags;CompressedView compressed{};RECT rectangle{};uint32_t nativePitch{},bufferSize{},bufferOffset{};bool dynamic=false;};
 std::map<uint64_t,ResourceLock> resourceLocks;
 uint64_t lockKey(uint32_t object,uint32_t subresource){return (uint64_t(object)<<32)|subresource;}
 uint32_t rowBytes(D3DFORMAT format,uint32_t width){
@@ -90,5 +90,7 @@ template<class Buffer,class Desc>HRESULT lockBuffer(uint32_t address,uint32_t of
     void* native=nullptr;status=buffer->Lock(offset,size,&native,flags);if(FAILED(status))return status;
     if(!size)size=desc.Size-offset;uint32_t temporary=allocateGuest(size);
     if(!(flags&D3DLOCK_DISCARD))std::memcpy(pointer(temporary),native,size);
-    resourceLocks.emplace(lockKey(address,0),ResourceLock{native,temporary,size,size,size,1,flags});write(output,temporary);return D3D_OK;
+    ResourceLock lock{native,temporary,size,size,size,1,flags};
+    lock.bufferSize=desc.Size;lock.bufferOffset=offset;lock.dynamic=desc.Usage&D3DUSAGE_DYNAMIC;
+    resourceLocks.emplace(lockKey(address,0),lock);write(output,temporary);return D3D_OK;
 }

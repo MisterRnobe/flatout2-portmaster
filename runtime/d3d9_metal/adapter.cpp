@@ -1,5 +1,18 @@
+#include "../scene/coverage.h"
+#include "../scene/strict.h"
+#include "../scene/live.h"
+#include "../scene/sprites.h"
+#include "../scene/material_batch.h"
+#include "../scene/frontend.h"
+#include "../scene/lit_material.h"
+#include "../scene/diagnostics.h"
 #include "../guest/dxt_decode.h"
 #include "../render/backend.h"
+#include "../guest/draw_range.h"
+#include "../render/draw_state.h"
+#include "../guest/material_parameters.h"
+#include "../guest/shader_registers.h"
+#include "../render/material_geometry.h"
 #include "../render/reflection_mode.h"
 #include "../render/commands.h"
 #include "../render/diagnostic_ppm.h"
@@ -14,12 +27,16 @@
 #include "../render/particle_strip.h"
 #include "../render/row_upload.h"
 #include "../render/command_payload.h"
-#include "../render/reference_deltas.h"
 #include "../render/shader_capture.h"
 #include "d3d9_stubs.h"
 #include "effects.h"
+#include "vehicle_pass.h"
+#include "overlay.h"
+#ifndef FO2_NATIVE_ONLY
+#include "shader_translation.h"
 #include "shader_fixture.h"
 #include "fixed_functions.h"
+#endif
 #include "pixels.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
@@ -39,6 +56,8 @@
 #include <thread>
 #include <stdexcept>
 extern int fo2CheckMetalBridgeResetCPU();
+extern void fo2CheckMetalBridgeState(IDirect3DDevice9*);
+extern void fo2CheckMetalDXTUploadCPU(IDirect3DTexture9*);
 extern void fo2MetalPrepareWindow(void *);
 extern void fo2MetalDestroyWindow();
 extern bool fo2MetalRaceActive();
@@ -81,14 +100,40 @@ static IDirect3DDevice9 *currentDevice = nullptr;
 static void *hostWindow = nullptr;
 static uint32_t renderWidth = 1280, renderHeight = 800;
 static std::atomic<uint32_t> presentCount{0};
+
+static bool strictRace() {
+  return fo2scene::strict::requested() &&
+      fo2scene::strict::applies(fo2scene::live(),fo2MetalRaceActive(),fo2render::reflectionRTEnabled());
+}
 static std::atomic<bool> showFps{true}, screenshot{false};
 static DiagnosticMarkQueue diagnosticMarks;
 static const auto diagnosticMarkStarted=std::chrono::steady_clock::now();
 static int64_t diagnosticUnixMs(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 static double diagnosticElapsedMs(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-diagnosticMarkStarted).count();}
-template <class T> class Ref : public T {
-  std::atomic<ULONG> refs{1};
-
+// A binding owns the adapter identity for Get* and state-block replay.
+// Draws retain the underlying Buffer/Image separately. Only the render
+// thread accesses the weak binding cache, never guest AddRef/Release.
+class BindingOwner {
+  std::atomic<ULONG> owners{1};
+  std::weak_ptr<BindingOwner> binding;
+protected:
+  virtual ~BindingOwner() = default;
+  virtual ULONG acquireOwner() { return ++owners; }
+  virtual ULONG releaseOwner() {
+    auto n = --owners;
+    if (!n) delete this;
+    return n;
+  }
+public:
+  std::shared_ptr<BindingOwner> shareBinding() {
+    if (auto active = binding.lock()) return active;
+    acquireOwner();
+    auto owner = std::shared_ptr<BindingOwner>(this, [](BindingOwner *p) { p->releaseOwner(); });
+    binding = owner;
+    return owner;
+  }
+};
+template <class T> class Ref : public T, public BindingOwner {
 public:
   virtual ~Ref() = default;
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **out) override {
@@ -98,13 +143,8 @@ public:
     AddRef();
     return S_OK;
   }
-  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
-  ULONG STDMETHODCALLTYPE Release() override {
-    auto n = --refs;
-    if (!n)
-      delete this;
-    return n;
-  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return acquireOwner(); }
+  ULONG STDMETHODCALLTYPE Release() override { return releaseOwner(); }
   HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **out) {
     if (!out || !currentDevice)
       return D3DERR_INVALIDCALL;
@@ -114,12 +154,10 @@ public:
   }
 };
 template <class T> std::shared_ptr<T> retain(T *p) {
-  if (p)
-    p->AddRef();
-  return std::shared_ptr<T>(p, [](T *q) {
-    if (q)
-      q->Release();
-  });
+  if (!p) return {};
+  auto *owner = dynamic_cast<BindingOwner *>(p);
+  if (!owner) throw std::runtime_error("Foreign Metal binding");
+  return std::shared_ptr<T>(owner->shareBinding(), p);
 }
 template <class T> std::shared_ptr<T> adopt(T *p) {
   return std::shared_ptr<T>(p, [](T *q) {
@@ -152,7 +190,7 @@ struct TextureData {
   DWORD usage;
   D3DPOOL pool;
   std::vector<Bytes> raw;
-  MaterialCue trackMaterial=MaterialCue::Unknown;
+
   // Surface cache lookup/AddRef and final Release/erasure form one operation.
   // The game thread may query while the render thread unbinds a surface.
   std::recursive_mutex surfaceMutex;
@@ -195,7 +233,7 @@ struct TextureData {
   void identifyTrackSurface(uint32_t level,const Bytes& rgba) {
     if(level || image->faces!=1 || (usage&D3DUSAGE_RENDERTARGET))return;
     static const bool rt=reflectionMode()==ReflectionMode::RT;
-    if(rt)trackMaterial=trackSurface(width(0),height(0),rgba.data(),rgba.size());
+    if(rt)image->trackMaterial=trackSurface(width(0),height(0),rgba.data(),rgba.size());
   }
   void upload(uint32_t face, uint32_t level) {
     if (image->depth)
@@ -215,6 +253,14 @@ struct TextureData {
                           width(level));
     identifyTrackSurface(level,dest);
     ++image->version;
+  }
+  bool uploadLevel(uint32_t face,uint32_t level,const PixelUpload& payload) {
+    if (face>=image->faces || level>=image->levels || image->depth ||
+        (usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL))) return false;
+    auto& bytes=raw.at(face*image->levels+level);
+    payload.copyTo(bytes.data(),bytes.size(),pitch(level),rows(level));
+    upload(face,level);
+    return true;
   }
   void storeRGBA(uint32_t face, uint32_t level, const Bytes &rgba) {
     auto &dest = raw.at(face * image->levels + level);
@@ -279,16 +325,16 @@ public:
     if (c)
       c->AddRef();
   }
-  ULONG STDMETHODCALLTYPE AddRef() override {
+  ULONG acquireOwner() override {
     std::lock_guard<std::recursive_mutex> lock(data->surfaceMutex);
-    return Ref<IDirect3DSurface9Stub>::AddRef();
+    return BindingOwner::acquireOwner();
   }
-  ULONG STDMETHODCALLTYPE Release() override {
+  ULONG releaseOwner() override {
     // Keep the mutex alive even when this Release destroys the last surface
     // and its parent texture. Never read members after the base Release.
     auto owner = data;
     std::lock_guard<std::recursive_mutex> lock(owner->surfaceMutex);
-    return Ref<IDirect3DSurface9Stub>::Release();
+    return BindingOwner::releaseOwner();
   }
   ~Surface() {
     if (onDestroy)
@@ -470,40 +516,23 @@ template <class Stub> void Texture<Stub>::GenerateMipSubLevels() {
     }
   ++data->image->version;
 }
-template <class Stub> class BufferObject : public Ref<Stub> {
+template <class Stub> class BufferObject : public Ref<Stub>, public BackendGeometry {
 public:
-  std::shared_ptr<Buffer> data = std::make_shared<Buffer>();
   DWORD usage, fvf;
   D3DFORMAT format;
   D3DPOOL pool;
-  bool writeLock = false;
-  DWORD lastLockFlags = 0;
-  uint64_t discards = 0;
-  BufferObject(UINT size, DWORD u, DWORD f, D3DFORMAT fmt, D3DPOOL p)
-      : usage(u), fvf(f), format(fmt), pool(p) {
-    data->bytes.resize(size);
-  }
-  HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, void **out,
+  BufferObject(UINT bytes, DWORD u, DWORD f, D3DFORMAT fmt, D3DPOOL p)
+      : BackendGeometry(bytes,fmt==D3DFMT_VERTEXDATA ? 0 : fmt==D3DFMT_INDEX32 ? 4 : 2,
+                        bool(u&D3DUSAGE_DYNAMIC)), usage(u), fvf(f), format(fmt), pool(p) {}
+  HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT length, void **out,
                                  DWORD flags) override {
-    if (!out || offset > data->bytes.size() ||
-        (size && size > data->bytes.size() - offset))
+    if (!map(offset,length,flags&D3DLOCK_READONLY,flags&D3DLOCK_DISCARD,out))
       return D3DERR_INVALIDCALL;
-    lastLockFlags = flags;
-    if (flags & D3DLOCK_DISCARD) {
-      ++discards;
-      // Match the guest mirror: a partial DISCARD still invalidates the
-      // entire buffer. Unwritten particle slots must not retain old vertices.
-      std::fill(data->bytes.begin(), data->bytes.end(), 0);
-    }
-    *out = data->bytes.data() + offset;
-    writeLock = !(flags & D3DLOCK_READONLY);
+    lastLockFlags=flags;
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE Unlock() override {
-    if (writeLock)
-      ++data->version;
-    writeLock = false;
-    return D3D_OK;
+    return unmap() ? D3D_OK : D3DERR_INVALIDCALL;
   }
   DWORD STDMETHODCALLTYPE SetPriority(DWORD) override { return 0; }
   DWORD STDMETHODCALLTYPE GetPriority() override { return 0; }
@@ -563,7 +592,9 @@ public:
   Bytes bytecode;
   bool vertex;
   uint64_t codeHash;
+#ifndef FO2_NATIVE_ONLY
   std::map<uint64_t, std::shared_ptr<Shader>> variants;
+#endif
   ShaderObject(const DWORD *tokens, bool v)
       : bytecode(shaderBytes(tokens)), vertex(v),codeHash(shaderHash(bytecode.data(),bytecode.size())) {
     captureShader(bytecode.data(), bytecode.size());
@@ -581,6 +612,7 @@ public:
     *size = bytecode.size();
     return D3D_OK;
   }
+#ifndef FO2_NATIVE_ONLY
   std::shared_ptr<Shader> translated(uint32_t colors, uint32_t cubes,
                                      bool fog = false) {
     if (vertex)
@@ -593,19 +625,44 @@ public:
       result = translateShader(bytecode, vertex, colors, cubes, fog);
     return result;
   }
+#endif
 };
 using VertexShader = ShaderObject<IDirect3DVertexShader9Stub>;
 using PixelShader = ShaderObject<IDirect3DPixelShader9Stub>;
+static std::vector<D3DVERTEXELEMENT9> fvfElements(DWORD);
+static_assert(unsigned(VertexSemantic::Position)==D3DDECLUSAGE_POSITION &&
+              unsigned(VertexSemantic::ScreenPosition)==D3DDECLUSAGE_POSITIONT &&
+              unsigned(VertexSemantic::Color)==D3DDECLUSAGE_COLOR &&
+              unsigned(VertexSemantic::Normal)==D3DDECLUSAGE_NORMAL &&
+              unsigned(VertexSemantic::TexCoord)==D3DDECLUSAGE_TEXCOORD);
+
+static VertexLayout nativeLayout(const std::vector<D3DVERTEXELEMENT9>& elements) {
+  VertexLayout layout;
+  layout.fields.reserve(elements.size());
+  for (const auto& e:elements) {
+    if (e.Stream==0xff) break;
+    const bool supported=!e.Method && e.Type!=D3DDECLTYPE_UDEC3 &&
+        e.Type!=D3DDECLTYPE_DEC3N && e.Type<=D3DDECLTYPE_FLOAT16_4;
+    const auto type=supported ? static_cast<Element>(e.Type>=D3DDECLTYPE_FLOAT16_2 ? e.Type-2 : e.Type)
+                              : Element::Float1;
+    layout.fields.push_back({e.Stream,e.Offset,type,static_cast<VertexSemantic>(e.Usage),e.UsageIndex,supported});
+  }
+  return layout;
+}
+
 class Declaration : public Ref<IDirect3DVertexDeclaration9Stub> {
 public:
   std::vector<D3DVERTEXELEMENT9> elements;
+  VertexLayout layout;
   explicit Declaration(const D3DVERTEXELEMENT9 *p) {
     if (!p)
       throw std::runtime_error("Null declaration");
     for (unsigned i = 0; i < 65; ++i) {
       elements.push_back(p[i]);
-      if (p[i].Stream == 0xff)
+      if (p[i].Stream == 0xff) {
+        layout=nativeLayout(elements);
         return;
+      }
     }
     throw std::runtime_error("Unterminated declaration");
   }
@@ -621,24 +678,37 @@ public:
     return D3D_OK;
   }
 };
-struct State {
+struct State : DrawState, fo2guest::ShaderRegisters {
+  fo2guest::MaterialReader materials() const { return {vsF.data(),psF.data()}; }
+  void vertexSlot(std::shared_ptr<IDirect3DVertexShader9> owner) {
+    auto* program=dynamic_cast<VertexShader*>(owner.get());
+    vertexProgram=program ? ProgramId{program->codeHash,program->bytecode.size()} : ProgramId{};
+    vs=std::move(owner);
+  }
+  void pixelSlot(std::shared_ptr<IDirect3DPixelShader9> owner) {
+    auto* program=dynamic_cast<PixelShader*>(owner.get());
+    pixelProgram=program ? ProgramId{program->codeHash,program->bytecode.size()} : ProgramId{};
+    ps=std::move(owner);
+  }
+  void textureSlot(unsigned slot,std::shared_ptr<IDirect3DBaseTexture9> owner);
+  void streamSlot(unsigned slot,std::shared_ptr<IDirect3DVertexBuffer9> owner,UINT offset,UINT stride);
+  void indexSlot(std::shared_ptr<IDirect3DIndexBuffer9> owner);
+  void surfaceSlot(bool isDepth,std::shared_ptr<IDirect3DSurface9> owner);
+  void streamRate(unsigned slot,UINT frequency);
+  void renderValue(uint32_t key,DWORD value);
+  void samplerValue(uint32_t slot,uint32_t key,DWORD value);
   std::array<DWORD, 256> rs{};
   std::array<std::array<DWORD, 16>, 16> ss{};
   std::array<std::array<DWORD, 33>, 8> tss{};
-  std::array<float, 1024> vsF{}, psF{};
-  std::array<int32_t, 64> vsI{}, psI{};
-  std::array<uint32_t, 16> vsB{}, psB{};
   std::array<std::shared_ptr<IDirect3DBaseTexture9>, 16> textures;
   std::array<std::shared_ptr<IDirect3DVertexBuffer9>, 16> streams;
-  std::array<UINT, 16> offsets{}, strides{}, frequencies{};
+  std::array<UINT, 16> frequencies{};
   std::shared_ptr<IDirect3DIndexBuffer9> indices;
   std::shared_ptr<IDirect3DVertexShader9> vs;
   std::shared_ptr<IDirect3DPixelShader9> ps;
   std::shared_ptr<IDirect3DVertexDeclaration9> declaration;
   std::shared_ptr<IDirect3DSurface9> target, depth;
   DWORD fvf = 0;
-  D3DVIEWPORT9 viewport{};
-  RECT scissor{};
   std::map<D3DTRANSFORMSTATETYPE, D3DMATRIX> transforms;
   D3DMATERIAL9 material{};
 };
@@ -646,7 +716,7 @@ struct Mask {
   std::bitset<256> rs, vf, pf;
   std::array<std::bitset<16>, 16> ss;
   std::array<std::bitset<33>, 8> tss;
-  std::bitset<16> textures, streams, vi, pi, vb, pb;
+  std::bitset<16> textures, streams, frequencies, vi, pi, vb, pb;
   bool vs = false, ps = false, decl = false, fvf = false, viewport = false,
        scissor = false, indices = false, material = false;
   std::set<D3DTRANSFORMSTATETYPE> transforms;
@@ -658,11 +728,14 @@ public:
   Device *device;
   State state;
   Mask mask;
-  StateBlock(Device *, State, Mask);
+  explicit StateBlock(Device *);
+  void initialize(State, Mask);
   ~StateBlock();
   void trim();
-  HRESULT STDMETHODCALLTYPE Capture() override;
-  HRESULT STDMETHODCALLTYPE Apply() override;
+  HRESULT STDMETHODCALLTYPE Capture() override { return capture(); }
+  HRESULT STDMETHODCALLTYPE Apply() override { return apply(); }
+  HRESULT capture();
+  HRESULT apply();
 };
 class Adapter;
 class Device : public Ref<IDirect3DDevice9Stub> {
@@ -678,8 +751,16 @@ public:
   ~Device();
   State &target() { return recording ? recordState : state; }
   HRESULT reset(D3DPRESENT_PARAMETERS *p);
+#ifndef FO2_NATIVE_ONLY
   Draw prepare();
-  HRESULT draw(D3DPRIMITIVETYPE, UINT, UINT, INT, bool);
+#endif
+  HRESULT draw(const DrawRange&);
+  HRESULT drawInline(const DrawRange&,const void* vertices,const void* indices);
+  HRESULT presentFrame();
+  HRESULT clearRegion(const ClearRegion&,const D3DRECT*);
+  HRESULT uploadSurface(IDirect3DSurface9*,const RECT*,IDirect3DSurface9*,const POINT*);
+  HRESULT readSurface(IDirect3DSurface9*,IDirect3DSurface9*);
+  HRESULT blitSurface(IDirect3DSurface9*,const RECT*,IDirect3DSurface9*,const RECT*,bool);
   void apply(const State &, const Mask &);
   Mask allMask(D3DSTATEBLOCKTYPE);
   HRESULT STDMETHODCALLTYPE CreateQuery(D3DQUERYTYPE,
@@ -769,13 +850,7 @@ public:
                                         D3DTEXTUREFILTERTYPE) override;
   HRESULT STDMETHODCALLTYPE SetRenderTarget(DWORD i,
                                             IDirect3DSurface9 *p) override {
-    if (i)
-      return D3DERR_INVALIDCALL;
-    state.target = retain(p);
-    if (auto s = dynamic_cast<Surface *>(p))
-      state.viewport = {
-          0, 0, s->data->width(s->level), s->data->height(s->level), 0, 1};
-    return D3D_OK;
+    return backendBindColor(this,i,p);
   }
   HRESULT STDMETHODCALLTYPE GetRenderTarget(DWORD i,
                                             IDirect3DSurface9 **p) override {
@@ -783,8 +858,7 @@ public:
   }
   HRESULT STDMETHODCALLTYPE
   SetDepthStencilSurface(IDirect3DSurface9 *p) override {
-    state.depth = retain(p);
-    return D3D_OK;
+    return backendBindDepth(this,p);
   }
   HRESULT STDMETHODCALLTYPE
   GetDepthStencilSurface(IDirect3DSurface9 **p) override {
@@ -792,12 +866,7 @@ public:
   }
   HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE t,
                                            DWORD v) override {
-    if (t >= 256)
-      return D3DERR_INVALIDCALL;
-    target().rs[t] = v;
-    if (recording)
-      recordMask.rs[t] = true;
-    return D3D_OK;
+    return backendRenderState(this,t,v);
   }
   HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE t,
                                            DWORD *p) override {
@@ -808,12 +877,7 @@ public:
   }
   HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD s, D3DSAMPLERSTATETYPE t,
                                             DWORD v) override {
-    if (s >= 16 || t >= 16)
-      return D3DERR_INVALIDCALL;
-    target().ss[s][t] = v;
-    if (recording)
-      recordMask.ss[s][t] = true;
-    return D3D_OK;
+    return backendSamplerState(this,s,t,v);
   }
   HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD s, D3DSAMPLERSTATETYPE t,
                                             DWORD *p) override {
@@ -825,6 +889,9 @@ public:
   HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD s,
                                                  D3DTEXTURESTAGESTATETYPE t,
                                                  DWORD v) override {
+    return textureStage(s,t,v);
+  }
+  HRESULT textureStage(DWORD s,D3DTEXTURESTAGESTATETYPE t,DWORD v) {
     if (s >= 8 || t >= 33)
       return D3DERR_INVALIDCALL;
     target().tss[s][t] = v;
@@ -842,12 +909,7 @@ public:
   }
   HRESULT STDMETHODCALLTYPE SetTexture(DWORD s,
                                        IDirect3DBaseTexture9 *p) override {
-    if (s >= 16)
-      return D3DERR_INVALIDCALL;
-    target().textures[s] = retain(p);
-    if (recording)
-      recordMask.textures[s] = true;
-    return D3D_OK;
+    return backendBindTexture(this,s,p);
   }
   HRESULT STDMETHODCALLTYPE GetTexture(DWORD s,
                                        IDirect3DBaseTexture9 **p) override {
@@ -855,26 +917,25 @@ public:
   }
   HRESULT STDMETHODCALLTYPE
   SetVertexShader(IDirect3DVertexShader9 *p) override {
-    target().vs = retain(p);
-    if (recording)
-      recordMask.vs = true;
-    return D3D_OK;
+    return backendBindVertexShader(this,p);
   }
   HRESULT STDMETHODCALLTYPE
   GetVertexShader(IDirect3DVertexShader9 **p) override {
     return output(state.vs, p);
   }
   HRESULT STDMETHODCALLTYPE SetPixelShader(IDirect3DPixelShader9 *p) override {
-    target().ps = retain(p);
-    if (recording)
-      recordMask.ps = true;
-    return D3D_OK;
+    return backendBindPixelShader(this,p);
   }
   HRESULT STDMETHODCALLTYPE GetPixelShader(IDirect3DPixelShader9 **p) override {
     return output(state.ps, p);
   }
   HRESULT STDMETHODCALLTYPE
   SetVertexDeclaration(IDirect3DVertexDeclaration9 *p) override {
+    return declarationValue(p);
+  }
+  HRESULT declarationValue(IDirect3DVertexDeclaration9* p) {
+    const auto* declaration=dynamic_cast<Declaration*>(p);
+    target().layout=declaration ? declaration->layout : VertexLayout{};
     target().declaration = retain(p);
     target().fvf = 0;
     if (recording) {
@@ -888,6 +949,13 @@ public:
     return output(state.declaration, p);
   }
   HRESULT STDMETHODCALLTYPE SetFVF(DWORD f) override {
+    return fvfValue(f);
+  }
+  HRESULT fvfValue(DWORD f) {
+    // Unsupported FVF values retain the compatibility path's draw-time error.
+    const auto pos=f&D3DFVF_POSITION_MASK;
+    target().layout=(pos==D3DFVF_XYZ || pos==D3DFVF_XYZRHW) &&
+        ((f&D3DFVF_TEXCOUNT_MASK)>>D3DFVF_TEXCOUNT_SHIFT)<=8 ? nativeLayout(fvfElements(f)) : VertexLayout{};
     target().fvf = f;
     target().declaration.reset();
     if (recording) {
@@ -903,24 +971,14 @@ public:
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9 *p) override {
-    target().indices = retain(p);
-    if (recording)
-      recordMask.indices = true;
-    return D3D_OK;
+    return backendBindIndices(this,p);
   }
   HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9 **p) override {
     return output(state.indices, p);
   }
   HRESULT STDMETHODCALLTYPE SetStreamSource(UINT n, IDirect3DVertexBuffer9 *p,
                                             UINT offset, UINT stride) override {
-    if (n >= 16)
-      return D3DERR_INVALIDCALL;
-    target().streams[n] = retain(p);
-    target().offsets[n] = offset;
-    target().strides[n] = stride;
-    if (recording)
-      recordMask.streams[n] = true;
-    return D3D_OK;
+    return backendBindStream(this,n,p,offset,stride);
   }
   HRESULT STDMETHODCALLTYPE GetStreamSource(UINT n, IDirect3DVertexBuffer9 **p,
                                             UINT *offset,
@@ -932,12 +990,7 @@ public:
     return output(state.streams[n], p);
   }
   HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT n, UINT f) override {
-    if (n >= 16)
-      return D3DERR_INVALIDCALL;
-    target().frequencies[n] = f;
-    if (recording)
-      recordMask.streams[n] = true;
-    return D3D_OK;
+    return backendBindStreamRate(this,n,f);
   }
   HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT n, UINT *f) override {
     if (n >= 16 || !f)
@@ -946,9 +999,12 @@ public:
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9 *p) override {
+    return viewportValue(p);
+  }
+  HRESULT viewportValue(const D3DVIEWPORT9* p) {
     if (!p)
       return E_POINTER;
-    target().viewport = *p;
+    target().viewport = {p->X,p->Y,p->Width,p->Height,p->MinZ,p->MaxZ};
     if (recording)
       recordMask.viewport = true;
     return D3D_OK;
@@ -956,13 +1012,17 @@ public:
   HRESULT STDMETHODCALLTYPE GetViewport(D3DVIEWPORT9 *p) override {
     if (!p)
       return E_POINTER;
-    *p = state.viewport;
+    const auto& v=state.viewport;
+    *p = {v.x,v.y,v.width,v.height,v.minDepth,v.maxDepth};
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetScissorRect(const RECT *p) override {
+    return scissorValue(p);
+  }
+  HRESULT scissorValue(const RECT* p) {
     if (!p)
       return E_POINTER;
-    target().scissor = *p;
+    target().scissor = {p->left,p->top,p->right,p->bottom};
     if (recording)
       recordMask.scissor = true;
     return D3D_OK;
@@ -970,11 +1030,15 @@ public:
   HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *p) override {
     if (!p)
       return E_POINTER;
-    *p = state.scissor;
+    const auto& s=state.scissor;
+    *p = {s.left,s.top,s.right,s.bottom};
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE t,
                                          const D3DMATRIX *p) override {
+    return transformValue(t,p);
+  }
+  HRESULT transformValue(D3DTRANSFORMSTATETYPE t,const D3DMATRIX* p) {
     if (!p)
       return E_POINTER;
     target().transforms[t] = *p;
@@ -989,9 +1053,14 @@ public:
     *p = state.transforms[t];
     return D3D_OK;
   }
-  HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE,
-                                              const D3DMATRIX *) override;
+  HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE t,const D3DMATRIX* p) override {
+    return multiplyValue(t,p);
+  }
+  HRESULT multiplyValue(D3DTRANSFORMSTATETYPE,const D3DMATRIX*);
   HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL9 *p) override {
+    return materialValue(p);
+  }
+  HRESULT materialValue(const D3DMATERIAL9* p) {
     if (!p)
       return E_POINTER;
     target().material = *p;
@@ -1029,14 +1098,7 @@ public:
 #define CONSTANTS(Stage, Letter, Type, Field, Count, Width, MaskField)         \
   HRESULT STDMETHODCALLTYPE Set##Stage##ShaderConstant##Letter(                \
       UINT first, const Type *p, UINT count) override {                        \
-    if (!p || first > Count || count > Count - first)                          \
-      return D3DERR_INVALIDCALL;                                               \
-    std::memcpy(target().Field.data() + first * Width, p,                      \
-                count * Width * sizeof(Type));                                 \
-    if (recording)                                                             \
-      for (UINT i = first; i < first + count; ++i)                             \
-        recordMask.MaskField[i] = true;                                        \
-    return D3D_OK;                                                             \
+    return backend##Stage##Constants##Letter(this,first,p,count);              \
   }                                                                            \
   HRESULT STDMETHODCALLTYPE Get##Stage##ShaderConstant##Letter(                \
       UINT first, Type *p, UINT count) override {                              \
@@ -1053,7 +1115,8 @@ public:
   CONSTANTS(Vertex, B, WINBOOL, vsB, 16, 1, vb)
   CONSTANTS(Pixel, B, WINBOOL, psB, 16, 1, pb)
 #undef CONSTANTS
-  HRESULT STDMETHODCALLTYPE BeginStateBlock() override {
+  HRESULT STDMETHODCALLTYPE BeginStateBlock() override { return beginRecording(); }
+  HRESULT beginRecording() {
     if (recording)
       return D3DERR_INVALIDCALL;
     recording = true;
@@ -1066,12 +1129,14 @@ public:
                                              IDirect3DStateBlock9 **) override;
   HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE t, UINT start,
                                           UINT count) override {
-    return draw(t, start, count, 0, false);
+    DrawRange range;
+    return fo2guest::drawRange(t,start,count,0,false,range) ? draw(range) : D3DERR_INVALIDCALL;
   }
   HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE t, INT base,
                                                  UINT, UINT, UINT start,
                                                  UINT count) override {
-    return draw(t, start, count, base, true);
+    DrawRange range;
+    return fo2guest::drawRange(t,start,count,base,true,range) ? draw(range) : D3DERR_INVALIDCALL;
   }
   HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE, UINT,
                                             const void *, UINT) override;
@@ -1400,6 +1465,36 @@ static std::shared_ptr<Image> surfaceImage(IDirect3DSurface9 *p) {
     return {};
   return s->view;
 }
+void State::textureSlot(unsigned slot,std::shared_ptr<IDirect3DBaseTexture9> owner) {
+  auto data=textureData(owner.get());
+  sampled[slot]=data ? Texture{data->image,bool(data->usage&D3DUSAGE_RENDERTARGET),
+                               bool(data->usage&D3DUSAGE_DEPTHSTENCIL)} : Texture{};
+  sampled[slot].unresolved=owner && !sampled[slot].image;
+  textures[slot]=std::move(owner);
+}
+void State::streamSlot(unsigned slot,std::shared_ptr<IDirect3DVertexBuffer9> owner,UINT offset,UINT stride) {
+  auto* vb=dynamic_cast<VertexBuffer*>(owner.get());
+  vertices[slot]=vb ? Stream{vb->data,vb->dynamic} : Stream{};
+  offsets[slot]=offset;
+  strides[slot]=stride;
+  streams[slot]=std::move(owner);
+}
+void State::streamRate(unsigned slot,UINT frequency) {
+  frequencies[slot]=frequency;
+  const auto count=frequency&0x3fffffffu;
+  rates[slot]={frequency&D3DSTREAMSOURCE_INDEXEDDATA ? count : 0,
+               frequency&D3DSTREAMSOURCE_INSTANCEDATA ? count : 0,frequency>1};
+}
+void State::indexSlot(std::shared_ptr<IDirect3DIndexBuffer9> owner) {
+  auto* ib=dynamic_cast<IndexBuffer*>(owner.get());
+  indexBuffer=ib ? ib->data : nullptr;
+  indexBytes=ib ? ib->indexBytes : 0;
+  indices=std::move(owner);
+}
+void State::surfaceSlot(bool isDepth,std::shared_ptr<IDirect3DSurface9> owner) {
+  (isDepth ? depthTarget : colorTarget)=surfaceImage(owner.get());
+  (isDepth ? depth : target)=std::move(owner);
+}
 HRESULT Device::reset(D3DPRESENT_PARAMETERS *p) {
   if (!p)
     return E_POINTER;
@@ -1417,7 +1512,7 @@ HRESULT Device::reset(D3DPRESENT_PARAMETERS *p) {
           ? D3DFMT_A8R8G8B8
           : parameters.BackBufferFormat,
       D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, renderer)));
-  state.target = back;
+  state.surfaceSlot(false,back);
   if (parameters.EnableAutoDepthStencil)
     initialDepth =
         adopt<IDirect3DSurface9>(new Surface(std::make_shared<TextureData>(
@@ -1425,7 +1520,7 @@ HRESULT Device::reset(D3DPRESENT_PARAMETERS *p) {
             D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, renderer)));
   else
     initialDepth.reset();
-  state.depth = initialDepth;
+  state.surfaceSlot(true,initialDepth);
   state.viewport = {0, 0, w, h, 0, 1};
   state.scissor = {0, 0, LONG(w), LONG(h)};
   auto &r = state.rs;
@@ -1476,38 +1571,33 @@ HRESULT Device::reset(D3DPRESENT_PARAMETERS *p) {
       m.m[i][i] = 1;
     state.transforms[key] = m;
   }
+  for (unsigned i=0;i<state.rs.size();++i) state.renderValue(i,state.rs[i]);
+  for (unsigned i=0;i<state.ss.size();++i)
+    for (unsigned j=0;j<state.ss[i].size();++j) state.samplerValue(i,j,state.ss[i][j]);
   renderer->resize(w, h);
   return D3D_OK;
 }
 HRESULT Device::CreateTexture(UINT w, UINT h, UINT l, DWORD u, D3DFORMAT f,
                               D3DPOOL p, IDirect3DTexture9 **out, HANDLE *) {
-  if (!out)
-    return E_POINTER;
-  *out = new Texture2D(
-      std::make_shared<TextureData>(w, h, l, 1, f, u, p, renderer));
-  return D3D_OK;
+  return backendCreateTexture(this,w,h,l,u,f,p,out);
 }
 HRESULT Device::CreateCubeTexture(UINT w, UINT l, DWORD u, D3DFORMAT f,
                                   D3DPOOL p, IDirect3DCubeTexture9 **out,
                                   HANDLE *) {
-  if (!out)
-    return E_POINTER;
-  *out = new TextureCube(
-      std::make_shared<TextureData>(w, w, l, 6, f, u, p, renderer));
-  return D3D_OK;
+  return backendCreateCubeTexture(this,w,l,u,f,p,out);
 }
 HRESULT Device::CreateVertexBuffer(UINT n, DWORD u, DWORD f, D3DPOOL p,
                                    IDirect3DVertexBuffer9 **out, HANDLE *) {
   if (!out)
     return E_POINTER;
-  *out = new VertexBuffer(n, u, f, D3DFMT_VERTEXDATA, p);
+  *out = static_cast<IDirect3DVertexBuffer9*>(backendCreateGeometry(false,n,u,f,p));
   return D3D_OK;
 }
 HRESULT Device::CreateIndexBuffer(UINT n, DWORD u, D3DFORMAT f, D3DPOOL p,
                                   IDirect3DIndexBuffer9 **out, HANDLE *) {
   if (!out || !(f == D3DFMT_INDEX16 || f == D3DFMT_INDEX32))
     return D3DERR_INVALIDCALL;
-  *out = new IndexBuffer(n, u, 0, f, p);
+  *out = static_cast<IDirect3DIndexBuffer9*>(backendCreateGeometry(true,n,u,f,p));
   return D3D_OK;
 }
 HRESULT Device::CreateRenderTarget(UINT w, UINT h, D3DFORMAT f,
@@ -1540,21 +1630,25 @@ HRESULT Device::CreateOffscreenPlainSurface(UINT w, UINT h, D3DFORMAT f,
 }
 HRESULT Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags,
                       D3DCOLOR c, float z, DWORD st) {
+  return clearRegion({count,flags,c,z,st},rects);
+}
+HRESULT Device::clearRegion(const ClearRegion& region,const D3DRECT* rects) {
+  const auto [count,flags,c,z,st]=region;
   if (count && !rects)
     return D3DERR_INVALIDCALL;
   float rgba[] = {float((c >> 16) & 255) / 255, float((c >> 8) & 255) / 255,
                   float(c & 255) / 255, float(c >> 24) / 255};
-  auto color = surfaceImage(state.target.get()),
-       depth = surfaceImage(state.depth.get());
+  auto color = state.colorTarget,
+       depth = state.depthTarget;
   auto vp = state.viewport;
-  if (!count && vp.X == 0 && vp.Y == 0 && color && vp.Width == color->width &&
-      vp.Height == color->height) {
+  if (!count && vp.x == 0 && vp.y == 0 && color && vp.width == color->width &&
+      vp.height == color->height) {
     renderer->clear(color, depth, flags, rgba, z, st);
     return D3D_OK;
   }
   for (unsigned i = 0; i < std::max(1u, count); ++i) {
-    int left = vp.X, top = vp.Y, right = vp.X + vp.Width,
-        bottom = vp.Y + vp.Height;
+    int left = vp.x, top = vp.y, right = vp.x + vp.width,
+        bottom = vp.y + vp.height;
     if (count) {
       left = std::max(left, rects[i].x1);
       top = std::max(top, rects[i].y1);
@@ -1571,12 +1665,17 @@ HRESULT Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags,
 }
 
 struct ParticleCounters {
+  uint64_t groupDraws=0, programMismatches=0, groupDiffuse=0, groupSpecular=0, groupLamp=0, groupDirectional=0, groupScreen=0;
+  uint64_t groupMasks=0, groupProjections=0, groupGlass=0, fallbackSprites=0, fallbackLit=0, fallbackVehicle=0;
   uint64_t candidates = 0, flat = 0, indexed = 0, strips = 0,
-           corrected = 0, vertices = 0;
+           corrected = 0, vertices = 0, static2x = 0, modulate = 0,
+           directStatic = 0, directSprites = 0, diffuse = 0, specular = 0, lamps = 0,
+           fadedDriver = 0, fadedPaint = 0, glass = 0, shadowMasks = 0, projections = 0, hud = 0, overlays = 0, visibility = 0, unboundOverlays = 0;
 };
 static ParticleCounters particleCounters;
 static DebugView debugMode(){static const auto mode=parseDebugView(std::getenv("FO2_DEBUG_VIEW"));return mode;}
 static bool debugMaterials(){static const bool enabled=!(std::getenv("FO2_SSR_MATERIALS")&&std::string(std::getenv("FO2_SSR_MATERIALS"))=="0");return enabled;}
+#ifndef FO2_NATIVE_ONLY
 static void captureMaterial(const Draw& d){
   if(!fo2MetalRaceActive()||!debugMaterials()||(debugMode()!=DebugView::SSR&&debugMode()!=DebugView::SSRMask))return;
   const uint32_t cueBit=1u<<unsigned(d.material.cue);
@@ -1593,6 +1692,7 @@ static void captureMaterial(const Draw& d){
   std::filesystem::create_directories(folder/"material-shaders");
   std::ofstream(folder/"material-shaders"/(std::to_string(d.ps->hash)+".metal"))<<d.ps->source;
 }
+#endif
 static bool saveDiagnosticMark(const DiagnosticMark& mark,Renderer& renderer,const std::shared_ptr<Image>& shown,
     const std::shared_ptr<Image>& base,uint32_t frame,int64_t unixMs,double elapsedMs,bool frameSSR,const std::string& frameRTStatus){
   try{
@@ -1622,6 +1722,11 @@ static bool saveDiagnosticMark(const DiagnosticMark& mark,Renderer& renderer,con
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 MARK] failed id=%llu frame=%u: %s\n",(unsigned long long)mark.id,frame,error.what());return false;}
 }
 HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
+  return presentFrame();
+}
+struct FrontendStats { unsigned textured=0,color=0,paint=0,diffuse=0,other=0; };
+static thread_local FrontendStats frontendStats;
+HRESULT Device::presentFrame() {
   const bool frameSSR=fo2MetalSSREnabled();
   auto image = surfaceImage(back.get());
   bool debugReady=false;
@@ -1690,12 +1795,47 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
   }
   renderer->present(image);
   const auto frame = ++presentCount;
+  if (fo2scene::coverage::inventory() && (frame%120==0 || fo2MetalRaceActive())) {
+    auto& f=frontendStats;
+    if (f.textured || f.color || f.paint || f.diffuse || f.other) {
+#ifdef FO2_NATIVE_ONLY
+      constexpr auto unhandled="rejected";
+#else
+      constexpr auto unhandled="compatibility";
+#endif
+      std::fprintf(stderr,"[FO2 FRONTEND] frame=%u textured=%u color=%u paint=%u diffuse=%u %s=%u\n",
+                   unsigned(frame),f.textured,f.color,f.paint,f.diffuse,unhandled,f.other);
+      f={};
+    }
+  }
+  if (fo2scene::strict::requested()) fo2scene::strict::window.present(frame,strictRace());
   if (frame % 300 == 0) {
     const auto &p = particleCounters;
-    std::printf("[FO2 METAL PARTICLES] frame=%u candidates=%llu flat=%llu indexed=%llu strips=%llu corrected=%llu vertices=%llu\n",
+    std::printf("[FO2 METAL PARTICLES] frame=%u candidates=%llu flat=%llu indexed=%llu strips=%llu corrected=%llu vertices=%llu static2x=%llu sprites=%llu direct_static=%llu direct_sprites=%llu\n",
         unsigned(frame), (unsigned long long)p.candidates, (unsigned long long)p.flat,
         (unsigned long long)p.indexed, (unsigned long long)p.strips,
-        (unsigned long long)p.corrected, (unsigned long long)p.vertices);
+        (unsigned long long)p.corrected, (unsigned long long)p.vertices,
+        (unsigned long long)p.static2x, (unsigned long long)p.modulate,
+        (unsigned long long)p.directStatic, (unsigned long long)p.directSprites);
+    if (fo2scene::coverage::enabled())
+      std::fprintf(stderr,"[FO2 LIT] frame=%u diffuse=%llu specular=%llu lamps=%llu glass=%llu masks=%llu projections=%llu faded_paint=%llu faded_driver=%llu\n",
+          unsigned(frame),(unsigned long long)p.diffuse,(unsigned long long)p.specular,(unsigned long long)p.lamps,
+          (unsigned long long)p.glass,(unsigned long long)p.shadowMasks,(unsigned long long)p.projections,
+          (unsigned long long)p.fadedPaint,(unsigned long long)p.fadedDriver);
+    if (fo2scene::coverage::enabled())
+      std::fprintf(stderr,"[FO2 OVERLAY] frame=%u hud=%llu effects=%llu visibility=%llu unbound=%llu\n",
+          unsigned(frame),(unsigned long long)p.hud,(unsigned long long)p.overlays,(unsigned long long)p.visibility,
+          (unsigned long long)p.unboundOverlays);
+    if (fo2scene::coverage::inventory())
+      std::fprintf(stderr,"[FO2 GROUPS] frame=%u draws=%llu mismatches=%llu diffuse=%llu specular=%llu lamp=%llu directional=%llu screen=%llu\n",
+          unsigned(frame),(unsigned long long)p.groupDraws,(unsigned long long)p.programMismatches,
+          (unsigned long long)p.groupDiffuse,(unsigned long long)p.groupSpecular,
+          (unsigned long long)p.groupLamp,(unsigned long long)p.groupDirectional,(unsigned long long)p.groupScreen);
+    if (fo2scene::coverage::inventory())
+      std::fprintf(stderr,"[FO2 PASSES] frame=%u masks=%llu projections=%llu glass=%llu fallback_sprites=%llu fallback_lit=%llu fallback_vehicle=%llu\n",
+          unsigned(frame),(unsigned long long)p.groupMasks,(unsigned long long)p.groupProjections,
+          (unsigned long long)p.groupGlass,(unsigned long long)p.fallbackSprites,
+          (unsigned long long)p.fallbackLit,(unsigned long long)p.fallbackVehicle);
     particleCounters = {};
   }
   return D3D_OK;
@@ -1703,6 +1843,9 @@ HRESULT Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *) {
 HRESULT Device::StretchRect(IDirect3DSurface9 *from, const RECT *sr,
                             IDirect3DSurface9 *to, const RECT *dr,
                             D3DTEXTUREFILTERTYPE filter) {
+  return blitSurface(from,sr,to,dr,filter==D3DTEXF_LINEAR);
+}
+HRESULT Device::blitSurface(IDirect3DSurface9* from,const RECT* sr,IDirect3DSurface9* to,const RECT* dr,bool linear) {
   if (!from || !to)
     return D3DERR_INVALIDCALL;
   uint32_t a[4]{}, b[4]{};
@@ -1717,11 +1860,14 @@ HRESULT Device::StretchRect(IDirect3DSurface9 *from, const RECT *sr,
   convert(sr, a);
   convert(dr, b);
   renderer->copy(surfaceImage(from), surfaceImage(to), sr ? a : nullptr,
-                 dr ? b : nullptr, filter == D3DTEXF_LINEAR);
+                 dr ? b : nullptr, linear);
   return D3D_OK;
 }
 HRESULT Device::UpdateSurface(IDirect3DSurface9 *src, const RECT *rect,
                               IDirect3DSurface9 *dst, const POINT *point) {
+  return uploadSurface(src,rect,dst,point);
+}
+HRESULT Device::uploadSurface(IDirect3DSurface9* src,const RECT* rect,IDirect3DSurface9* dst,const POINT* point) {
   auto a = dynamic_cast<Surface *>(src), b = dynamic_cast<Surface *>(dst);
   if (!a || !b || a->data->format != b->data->format)
     return D3DERR_INVALIDCALL;
@@ -1761,12 +1907,15 @@ HRESULT Device::UpdateTexture(IDirect3DBaseTexture9 *src,
     return D3DERR_INVALIDCALL;
   b->raw = a->raw;
   b->image->rgba = a->image->rgba;
-  b->trackMaterial=a->trackMaterial;
+  b->image->trackMaterial=a->image->trackMaterial;
   ++b->image->version;
   return D3D_OK;
 }
 HRESULT Device::GetRenderTargetData(IDirect3DSurface9 *src,
                                     IDirect3DSurface9 *dst) {
+  return readSurface(src,dst);
+}
+HRESULT Device::readSurface(IDirect3DSurface9* src,IDirect3DSurface9* dst) {
   auto a = dynamic_cast<Surface *>(src), b = dynamic_cast<Surface *>(dst);
   if (!a || !b || a->view->width != b->view->width ||
       a->view->height != b->view->height)
@@ -1776,7 +1925,7 @@ HRESULT Device::GetRenderTargetData(IDirect3DSurface9 *src,
   return D3D_OK;
 }
 
-HRESULT Device::MultiplyTransform(D3DTRANSFORMSTATETYPE t, const D3DMATRIX *p) {
+HRESULT Device::multiplyValue(D3DTRANSFORMSTATETYPE t, const D3DMATRIX *p) {
   if (!p)
     return E_POINTER;
   auto a = target().transforms[t];
@@ -1785,12 +1934,12 @@ HRESULT Device::MultiplyTransform(D3DTRANSFORMSTATETYPE t, const D3DMATRIX *p) {
     for (unsigned j = 0; j < 4; ++j)
       for (unsigned k = 0; k < 4; ++k)
         r.m[i][j] += a.m[i][k] * p->m[k][j];
-  return SetTransform(t, &r);
+  return transformValue(t, &r);
 }
 void Device::apply(const State &s, const Mask &m) {
   for (unsigned i = 0; i < 256; ++i) {
     if (m.rs[i])
-      state.rs[i] = s.rs[i];
+      state.renderValue(i,s.rs[i]);
     if (m.vf[i])
       std::copy_n(s.vsF.data() + 4 * i, 4, state.vsF.data() + 4 * i);
     if (m.pf[i])
@@ -1799,15 +1948,11 @@ void Device::apply(const State &s, const Mask &m) {
   for (unsigned i = 0; i < 16; ++i) {
     for (unsigned j = 0; j < 16; ++j)
       if (m.ss[i][j])
-        state.ss[i][j] = s.ss[i][j];
+        state.samplerValue(i,j,s.ss[i][j]);
     if (m.textures[i])
-      state.textures[i] = s.textures[i];
-    if (m.streams[i]) {
-      state.streams[i] = s.streams[i];
-      state.strides[i] = s.strides[i];
-      state.offsets[i] = s.offsets[i];
-      state.frequencies[i] = s.frequencies[i];
-    }
+      state.textureSlot(i,s.textures[i]);
+    if (m.streams[i]) state.streamSlot(i,s.streams[i],s.offsets[i],s.strides[i]);
+    if (m.frequencies[i]) state.streamRate(i,s.frequencies[i]);
     if (m.vi[i])
       std::copy_n(s.vsI.data() + 4 * i, 4, state.vsI.data() + 4 * i);
     if (m.pi[i])
@@ -1822,15 +1967,16 @@ void Device::apply(const State &s, const Mask &m) {
       if (m.tss[i][j])
         state.tss[i][j] = s.tss[i][j];
   if (m.vs)
-    state.vs = s.vs;
+    state.vertexSlot(s.vs);
   if (m.ps)
-    state.ps = s.ps;
+    state.pixelSlot(s.ps);
+  if (m.decl || m.fvf) state.layout=s.layout;
   if (m.decl)
     state.declaration = s.declaration;
   if (m.fvf)
     state.fvf = s.fvf;
   if (m.indices)
-    state.indices = s.indices;
+    state.indexSlot(s.indices);
   if (m.viewport)
     state.viewport = s.viewport;
   if (m.scissor)
@@ -1852,6 +1998,7 @@ Mask Device::allMask(D3DSTATEBLOCKTYPE type) {
     m.vs = m.decl = m.fvf = m.viewport = m.scissor = m.indices = m.material =
         true;
     m.streams.set();
+    m.frequencies.set();
     m.vf.set();
     m.vi.set();
     m.vb.set();
@@ -1866,52 +2013,55 @@ Mask Device::allMask(D3DSTATEBLOCKTYPE type) {
   }
   return m;
 }
-StateBlock::StateBlock(Device *d, State s, Mask m)
-    : device(d), state(std::move(s)), mask(m) {
-  d->AddRef();
+StateBlock::StateBlock(Device *d) : device(d) { d->AddRef(); }
+void StateBlock::initialize(State values, Mask fields) {
+  state = std::move(values);
+  mask = std::move(fields);
   trim();
 }
 void StateBlock::trim() {
   for (unsigned i = 0; i < 16; ++i) {
     if (!mask.textures[i])
-      state.textures[i].reset();
+      state.textureSlot(i,{});
     if (!mask.streams[i])
-      state.streams[i].reset();
+      state.streamSlot(i,{},0,0);
   }
   if (!mask.indices)
-    state.indices.reset();
+    state.indexSlot({});
   if (!mask.vs)
-    state.vs.reset();
+    state.vertexSlot({});
   if (!mask.ps)
-    state.ps.reset();
+    state.pixelSlot({});
+  if (!mask.decl && !mask.fvf) state.layout={};
   if (!mask.decl)
     state.declaration.reset();
-  state.target.reset();
-  state.depth.reset();
+  state.surfaceSlot(false,{});
+  state.surfaceSlot(true,{});
 }
 StateBlock::~StateBlock() { device->Release(); }
-HRESULT StateBlock::Capture() {
+HRESULT StateBlock::capture() {
   state = device->state;
   trim();
   return D3D_OK;
 }
-HRESULT StateBlock::Apply() {
+HRESULT StateBlock::apply() {
   device->apply(state, mask);
   return D3D_OK;
 }
 HRESULT Device::EndStateBlock(IDirect3DStateBlock9 **out) {
   if (!out || !recording)
     return D3DERR_INVALIDCALL;
-  *out = new StateBlock(this, recordState, recordMask);
-  recording = false;
-  recordState = {};
+  *out = backendReserveBlock(this);
+  backendStateBlock(this,*out,fo2render::BlockAction::Finish);
   return D3D_OK;
 }
 HRESULT Device::CreateStateBlock(D3DSTATEBLOCKTYPE t,
                                  IDirect3DStateBlock9 **out) {
   if (!out || t < D3DSBT_ALL || t > D3DSBT_VERTEXSTATE)
     return D3DERR_INVALIDCALL;
-  *out = new StateBlock(this, state, allMask(t));
+  auto* block = new StateBlock(this);
+  block->initialize(state,allMask(t));
+  *out = block;
   return D3D_OK;
 }
 static std::vector<D3DVERTEXELEMENT9> fvfElements(DWORD f) {
@@ -1937,6 +2087,7 @@ static std::vector<D3DVERTEXELEMENT9> fvfElements(DWORD f) {
   if (f & D3DFVF_SPECULAR)
     add(D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_COLOR, 1, 4);
   unsigned count = (f & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+  if (count>8) throw std::runtime_error("Invalid FVF texture count");
   for (unsigned i = 0; i < count; ++i) {
     unsigned bits = (f >> (16 + i * 2)) & 3, n = bits == 0   ? 2
                                                  : bits == 1 ? 3
@@ -1946,6 +2097,7 @@ static std::vector<D3DVERTEXELEMENT9> fvfElements(DWORD f) {
   }
   return e;
 }
+#ifndef FO2_NATIVE_ONLY
 static std::shared_ptr<Shader>
 fixedVertex(const State &state, const std::vector<D3DVERTEXELEMENT9> &elements,
             bool transformed) {
@@ -2046,7 +2198,7 @@ static std::shared_ptr<Shader> fixedPixel(const State &state,
     auto &t = state.tss[i];
     if (t[D3DTSS_COLOROP] == D3DTOP_DISABLE)
       break;
-    auto texture = textureData(state.textures[i].get());
+    const auto& texture=state.sampled[i].image;
     FFPStage st{t[D3DTSS_COLOROP],
                 t[D3DTSS_COLORARG0],
                 t[D3DTSS_COLORARG1],
@@ -2058,7 +2210,7 @@ static std::shared_ptr<Shader> fixedPixel(const State &state,
                 t[D3DTSS_RESULTARG],
                 t[D3DTSS_TEXCOORDINDEX],
                 t[D3DTSS_TEXTURETRANSFORMFLAGS],
-                texture ? (texture->image->faces == 6 ? 2 : 1) : 0};
+                texture ? (texture->faces == 6 ? 2 : 1) : 0};
     unsigned tc = state.vs ? st.texCoordIndex : i;
     if (tc >= 8)
       throw std::runtime_error("Invalid fixed-function texture coordinate");
@@ -2115,6 +2267,7 @@ static std::shared_ptr<Shader> fixedPixel(const State &state,
   shader->hash = shaderHash(source.data(), source.size());
   return shader;
 }
+#endif
 static Blend blendValue(DWORD v) {
   switch (v) {
   case D3DBLEND_ZERO:
@@ -2147,13 +2300,25 @@ static Blend blendValue(DWORD v) {
     throw std::runtime_error("Unsupported Metal blend factor");
   }
 }
-Draw Device::prepare() {
-  Draw d;
-  d.captureMaterial=true;
-  d.color = surfaceImage(state.target.get());
-  d.depth = surfaceImage(state.depth.get());
-  if (!d.color)
-    throw std::runtime_error("No color render target");
+#include "scene_sprites.inc"
+#include "scene_lit_material.inc"
+#include "scene_vehicle_pass.inc"
+#include "scene_overlay.inc"
+
+static void bindGuestLighting(Draw& d,fo2scene::LitMaterial kind,fo2guest::MaterialReader params) {
+  using Kind=fo2scene::LitMaterial;
+  if (kind==Kind::Window)
+    vehiclePass::window(d,params.vehicle(fo2guest::VehicleSurface::LitWindow),true);
+  else if (kind==Kind::Texture)
+    bindLitTexture(d,params.sprite(fo2scene::Sprite::Modulate));
+  else if (kind==Kind::Driver)
+    bindDriver(d,params.driver(),params.modulation());
+  else
+    bindLitMaterial(d,kind,params.lighting(kind),kind==Kind::Directional ? LitPixelParameters{} : params.modulation());
+}
+
+#ifndef FO2_NATIVE_ONLY
+static std::vector<D3DVERTEXELEMENT9> vertexElements(const State& state) {
   std::vector<D3DVERTEXELEMENT9> elements;
   if (auto dec = dynamic_cast<Declaration *>(state.declaration.get())) {
     for (auto e : dec->elements)
@@ -2161,44 +2326,146 @@ Draw Device::prepare() {
         elements.push_back(e);
   } else
     elements = fvfElements(state.fvf);
-  uint32_t colors = 0, cubes = 0;
-  std::array<MaterialCue,2> trackMaterials{};
-  for (unsigned i = 0; i < 16; ++i) {
-    auto tex = textureData(state.textures[i].get());
-    if (tex) {
-      d.textures[i] = tex->image;
-      if(i<trackMaterials.size())trackMaterials[i]=tex->trackMaterial;
-      if (tex->image->faces == 6)
-        cubes |= 1u << i;
-    }
-    auto &sm = d.samplers[i];
-    auto &ss = state.ss[i];
-    sm.address[0] = ss[D3DSAMP_ADDRESSU];
-    sm.address[1] = ss[D3DSAMP_ADDRESSV];
-    sm.address[2] = ss[D3DSAMP_ADDRESSW];
-    sm.minLinear = ss[D3DSAMP_MINFILTER] != D3DTEXF_POINT;
-    sm.magLinear = ss[D3DSAMP_MAGFILTER] != D3DTEXF_POINT;
-    sm.mipLinear = ss[D3DSAMP_MIPFILTER] == D3DTEXF_LINEAR;
-    sm.mipEnabled = ss[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
-    sm.minLod = ss[D3DSAMP_MAXMIPLEVEL];
-    sm.maxAnisotropy = ss[D3DSAMP_MAXANISOTROPY];
-    sm.lodBias = asFloat(ss[D3DSAMP_MIPMAPLODBIAS]);
-    d.effects[32 + i] = sm.lodBias;
-    if (ss[D3DSAMP_SRGBTEXTURE])
-      d.textureSrgbMask |= 1u << i;
-    if (auto b = dynamic_cast<VertexBuffer *>(state.streams[i].get())) {
-      d.streams[i] = b->data;
-      d.strides[i] = state.strides[i];
-      d.offsets[i] = state.offsets[i];
-      if (state.frequencies[i] & D3DSTREAMSOURCE_INDEXEDDATA)
-        d.instanceCount = state.frequencies[i] & 0x3fffffff;
-      if (state.frequencies[i] & D3DSTREAMSOURCE_INSTANCEDATA) {
-        d.perInstanceMask |= 1u << i;
-        d.stepRates[i] = state.frequencies[i] & 0x3fffffff;
+  return elements;
+}
+#endif
+// Preserve raw guest values for Get* and partial state blocks. Translate
+// changed fields here so both draw paths consume the same native state.
+void State::samplerValue(uint32_t slot,uint32_t key,DWORD v) {
+  ss[slot][key]=v;
+  auto& sm=pipeline.samplers[slot];
+  switch (key) {
+  case D3DSAMP_MINFILTER: sm.minLinear = v != D3DTEXF_POINT; break;
+  case D3DSAMP_MAGFILTER: sm.magLinear = v != D3DTEXF_POINT; break;
+  case D3DSAMP_ADDRESSU: sm.address[0]=v; break;
+  case D3DSAMP_ADDRESSV: sm.address[1]=v; break;
+  case D3DSAMP_ADDRESSW: sm.address[2]=v; break;
+  case D3DSAMP_MIPFILTER:
+    sm.mipLinear=v==D3DTEXF_LINEAR;
+    sm.mipEnabled=v!=D3DTEXF_NONE;
+    break;
+  case D3DSAMP_MAXMIPLEVEL: sm.minLod = v; break;
+  case D3DSAMP_MAXANISOTROPY: sm.maxAnisotropy = v; break;
+  case D3DSAMP_MIPMAPLODBIAS: sm.lodBias = asFloat(v); break;
+  case D3DSAMP_SRGBTEXTURE:
+    if (v) pipeline.srgbMask|=1u<<slot;
+    else pipeline.srgbMask&=~(1u<<slot);
+    break;
+  }
+}
+void State::renderValue(uint32_t key,DWORD v) {
+  rs[key]=v;
+  auto& r=pipeline.raster;
+  switch (key) {
+  case D3DRS_SRGBWRITEENABLE: pipeline.colorSrgb = v; break;
+  case D3DRS_ZENABLE: r.depthOn = v; break;
+  case D3DRS_ZWRITEENABLE: r.depthWrite = v; break;
+  case D3DRS_ZFUNC: r.depthCompare = Compare(std::max(1u, v) - 1); break;
+  case D3DRS_FILLMODE: r.fill = v != D3DFILL_SOLID; break;
+  case D3DRS_COLORWRITEENABLE: r.colorMask = v; break;
+  case D3DRS_ALPHABLENDENABLE: r.blendOn = v; break;
+  case D3DRS_SRCBLEND: r.src = blendValue(v); break;
+  case D3DRS_DESTBLEND: r.dst = blendValue(v); break;
+  case D3DRS_BLENDOP: r.blend = BlendOp(std::max(1u, v) - 1); break;
+  case D3DRS_SCISSORTESTENABLE: r.scissorOn = v; break;
+  case D3DRS_STENCILENABLE: r.stencilOn = v; break;
+  case D3DRS_STENCILFUNC: r.stencilCompare = Compare(std::max(1u, v) - 1); break;
+  case D3DRS_STENCILFAIL: r.stencilFail = StencilOp(std::max(1u, v) - 1); break;
+  case D3DRS_STENCILZFAIL: r.stencilDepthFail = StencilOp(std::max(1u, v) - 1); break;
+  case D3DRS_STENCILPASS: r.stencilPass = StencilOp(std::max(1u, v) - 1); break;
+  case D3DRS_TWOSIDEDSTENCILMODE: r.twoSidedStencil = v; break;
+  case D3DRS_CCW_STENCILFUNC: r.backStencilCompare = Compare(std::max(1u, v) - 1); break;
+  case D3DRS_CCW_STENCILFAIL: r.backStencilFail = StencilOp(std::max(1u, v) - 1); break;
+  case D3DRS_CCW_STENCILZFAIL: r.backStencilDepthFail = StencilOp(std::max(1u, v) - 1); break;
+  case D3DRS_CCW_STENCILPASS: r.backStencilPass = StencilOp(std::max(1u, v) - 1); break;
+  case D3DRS_STENCILMASK: r.stencilRead = v; break;
+  case D3DRS_STENCILWRITEMASK: r.stencilWrite = v; break;
+  case D3DRS_STENCILREF: r.stencilRef = v; break;
+  case D3DRS_DEPTHBIAS: r.depthBias = asFloat(v); break;
+  case D3DRS_SLOPESCALEDEPTHBIAS: r.slopeBias = asFloat(v); break;
+  case D3DRS_ALPHATESTENABLE: pipeline.alphaFog[0] = v; break;
+  case D3DRS_ALPHAFUNC: pipeline.alphaFog[1] = v; break;
+  case D3DRS_ALPHAREF: pipeline.alphaFog[2] = float(v & 255) / 255; break;
+  case D3DRS_FOGENABLE: pipeline.alphaFog[3] = v; break;
+  case D3DRS_FOGTABLEMODE: pipeline.alphaFog[4] = v; break;
+  case D3DRS_FOGSTART: pipeline.alphaFog[5] = asFloat(v); break;
+  case D3DRS_FOGEND: pipeline.alphaFog[6] = asFloat(v); break;
+  case D3DRS_FOGDENSITY: pipeline.alphaFog[7] = asFloat(v); break;
+  case D3DRS_CULLMODE: r.cull=v==D3DCULL_CW ? 1 : v==D3DCULL_CCW ? 2 : 0; break;
+  case D3DRS_SEPARATEALPHABLENDENABLE: pipeline.separateAlpha=v; break;
+  case D3DRS_SRCBLENDALPHA: r.srcAlpha=blendValue(v); break;
+  case D3DRS_DESTBLENDALPHA: r.dstAlpha=blendValue(v); break;
+  case D3DRS_BLENDOPALPHA: r.blendAlpha=BlendOp(std::max(1u,v)-1); break;
+  case D3DRS_BLENDFACTOR:
+    r.blendColor[0]=float((v>>16)&255)/255;
+    r.blendColor[1]=float((v>>8)&255)/255;
+    r.blendColor[2]=float(v&255)/255;
+    r.blendColor[3]=float(v>>24)/255;
+    break;
+  case D3DRS_FOGCOLOR:
+    pipeline.alphaFog[8]=float((v>>16)&255)/255;
+    pipeline.alphaFog[9]=float((v>>8)&255)/255;
+    pipeline.alphaFog[10]=float(v&255)/255;
+    break;
+  }
+}
+static void identifyHud(const DrawState& state,Draw& d,const float* clip,bool orthographicModulate=false) {
+  const auto& r=d.raster;
+  const auto& vp=state.viewport;
+  const auto vs=state.vertexProgram,ps=state.pixelProgram;
+  if (orthographicModulate || (vs && ps && knownHudVertex(vs.hash,vs.bytes))) {
+    const auto& slot=state.sampled[0];
+    const auto& texture=slot.image;
+    const DWORD usage=(slot.renderTarget ? D3DUSAGE_RENDERTARGET : 0) |
+                      (slot.depthStencil ? D3DUSAGE_DEPTHSTENCIL : 0);
+    const bool ordinary=texture&&texture->faces==1&&
+      !(texture->width==vp.width&&texture->height==vp.height);
+    const bool alpha=r.blendOn&&r.src==Blend::SrcAlpha&&r.dst==Blend::InvSrcAlpha&&r.blend==BlendOp::Add;
+    d.hudBoundary=orthographicModulate ? hudTextureBoundary(alpha,usage!=0,ordinary) :
+        knownHudBoundary(vs.hash,vs.bytes,ps.hash,ps.bytes,clip+12,r.depthOn,alpha,usage!=0,ordinary);
+    if(debugMode()!=DebugView::Off&&fo2MetalRaceActive()){
+      const auto w=clip+12;
+      const bool ortho=std::abs(w[0])+std::abs(w[1])+std::abs(w[2])<1e-6f&&std::abs(w[3]-1)<1e-6f;
+      if(ortho){
+        static std::set<uint64_t> logged;
+        uint64_t key=(uint64_t(r.src)<<32)|(uint64_t(r.dst)<<24)|(uint64_t(r.depthOn)<<16)|(uint64_t(r.blendOn)<<15)|
+          (uint64_t(usage)<<1)|uint64_t(d.hudBoundary);
+        if(logged.size()<16&&logged.insert(key).second)
+          std::printf("[FO2 HUD BOUNDARY] accepted=%d vs=%016llx ps=%016llx depth=%d blend=%d/%u/%u texture=%ux%u usage=%08x ordinary=%d\n",
+            int(d.hudBoundary),(unsigned long long)vs.hash,(unsigned long long)ps.hash,int(r.depthOn),int(r.blendOn),unsigned(r.src),unsigned(r.dst),
+            texture?texture->width:0,texture?texture->height:0,usage,int(ordinary));
       }
     }
   }
-  if (auto vs = dynamic_cast<VertexShader *>(state.vs.get())) {
+}
+
+#ifndef FO2_NATIVE_ONLY
+Draw Device::prepare() {
+  Draw d;
+  d.captureMaterial=true;
+  state.bindTargets(d);
+  if (!d.color)
+    throw std::runtime_error("No color render target");
+  auto elements=vertexElements(state);
+  uint32_t colors = 0, cubes = 0;
+  std::array<MaterialCue,2> trackMaterials{};
+  for (unsigned i = 0; i < 16; ++i) {
+    const auto& tex=state.sampled[i].image;
+    if (tex) {
+      d.textures[i] = tex;
+      if(i<trackMaterials.size())trackMaterials[i]=tex->trackMaterial;
+      if (tex->faces == 6)
+        cubes |= 1u << i;
+    }
+    state.pipeline.bindSampler(d,i);
+  }
+  state.bindGeometry(d);
+  const auto sprite=sceneSprite(state,state.materials().clip());
+  if (sprite!=fo2scene::Sprite::None) {
+    bindSprite(d,sprite,state.materials().sprite(sprite));
+    if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.static2x;
+    else ++particleCounters.modulate;
+  } else if (auto vs = dynamic_cast<VertexShader *>(state.vs.get())) {
     auto plain = vs->translated(0, 0);
     for (auto a : plain->inputs)
       for (auto e : elements)
@@ -2237,25 +2504,27 @@ Draw Device::prepare() {
     d.vsConstants.resize(sizeof(c));
     std::memcpy(d.vsConstants.data(), c, sizeof(c));
   }
-  if (auto ps = dynamic_cast<PixelShader *>(state.ps.get())) {
-    d.ps = ps->translated(
-        0, cubes, d.vs->source.find("[[user(fog)]]") != std::string::npos);
-    d.psConstants = packConstants(*d.ps, state.psF.data(), state.psI.data(),
-                                  state.psB.data());
-  } else {
-    d.ps = fixedPixel(state, *d.vs);
-    float c[36]{};
-    auto color = [&](DWORD value, float *dest) {
-      dest[0] = float((value >> 16) & 255) / 255;
-      dest[1] = float((value >> 8) & 255) / 255;
-      dest[2] = float(value & 255) / 255;
-      dest[3] = float(value >> 24) / 255;
-    };
-    color(state.rs[D3DRS_TEXTUREFACTOR], c);
-    for (unsigned i = 0; i < 8; ++i)
-      color(state.tss[i][D3DTSS_CONSTANT], c + 4 + i * 4);
-    d.psConstants.resize(sizeof(c));
-    std::memcpy(d.psConstants.data(), c, sizeof(c));
+  if (sprite==fo2scene::Sprite::None) {
+    if (auto ps = dynamic_cast<PixelShader *>(state.ps.get())) {
+      d.ps = ps->translated(
+          0, cubes, d.vs->source.find("[[user(fog)]]") != std::string::npos);
+      d.psConstants = packConstants(*d.ps, state.psF.data(), state.psI.data(),
+                                    state.psB.data());
+    } else {
+      d.ps = fixedPixel(state, *d.vs);
+      float c[36]{};
+      auto color = [&](DWORD value, float *dest) {
+        dest[0] = float((value >> 16) & 255) / 255;
+        dest[1] = float((value >> 8) & 255) / 255;
+        dest[2] = float(value & 255) / 255;
+        dest[3] = float(value >> 24) / 255;
+      };
+      color(state.rs[D3DRS_TEXTUREFACTOR], c);
+      for (unsigned i = 0; i < 8; ++i)
+        color(state.tss[i][D3DTSS_CONSTANT], c + 4 + i * 4);
+      d.psConstants.resize(sizeof(c));
+      std::memcpy(d.psConstants.data(), c, sizeof(c));
+    }
   }
   for (auto a : d.vs->inputs) {
     auto found = std::find_if(elements.begin(), elements.end(), [&](auto e) {
@@ -2276,105 +2545,11 @@ Draw Device::prepare() {
          static_cast<Element>(e.Type >= D3DDECLTYPE_FLOAT16_2 ? e.Type - 2
                                                               : e.Type)});
   }
-  if (auto ib = dynamic_cast<IndexBuffer *>(state.indices.get())) {
-    d.indices = ib->data;
-    d.indexSize = ib->format == D3DFMT_INDEX32 ? 4 : 2;
-  }
-  auto &r = d.raster;
-  auto &rs = state.rs;
-  d.colorSrgb = rs[D3DRS_SRGBWRITEENABLE];
-  auto &vp = state.viewport;
-  r.viewport[0] = vp.X;
-  r.viewport[1] = vp.Y;
-  r.viewport[2] = vp.Width;
-  r.viewport[3] = vp.Height;
-  r.viewport[4] = vp.MinZ;
-  r.viewport[5] = vp.MaxZ;
-  r.depthOn = rs[D3DRS_ZENABLE];
-  r.depthWrite = rs[D3DRS_ZWRITEENABLE];
-  r.depthCompare = Compare(std::max(1u, rs[D3DRS_ZFUNC]) - 1);
-  r.cull = rs[D3DRS_CULLMODE] == D3DCULL_CW    ? 1
-           : rs[D3DRS_CULLMODE] == D3DCULL_CCW ? 2
-                                               : 0;
-  r.fill = rs[D3DRS_FILLMODE] != D3DFILL_SOLID;
-  r.colorMask = rs[D3DRS_COLORWRITEENABLE];
-  r.blendOn = rs[D3DRS_ALPHABLENDENABLE];
-  r.src = blendValue(rs[D3DRS_SRCBLEND]);
-  r.dst = blendValue(rs[D3DRS_DESTBLEND]);
-  r.blend = BlendOp(std::max(1u, rs[D3DRS_BLENDOP]) - 1);
-  r.srcAlpha = rs[D3DRS_SEPARATEALPHABLENDENABLE]
-                   ? blendValue(rs[D3DRS_SRCBLENDALPHA])
-                   : r.src;
-  r.dstAlpha = rs[D3DRS_SEPARATEALPHABLENDENABLE]
-                   ? blendValue(rs[D3DRS_DESTBLENDALPHA])
-                   : r.dst;
-  r.blendAlpha = rs[D3DRS_SEPARATEALPHABLENDENABLE]
-                     ? BlendOp(std::max(1u, rs[D3DRS_BLENDOPALPHA]) - 1)
-                     : r.blend;
-  DWORD bc = rs[D3DRS_BLENDFACTOR];
-  r.blendColor[0] = float((bc >> 16) & 255) / 255;
-  r.blendColor[1] = float((bc >> 8) & 255) / 255;
-  r.blendColor[2] = float(bc & 255) / 255;
-  r.blendColor[3] = float(bc >> 24) / 255;
-  r.scissorOn = rs[D3DRS_SCISSORTESTENABLE];
-  r.scissor[0] = std::max(0, state.scissor.left);
-  r.scissor[1] = std::max(0, state.scissor.top);
-  r.scissor[2] = std::max(0, state.scissor.right - state.scissor.left);
-  r.scissor[3] = std::max(0, state.scissor.bottom - state.scissor.top);
-  r.stencilOn = rs[D3DRS_STENCILENABLE];
-  r.stencilCompare = Compare(std::max(1u, rs[D3DRS_STENCILFUNC]) - 1);
-  r.stencilFail = StencilOp(std::max(1u, rs[D3DRS_STENCILFAIL]) - 1);
-  r.stencilDepthFail = StencilOp(std::max(1u, rs[D3DRS_STENCILZFAIL]) - 1);
-  r.stencilPass = StencilOp(std::max(1u, rs[D3DRS_STENCILPASS]) - 1);
-  r.twoSidedStencil = rs[D3DRS_TWOSIDEDSTENCILMODE];
-  r.backStencilCompare = Compare(std::max(1u, rs[D3DRS_CCW_STENCILFUNC]) - 1);
-  r.backStencilFail = StencilOp(std::max(1u, rs[D3DRS_CCW_STENCILFAIL]) - 1);
-  r.backStencilDepthFail = StencilOp(std::max(1u, rs[D3DRS_CCW_STENCILZFAIL]) - 1);
-  r.backStencilPass = StencilOp(std::max(1u, rs[D3DRS_CCW_STENCILPASS]) - 1);
-  r.stencilRead = rs[D3DRS_STENCILMASK];
-  r.stencilWrite = rs[D3DRS_STENCILWRITEMASK];
-  r.stencilRef = rs[D3DRS_STENCILREF];
-  r.depthBias = asFloat(rs[D3DRS_DEPTHBIAS]);
-  r.slopeBias = asFloat(rs[D3DRS_SLOPESCALEDEPTHBIAS]);
-  d.effects[0] = rs[D3DRS_ALPHATESTENABLE];
-  d.effects[1] = rs[D3DRS_ALPHAFUNC];
-  d.effects[2] = float(rs[D3DRS_ALPHAREF] & 255) / 255;
-  d.effects[3] = rs[D3DRS_FOGENABLE];
-  d.effects[4] = rs[D3DRS_FOGTABLEMODE];
-  d.effects[5] = asFloat(rs[D3DRS_FOGSTART]);
-  d.effects[6] = asFloat(rs[D3DRS_FOGEND]);
-  d.effects[7] = asFloat(rs[D3DRS_FOGDENSITY]);
-  DWORD fogColor = rs[D3DRS_FOGCOLOR];
-  d.effects[8] = float((fogColor >> 16) & 255) / 255;
-  d.effects[9] = float((fogColor >> 8) & 255) / 255;
-  d.effects[10] = float(fogColor & 255) / 255;
-  d.effects[16] = vp.X;
-  d.effects[17] = vp.Y;
-  d.effects[18] = vp.Width;
-  d.effects[19] = vp.Height;
-  d.effects[20] = 1.0f / std::max(1u, vp.Width);
-  d.effects[21] = -1.0f / std::max(1u, vp.Height);
-  if(auto vs=dynamic_cast<VertexShader*>(state.vs.get());vs&&knownHudVertex(vs->codeHash,vs->bytecode.size()))if(auto ps=dynamic_cast<PixelShader*>(state.ps.get())){
-    auto texture=textureData(state.textures[0].get());
-    const bool ordinary=texture&&texture->image->faces==1&&
-      !(texture->image->width==vp.Width&&texture->image->height==vp.Height);
-    d.hudBoundary=knownHudBoundary(vs->codeHash,vs->bytecode.size(),ps->codeHash,ps->bytecode.size(),state.vsF.data()+12,
-      r.depthOn,r.blendOn&&r.src==Blend::SrcAlpha&&r.dst==Blend::InvSrcAlpha&&r.blend==BlendOp::Add,
-      texture&&bool(texture->usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)),ordinary);
-    if(debugMode()!=DebugView::Off&&fo2MetalRaceActive()){
-      const auto w=state.vsF.data()+12;
-      const bool ortho=std::abs(w[0])+std::abs(w[1])+std::abs(w[2])<1e-6f&&std::abs(w[3]-1)<1e-6f;
-      if(ortho){
-        static std::set<uint64_t> logged;
-        uint64_t key=(uint64_t(r.src)<<32)|(uint64_t(r.dst)<<24)|(uint64_t(r.depthOn)<<16)|(uint64_t(r.blendOn)<<15)|
-          (uint64_t(texture?texture->usage:0)<<1)|uint64_t(d.hudBoundary);
-        if(logged.size()<16&&logged.insert(key).second)
-          std::printf("[FO2 HUD BOUNDARY] accepted=%d vs=%016llx ps=%016llx depth=%d blend=%d/%u/%u texture=%ux%u usage=%08x ordinary=%d\n",
-            int(d.hudBoundary),(unsigned long long)vs->codeHash,(unsigned long long)ps->codeHash,int(r.depthOn),int(r.blendOn),unsigned(r.src),unsigned(r.dst),
-            texture?texture->image->width:0,texture?texture->image->height:0,texture?texture->usage:0,int(ordinary));
-      }
-    }
-  }
+  state.bindRaster(d);
+  auto &r=d.raster;
+  auto &rs=state.rs;
+  auto &vp=state.viewport;
+  identifyHud(state,d,state.materials().clip());
   static const auto reflectionProfile=reflectionMode();
   const auto cubeProgram=reflectionProfile==ReflectionMode::SSR ? d.ps->rtSurface : MaterialCue::EnvironmentCube;
   d.material=classifyMaterial(d.ps->samplerMask & d.ps->cubeSamplerMask & cubes,
@@ -2400,7 +2575,7 @@ Draw Device::prepare() {
      r.depthOn && r.depthWrite && !r.blendOn && !r.stencilOn && !rs[D3DRS_ALPHATESTENABLE] &&
      (d.material.cue==MaterialCue::Unknown || d.material.cue==MaterialCue::DiffuseLighting || d.material.cue==MaterialCue::TerrainSpecular))
     d.material=rtSurfaceMaterial(trackMaterial);
-  if(state.vs && debugMode()!=DebugView::Off)d.debugProjection=extractDebugProjection(state.vsF.data()+(d.vs->driverSkin?33*4:0));
+  if(state.vs && debugMode()!=DebugView::Off)d.debugProjection=extractDebugProjection(state.materials().clip(d.vs->driverSkin));
   if(auto ps=dynamic_cast<PixelShader*>(state.ps.get());ps&&worldWaterBytecode(ps->codeHash,ps->bytecode.size())){
     // A known water program in an unsupported pass must not fall back to the
     // generic cube hint and reconstruct the underwater terrain as its surface.
@@ -2424,9 +2599,9 @@ Draw Device::prepare() {
         shader->source=waterNormalSource(d.ps->source);shader->hash=shaderHash(shader->source.data(),shader->source.size());d.ps->waterVariant=shader;}
     }
     static unsigned logged=0;
-    if(logged<8&&fo2MetalRaceActive()&&(debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)&&vp.Width>512&&d.color->width==vp.Width){
+    if(logged<8&&fo2MetalRaceActive()&&(debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)&&vp.width>512&&d.color->width==vp.width){
       ++logged;std::printf("[FO2 WATER STATE] accepted=%d basis=%d viewport=%ux%u depth=%d/write=%d blend=%d/%d/%d alpha=%u stencil=%d\n",
-        int(accepted),int(d.waterBasisValid),vp.Width,vp.Height,int(r.depthOn),int(r.depthWrite),int(r.blendOn),int(r.src),int(r.dst),unsigned(rs[D3DRS_ALPHATESTENABLE]),int(r.stencilOn));
+        int(accepted),int(d.waterBasisValid),vp.width,vp.height,int(r.depthOn),int(r.depthWrite),int(r.blendOn),int(r.src),int(r.dst),unsigned(rs[D3DRS_ALPHATESTENABLE]),int(r.stencilOn));
     }
   }
   if(d.captureMaterial)d.physicalWaterAsset=fo2WaterPhysicalAsset();
@@ -2434,23 +2609,7 @@ Draw Device::prepare() {
   d.rayOnly=rayOnly!=0;d.rayOnlyDetached=rayOnly==2;
   return d;
 }
-static uint32_t vertexCount(D3DPRIMITIVETYPE t, UINT n) {
-  switch (t) {
-  case D3DPT_POINTLIST:
-    return n;
-  case D3DPT_LINELIST:
-    return n * 2;
-  case D3DPT_LINESTRIP:
-    return n + 1;
-  case D3DPT_TRIANGLELIST:
-    return n * 3;
-  case D3DPT_TRIANGLESTRIP:
-  case D3DPT_TRIANGLEFAN:
-    return n + 2;
-  default:
-    throw std::runtime_error("Invalid primitive type");
-  }
-}
+#endif
 // Opt-in trace of lower-left HUD vertices: diagnose the original fade state
 // without imposing a replacement timeout or changing game logic.
 static void traceHudDraw(const State &state, const Draw &draw) {
@@ -2534,11 +2693,11 @@ static void traceHudDraw(const State &state, const Draw &draw) {
           clip[row] += state.vsF[row * 4 + col] * p[col];
       if (std::fabs(clip[3]) < 1e-10f)
         continue;
-      x = vp.X + (clip[0] / clip[3] + 1) * 0.5f * vp.Width;
-      y = vp.Y + (1 - clip[1] / clip[3]) * 0.5f * vp.Height;
+      x = vp.x + (clip[0] / clip[3] + 1) * 0.5f * vp.width;
+      y = vp.y + (1 - clip[1] / clip[3]) * 0.5f * vp.height;
     }
-    if (x < vp.X || x > vp.X + vp.Width * 0.45f ||
-        y < vp.Y + vp.Height * 0.7f || y > vp.Y + vp.Height + 2)
+    if (x < vp.x || x > vp.x + vp.width * 0.45f ||
+        y < vp.y + vp.height * 0.7f || y > vp.y + vp.height + 2)
       continue;
     float alpha = 1;
     if (ca && ca->type == Element::Color)
@@ -2590,7 +2749,7 @@ static void traceHudDraw(const State &state, const Draw &draw) {
 }
 
 static void captureParticleStrip(const State &state, const uint8_t *before,
-                                 const Bytes &after, size_t changed, const VertexBuffer &buffer) {
+                                 const Bytes &after, size_t changed) {
   static const char *directory = std::getenv("FO2_PARTICLE_CAPTURE");
   static unsigned saved = 0;
   if (!directory || !*directory || (!changed && saved >= 4) || saved >= 16 ||
@@ -2606,6 +2765,8 @@ static void captureParticleStrip(const State &state, const uint8_t *before,
   }
   std::ofstream metadata(prefix.string() + ".txt");
   metadata.precision(9);
+  // Guest lock flags are needed only for a requested diagnostic dump.
+  const auto& buffer=dynamic_cast<const VertexBuffer&>(*state.streams[0]);
   metadata << "buffer_size=" << buffer.data->bytes.size()
            << "\nlock_flags=" << buffer.lastLockFlags << "\ndiscards=" << buffer.discards << '\n';
   metadata << "stride=24\nvertices=" << after.size() / 24
@@ -2617,17 +2778,16 @@ static void captureParticleStrip(const State &state, const uint8_t *before,
     shader.write(reinterpret_cast<const char *>(vs->bytecode.data()), vs->bytecode.size());
   }
 }
-HRESULT Device::draw(D3DPRIMITIVETYPE t, UINT start, UINT n, INT base,
-                     bool indexed) {
-  if (!n)
-    return D3D_OK;
+static std::shared_ptr<Buffer> particleStream(const State& source,bool strip,
+                                               uint32_t start,uint32_t count,bool indexed) {
+  const DrawState& state=source;
   std::shared_ptr<Buffer> particleSnapshot;
-  if (state.vs && state.strides[0] == 24) {
-    auto vb = dynamic_cast<VertexBuffer *>(state.streams[0].get());
-    if (vb && (vb->usage & D3DUSAGE_DYNAMIC) && vb->data->bytes.size() >= (512u << 10)) {
+  if (state.vertexProgram && state.strides[0] == 24) {
+    const auto& vb=state.vertices[0];
+    if (vb.data && vb.dynamic && vb.data->bytes.size() >= (512u << 10)) {
       ++particleCounters.candidates;
       if (indexed) ++particleCounters.indexed;
-      auto c = state.vsF.data() + 12;
+      auto c = source.materials().clip() + 12;
       if (std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) < 1e-6f)
         ++particleCounters.flat;
     }
@@ -2636,37 +2796,306 @@ HRESULT Device::draw(D3DPRIMITIVETYPE t, UINT start, UINT n, INT base,
     auto e = std::getenv("FO2_PARTICLE_FIX");
     return !(e && e[0] == '0');
   }();
-  if (repair && !indexed && t == D3DPT_TRIANGLESTRIP && state.vs &&
+  if (repair && !indexed && strip && state.vertexProgram &&
       state.strides[0] == 24) {
-    auto vb = dynamic_cast<VertexBuffer *>(state.streams[0].get());
-    auto c = state.vsF.data() + 12;
-    if (vb && (vb->usage & D3DUSAGE_DYNAMIC) &&
-        vb->data->bytes.size() >= (512u << 10) &&
+    const auto& vb=state.vertices[0];
+    auto c = source.materials().clip() + 12;
+    if (vb.data && vb.dynamic &&
+        vb.data->bytes.size() >= (512u << 10) &&
         std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) >= 1e-6f) {
       size_t offset = uint64_t(state.offsets[0]) + uint64_t(start) * 24,
-             bytes = uint64_t(vertexCount(t, n)) * 24;
-      if (offset <= vb->data->bytes.size() &&
-          bytes <= vb->data->bytes.size() - offset) {
+             bytes = uint64_t(count) * 24;
+      if (offset <= vb.data->bytes.size() &&
+          bytes <= vb.data->bytes.size() - offset) {
         static const float jump = [] {
           auto e = std::getenv("FO2_PARTICLE_JUMP");
           return e ? std::atof(e) : 4.0;
         }();
         particleSnapshot = std::make_shared<Buffer>();
         particleSnapshot->transient = true;
-        particleSnapshot->bytes.assign(vb->data->bytes.begin() + offset,
-                                       vb->data->bytes.begin() + offset +
+        particleSnapshot->bytes.assign(vb.data->bytes.begin() + offset,
+                                       vb.data->bytes.begin() + offset +
                                            bytes);
         ++particleCounters.strips;
         const size_t changed = repairParticleStrip(particleSnapshot->bytes.data(), bytes / 24, jump);
         if (changed) { ++particleCounters.corrected; particleCounters.vertices += changed; }
-        captureParticleStrip(state, vb->data->bytes.data() + offset,
-                             particleSnapshot->bytes, changed, *vb);
+        captureParticleStrip(source, vb.data->bytes.data() + offset,
+                             particleSnapshot->bytes, changed);
       }
     }
   }
+  return particleSnapshot;
+}
+
+static void logRejectedDraw(const DrawState& state,const char* reason,unsigned group,bool indexed) {
+  const auto& r=state.pipeline.raster;
+  unsigned flags=r.depthOn | (r.depthWrite<<1) | (r.blendOn<<2) |
+      (state.pipeline.alphaTest()<<3) | (r.stencilOn<<4) | (indexed<<5);
+  fo2scene::strict::window.reject(presentCount.load(),reason,group,state.strides[0],
+      state.vertexProgram.hash,state.pixelProgram.hash,flags);
+}
+
+static bool drawMaterialBatch(Device& device,const fo2scene::MaterialBatch& batch) {
+  const DrawState& state=device.state;
+  const auto params=device.state.materials();
+  const bool strict=strictRace();
+  auto reject=[&](const char* reason) {
+    if (strict) logRejectedDraw(state,reason,unsigned(batch.program),batch.indexed);
+    // Consumed even when omitted. Returning false would replay the device draw.
+    return strict;
+  };
+  if (state.rates[0].nonDefault) return reject("instanced");
+  using Pass=fo2scene::VehiclePass;
+  const auto& routes=fo2scene::materialRoutes();
+  Draw d;
+  state.bindTargets(d);
+  if (!d.color) return reject("color-target");
+  state.bindRaster(d);
+  using O=fo2scene::Overlay;
+  using G=fo2scene::GroupProgram;
+  using Sprite=fo2scene::Sprite;
+  using Lit=fo2scene::LitMaterial;
+  struct Selection {
+    Sprite sprite=Sprite::None;
+    Lit lit=Lit::None;
+    Pass pass=Pass::None;
+    O screen=O::None;
+    bool empty() const { return sprite==Sprite::None && lit==Lit::None && pass==Pass::None && screen==O::None; }
+  };
+  auto identify=[&] {
+    Selection id;
+    if (routes.sprites) id.sprite=sceneSprite(state,params.clip());
+    if (routes.lit) id.lit=sceneLitMaterial(state);
+    if (id.empty()) id.pass=sceneVehiclePass(state,batch,d);
+    if (id.empty() && routes.overlays && (batch.indexed || state.strides[0]==24))
+      id.screen=sceneOverlay(state,params.clip(),d);
+    return id;
+  };
+  Selection selected;
+  auto overlayPass=[&](O kind) {
+    if (routes.overlays && (batch.indexed || state.strides[0]==24))
+      selected.screen=sceneOverlay(state,params.clip(),d,kind);
+  };
+  auto vehiclePass=[&](Pass kind) {
+    selected.pass=sceneVehiclePass(state,batch,d,kind);
+  };
+  switch (batch.program) {
+    case G::DefaultStatic:
+      overlayPass(O::Modulate);
+      if (selected.empty() && routes.sprites) selected.sprite=sceneSprite(state,params.clip(),Sprite::Modulate);
+      break;
+    case G::Color: overlayPass(O::Color); break;
+    case G::Masked: overlayPass(O::Masked); break;
+    case G::Flare: overlayPass(O::Flare); break;
+    case G::Visibility: overlayPass(O::Visibility); break;
+    case G::AlphaVisibility: overlayPass(O::AlphaVisibility); break;
+    case G::Filter: overlayPass(O::Filter); break;
+    case G::Tinted2x:
+      if (routes.sprites) selected.sprite=sceneSprite(state,params.clip(),Sprite::Tinted2x);
+      break;
+    case G::Static2x:
+    case G::Modulate:
+      if (routes.sprites) selected.sprite=sceneSprite(state,params.clip(),
+          batch.program==G::Static2x ? Sprite::Static2x : Sprite::Modulate);
+      break;
+    case G::Sheared: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Sheared); break;
+    case G::Diffuse: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Diffuse); break;
+    case G::Specular: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Specular); break;
+    case G::Lamp: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Lamp); break;
+    case G::Directional: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Directional); break;
+    case G::FadedPaint: vehiclePass(Pass::FadedPaint); break;
+    case G::Scaled: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Scaled); break;
+    case G::Driver: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Driver); break;
+    case G::Glass: vehiclePass(Pass::Glass); break;
+    case G::Window: vehiclePass(Pass::Window); break;
+    case G::DriverMask: vehiclePass(Pass::DriverMask); break;
+    case G::ShadowMask: vehiclePass(Pass::ShadowMask); break;
+    case G::ShadowProjection: vehiclePass(Pass::ShadowProjection); break;
+    case G::Unknown: break;
+  }
+  const bool fromGroup=!selected.empty();
+  if (!fromGroup && strict)
+    return reject(batch.program==G::Unknown ? "unknown-program" : "program-state");
+  if (!fromGroup) selected=identify();
+  if (selected.empty()) return reject("unidentified");
+  const auto [sprite,lit,pass,screen]=selected;
+  if (fromGroup && fo2scene::coverage::inventory()) {
+    // Comparison mode is diagnostic only. Normal grouped draws use no bytecode IDs.
+    const auto reference=identify();
+    if (reference.sprite!=sprite || reference.lit!=lit || reference.pass!=pass || reference.screen!=screen)
+      ++particleCounters.programMismatches;
+  }
+  const bool mask=pass==Pass::ShadowMask || pass==Pass::DriverMask;
+  if (!d.depth && !mask && screen==O::None) return reject("depth-target");
+  if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return true;
+  auto inputs=screen!=O::None ? materialInputs(screen) :
+              pass!=Pass::None ? materialInputs(pass) :
+              lit!=fo2scene::LitMaterial::None ? materialInputs(lit) : materialInputs(sprite);
+  if (!bindMaterialInputs(state,d,inputs)) {
+    if (strict && fo2scene::coverage::inventory()) {
+      static unsigned reports=0;
+      if (reports++<16) for (unsigned i=0;i<4;++i) if (inputs.sampled&(1u<<i)) {
+        const auto& t=state.sampled[i];
+        const auto& image=t.image;
+        std::fprintf(stderr,"[FO2 INPUT] frame=%u group=%u slot=%u size=%ux%u faces=%u cube=%d rt=%d depth=%d alias=%d unresolved=%d\n",
+            unsigned(presentCount),unsigned(batch.program),i,image ? unsigned(image->width) : 0,
+            image ? unsigned(image->height) : 0,image ? unsigned(image->faces) : 0,int(bool(inputs.cubes&(1u<<i))),
+            int(t.renderTarget),int(t.depthStencil || (image && image->depth)),int(t.aliases(d.color)),int(t.unresolved));
+      }
+    }
+    return reject("texture-input");
+  }
+  fo2scene::coverage::Timer timer(fo2scene::coverage::window.native);
+  d.captureMaterial=!mask && screen==O::None;
+  d.origin=Draw::Origin::Scene;
+  auto geometry=state.materialGeometry(batch.indexed);
+  if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
+  bool rebased=false;
+  if (sprite!=fo2scene::Sprite::None) {
+    auto repaired=particleStream(device.state,batch.strip,batch.start,batch.count(),batch.indexed);
+    if (repaired) {
+      geometry.vertices=std::move(repaired);
+      geometry.offset=0;
+      rebased=true;
+    }
+  }
+  if (!geometry.bind(d,batch,rebased)) return reject("geometry-range");
+  if (screen!=O::None) {
+    switch (screen) {
+      case O::Modulate:
+        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+        bindSprite(d,Sprite::Modulate,params.sprite(Sprite::Modulate));
+        identifyHud(state,d,params.clip(),true);
+        break;
+      case O::Color: bindOverlay<O::Color>(d,params.overlay(screen)); break;
+      case O::Masked: bindOverlay<O::Masked>(d,params.overlay(screen)); break;
+      case O::Flare: bindOverlay<O::Flare>(d,params.overlay(screen)); break;
+      case O::AlphaVisibility: bindOverlay<O::AlphaVisibility>(d,params.overlay(screen)); break;
+      case O::Visibility: bindOverlay<O::Visibility>(d,params.overlay(screen)); break;
+      case O::Filter: bindOverlay<O::Filter>(d,params.overlay(screen)); break;
+      case O::None: return reject("overlay");
+    }
+  } else if (pass==Pass::Glass) vehiclePass::glass(d,params.vehicle(fo2guest::VehicleSurface::Glass));
+  else if (pass==Pass::Window) vehiclePass::window(d,params.vehicle(fo2guest::VehicleSurface::Window));
+  else if (pass==Pass::DriverMask) vehiclePass::driverMask(d,params.driver(),params.driverIntensity());
+  else if (pass==Pass::FadedPaint) vehiclePass::fadedPaint(d,params.vehicle(fo2guest::VehicleSurface::FadedPaint),params.modulation());
+  else if (pass==Pass::ShadowMask) vehiclePass::mask(d,params.mask());
+  else if (pass==Pass::ShadowProjection) vehiclePass::projection(d,params.projection(),params.weight());
+  else if (lit!=fo2scene::LitMaterial::None) {
+    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
+    bindGuestLighting(d,lit,params);
+  } else {
+    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+    bindSprite(d,sprite,params.sprite(sprite));
+  }
+  if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) return reject("sampler-mask");
+  if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
+  bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
+  device.renderer->setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
+  if (screen!=O::None) traceHudDraw(device.state,d);
+  device.renderer->draw(d);
+  if (pass==Pass::FadedPaint && !particleCounters.fadedPaint && fo2scene::coverage::inventory()) {
+    std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",unsigned(presentCount),int(fromGroup));
+    if (const auto* capture=std::getenv("FO2_SCENE_RESET_CAPTURE"); capture && !std::strcmp(capture,"1"))
+      screenshot.store(true);
+  }
+  if (fromGroup) {
+    ++particleCounters.groupDraws;
+    if (screen!=O::None) ++particleCounters.groupScreen;
+    if (lit==Lit::Diffuse) ++particleCounters.groupDiffuse;
+    if (lit==Lit::Specular) ++particleCounters.groupSpecular;
+    if (lit==Lit::Lamp) ++particleCounters.groupLamp;
+    if (lit==Lit::Directional) ++particleCounters.groupDirectional;
+    if (mask) ++particleCounters.groupMasks;
+    if (pass==Pass::ShadowProjection) ++particleCounters.groupProjections;
+    if (pass==Pass::Glass || pass==Pass::Window) ++particleCounters.groupGlass;
+  } else {
+    if (sprite!=Sprite::None) ++particleCounters.fallbackSprites;
+    if (lit!=Lit::None) {
+      if (!particleCounters.fallbackLit && fo2scene::coverage::inventory())
+        std::fprintf(stderr,"[FO2 LIT FALLBACK] frame=%u kind=%u stride=%u group=%u\n",
+            unsigned(presentCount),unsigned(lit),unsigned(state.strides[0]),unsigned(batch.program));
+      ++particleCounters.fallbackLit;
+    }
+    if (pass!=Pass::None) ++particleCounters.fallbackVehicle;
+  }
+  if (screen==O::Modulate && !d.textures[0]) ++particleCounters.unboundOverlays;
+  if (d.hudBoundary) ++particleCounters.hud;
+  else if (screen==O::Visibility || screen==O::AlphaVisibility || screen==O::Filter) ++particleCounters.visibility;
+  else if (screen!=O::None) ++particleCounters.overlays;
+  else if (pass==Pass::Glass || pass==Pass::Window || lit==fo2scene::LitMaterial::Window) ++particleCounters.glass;
+  else if (mask) ++particleCounters.shadowMasks;
+  else if (pass==Pass::FadedPaint) ++particleCounters.fadedPaint;
+  else if (lit==fo2scene::LitMaterial::Driver) ++particleCounters.fadedDriver;
+  else if (pass==Pass::ShadowProjection) ++particleCounters.projections;
+  else if (lit==fo2scene::LitMaterial::Texture || lit==fo2scene::LitMaterial::Diffuse || lit==fo2scene::LitMaterial::Sheared || lit==fo2scene::LitMaterial::Scaled ||
+           lit==fo2scene::LitMaterial::Directional) ++particleCounters.diffuse;
+  else if (lit==fo2scene::LitMaterial::Specular) ++particleCounters.specular;
+  else if (lit==fo2scene::LitMaterial::Lamp) ++particleCounters.lamps;
+  else if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.directStatic;
+  else ++particleCounters.directSprites;
+  return true;
+}
+
+// The front end has no race depth, temporal history or HUD boundary.
+static bool drawFrontend(Device& device,const DrawRange& range) {
+  using P=fo2scene::FrontendPass;
+  if (!fo2scene::live() || !fo2scene::materialRoutes().overlays || fo2MetalRaceActive() ||
+      metalRayOnly || fo2OffcameraRayOnlyDraw()) return false;
+  auto params=device.state.materials();
+  Draw d;
+  auto pass=fo2scene::prepareFrontend(device.state,params.clip(),range,d);
+  const bool inventory=fo2scene::coverage::inventory();
+  switch (pass) {
+  case P::None:
+    if (inventory) ++frontendStats.other;
+    return false;
+  case P::Modulate:
+    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+    bindSprite(d,fo2scene::Sprite::Modulate,params.sprite(fo2scene::Sprite::Modulate));
+    if (inventory) ++frontendStats.textured;
+    break;
+  case P::Color:
+    bindOverlay<fo2scene::Overlay::Color>(d,params.overlay(fo2scene::Overlay::Color));
+    if (inventory) ++frontendStats.color;
+    break;
+  case P::Paint:
+    vehiclePass::fadedPaint(d,params.vehicle(fo2guest::VehicleSurface::FadedPaint),params.modulation());
+    if (inventory) ++frontendStats.paint;
+    break;
+  case P::Diffuse:
+    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
+    bindGuestLighting(d,fo2scene::LitMaterial::Diffuse,params);
+    if (inventory) ++frontendStats.diffuse;
+    break;
+  }
+  if (pass==P::Color || pass==P::Modulate) traceHudDraw(device.state,d);
+  device.renderer->setDebugCapture(false,false,false);
+  device.renderer->draw(d);
+  return true;
+}
+
+HRESULT Device::draw(const DrawRange& range) {
+  const auto start=range.start;
+  const bool indexed=range.indexed;
+  if (fo2scene::skip() == fo2scene::Skip::Adapter && fo2MetalRaceActive()) return D3D_OK;
+  if (!range.count)
+    return D3D_OK;
+  if (strictRace()) {
+    logRejectedDraw(state,"device-draw",0,indexed);
+    return D3D_OK;
+  }
+  if (drawFrontend(*this,range)) return D3D_OK;
+#ifdef FO2_NATIVE_ONLY
+  // No translator is linked. Keep unknown non-race draws visible in diagnostics.
+  logRejectedDraw(state,"frontend-draw",0,indexed);
+  return D3D_OK;
+#else
+  fo2scene::coverage::Timer coverageTimer(fo2scene::coverage::window.legacy);
+  auto particleSnapshot=particleStream(state,range.primitive==Primitive::TriangleStrip,start,range.count,indexed);
   auto d = prepare();
-  d.count = vertexCount(t, n);
-  d.baseVertex = base;
+  d.count = range.count;
+  d.baseVertex = range.base;
   if (indexed) {
     if (!d.indices)
       return D3DERR_INVALIDCALL;
@@ -2681,14 +3110,11 @@ HRESULT Device::draw(D3DPRIMITIVETYPE t, UINT start, UINT n, INT base,
       d.offsets[0] = 0;
     }
   }
-  d.primitive = t == D3DPT_POINTLIST      ? Primitive::Points
-                : t == D3DPT_LINELIST     ? Primitive::Lines
-                : t == D3DPT_LINESTRIP    ? Primitive::LineStrip
-                : t == D3DPT_TRIANGLELIST ? Primitive::Triangles
-                                          : Primitive::TriangleStrip;
-  if (t == D3DPT_TRIANGLEFAN) {
+  d.primitive=range.primitive;
+  if (range.fan) {
+    const auto n=range.count-2;
     auto indices = std::make_shared<Buffer>();
-    indices->bytes.resize(n * 3 * 4);
+    indices->bytes.resize(size_t(n) * 3 * 4);
     for (unsigned i = 0; i < n; ++i) {
       for (unsigned j = 0; j < 3; ++j) {
         uint32_t k = j == 0 ? 0 : i + j;
@@ -2696,12 +3122,12 @@ HRESULT Device::draw(D3DPRIMITIVETYPE t, UINT start, UINT n, INT base,
         if (indexed) {
           if (d.indexSize == 2) {
             uint16_t z;
-            std::memcpy(&z, d.indices->bytes.data() + (start + k) * 2, 2);
+            std::memcpy(&z, d.indices->bytes.data() + (size_t(start) + k) * 2, 2);
             v = z;
           } else
-            std::memcpy(&v, d.indices->bytes.data() + (start + k) * 4, 4);
+            std::memcpy(&v, d.indices->bytes.data() + (size_t(start) + k) * 4, 4);
         }
-        std::memcpy(indices->bytes.data() + (i * 3 + j) * 4, &v, 4);
+        std::memcpy(indices->bytes.data() + (size_t(i) * 3 + j) * 4, &v, 4);
       }
     }
     d.indices = indices;
@@ -2720,47 +3146,181 @@ HRESULT Device::draw(D3DPRIMITIVETYPE t, UINT start, UINT n, INT base,
       (debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)&&debugMaterials());
   renderer->draw(d);
   return D3D_OK;
+#endif
 }
 HRESULT Device::DrawPrimitiveUP(D3DPRIMITIVETYPE t, UINT n, const void *data,
                                 UINT stride) {
-  if (!data || !stride)
-    return D3DERR_INVALIDCALL;
-  auto vb = adopt<IDirect3DVertexBuffer9>(new VertexBuffer(
-      vertexCount(t, n) * stride, 0, 0, D3DFMT_VERTEXDATA, D3DPOOL_SYSTEMMEM));
-  auto b = static_cast<VertexBuffer *>(vb.get());
-  std::memcpy(b->data->bytes.data(), data, b->data->bytes.size());
-  state.streams[0] = vb;
-  state.strides[0] = stride;
-  state.offsets[0] = 0;
-  auto hr = draw(t, 0, n, 0, false);
-  state.streams[0].reset();
-  return hr;
+  DrawRange range;
+  if (!fo2guest::drawRange(t,0,n,0,false,range) ||
+      !fo2guest::inlineGeometry(range,stride,range.count,0)) return D3DERR_INVALIDCALL;
+  return drawInline(range,data,nullptr);
 }
 HRESULT Device::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE t, UINT min,
                                        UINT vertices, UINT n, const void *idx,
                                        D3DFORMAT fmt, const void *data,
                                        UINT stride) {
-  if (!data || !idx || !stride)
-    return D3DERR_INVALIDCALL;
-  auto vb = adopt<IDirect3DVertexBuffer9>(new VertexBuffer(
-      (min + vertices) * stride, 0, 0, D3DFMT_VERTEXDATA, D3DPOOL_SYSTEMMEM));
-  auto ib = adopt<IDirect3DIndexBuffer9>(
-      new IndexBuffer(vertexCount(t, n) * (fmt == D3DFMT_INDEX32 ? 4 : 2), 0, 0,
-                      fmt, D3DPOOL_SYSTEMMEM));
-  auto v = static_cast<VertexBuffer *>(vb.get());
-  auto i = static_cast<IndexBuffer *>(ib.get());
-  std::memcpy(v->data->bytes.data(), data, v->data->bytes.size());
-  std::memcpy(i->data->bytes.data(), idx, i->data->bytes.size());
-  state.streams[0] = vb;
-  state.strides[0] = stride;
-  state.offsets[0] = 0;
-  state.indices = ib;
-  auto hr = draw(t, 0, n, 0, true);
-  state.streams[0].reset();
-  state.indices.reset();
-  return hr;
+  DrawRange range;
+  if (!fo2guest::drawRange(t,0,n,0,true,range) ||
+      !fo2guest::inlineGeometry(range,stride,uint64_t(min)+vertices,
+                               fmt==D3DFMT_INDEX32 ? 4 : fmt==D3DFMT_INDEX16 ? 2 : 0)) return D3DERR_INVALIDCALL;
+  return drawInline(range,data,idx);
+}
+HRESULT Device::drawInline(const DrawRange& range,const void* vertices,const void* indices) {
+  if (!vertices || (range.indexed && !indices)) return D3DERR_INVALIDCALL;
+  auto snapshot=[](const void* source,uint32_t bytes) {
+    auto buffer=std::make_shared<Buffer>();
+    buffer->transient=true;
+    buffer->bytes.resize(bytes);
+    if (bytes) std::memcpy(buffer->bytes.data(),source,bytes);
+    return buffer;
+  };
+  // Inline draws consume the bindings. Keep the owned native snapshots
+  // alive in the Draw, and leave the corresponding guest slots unbound.
+  auto vb=snapshot(vertices,range.vertexBytes);
+  auto ib=range.indexed ? snapshot(indices,range.indexBytes) : nullptr;
+  state.streamSlot(0,{},0,range.stride);
+  state.vertices[0]={std::move(vb),false};
+  if (range.indexed) {
+    state.indexSlot({});
+    state.indexBuffer=std::move(ib);
+    state.indexBytes=range.indexBytes/range.count;
+  }
+  struct Unbind {
+    State& state;
+    bool indexed;
+    ~Unbind() {
+      state.streamSlot(0,{},0,0);
+      if (indexed) state.indexSlot({});
+    }
+  } unbind{state,range.indexed};
+  return draw(range);
 }
 } // namespace fo2metal
+
+void backendDraw(IDirect3DDevice9* raw,const fo2render::DrawRange& range,const void* vertices,const void* indices) {
+  auto* device=static_cast<fo2metal::Device*>(raw);
+  if (range.stride) device->drawInline(range,vertices,indices);
+  else device->draw(range);
+}
+void backendPresent(IDirect3DDevice9* raw) {
+  static_cast<fo2metal::Device*>(raw)->presentFrame();
+}
+void backendClear(IDirect3DDevice9* raw,const fo2render::ClearRegion& region,const void* rects) {
+  static_cast<fo2metal::Device*>(raw)->clearRegion(region,static_cast<const D3DRECT*>(rects));
+}
+void backendTransfer(IDirect3DDevice9* raw,const fo2render::SurfaceTransfer& transfer,
+                     void* source,void* destination,const void* rects) {
+  using Kind=fo2render::SurfaceTransfer::Kind;
+  auto* device=static_cast<fo2metal::Device*>(raw);
+  auto* src=static_cast<IDirect3DSurface9*>(source);
+  auto* dst=static_cast<IDirect3DSurface9*>(destination);
+  auto* regions=static_cast<const RECT*>(rects);
+  const POINT origin{transfer.x,transfer.y};
+  switch (transfer.kind) {
+  case Kind::Upload: device->uploadSurface(src,regions,dst,&origin);break;
+  case Kind::Readback: device->readSurface(src,dst);break;
+  case Kind::Blit: device->blitSurface(src,transfer.sourceRect ? regions : nullptr,dst,
+                                      transfer.destinationRect ? regions+1 : nullptr,transfer.linear);break;
+  }
+}
+// Reservation touches only the device lifetime. The render thread fills
+// the block at the exact position of Finish/Snapshot in the command stream.
+IDirect3DStateBlock9* backendReserveBlock(IDirect3DDevice9* device) {
+  return new fo2metal::StateBlock(static_cast<fo2metal::Device*>(device));
+}
+void backendStateBlock(IDirect3DDevice9* device,IDirect3DStateBlock9* raw,
+                       fo2render::BlockAction action,fo2render::StateScope scope) {
+  using A=fo2render::BlockAction;
+  using S=fo2render::StateScope;
+  auto* block=static_cast<fo2metal::StateBlock*>(raw);
+  auto* d=block ? block->device : static_cast<fo2metal::Device*>(device);
+  switch (action) {
+  case A::Begin:
+    if (FAILED(d->beginRecording())) throw std::runtime_error("Nested state recording");
+    break;
+  case A::Finish:
+    if (!d->recording) throw std::runtime_error("No active state recording");
+    block->initialize(std::move(d->recordState),std::move(d->recordMask));
+    d->recordState={};
+    d->recording=false;
+    break;
+  case A::Snapshot:
+    block->initialize(d->state,d->allMask(scope==S::Pixel ? D3DSBT_PIXELSTATE :
+                                         scope==S::Vertex ? D3DSBT_VERTEXSTATE : D3DSBT_ALL));
+    break;
+  case A::Capture: block->capture();break;
+  case A::Apply: block->apply();break;
+  }
+}
+HRESULT backendReadState(IDirect3DDevice9* device,const fo2render::StateRead& read,void* out) {
+  using F=fo2render::StateField;
+  if (!out) return D3DERR_INVALIDCALL;
+  const auto& s=static_cast<fo2metal::Device*>(device)->state;
+  const auto slot=read.slot,key=read.key;
+  auto registers=[&](const auto& bank,unsigned width)->HRESULT {
+    if (slot>bank.size()/width || read.count>bank.size()/width-slot) return D3DERR_INVALIDCALL;
+    std::memcpy(out,bank.data()+slot*width,read.count*width*4);
+    return D3D_OK;
+  };
+  auto binding=[&](IUnknown* object,uint32_t offset=0,uint32_t stride=0)->HRESULT {
+    if (object) object->AddRef();
+    *static_cast<BackendBinding*>(out)={object,offset,stride};
+    return D3D_OK;
+  };
+  switch (read.field) {
+  case F::Texture: return slot<s.textures.size() ? binding(s.textures[slot].get()) : D3DERR_INVALIDCALL;
+  case F::Declaration: return binding(s.declaration.get());
+  case F::VertexProgram: return binding(s.vs.get());
+  case F::PixelProgram: return binding(s.ps.get());
+  case F::Indices: return binding(s.indices.get());
+  case F::Stream:
+    if (slot>=s.streams.size()) return D3DERR_INVALIDCALL;
+    return binding(s.streams[slot].get(),s.offsets[slot],s.strides[slot]);
+  case F::StreamRate:
+    if (slot>=s.frequencies.size()) return D3DERR_INVALIDCALL;
+    std::memcpy(out,&s.frequencies[slot],4);break;
+  case F::Material: std::memcpy(out,&s.material,sizeof s.material);break;
+  case F::Transform: {
+    auto it=s.transforms.find(D3DTRANSFORMSTATETYPE(key));
+    if (it==s.transforms.end()) std::memset(out,0,sizeof(D3DMATRIX));
+    else std::memcpy(out,&it->second,sizeof(D3DMATRIX));
+    break;
+  }
+  case F::Viewport: {
+    const auto& v=s.viewport;
+    D3DVIEWPORT9 value{v.x,v.y,v.width,v.height,v.minDepth,v.maxDepth};
+    std::memcpy(out,&value,sizeof value);break;
+  }
+  case F::Scissor: {
+    const auto& r=s.scissor;
+    RECT value{r.left,r.top,r.right,r.bottom};
+    std::memcpy(out,&value,sizeof value);break;
+  }
+  case F::Raster:
+    if (key>=s.rs.size()) return D3DERR_INVALIDCALL;
+    std::memcpy(out,&s.rs[key],4);break;
+  case F::TextureStage:
+    if (slot>=s.tss.size() || key>=s.tss[slot].size()) return D3DERR_INVALIDCALL;
+    std::memcpy(out,&s.tss[slot][key],4);break;
+  case F::Sampler:
+    if (slot>=s.ss.size() || key>=s.ss[slot].size()) return D3DERR_INVALIDCALL;
+    std::memcpy(out,&s.ss[slot][key],4);break;
+  case F::VertexFormat: std::memcpy(out,&s.fvf,4);break;
+  case F::VertexFloat: return registers(s.vsF,4);
+  case F::PixelFloat: return registers(s.psF,4);
+  case F::VertexInt: return registers(s.vsI,4);
+  case F::PixelInt: return registers(s.psI,4);
+  case F::VertexBool: return registers(s.vsB,1);
+  case F::PixelBool: return registers(s.psB,1);
+  default: return D3DERR_INVALIDCALL;
+  }
+  return D3D_OK;
+}
+
+bool fo2DrawMaterialBatch(IUnknown* raw,const fo2scene::MaterialBatch& batch) {
+  auto device=dynamic_cast<fo2metal::Device*>(raw);
+  return device && fo2metal::drawMaterialBatch(*device,batch);
+}
 uint32_t g_nfsScreenRotation = 0;
 extern "C" {
 unsigned long long g_nfs_call_count = 0;
@@ -2802,23 +3362,173 @@ void requestMetalDiagnosticMark(){
   if(mark)std::printf("[FO2 MARK] requested id=%llu frame=%u elapsed-ms=%.1f\n",(unsigned long long)mark->id,mark->requestedFrame,mark->requestedElapsedMs);
   else std::puts("[FO2 MARK] request coalesced: a capture is already pending");
 }
-void backendDeferBufferCreation(bool) {}
-void backendDeferTextureCreation(bool) {}
-bool backendUploadDecodedLevel(IDirect3DTexture9 *texture, uint32_t level,
+IUnknown* backendCreateGeometry(bool index,UINT bytes,DWORD usage,DWORD formatOrFVF,D3DPOOL pool) {
+  if (!index) return new fo2metal::VertexBuffer(bytes,usage,formatOrFVF,D3DFMT_VERTEXDATA,pool);
+  if (formatOrFVF!=D3DFMT_INDEX16 && formatOrFVF!=D3DFMT_INDEX32) return nullptr;
+  return new fo2metal::IndexBuffer(bytes,usage,0,static_cast<D3DFORMAT>(formatOrFVF),pool);
+}
+template<class T,size_t N,class Source,size_t Registers>
+static HRESULT writeConstants(std::array<T,N>& dst,UINT first,const Source* src,UINT count,
+                              bool recording,std::bitset<Registers>& mask) {
+  return fo2guest::ShaderRegisters::write(dst,first,src,count,recording ? &mask : nullptr)
+      ? D3D_OK : D3DERR_INVALIDCALL;
+}
+HRESULT backendVertexConstantsF(IDirect3DDevice9* device,UINT first,const float* data,UINT count) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  return writeConstants(d->target().vsF,first,data,count,d->recording,d->recordMask.vf);
+}
+HRESULT backendVertexConstantsI(IDirect3DDevice9* device,UINT first,const int* data,UINT count) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  return writeConstants(d->target().vsI,first,data,count,d->recording,d->recordMask.vi);
+}
+HRESULT backendVertexConstantsB(IDirect3DDevice9* device,UINT first,const WINBOOL* data,UINT count) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  return writeConstants(d->target().vsB,first,data,count,d->recording,d->recordMask.vb);
+}
+HRESULT backendPixelConstantsF(IDirect3DDevice9* device,UINT first,const float* data,UINT count) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  return writeConstants(d->target().psF,first,data,count,d->recording,d->recordMask.pf);
+}
+HRESULT backendPixelConstantsI(IDirect3DDevice9* device,UINT first,const int* data,UINT count) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  return writeConstants(d->target().psI,first,data,count,d->recording,d->recordMask.pi);
+}
+HRESULT backendPixelConstantsB(IDirect3DDevice9* device,UINT first,const WINBOOL* data,UINT count) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  return writeConstants(d->target().psB,first,data,count,d->recording,d->recordMask.pb);
+}
+HRESULT backendBindVertexShader(IDirect3DDevice9* device,IDirect3DVertexShader9* p) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  d->target().vertexSlot(fo2metal::retain(p));
+  if (d->recording) d->recordMask.vs=true;
+  return D3D_OK;
+}
+HRESULT backendBindPixelShader(IDirect3DDevice9* device,IDirect3DPixelShader9* p) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  d->target().pixelSlot(fo2metal::retain(p));
+  if (d->recording) d->recordMask.ps=true;
+  return D3D_OK;
+}
+HRESULT backendBindColor(IDirect3DDevice9* device,DWORD i,IDirect3DSurface9* p) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  if (i) return D3DERR_INVALIDCALL;
+  d->state.surfaceSlot(false,fo2metal::retain(p));
+  if (auto& view=d->state.colorTarget)
+    d->state.viewport={0,0,view->width,view->height,0,1};
+  return D3D_OK;
+}
+HRESULT backendBindDepth(IDirect3DDevice9* device,IDirect3DSurface9* p) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  d->state.surfaceSlot(true,fo2metal::retain(p));
+  return D3D_OK;
+}
+HRESULT backendBindTexture(IDirect3DDevice9* device,DWORD s,IDirect3DBaseTexture9* p) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  if (s>=16) return D3DERR_INVALIDCALL;
+  d->target().textureSlot(s,fo2metal::retain(p));
+  if (d->recording) d->recordMask.textures[s]=true;
+  return D3D_OK;
+}
+HRESULT backendBindStream(IDirect3DDevice9* device,UINT n,IDirect3DVertexBuffer9* p,UINT offset,UINT stride) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  if (n>=16) return D3DERR_INVALIDCALL;
+  d->target().streamSlot(n,fo2metal::retain(p),offset,stride);
+  if (d->recording) d->recordMask.streams[n]=true;
+  return D3D_OK;
+}
+HRESULT backendBindStreamRate(IDirect3DDevice9* device,UINT n,UINT f) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  if (n>=16) return D3DERR_INVALIDCALL;
+  d->target().streamRate(n,f);
+  if (d->recording) d->recordMask.frequencies[n]=true;
+  return D3D_OK;
+}
+HRESULT backendBindIndices(IDirect3DDevice9* device,IDirect3DIndexBuffer9* p) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  d->target().indexSlot(fo2metal::retain(p));
+  if (d->recording) d->recordMask.indices=true;
+  return D3D_OK;
+}
+HRESULT backendRenderState(IDirect3DDevice9* device,uint32_t key,DWORD value) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  if (key>=d->state.rs.size()) return D3DERR_INVALIDCALL;
+  d->target().renderValue(key,value);
+  if (d->recording) d->recordMask.rs[key]=true;
+  return D3D_OK;
+}
+HRESULT backendSamplerState(IDirect3DDevice9* device,uint32_t slot,uint32_t key,DWORD value) {
+  auto* d=static_cast<fo2metal::Device*>(device);
+  if (slot>=d->state.ss.size() || key>=d->state.ss[slot].size()) return D3DERR_INVALIDCALL;
+  d->target().samplerValue(slot,key,value);
+  if (d->recording) d->recordMask.ss[slot][key]=true;
+  return D3D_OK;
+}
+void backendApplyState(IDirect3DDevice9* device,const fo2render::StateUpdate& u) {
+  using F=fo2render::StateField;
+  auto* d=static_cast<fo2metal::Device*>(device);
+  switch (u.field) {
+  case F::ColorTarget: backendBindColor(d,u.slot,static_cast<IDirect3DSurface9*>(u.resource));break;
+  case F::DepthTarget: backendBindDepth(d,static_cast<IDirect3DSurface9*>(u.resource));break;
+  case F::Transform: d->transformValue(D3DTRANSFORMSTATETYPE(u.key),static_cast<const D3DMATRIX*>(u.data));break;
+  case F::MultiplyTransform: d->multiplyValue(D3DTRANSFORMSTATETYPE(u.key),static_cast<const D3DMATRIX*>(u.data));break;
+  case F::Viewport: d->viewportValue(static_cast<const D3DVIEWPORT9*>(u.data));break;
+  case F::Material: d->materialValue(static_cast<const D3DMATERIAL9*>(u.data));break;
+  case F::Raster: backendRenderState(d,u.key,u.value);break;
+  case F::Texture: backendBindTexture(d,u.slot,static_cast<IDirect3DBaseTexture9*>(u.resource));break;
+  case F::TextureStage: d->textureStage(u.slot,D3DTEXTURESTAGESTATETYPE(u.key),u.value);break;
+  case F::Sampler: backendSamplerState(d,u.slot,u.key,u.value);break;
+  case F::Scissor: d->scissorValue(static_cast<const RECT*>(u.data));break;
+  case F::Declaration: d->declarationValue(static_cast<IDirect3DVertexDeclaration9*>(u.resource));break;
+  case F::VertexFormat: d->fvfValue(u.value);break;
+  case F::VertexProgram: backendBindVertexShader(d,static_cast<IDirect3DVertexShader9*>(u.resource));break;
+  case F::PixelProgram: backendBindPixelShader(d,static_cast<IDirect3DPixelShader9*>(u.resource));break;
+  case F::Stream: backendBindStream(d,u.slot,static_cast<IDirect3DVertexBuffer9*>(u.resource),u.key,u.value);break;
+  case F::StreamRate: backendBindStreamRate(d,u.slot,u.value);break;
+  case F::Indices: backendBindIndices(d,static_cast<IDirect3DIndexBuffer9*>(u.resource));break;
+  case F::VertexFloat: backendVertexConstantsF(d,u.slot,static_cast<const float*>(u.data),u.value);break;
+  case F::VertexInt: backendVertexConstantsI(d,u.slot,static_cast<const int*>(u.data),u.value);break;
+  case F::VertexBool: backendVertexConstantsB(d,u.slot,static_cast<const WINBOOL*>(u.data),u.value);break;
+  case F::PixelFloat: backendPixelConstantsF(d,u.slot,static_cast<const float*>(u.data),u.value);break;
+  case F::PixelInt: backendPixelConstantsI(d,u.slot,static_cast<const int*>(u.data),u.value);break;
+  case F::PixelBool: backendPixelConstantsB(d,u.slot,static_cast<const WINBOOL*>(u.data),u.value);break;
+  case F::None: throw std::logic_error("Missing native state field");
+  }
+}
+
+HRESULT backendCreateTexture(IDirect3DDevice9* device,UINT w,UINT h,UINT l,DWORD u,
+                             D3DFORMAT f,D3DPOOL p,IDirect3DTexture9** out) {
+  if (!out) return E_POINTER;
+  auto* d=static_cast<fo2metal::Device*>(device);
+  *out=new fo2metal::Texture2D(std::make_shared<fo2metal::TextureData>(w,h,l,1,f,u,p,d->renderer));
+  return D3D_OK;
+}
+HRESULT backendCreateCubeTexture(IDirect3DDevice9* device,UINT w,UINT l,DWORD u,
+                                 D3DFORMAT f,D3DPOOL p,IDirect3DCubeTexture9** out) {
+  if (!out) return E_POINTER;
+  auto* d=static_cast<fo2metal::Device*>(device);
+  *out=new fo2metal::TextureCube(std::make_shared<fo2metal::TextureData>(w,w,l,6,f,u,p,d->renderer));
+  return D3D_OK;
+}
+bool backendUploadTexture(IDirect3DTexture9* texture,uint32_t level,const fo2render::PixelUpload& upload) {
+  auto* t=dynamic_cast<fo2metal::Texture2D*>(texture);
+  return t && !t->locks.count(level) && t->data->uploadLevel(0,level,upload);
+}
+bool backendUploadSurface(IDirect3DSurface9* surface,const fo2render::PixelUpload& upload) {
+  auto* s=dynamic_cast<fo2metal::Surface*>(surface);
+  return s && !s->locked && s->data->uploadLevel(s->face,s->level,upload);
+}
+bool backendUploadDecodedLevel(IDirect3DTexture9 *texture, uint32_t level, uint32_t w, uint32_t h,
                                const uint8_t *rgba, const uint8_t *) {
   auto t = dynamic_cast<fo2metal::Texture2D *>(texture);
   if (!t || !rgba || level >= t->data->image->levels)
     return false;
+  if (t->data->width(level)!=w || t->data->height(level)!=h)
+    throw std::runtime_error("Decoded texture dimensions mismatch");
   auto &bytes = t->data->image->rgba[level];
   std::memcpy(bytes.data(), rgba, bytes.size());
   t->data->storeRGBA(0, level, bytes);
   ++t->data->image->version;
   return true;
-}
-bool backendDrawIndexedInstanced(IDirect3DDevice9 *, const uint32_t *,
-                                 const uint16_t *, uint32_t, uint32_t,
-                                 const float *) {
-  return false;
 }
 // Resource-side loading checks deliberately use no Renderer/Metal device.
 // Exercise the same COM objects, pitch/face/mip addressing and lifetime paths
@@ -2925,23 +3635,48 @@ int fo2CheckMetalMemoryCPU() {
     auto *parent = new Texture2D(data);
     IDirect3DSurface9 *child = nullptr;
     check(parent->GetSurfaceLevel(0, &child));
-    parent->Release(); // The child's container is now the only native owner.
-    struct Delta { IUnknown *native; int32_t refDelta; bool refQueued; };
-    Delta releaseChild{child, -1, true}, acquireParent{parent, 1, true};
-    std::vector<Delta *> dirty{&releaseChild, &acquireParent};
-    unsigned emitted = 0;
-    flushReferenceDeltas(dirty, [&](IUnknown *native, int32_t delta) {
-      if (!emitted && (native != parent || delta != 1))
-        throw std::runtime_error("Child release overtook parent acquisition");
-      ++emitted;
-      if (delta > 0) native->AddRef(); else native->Release();
-    });
-    auto retainedParent = adopt(parent);
-    if (emitted != 2 || !dirty.empty() || releaseChild.refQueued ||
-        acquireParent.refQueued || releaseChild.refDelta || acquireParent.refDelta ||
-        retainedParent->GetLevelCount() != 1)
-      throw std::runtime_error("Reference delta ownership/cleanup mismatch");
-    std::puts("[Metal check] CPU references: parent acquisition precedes last-child release");
+    auto first = retain<IDirect3DBaseTexture9>(parent);
+    auto second = retain<IDirect3DTexture9>(parent);
+    if (first.owner_before(second) || second.owner_before(first))
+      throw std::runtime_error("Duplicate native binding owner");
+    parent->Release();
+    child->Release();
+    first.reset();
+    if (second->GetLevelCount() != 1)
+      throw std::runtime_error("Texture binding expired after guest release");
+    auto image = data->image;
+    second.reset();
+    if (data.use_count() != 1 || !image)
+      throw std::runtime_error("Retired binding retained texture identity");
+    std::puts("[Metal check] CPU references: shared texture binding survives guest and child release");
+  }
+  {
+    auto data=std::make_shared<TextureData>(6,4,2,1,D3DFMT_A8,0,D3DPOOL_MANAGED,nullptr);
+    auto texture=adopt(new Texture2D(data));
+    uint8_t rows[]={1,2,3,99,4,5,6,99};
+    const fo2render::PixelUpload upload{rows,sizeof rows,4,2,3};
+    auto version=data->image->version;
+    if (!backendUploadTexture(texture.get(),1,upload) ||
+        data->raw[1]!=Bytes{1,2,3,4,5,6} || data->image->rgba[1][23]!=6 ||
+        data->image->version!=version+1)
+      throw std::runtime_error("Direct mip upload failed");
+    IDirect3DSurface9* raw=nullptr;
+    check(texture->GetSurfaceLevel(1,&raw));
+    auto surface=adopt(raw);
+    rows[0]=42;
+    if (!backendUploadSurface(surface.get(),upload) || data->raw[1][0]!=42 ||
+        data->image->rgba[1][3]!=42 || data->image->version!=version+2)
+      throw std::runtime_error("Direct surface upload failed");
+    std::puts("[Metal check] CPU padded mip and surface uploads passed");
+  }
+  {
+    auto data=std::make_shared<TextureData>(4,4,1,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,nullptr);
+    auto texture=adopt(new Texture2D(data));
+    fo2CheckMetalDXTUploadCPU(texture.get());
+    for (size_t i=0;i<64;i+=4)
+      if (std::memcmp(data->image->rgba[0].data()+i,"\xff\x00\x00\xff",4))
+        throw std::runtime_error("DXT1 red block upload failed");
+    std::puts("[Metal check] CPU DXT1 upload survives guest retirement");
   }
   fo2CheckMetalBridgeResetCPU();
   unsigned levelsChecked = 0;
@@ -3046,6 +3781,7 @@ int fo2CheckMetalMemoryCPU() {
   return 0;
 }
 int fo2CheckMetalAdapter() {
+  using Field=fo2render::StateField;
   using namespace fo2metal;
   auto adapter = adopt<IDirect3D9>(new Adapter());
   D3DPRESENT_PARAMETERS p{};
@@ -3062,6 +3798,49 @@ int fo2CheckMetalAdapter() {
   };
   check(adapter->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &p, &raw));
   auto device = adopt(raw);
+  fo2CheckMetalBridgeState(raw);
+  {
+    auto& live=static_cast<Device*>(raw)->state;
+    // A recorded shader can be identified and restored without translating it.
+    const DWORD vcode[]={0xfffe0200,0x0000ffff},pcode[]={0xffff0200,0x0000ffff};
+    auto vertex=adopt(new VertexShader(vcode,true));
+    auto pixel=adopt(new PixelShader(pcode,false));
+    const float color[]={1,2,3,4},other[]={5,6,7,8};
+    const int integers[]={7,8,9,10};
+    const WINBOOL enabled=TRUE;
+    check(device->BeginStateBlock());
+    backendApplyState(raw,{Field::VertexProgram,0,0,0,static_cast<IDirect3DVertexShader9*>(vertex.get())});
+    backendApplyState(raw,{Field::PixelProgram,0,0,0,static_cast<IDirect3DPixelShader9*>(pixel.get())});
+    backendApplyState(raw,{Field::PixelFloat,1,0,1,nullptr,color});
+    backendApplyState(raw,{Field::VertexInt,15,0,1,nullptr,integers});
+    backendApplyState(raw,{Field::PixelBool,15,0,1,nullptr,&enabled});
+    IDirect3DStateBlock9* recorded=nullptr;
+    check(device->EndStateBlock(&recorded));
+    auto restore=adopt(recorded);
+    if (live.vertexProgram || live.pixelProgram || live.psF[4] || live.vsI[60] || live.psB[15])
+      throw std::runtime_error("Shader recording changed live parameters");
+    check(device->SetPixelShaderConstantF(2,other,1));
+    check(restore->Apply());
+    const auto lighting=live.materials().modulation();
+    if (live.vertexProgram.hash!=vertex->codeHash || live.pixelProgram.hash!=pixel->codeHash ||
+        live.vertexProgram.bytes!=sizeof vcode || live.pixelProgram.bytes!=sizeof pcode ||
+        lighting.modulation[0]!=1 || lighting.sunlight[0]!=5 ||
+        live.psF[4]!=1 || live.psF[8]!=5 || live.vsI[63]!=10 || live.psB[15]!=1)
+      throw std::runtime_error("Native shader identity or partial constants lost");
+#ifndef FO2_NATIVE_ONLY
+    if (!vertex->variants.empty() || !pixel->variants.empty())
+      throw std::runtime_error("State recording translated a shader");
+#endif
+    check(device->SetVertexShader(nullptr));
+    check(device->SetPixelShader(nullptr));
+    check(restore->Capture());
+    check(backendBindVertexShader(raw,vertex.get()));
+    check(restore->Apply());
+    if (live.vertexProgram || live.pixelProgram)
+      throw std::runtime_error("Shader unbind left stale program identity");
+    check(device->Reset(&p));
+    std::puts("[Metal check] Shader bindings, partial constants and unbind passed");
+  }
   // Recorded setters must leave live state unchanged; Capture and Apply must
   // restore values.
   check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
@@ -3085,6 +3864,126 @@ int fo2CheckMetalAdapter() {
   check(device->GetRenderState(D3DRS_CULLMODE, &cull));
   if (cull != D3DCULL_NONE)
     throw std::runtime_error("State block capture failed");
+  {
+    auto& native=static_cast<Device*>(raw)->state;
+    D3DVIEWPORT9 original{},view{1,2,4,3,0.2f,0.8f};
+    RECT previousRect{},rect{1,2,5,5};
+    check(device->GetViewport(&original));
+    check(device->GetScissorRect(&previousRect));
+    check(device->BeginStateBlock());
+    backendApplyState(raw,{Field::Viewport,0,0,0,nullptr,&view});
+    backendApplyState(raw,{Field::Scissor,0,0,0,nullptr,&rect});
+    check(device->SetRenderState(D3DRS_ALPHATESTENABLE,TRUE));
+    IDirect3DStateBlock9* regionBlock=nullptr;
+    check(device->EndStateBlock(&regionBlock));
+    auto region=adopt(regionBlock);
+    if (native.viewport.width!=original.Width || native.scissor.left!=previousRect.left || native.pipeline.alphaTest())
+      throw std::runtime_error("Recording changed live draw region");
+    check(region->Apply());
+    Draw regionDraw;
+    native.bindRaster(regionDraw);
+    if (regionDraw.raster.viewport[4]!=view.MinZ || regionDraw.raster.viewport[5]!=view.MaxZ ||
+        regionDraw.effects[16]!=1 || regionDraw.effects[17]!=2 || regionDraw.effects[20]!=0.25f ||
+        regionDraw.raster.scissor[2]!=4 || regionDraw.raster.scissor[3]!=3 || !native.pipeline.alphaTest())
+      throw std::runtime_error("Native draw region or alpha test not restored");
+    check(device->SetViewport(&original));
+    check(device->SetScissorRect(&previousRect));
+    check(device->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE));
+    auto& live=native.pipeline;
+    if (live.raster.cull || live.raster.blendOn || live.srgbMask)
+      throw std::runtime_error("Unexpected initial pipeline state");
+    check(device->BeginStateBlock());
+    backendApplyState(raw,{Field::Raster,0,D3DRS_ALPHABLENDENABLE,TRUE});
+    backendApplyState(raw,{Field::Sampler,3,D3DSAMP_SRGBTEXTURE,TRUE});
+    check(backendSamplerState(raw,3,D3DSAMP_MIPFILTER,D3DTEXF_LINEAR));
+    IDirect3DStateBlock9* recorded=nullptr;
+    check(device->EndStateBlock(&recorded));
+    auto partial=adopt(recorded);
+    if (live.raster.blendOn || live.srgbMask || live.samplers[3].mipEnabled)
+      throw std::runtime_error("Recording changed native pipeline");
+    check(backendSamplerState(raw,3,D3DSAMP_ADDRESSW,D3DTADDRESS_CLAMP));
+    check(partial->Apply());
+    if (!live.raster.blendOn || live.srgbMask!=8 || !live.samplers[3].mipEnabled ||
+        !live.samplers[3].mipLinear || live.samplers[3].address[2]!=D3DTADDRESS_CLAMP)
+      throw std::runtime_error("Partial state block overwrote unrelated state");
+    check(device->SetRenderState(D3DRS_ALPHABLENDENABLE,FALSE));
+    check(device->SetSamplerState(3,D3DSAMP_SRGBTEXTURE,FALSE));
+    check(device->SetSamplerState(3,D3DSAMP_MIPFILTER,D3DTEXF_NONE));
+    check(partial->Capture());
+    check(backendRenderState(raw,D3DRS_ALPHABLENDENABLE,TRUE));
+    check(backendSamplerState(raw,3,D3DSAMP_SRGBTEXTURE,TRUE));
+    check(device->SetSamplerState(3,D3DSAMP_ADDRESSW,D3DTADDRESS_WRAP));
+    check(partial->Apply());
+    if (live.raster.blendOn || live.srgbMask || live.samplers[3].mipEnabled ||
+        live.samplers[3].address[2]!=D3DTADDRESS_WRAP)
+      throw std::runtime_error("Native pipeline capture failed");
+    if (SUCCEEDED(backendSamplerState(raw,16,1,1)) ||
+        SUCCEEDED(backendSamplerState(raw,0,16,1)) || SUCCEEDED(backendRenderState(raw,256,1)))
+      throw std::runtime_error("Out-of-range state accepted");
+    IDirect3DCubeTexture9* cube=nullptr;
+    check(backendCreateCubeTexture(raw,8,0,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&cube));
+    auto resource=adopt(cube);
+    if (resource->GetLevelCount()!=4) throw std::runtime_error("Cube mip count mismatch");
+    std::puts("[Metal check] Native pipeline recording, partial restore and cube creation passed");
+    auto& bindings=static_cast<Device*>(raw)->state;
+    auto first=adopt(new VertexBuffer(64,0,0,D3DFMT_VERTEXDATA,D3DPOOL_MANAGED));
+    auto second=adopt(new VertexBuffer(128,0,0,D3DFMT_VERTEXDATA,D3DPOOL_MANAGED));
+    auto index=adopt(new IndexBuffer(32,0,0,D3DFMT_INDEX32,D3DPOOL_MANAGED));
+    check(backendBindStream(raw,1,first.get(),4,12));
+    check(device->BeginStateBlock());
+    check(backendBindStreamRate(raw,1,D3DSTREAMSOURCE_INSTANCEDATA|2));
+    check(backendBindIndices(raw,index.get()));
+    backendApplyState(raw,{Field::Texture,3,0,0,static_cast<IDirect3DBaseTexture9*>(cube)});
+    IDirect3DStateBlock9* recordedBindings=nullptr;
+    check(device->EndStateBlock(&recordedBindings));
+    auto restore=adopt(recordedBindings);
+    if (bindings.sampled[3].image || bindings.indexBuffer || bindings.rates[1].step)
+      throw std::runtime_error("Recording changed active bindings");
+    check(device->SetStreamSource(1,second.get(),8,24));
+    check(restore->Apply());
+    Draw snapshot;
+    bindings.bindGeometry(snapshot);
+    if (snapshot.streams[1]!=second->data || snapshot.offsets[1]!=8 || snapshot.strides[1]!=24 ||
+        snapshot.stepRates[1]!=2 || snapshot.perInstanceMask!=2 || snapshot.indexSize!=4 ||
+        snapshot.indices!=index->data || !bindings.sampled[3].image || bindings.sampled[3].image->faces!=6)
+      throw std::runtime_error("Stream rate restore replaced a buffer or lost a binding");
+    check(backendBindIndices(raw,nullptr));
+    check(backendBindStream(raw,1,nullptr,0,0));
+    check(backendBindStreamRate(raw,1,1));
+    check(backendBindTexture(raw,3,nullptr));
+    check(restore->Capture());
+    check(backendBindTexture(raw,3,cube));
+    check(restore->Apply());
+    if (bindings.sampled[3].image || bindings.indexBuffer || bindings.vertices[1].data ||
+        snapshot.streams[1]!=second->data || snapshot.indices!=index->data)
+      throw std::runtime_error("Unbind invalidated draw or left stale resources");
+
+    auto previous=bindings.target;
+    auto previousDepth=bindings.depth;
+    D3DVIEWPORT9 viewport{}; check(device->GetViewport(&viewport));
+    IDirect3DTexture9* targetTexture=nullptr;
+    check(backendCreateTexture(raw,16,8,2,D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&targetTexture));
+    auto targetOwner=adopt(targetTexture);
+    IDirect3DSurface9* mip=nullptr;
+    check(targetOwner->GetSurfaceLevel(1,&mip));
+    auto mipOwner=adopt(mip);
+    check(backendBindColor(raw,0,mip));
+    check(backendBindDepth(raw,nullptr));
+    check(backendBindTexture(raw,3,targetTexture));
+    bindings.bindTargets(snapshot);
+    if (!snapshot.color || snapshot.color->baseLevel!=1 || snapshot.depth ||
+        bindings.viewport.width!=8 || bindings.viewport.height!=4 ||
+        !bindings.sampled[3].aliases(snapshot.color))
+      throw std::runtime_error("Mip target view, viewport or alias mismatch");
+    check(device->SetTexture(3,nullptr));
+    check(device->SetRenderTarget(0,previous.get()));
+    check(device->SetDepthStencilSurface(previousDepth.get()));
+    check(device->SetViewport(&viewport));
+    if (bindings.colorTarget!=surfaceImage(previous.get()) || bindings.depthTarget!=surfaceImage(previousDepth.get()))
+      throw std::runtime_error("Target restore failed");
+    std::puts("[Metal check] Native bindings, independent stream rate, target mip and depth restore passed");
+  }
+#ifndef FO2_NATIVE_ONLY
   IDirect3DTexture9 *tex = nullptr;
   check(device->CreateTexture(2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
                               &tex, nullptr));
@@ -3133,6 +4032,30 @@ int fo2CheckMetalAdapter() {
     throw std::runtime_error(
         "Fixed pipeline texture orientation or BGRA readback failed");
   check(dest->UnlockRect());
+  // The queued path and immediate guest calls must agree on index width,
+  // fan expansion, channel order and which bindings are consumed.
+  {
+    auto& live=static_cast<Device*>(raw)->state;
+    for (uint32_t width:{2u,4u}) {
+      const uint16_t small[]={0,1,2};
+      const uint32_t large[]={0,1,2};
+      fo2render::DrawRange range;
+      if (!fo2guest::drawRange(width==2 ? 4 : 6,0,1,0,true,range) ||
+          !fo2guest::inlineGeometry(range,sizeof(Vertex),3,width))
+        throw std::runtime_error("Invalid inline triangle");
+      backendClear(raw,{0,D3DCLEAR_TARGET,0,1,0},nullptr);
+      backendDraw(raw,range,vertices,width==2 ? static_cast<const void*>(small) : large);
+      if (live.vertices[0].data || live.strides[0] || live.indexBuffer || live.indexBytes ||
+          live.streams[0] || live.indices)
+        throw std::runtime_error("Inline draw left stale bindings");
+      backendTransfer(raw,{fo2render::SurfaceTransfer::Kind::Readback},source,dest,nullptr);
+      check(dest->LockRect(&lock,nullptr,D3DLOCK_READONLY));
+      if (read(4,4)!=0xffff0000 || read(12,12)!=0xffffffff)
+        throw std::runtime_error("Inline indexed draw readback failed");
+      check(dest->UnlockRect());
+    }
+    std::puts("[Metal check] Native clear, inline 16/32-bit draws, fan, unbind and readback passed");
+  }
   // Opposite winding must update distinct stencil faces. Verify both modes
   // through color readback, including a mode switch using the cached states.
   {
@@ -3276,6 +4199,28 @@ int fo2CheckMetalAdapter() {
     check(device->SetVertexShader(rawVS));
     check(device->SetPixelShader(rawPS));
     check(device->SetVertexDeclaration(rawDecl));
+    const auto& layout=static_cast<Device*>(raw)->state.layout;
+    auto spriteLayout=[&] {
+      return layout.size()==3 && layout.matches(0,0,Element::Float3,VertexSemantic::Position) &&
+          layout.matches(1,12,Element::Color,VertexSemantic::Color) &&
+          layout.matches(2,16,Element::Float2,VertexSemantic::TexCoord);
+    };
+    check(device->BeginStateBlock());
+    check(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1));
+    IDirect3DStateBlock9* recordedLayout=nullptr;
+    check(device->EndStateBlock(&recordedLayout));
+    auto layoutBlock=adopt(recordedLayout);
+    if (!spriteLayout()) throw std::runtime_error("Recording changed native vertex layout");
+    check(layoutBlock->Apply());
+    if (!layout.matches(0,0,Element::Float4,VertexSemantic::ScreenPosition) ||
+        !layout.matches(2,20,Element::Float2,VertexSemantic::TexCoord))
+      throw std::runtime_error("FVF layout not restored");
+    check(device->SetVertexDeclaration(rawDecl));
+    check(layoutBlock->Capture());
+    check(device->SetVertexDeclaration(nullptr));
+    if (layout.size()) throw std::runtime_error("Stale vertex layout after unbind");
+    check(layoutBlock->Apply());
+    if (!spriteLayout()) throw std::runtime_error("Declaration layout not restored");
     float transform[] = {0.125f, 0, 0, -1, 0, -0.125f, 0, 1,
                          0,      0, 1, 0,  0, 0,       0, 1};
     check(device->SetVertexShaderConstantF(0, transform, 4));
@@ -3386,8 +4331,20 @@ int fo2CheckMetalAdapter() {
   std::puts("[Metal check] adapter: four resizes/resets, default surfaces/state and managed-texture pixels passed");
   std::puts("[Metal check] adapter: texture lock/upload, FVF, RHW, sampling "
             "orientation, state blocks, BGRA readback and sRGB passed");
+#endif
   return 0;
 }
+void fo2BindLitFixture(fo2render::Draw& draw,fo2scene::LitMaterial kind,const float* vs,const float* ps) {
+  fo2metal::bindGuestLighting(draw,kind,{vs,ps});
+}
+void fo2BindSpriteFixture(fo2render::Draw& draw,fo2scene::Sprite kind) {
+  float constants[33*4]{};
+  std::copy_n(fo2scene::identity.data(),16,constants);
+  std::fill_n(constants+32*4,4,.5f);
+  fo2metal::bindSprite(draw,kind,fo2guest::MaterialReader{constants,nullptr}.sprite(kind));
+}
+
+#ifndef FO2_NATIVE_ONLY
 int fo2CheckMetalFixedShaders(fo2render::Renderer *renderer) {
   using namespace fo2metal;
   State state;
@@ -3403,9 +4360,9 @@ int fo2CheckMetalFixedShaders(fo2render::Renderer *renderer) {
     s[D3DTSS_RESULTARG] = D3DTA_CURRENT;
   }
   state.tss[0][D3DTSS_COLOROP] = D3DTOP_MODULATE;
-  state.textures[0] =
+  state.textureSlot(0,
       adopt<IDirect3DBaseTexture9>(new Texture2D(std::make_shared<TextureData>(
-          2, 2, 1, 1, D3DFMT_A8R8G8B8, 0, D3DPOOL_MANAGED, nullptr)));
+          2, 2, 1, 1, D3DFMT_A8R8G8B8, 0, D3DPOOL_MANAGED, nullptr))));
   std::filesystem::create_directories("work/metal/msl");
   unsigned count = 0;
   auto verify = [&](const std::shared_ptr<Shader> &shader) {
@@ -3445,4 +4402,41 @@ int fo2CheckMetalFixedShaders(fo2render::Renderer *renderer) {
   std::printf("[Metal check] %u generated fixed-function shaders passed%s\n",
               count, renderer ? " (GPU compilation)" : " (CPU structure)");
   return 0;
+}
+
+#endif
+bool fo2DrawScene(IUnknown* raw,const fo2scene::Packet& packet,IUnknown* handle,IUnknown* detail,
+                  const std::array<IUnknown*,2>& leaves,const std::array<IUnknown*,3>& body) {
+    auto device=dynamic_cast<fo2metal::Device*>(raw);
+    if (!device) return false;
+    auto& state=device->state;
+    // A rejected packet normally disables native submission for future
+    // groups. Strict mode drops just this packet and keeps testing the rest.
+    auto reject=[&](const char* reason) {
+        if (!fo2metal::strictRace()) return false;
+        fo2metal::logRejectedDraw(state,reason,0,false);
+        return true;
+    };
+    if (device->recording) return reject("scene-recording");
+    auto color=state.colorTarget;
+    auto depth=state.depthTarget;
+    const auto& vp=state.viewport;
+    if (!color || !depth || vp.x || vp.y || vp.width!=color->width || vp.height!=color->height ||
+        depth->width!=color->width || depth->height!=color->height) return reject("scene-target");
+    auto resolve=[](IUnknown* object)->std::shared_ptr<fo2render::Image> {
+        if (!object) return {};
+        auto texture=static_cast<IDirect3DTexture9*>(object);
+        auto data=fo2metal::textureData(texture);
+        if (data && data->image && data->image->faces==1 && !(data->usage&D3DUSAGE_RENDERTARGET))
+            return data->image;
+        return {};
+    };
+    auto cube=[](IUnknown* object)->std::shared_ptr<fo2render::Image> {
+        if (!object) return {};
+        auto data=fo2metal::textureData(static_cast<IDirect3DCubeTexture9*>(object));
+        return data && data->image && data->image->faces==6 ? data->image : nullptr;
+    };
+    return device->renderer->drawScene(packet,color,depth,resolve(handle),resolve(detail),
+                                       {resolve(leaves[0]),resolve(leaves[1])},{resolve(body[0]),cube(body[1]),cube(body[2])})
+        || reject("scene-packet");
 }

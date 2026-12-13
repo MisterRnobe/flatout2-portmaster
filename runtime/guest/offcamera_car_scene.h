@@ -14,7 +14,7 @@ struct Selection {std::vector<Node> nodes;uint32_t cars=0,visited=0,visible=0,hi
 // Verified against this EXE's RenderViews, mesh-node vtable/method and car
 // hierarchy. Read-only discovery; the caller submits through the guest's own
 // mesh method only after all ordinary mesh queues have been populated.
-template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader read,uint32_t buckets=0){
+template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader read,uint32_t buckets=0,std::unordered_map<uint32_t,uint8_t>* owners=nullptr){
   auto u32=[&](uint32_t base,uint32_t offset=0){uint32_t v=0;if(base>UINT32_MAX-offset||!read(base+offset,&v,4))throw std::runtime_error("Offcamera pointer bounds");return v;};
   auto matrix=[&](uint32_t base,uint32_t offset){std::array<float,16> m{};if(base>UINT32_MAX-offset||base+offset>UINT32_MAX-64||!read(base+offset,m.data(),64))throw std::runtime_error("Offcamera matrix bounds");
     for(float v:m)if(!std::isfinite(v)||std::abs(v)>1e6f)throw std::runtime_error("Offcamera invalid matrix");
@@ -55,6 +55,7 @@ template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader 
       if(child)stack.push_back({child,car,item.depth+1,hidden,true,ordinary});
       if(hidden){++result.hidden;continue;}
       if(u32(item.node)!=0x67ae30)continue;
+      if(owners) (*owners)[item.node+0x80]=uint8_t(result.cars);
       if(ordinary||queuedWorlds.count(item.node+0x80)){++result.visible;continue;}
       // The alternate instanced-node queue uses a different transform payload.
       uint32_t models=u32(item.node,0x108);if(!models||models>8||u32(item.node,0x118)){++result.unsupported;continue;}

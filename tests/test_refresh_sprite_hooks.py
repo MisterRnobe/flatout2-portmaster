@@ -1,0 +1,366 @@
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from refresh_guest_hooks import BUFFER_BINDS, DRAW_RANGES, STATE_WORDS, device_setters, direct_references, direct_resources, direct_state, refresh_unit, split_device_loads
+
+SITES = DRAW_RANGES + BUFFER_BINDS
+
+
+class SpriteHooks(unittest.TestCase):
+    def test_post_init_and_epilogue_are_preserved(self):
+        source = """    RECOMP_CALL(sub_005A7740); /* 0x005AA3B2: call 0x5a7740 */
+    RECOMP_FLAGS_IN();
+    esi = MEM32(ebx + 0x488); /* 0x005AA3B7: mov esi, dword ptr [ebx + 0x488] */
+L_005AA71C:
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'recomp_0023.c'
+            path.write_text(source)
+            refresh_unit(path)
+            refresh_unit(path)
+            hook = '    if (FO2_SKIP_POST()) goto L_005AA71C;\n'
+            self.assertEqual(path.read_text(), source.replace('    esi =', hook + '    esi ='))
+            for changed in (source.replace('005AA3B7', '005AA3B8'), source.replace('L_005AA71C:', '')):
+                path.write_text(changed)
+                with self.assertRaises(ValueError):
+                    refresh_unit(path)
+                self.assertEqual(path.read_text(), changed)
+
+    def test_only_verified_calls_and_repeat_builds(self):
+        source = '\n'.join(block for block, _, _ in SITES)
+        unrelated = '    RECOMP_ICALL(MEM32(edx + 0x148)); /* unrelated */'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'recomp_0024.c'
+            for variant in (source, source.replace('RECOMP_ICALL', 'FO2_SPRITE_CALL')):
+                path.write_text(variant + '\n' + unrelated)
+                refresh_unit(path)
+                once = path.read_text()
+                refresh_unit(path)
+                self.assertEqual(once, path.read_text())
+                self.assertEqual(once.count('FO2_DRAW_RANGE'), 3)
+                self.assertEqual(once.count('FO2_BIND_BUFFER'), 5)
+                self.assertIn(unrelated, once)
+            for changed in (source.replace('005AD569', '005AD568'),
+                            source.replace('005AD582', '005AD581'),
+                            source.replace('esp + 0x1C', 'esp + 0x18'),
+                            source.replace('005AD5F5', '005AD5F4'), source + source):
+                path.write_text(changed)
+                with self.assertRaises(ValueError):
+                    refresh_unit(path)
+                self.assertEqual(path.read_text(), changed)
+
+    def test_upgrade_token_hook_in_existing_build(self):
+        source = '\n'.join(block for block, _, _ in SITES)
+        original = BUFFER_BINDS[1][0]
+        load, *setup = original.splitlines()
+        previous = '\n'.join([
+            load,
+            '    if (FO2_BIND_BUFFER(MEM32(ecx + 0x1A0), eax, 1, edi, 0)) {',
+            '        eax = 0;',
+            '    } else {',
+            *('    ' + line for line in setup),
+            '    }',
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'recomp_0024.c'
+            path.write_text(source)
+            refresh_unit(path)
+            clean = path.read_text()
+            path.write_text(source.replace(original, previous))
+            refresh_unit(path)
+            self.assertEqual(path.read_text(), clean)
+
+    def test_state_arguments_and_split_calls(self):
+        for method, words in STATE_WORDS.items():
+            call = f'    RECOMP_ICALL(MEM32(ecx + 0x{method*4:X})); /* 0x005A0000: call dword ptr */\n'
+            args = ['edi', 'ebx', 'MEM32(ebp + (-0x4))', '0x10u'][:words]
+            pushes = ''.join(f'    PUSH32(esp, {arg}); /* push */\n' for arg in reversed(args))
+            direct = direct_state(pushes + call)
+            self.assertIn(f', {method}, {words}, ' + ', '.join(args) + '))', direct)
+            self.assertEqual(direct_state(direct), direct)
+            self.assertIn('    ' + call, direct)
+            for split in (pushes + 'L_005A0000:\n', pushes.replace('edi', 'MEM32(esp + 0x4)')):
+                fallback = direct_state(split + call)
+                self.assertTrue(fallback.startswith(split + '    FO2_STATE_STACK('))
+                self.assertEqual(direct_state(fallback), fallback)
+        unrelated = '    RECOMP_ICALL(MEM32(ecx + 0x105)); /* 0x005A0000: call dword ptr */\n'
+        self.assertEqual(direct_state(unrelated), unrelated)
+
+    def test_shared_shader_load_and_tail_entry(self):
+        load = '    ecx = MEM32(ecx); /* mov ecx, [ecx] */\n'
+        branch = """    if (flag) goto L_00B08571;
+    goto L_00B08569;
+L_00B08569:
+    FO2_DEVICE_STACK(ecx, 92, 2);
+    RECOMP_RETURN();
+L_00B08571:
+    FO2_DEVICE_STACK(ecx, 107, 2);
+"""
+        tail = '    RECOMP_ITAIL(0x00B08571u); RECOMP_RETURN();\n'
+        for setup in (branch, tail + branch):
+            result = split_device_loads(load + setup)
+            self.assertEqual(result, load.replace('MEM32', 'FO2_DEVICE_LOAD') + setup)
+            self.assertEqual(split_device_loads(result), result)
+        for barrier in ('    ecx = edi;\n', '    RECOMP_CALL(other);\n', '    RECOMP_RETURN();\n'):
+            source = load + barrier + branch
+            self.assertEqual(split_device_loads(source), source)
+
+    def test_device_setters_preserve_stack_and_table_register(self):
+        load = '    ecx = MEM32(eax); /* mov ecx, [eax] */\n'
+        pushes = ''.join(f'    PUSH32(esp, {arg}); /* push */\n' for arg in ('edi', '2', 'eax'))
+        call = '    RECOMP_ICALL(MEM32(ecx + 0x104)); /* 0x005A0000: call dword ptr */\n'
+        header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
+        macros = header[header.index('#ifdef FO2_STATE_HOOKS'):header.index('// Only the three')]
+        code = r"""
+#include <stdint.h>
+#include <assert.h>
+#define FO2_STATE_HOOKS
+static uint32_t ram[256], mode, reads, calls, hit;
+uint32_t fo2_cached_device_table(uint32_t handle) {
+    assert(handle==24);
+    return hit ? 64 : 0;
+}
+static uint32_t *address(uint32_t p) {
+    if (p==24 || p==324) ++reads;
+    return &ram[p/4];
+}
+#define MEM32(p) (*address(p))
+#define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); } while(0)
+#define RECOMP_ICALL(target) do { assert((target)==77); check(&MEM32(esp)); \
+    ++calls; esp+=12; eax=0; } while(0)
+static void check(const uint32_t *a) { assert(a[0]==24 && a[1]==2 && a[2]==31); }
+uint32_t fo2_submit_device(uint32_t table,uint32_t m,uint32_t n,uint32_t sp,
+                           const uint32_t *values,int direct) {
+    assert(m==65 && n==3 && (direct ? table==0 : table==64));
+    check(values ? values : &MEM32(sp));
+    return mode ? 64 : 0;
+}
+""" + macros + '\nint main(void) {\n'
+        for form, source in [('DIRECT', load + pushes + call),
+                             ('ARGS', load + '    /* shared */\n' + pushes + call),
+                             ('STACK', load + pushes + '    /* split */\n' + call)]:
+            body = split_device_loads(device_setters(direct_state(source)))
+            self.assertIn('FO2_DEVICE_' + form, body)
+            self.assertEqual(body, split_device_loads(device_setters(direct_state(body))))
+            code += """
+    for (hit=0;hit<2;++hit) for (mode=0;mode<2;++mode) {
+        uint32_t eax=24, ecx=0, esp=512, edi=31;
+        ram[6]=64; ram[81]=77; calls=reads=0;
+""" + body + """
+        assert(!eax && ecx==64 && esp==512 && calls==1-mode);
+        assert(reads==""" + ('(mode ? 0u : 2u)' if form == 'DIRECT' else '2-hit-mode') + """);
+    }
+"""
+        for changed in (load.replace('eax', 'ebx') + pushes, load + pushes.replace('edi', 'ecx')):
+            self.assertIn('FO2_DEVICE_ARGS', device_setters(direct_state(changed + call)))
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'device'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)],
+                           input=code+'}\n', text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+    def test_effect_reference_sites_and_order(self):
+        def site(address, slot):
+            return ('    ecx = MEM32(eax); /* load */\n'
+                    '    PUSH32(esp, eax); /* push */\n'
+                    f'    RECOMP_ICALL(MEM32(ecx + 0x{slot})); /* 0x{address}: call ptr */\n')
+        unrelated = site('00AFBD44', 4)
+        source = (site('00AFBCE4', 4) + site('00AFBCF1', 8) +
+                  site('00AFBD26', 4) + site('00AFBD33', 8) + unrelated)
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / 'd3dx_recomp_0019.c'
+            p.write_text(source)
+            refresh_unit(p)
+            once = p.read_text()
+            refresh_unit(p)
+            self.assertEqual(p.read_text(), once)
+            self.assertTrue(once.endswith(unrelated))
+            self.assertEqual([line.split('eax, ')[1][0] for line in once.splitlines()
+                              if 'FO2_RESOURCE_REF' in line], list('0101'))
+            changed = source.replace('0x4', '0x8', 1)
+            p.write_text(changed)
+            with self.assertRaises(ValueError):
+                refresh_unit(p)
+            self.assertEqual(p.read_text(), changed)
+
+    def test_direct_reference_registers_and_fallback(self):
+        code = r"""
+#include <stdint.h>
+#include <assert.h>
+static uint32_t ram[128], calls, pushes, fast, expected;
+#define MEM32(p) ram[(p)/4]
+#define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); ++pushes; } while(0)
+#define RECOMP_ICALL(t) do { assert((t)==77+expected && MEM32(esp)==24); \
+    ++calls; esp+=4; eax=3-expected; } while(0)
+static uint64_t FO2_RESOURCE_REF(uint32_t handle,uint32_t release) {
+    assert(handle==24 && release==expected);
+    return fast ? ((uint64_t)64<<32)|(3-release) : 0;
+}
+int main(void) {
+    ram[6]=64; ram[17]=77; ram[18]=78;
+"""
+        for release in (0, 1):
+            for table, obj in [('ecx', 'eax'), ('eax', 'ecx')]:
+                src = (f'    {table} = MEM32({obj}); /* load */\n'
+                       f'    PUSH32(esp, {obj}); /* push */\n'
+                       f'    RECOMP_ICALL(MEM32({table} + 0x{4+4*release})); /* call */\n')
+                for other in (src.replace('esp, '+obj, 'esp, edi'), src.replace(table, obj),
+                              src.replace('    PUSH', 'L_other:\n    PUSH')):
+                    self.assertEqual(direct_references(other), other)
+                body = direct_references(src)
+                self.assertIn('FO2_RESOURCE_REF', body)
+                self.assertEqual(body, direct_references(body))
+                code += f"""
+    for (fast=0;fast<2;fast++) {{
+        uint32_t eax=24, ecx=24, esp=256;
+        calls=pushes=0; expected={release};
+{body}
+        assert(eax==3-expected && ecx=={64 if table=='ecx' else 24} && esp==256);
+        assert(calls==1-fast && pushes==1-fast);
+    }}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'refs'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)],
+                           input=code+'}\n', text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+    def test_resource_calls_and_declined_lock(self):
+        lock = """    ebp = MEM32(eax); /* 0x005B0F8B: load */
+    PUSH32(esp, edx); /* flags */
+    edi = esi + 0x30; /* output */
+    PUSH32(esp, edi); /* out */
+    PUSH32(esp, ebx); /* size */
+    PUSH32(esp, ecx); /* offset */
+    PUSH32(esp, eax); /* buffer */
+    RECOMP_ICALL(MEM32(ebp + 0x2C)); /* 0x005B0F95: call lock */
+"""
+        split = '    RECOMP_ICALL(MEM32(edx + 0x5C)); /* 0x005AD99A: call create */\n'
+        for changed in (lock.replace('esp, ebx', 'esp, eax'), split.replace('5C', '68'),
+                        split.replace('005AD99A', '005AD99B')):
+            self.assertEqual(direct_resources(changed), changed)
+        tail = '    RECOMP_ITAIL(MEM32(eax + 0x50)); RECOMP_RETURN(); /* 0x005AEA8D: jmp dword ptr [eax + 0x50] */'
+        self.assertIn('FO2_RESOURCE_TAIL(eax, 20)', direct_resources(tail))
+        body = direct_resources(lock)
+        self.assertIn('FO2_RESOURCE_ARGS(11, eax, ecx, ebx, esi + 0x30, edx)', body)
+        self.assertEqual(direct_resources(body), body)
+        self.assertIn('FO2_RESOURCE_STACK(edx, 23)', direct_resources(split))
+        header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
+        macros = header[header.index('extern uint64_t fo2_resource_call'):header.index('extern uint64_t fo2_resource_ref')]
+        code = r"""
+#include <stdint.h>
+#include <assert.h>
+static uint32_t mem[256], mode, calls;
+#define MEM32(p) mem[(p)/4]
+#define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); } while(0)
+#define RECOMP_RETURN() ((void)0)
+#define RECOMP_FLAGS_OUT() ((void)0)
+#define RECOMP_ITAIL(t) do { assert((t)==78); ++calls; esp+=12; eax=0x80000001u; } while(0)
+#define RECOMP_ICALL(t) do { assert((t)==77); ++calls; \
+    if (esp==492) { check(&MEM32(esp)); esp+=20; } else esp+=36; eax=0x80000001u; } while(0)
+static void check(const uint32_t *a) {
+    assert(a[0]==24 && a[1]==4 && a[2]==16 && a[3]==112 && a[4]==128);
+}
+uint64_t fo2_resource_call(uint32_t table,uint32_t m,uint32_t sp,const uint32_t *a,uint32_t n) {
+    if (m==11) { assert(!table && !sp && n==5); check(a); }
+    else if (m==20) assert(table==64 && sp==516 && !a && !n);
+    else assert(m==23 && table==128 && sp==512 && !a && !n);
+    return mode ? ((uint64_t)(m==11 ? 64 : m==20 ? 8 : 36)<<32)|0x80000001u : 0;
+}
+""" + macros + """
+int main(void) {
+    for (mode=0;mode<2;mode++) {
+        uint32_t eax=24, ecx=4, ebx=16, edx=128, esp=512, esi=64, edi=0, ebp=0;
+        calls=0; MEM32(24)=64; MEM32(64+44)=77; MEM32(128+92)=77;
+""" + body + """
+        assert(esp==512 && edi==112 && ebp==64 && eax==0x80000001u && calls==1-mode);
+        eax=0;
+""" + direct_resources(split) + """
+        assert(esp==548 && eax==0x80000001u && calls==2*(1-mode));
+        esp=512; eax=64; MEM32(64+80)=78;
+""" + direct_resources(tail) + """
+        assert(esp==524 && eax==0x80000001u && calls==3*(1-mode));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'resource'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)],
+                           input=code, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+    def test_native_ranges_match_original_stack_and_side_effects(self):
+        # Execute each original call, successful bypass, and declined bypass.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'recomp_0024.c'
+            path.write_text('\n// site\n'.join(block for block, _, _ in SITES))
+            refresh_unit(path)
+            direct = path.read_text().split('\n// site\n')
+            self.assertEqual(len(direct), len(SITES))
+            code = r"""
+#include <stdint.h>
+#include <assert.h>
+#include <string.h>
+static uint32_t ram[0x900000/4], args[8], expected[8];
+enum { device=24, table=2048 };
+static unsigned lookups;
+static uint32_t *address(uint32_t p) {
+    if (p==device || (p>=table && p<table+512)) ++lookups;
+    return &ram[p/4];
+}
+#define MEM32(p) (*address(p))
+#define MEM16(p) ((uint16_t)(MEM32(p) >> (((p)&2)*8)))
+#define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); pushes++; } while(0)
+#define FO2_DRAW_RANGE(...) (memcpy(args,(uint32_t[]){__VA_ARGS__},sizeof args),mode==1 ? table : 0)
+#define FO2_BIND_BUFFER(...) FO2_DRAW_RANGE(__VA_ARGS__,0,0,0,0)
+#define RECOMP_ICALL(target) do { \
+    (void)(target); \
+    uint32_t *a=&MEM32(esp); \
+    if (pushes==2 || pushes==5) { \
+        int index=pushes==2; \
+        assert(index || (a[1]==0 && a[3]==0)); \
+        uint32_t values[8]={a[0],index,a[index?1:2],index?0:a[4]}; \
+        memcpy(args,values,sizeof args); \
+    } else { \
+        int i=pushes==7; \
+        uint32_t values[]={a[0],i,a[1],a[i?5:2],a[i?6:3],i?a[2]:0,i?a[3]:0,i?a[4]:0}; \
+        memcpy(args,values,sizeof args); \
+    } \
+    esp+=pushes*4; eax=0; \
+} while(0)
+int main(void) {
+"""
+            for (original, _, _), body in zip(SITES, direct):
+                code += """
+    for (int mode=0;mode<3;mode++) {
+        uint32_t esp=512, eax=device, ecx=36, edx=52, ebp=59, esi=1024, edi=61, ebx=67;
+        int pushes=0;
+        for (unsigned j=0;j<400;j++) ram[j]=j*65537+17;
+        MEM32(0x8DA7AC)=MEM32(0x8DA7B0)=MEM32(0x8DA7C0)=0;
+        ram[device/4]=table;
+        lookups=0;
+        if (!mode) {
+""" + original + """
+        } else {
+""" + body + """
+        }
+        static uint32_t saved[6];
+        uint32_t state[]={eax,ecx,edx,MEM32(0x8DA7AC),MEM32(0x8DA7B0),MEM32(0x8DA7C0)};
+        assert(lookups==(mode==1 ? 0u : 2u));
+        assert(esp==512 && (mode==1 ? pushes==0 : pushes>0));
+        if (!mode) { memcpy(saved,state,sizeof state); memcpy(expected,args,sizeof args); }
+        else { assert(!memcmp(saved,state,sizeof state)); assert(!memcmp(expected,args,sizeof args)); }
+    }
+"""
+            exe = Path(directory) / 'check'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)],
+                           input=code+'}\n', text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

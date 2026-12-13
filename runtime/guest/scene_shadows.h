@@ -1,0 +1,122 @@
+#pragma once
+#include "scene_track.h"
+#include "offcamera_car_scene.h"
+#include "../scene/live.h"
+
+namespace fo2guest {
+// Mirror the regular non-instanced node selection in 54CD20 / 54DEB0.
+// Return the current LOD's mesh list without changing the guest draw queues.
+template<class Read>
+bool shadowModel(Read read,uint32_t node,float distance,uint32_t (&range)[2]) {
+    uint32_t count=0,forced=0,model=0;
+    if (!node || node>UINT32_MAX-0x10f || !std::isfinite(distance) ||
+        !read(node+0x108,&count,4) || !count || count>3 || !read(node+0x10c,&forced,4)) return false;
+    unsigned lod=0;
+    if (forced!=UINT32_MAX) {
+        if (forced>=count) return false;
+        lod=forced;
+    } else for (unsigned i=1;i<count;++i) {
+        float threshold;
+        if (!read(node+0xf4+8*i,&threshold,4) || !std::isfinite(threshold)) return false;
+        if (distance<=threshold) break;
+        lod=i;
+    }
+    return read(node+0xf0+8*lod,&model,4) && model && model<=UINT32_MAX-0x37 &&
+           read(model+0x30,range,8) && range[0] && range[1]>range[0] &&
+           (range[1]-range[0])%4==0 && (range[1]-range[0])/4<=512;
+}
+
+// Before the first native group, the sorted pass list is incomplete.
+// Inspect the original 16-byte queue entries, freezing current mesh revisions.
+template<class Read>
+std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues,
+        const fo2scene::Matrix& camera,const fo2scene::Lighting& light,
+        uint32_t context=0,uint32_t cameraAddress=0,const Track* track=nullptr,
+        std::unordered_map<uint32_t,uint8_t>* owners=nullptr) {
+    if (!light.valid || !queues || queues>UINT32_MAX-319) return {};
+    fo2scene::Packet casters;
+    auto view=std::make_shared<fo2scene::ShadowView>();
+    view->projections={fo2scene::sunProjection(camera,light),
+                       fo2scene::sunProjection(camera,light,fo2scene::farShadowSpan)};
+    size_t bytes=16u<<20, entries=8192, indices=3000000;
+    auto add=[&](uint32_t object,const fo2scene::Matrix& world,bool outside) {
+        uint32_t material=0,flags=0;
+        if (!object || object>UINT32_MAX-51 || !read(object,&material,4) ||
+            !basicMaterial(read,material) || (outside && (!read(object+8,&flags,4) || (flags&0x10000)))) return;
+        fo2scene::Mesh mesh;
+        if (!readMesh(read,{object,0,0,world},0,mesh,bytes)) return;
+        bytes-=mesh.updatedVertices.size()+mesh.updatedIndices.size();
+        unsigned count=mesh.strip ? mesh.triangles+2 : mesh.triangles*3;
+        if (count>indices) return;
+        indices-=count;
+        if (!casters.add(std::move(mesh))) return;
+        auto& item=casters.items.back();
+        auto mask=fo2scene::cascadeMask(item,view->projections);
+        if (!mask) { casters.items.pop_back(); return; }
+        for (unsigned i=0;i<2;++i)
+            if (mask&(1u<<i)) view->draws[i].push_back(casters.items.size()-1);
+        view->cutouts.push_back(0);
+        if (outside) ++view->offscreen;
+    };
+    for (unsigned slot=0;slot<20;++slot) {
+        uint32_t range[2];
+        if (!read(queues+16*slot,range,8)) continue;
+        auto lo=range[0],hi=range[1];
+        if (!lo || hi<=lo || (hi-lo)%16 || (hi-lo)/16>entries) continue;
+        entries-=(hi-lo)/16;
+        for (auto p=lo;p<hi;p+=16) {
+            uint32_t entry[2];
+            auto world=fo2scene::identity;
+            if (!read(p,entry,8)) continue;
+            if (track && !entry[1] && track->lookup.count(entry[0])) continue;
+            if (!entry[1] || transform(read,entry[1],world)) add(entry[0],world,false);
+        }
+    }
+    float scale=0;
+    if (context && cameraAddress && cameraAddress<=UINT32_MAX-0x11f &&
+        read(cameraAddress+0x11c,&scale,4) && std::isfinite(scale) && scale>=0) {
+        try {
+            auto selection=fo2offcamera::select(context,cameraAddress,read,queues,owners);
+            for (auto node:selection.nodes) {
+                fo2scene::Matrix world;
+                if (!transform(read,node.world,world)) continue;
+                float d2=0;
+                for (unsigned i=12;i<15;++i) {
+                    float d=world[i]-camera[i];
+                    d2+=d*d;
+                }
+                uint32_t range[2];
+                if (!shadowModel(read,node.address,std::sqrt(d2)*scale,range)) continue;
+                for (auto p=range[0];p<range[1] && entries;p+=4) {
+                    --entries;
+                    uint32_t object;
+                    if (read(p,&object,4)) add(object,world,true);
+                }
+            }
+        } catch (const std::runtime_error&) {
+            // An unsupported hierarchy must not drop ordinary visible casters.
+            if (owners) owners->clear();
+            view->selectionFailed=true;
+        }
+    }
+    if (track) for (auto& m:track->meshes) {
+        auto mask=fo2scene::cascadeMask(m.box,m.item.mesh.world,view->projections);
+        if (!mask || m.item.count()>indices) continue;
+        if (m.leaf) {
+            auto& handle=view->leafTextures[m.leaf-1];
+            if (!handle) handle=baseColor(read,m.material);
+            if (!handle) continue;
+            ++view->foliage;
+        }
+        indices-=m.item.count();
+        ++view->staticCount;
+        for (unsigned i=0;i<2;++i)
+            if (mask&(1u<<i)) view->draws[i].push_back(casters.items.size());
+        casters.items.push_back(m.item);
+        view->cutouts.push_back(m.leaf);
+    }
+    if (casters.items.empty()) return {};
+    view->items=std::move(casters.items);
+    return view;
+}
+}

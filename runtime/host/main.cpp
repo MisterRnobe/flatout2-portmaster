@@ -25,6 +25,7 @@ extern "C" int __llvm_profile_write_file(void) FO2_WEAK_IMPORT;  // clang profil
 #include <atomic>
 #include <fstream>
 #include "test_scenario.h"
+#include "ios_bindings.h"
 
 #include "guest_runtime.h"
 #ifdef FO2_IOS
@@ -417,10 +418,7 @@ static bool parseSize(const char* text, uint32_t& w, uint32_t& h) {
 //   screen  = the panel's current mode (KMSDRM: the native mode), or NFSU2_SCREEN=WxH.
 //   NFSU2_ROTATE=90|270: the panel is mounted rotated; the image is turned to match (auto: 90 for a
 //   portrait panel).
-//   render  = what the game draws at. NFSU2_ASPECT=auto (default): the screen's own aspect when it is
-//   4:3 or wider (widescreen FOV and HUD), 4:3 with bars on narrower screens (e.g. 1:1). NFSU2_ASPECT=4:3:
-//   always 4:3 (pillarbox on wide screens). NFSU2_RENDER_SCALE=0.5..1 renders below the panel resolution
-//   (scaled up; saves GPU time on big panels). NFSU2_RENDER=WxH sets the render size directly.
+//   FO2_RENDER=WxH selects the game render size independently of the window.
 static void chooseResolution(R36SHostConfig& config) {
     uint32_t sw = R36S_SCREEN_WIDTH, sh = R36S_SCREEN_HEIGHT;
     SDL_DisplayMode mode{};
@@ -482,8 +480,15 @@ int main(int argc, char** argv) {
 #endif
         if(argc>1 && std::strcmp(argv[1],"--metal-check-memory")==0)return fo2CheckMetalMemoryCPU();
         if(argc>1 && std::strcmp(argv[1],"--metal-check")==0)return fo2render::checkMetalRenderer();
+#ifdef FO2_NATIVE_ONLY
+        if(argc>1 && (!std::strcmp(argv[1],"--metal-check-shaders") || !std::strcmp(argv[1],"--metal-compile-shaders"))) {
+            std::fprintf(stderr,"Shader translation tests require the developer build.\n");
+            return 2;
+        }
+#else
         if(argc>1 && std::strcmp(argv[1],"--metal-check-shaders")==0)return fo2render::checkMetalShaders(argc>2?argv[2]:nullptr,false);
         if(argc>1 && std::strcmp(argv[1],"--metal-compile-shaders")==0)return fo2render::checkMetalShaders(argc>2?argv[2]:nullptr,true);
+#endif
     }catch(const std::exception& e){std::fprintf(stderr,"[Metal check] %s\n",e.what());return 1;}
     // Line-buffered logs: the launcher pipes them to log.txt, and a hang must not swallow the last lines.
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -513,12 +518,13 @@ int main(int argc, char** argv) {
     catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 2;}
     const std::string testLevel=std::getenv("FO2_TEST_LEVEL")?std::getenv("FO2_TEST_LEVEL"):"";
     const bool stuntLevel=testLevel=="stone-skipping";
-    if(!testLevel.empty()&&((!stuntLevel&&testLevel!="water-canal"&&testLevel!="water-derby")||scenarioName!="auto-race")){
-        std::fprintf(stderr,"Water test level requires the isolated auto-race scenario\n");return 2;
+    const bool forestLevel=testLevel=="timberlands";
+    if(!testLevel.empty()&&((!forestLevel&&!stuntLevel&&testLevel!="water-canal"&&testLevel!="water-derby")||scenarioName!="auto-race")){
+        std::fprintf(stderr,"Test level requires the isolated auto-race scenario\n");return 2;
     }
     if(!testLevel.empty()){
         auto view=fo2render::parseDebugView(std::getenv("FO2_DEBUG_VIEW"));
-        bool standardScene=(testLevel=="water-derby"||stuntLevel)&&view==fo2render::DebugView::Off&&
+        bool standardScene=(forestLevel||testLevel=="water-derby"||stuntLevel)&&view==fo2render::DebugView::Off&&
             std::string(std::getenv("FO2_REFLECTION_MODE")?std::getenv("FO2_REFLECTION_MODE"):"")=="standard";
         if(!standardScene&&((view!=fo2render::DebugView::SSR&&view!=fo2render::DebugView::SSRMask)||
             (std::getenv("FO2_SSR_MATERIALS")&&std::string(std::getenv("FO2_SSR_MATERIALS"))=="0"))){
@@ -526,7 +532,7 @@ int main(int argc, char** argv) {
         }
         const char* session=std::getenv("FO2_METAL_SESSION_DIR");
         if(!session||std::filesystem::weakly_canonical(std::filesystem::path(session)/"gamedata")!=std::filesystem::weakly_canonical(config.gameDir)){
-            std::fprintf(stderr,"Water test level may only run with a per-session copy of gamedata\n");return 2;
+            std::fprintf(stderr,"Test level may only run with a per-session copy of gamedata\n");return 2;
         }
     }
     const char* sceneEnv=std::getenv("FO2_TEST_SCENE");const bool sceneMode=sceneEnv&&std::string(sceneEnv)=="derby-puddle";
@@ -596,10 +602,9 @@ int main(int argc, char** argv) {
     nfsInstallCrashHandler();   // after SDL_Init: the report goes to the log
     chooseResolution(config);
     g_nfsScreenRotation = config.rotation;
-    std::printf("[NFSU2] screen %ux%u%s, game renders %ux%u (%s)\n", config.screenWidth, config.screenHeight,
+    std::printf("[NFSU2] screen %ux%u%s, game renders %ux%u\n", config.screenWidth, config.screenHeight,
                 config.rotation == 90 ? " rotated 90" : (config.rotation == 270 ? " rotated 270" : ""),
-                config.targetWidth, config.targetHeight,
-                config.widescreen ? "widescreen" : "4:3");
+                config.targetWidth, config.targetHeight);
 
     // Load gamecontrollerdb if present in local directory or PortMaster path
     const char* dbPaths[] = {"gamecontrollerdb.txt", "gamedata/gamecontrollerdb.txt", "/roms/ports/PortMaster/gamecontrollerdb.txt",
@@ -699,12 +704,34 @@ int main(int argc, char** argv) {
     const auto scenarioStarted=std::chrono::steady_clock::now();
     if(autoScenario.enabled())std::puts("[FO2 SCENARIO] auto-race: waiting for frontend; F9 cancels automatic input");
     uint32_t autoTick = 0;
+    unsigned gasScan=0xc8, brakeScan=0xd0, rightScan=0xcd, resetScan=0x13;
 #ifdef FO2_IOS
     const bool benchmark = std::getenv("FO2_IOS_BENCHMARK") != nullptr;
-    bool benchmarkMotionCapture = benchmark && std::getenv("FO2_CAR_PROBE_MOTION_CAPTURE");
+#else
+    const bool benchmark = (sceneMode || forestLevel) && std::getenv("FO2_SCENE_DRIVE") &&
+        !std::strcmp(std::getenv("FO2_SCENE_DRIVE"),"1");
+    if (benchmark) {
+        fo2ios::KeyboardBindings keys;
+        std::ifstream saved(std::filesystem::path(config.gameDir)/"Savegame"/"am00000000000000000000000000000000.dat",std::ios::binary);
+        if (keys.load(saved)) {
+            gasScan=keys.scan(10,gasScan);
+            brakeScan=keys.scan(11,brakeScan);
+            rightScan=keys.scan(13,rightScan);
+            resetScan=keys.scan(5,resetScan);
+        }
+    }
+#endif
+    // A short run keeps the car on the starting straight for the brake light comparison.
+    const char* brakeTest=std::getenv("FO2_SCENE_BRAKE_CAPTURE");
+    const char* resetTest=std::getenv("FO2_SCENE_RESET_CAPTURE");
+    const bool resetRun=benchmark && resetTest && !std::strcmp(resetTest,"1");
+    bool turning=false,resetHeld=false;
+    unsigned resetShot=0;
+    const bool shortRun=benchmark && !resetRun && brakeTest && !std::strcmp(brakeTest,"1");
+    bool benchmarkBrakeCapture=shortRun;
+    bool benchmarkMotionCapture = shortRun || (benchmark && std::getenv("FO2_CAR_PROBE_MOTION_CAPTURE"));
     double benchmarkReady = -1;
     bool benchmarkStarted = false, benchmarkThrottle = false, benchmarkBrake = false;
-#endif
     while (g_running) {
         if (g_guestWorker.isFinished()) {
             std::printf("[NFSU2] Guest runtime terminated (%s). Exiting main loop.\n", g_guestWorker.status().c_str());
@@ -756,28 +783,44 @@ int main(int argc, char** argv) {
                 fo2MetalStartDerbyBenchmark();
             if (update.ready) {
                 writeScenario("ready", getD3D9PresentCount(), seconds);
-#ifdef FO2_IOS
                 if (benchmark) benchmarkReady = seconds;
-#endif
             }
-#ifdef FO2_IOS
             if (benchmarkReady >= 0) {
                 const double sinceReady = seconds - benchmarkReady;
-                if (benchmarkMotionCapture && sinceReady >= 9) {
+                if (benchmarkMotionCapture && sinceReady >= (shortRun ? 5.6 : 9.0)) {
                     requestD3D9Screenshot();
                     benchmarkMotionCapture = false;
                 }
+                if (benchmarkBrakeCapture && sinceReady >= 6.5 && benchmarkBrake) {
+                    requestD3D9Screenshot();
+                    benchmarkBrakeCapture = false;
+                }
                 if (!benchmarkStarted && sinceReady >= 5) {
                     benchmarkStarted = true;
+#ifdef FO2_IOS
                     fo2MetalBeginRaceBenchmark();
+#endif
                 }
                 // Same input timeline at every cap, using the saved bindings.
-                const bool throttle = sinceReady >= 4 && sinceReady < 10;
-                const bool brake = sinceReady >= 11 && sinceReady < 13;
-                if (throttle != benchmarkThrottle) padSetKey(0xc8, benchmarkThrottle = throttle);
-                if (brake != benchmarkBrake) padSetKey(0xd0, benchmarkBrake = brake);
+                if (resetRun) {
+                    const bool right=sinceReady>=5.6 && sinceReady<7.0;
+                    const bool reset=sinceReady>=9.5 && sinceReady<9.85;
+                    if (right!=turning) padSetKey(rightScan,turning=right);
+                    if (reset!=resetHeld) {
+                        padSetKey(resetScan,resetHeld=reset);
+                        std::printf("[FO2 RESET] frame=%u held=%d\n",unsigned(getD3D9PresentCount()),int(reset));
+                    }
+                    constexpr double shots[]={8.5,9.4,10,10.6,12.5};
+                    if (resetShot<sizeof(shots)/sizeof(*shots) && sinceReady>=shots[resetShot]) {
+                        requestD3D9Screenshot();
+                        ++resetShot;
+                    }
+                }
+                const bool throttle = sinceReady >= 4 && sinceReady < (shortRun ? 6.0 : 10.0);
+                const bool brake = resetRun ? false : shortRun ? sinceReady >= 6 && sinceReady < 8 : sinceReady >= 11 && sinceReady < 13;
+                if (throttle != benchmarkThrottle) padSetKey(gasScan, benchmarkThrottle = throttle);
+                if (brake != benchmarkBrake) padSetKey(brakeScan, benchmarkBrake = brake);
             }
-#endif
             if(update.cancelled){writeScenario("cancelled",getD3D9PresentCount(),seconds);scenarioExitCode=2;}
             if(update.failed){
                 writeScenario("failed",getD3D9PresentCount(),seconds);scenarioExitCode=2;

@@ -25,5 +25,18 @@ int main(){
   for(;;){auto chunk=derby.read(8,"");if(chunk.empty())break;assert(chunk.size()<=512);derbyPayload+=chunk;}
   assert(derbyPayload.find("Levels[56].StagePath==\"data/Tracks/Derby/Derby5/A/\"")!=std::string::npos);
   assert(derbyPayload.find("PreRace.Level=56")!=std::string::npos&&derbyPayload.find("GM_SINGLE_RACE")!=std::string::npos);
+  fo2test::AutoRaceMenuScript forest(true,false,true);
+  forest.read(9,menuHeader);
+  std::string forestPayload;
+  for(;;){auto chunk=forest.read(9,"");if(chunk.empty())break;assert(chunk.size()<=512);forestPayload+=chunk;}
+  assert(forestPayload.find("Levels[1].StagePath==\"data/Tracks/Forest/Forest1/A/\"")!=std::string::npos);
+  assert(forestPayload.find("PreRace.Level=1\n")!=std::string::npos);
+  setenv("FO2_TEST_ROCKET","1",1);
+  fo2test::AutoRaceMenuScript rocket(true,false,true);
+  rocket.read(10,menuHeader);
+  std::string race;
+  for(;;){auto chunk=rocket.read(10,"");if(chunk.empty())break;assert(chunk.size()<=512);race+=chunk;}
+  assert(race.find("PreRace.Car=43\n")!=std::string::npos);
+  unsetenv("FO2_TEST_ROCKET");
   std::puts("Water-level script checks passed: exact header, EOF/buffer matching, bounded one-time injection, type preservation and disabled mode");
 }

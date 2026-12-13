@@ -3,17 +3,110 @@
 #include <time.h>
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
+// Mesh hooks return the cached guest table address for ECX/EDX, zero to decline.
+#if defined(FO2_SPRITE_BATCHES) || (defined(FO2_METAL) && defined(NFS_R36S))
+extern int fo2_skip_guest_post(void);
+#define FO2_SKIP_POST() fo2_skip_guest_post()
+extern uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
+                          uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices);
+#define FO2_DRAW_RANGE(...) fo2_draw_range(__VA_ARGS__)
+extern uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t buffer,uint32_t stride);
+#define FO2_BIND_BUFFER(...) fo2_bind_buffer(__VA_ARGS__)
+#else
+#define FO2_SKIP_POST() 0
+#define FO2_DRAW_RANGE(...) 0
+#define FO2_BIND_BUFFER(...) 0
+#endif
+// Direct setters use local arguments when the lift has consecutive pushes.
+// Split blocks keep their stack layout and bypass the final guest dispatch.
+#ifdef FO2_STATE_HOOKS
+extern uint64_t fo2_resource_call(uint32_t table,uint32_t method,uint32_t stack,
+                                  const uint32_t* values,uint32_t words);
+#define FO2_RESOURCE_ARGS(method,...) \
+    fo2_resource_call(0,(method),0,(const uint32_t[]){__VA_ARGS__}, \
+                      sizeof((const uint32_t[]){__VA_ARGS__})/sizeof(uint32_t))
+#define FO2_RESOURCE_STACK(table,method) do { \
+    uint64_t resource_status=fo2_resource_call((table),(method),esp,0,0); \
+    if (resource_status) { eax=(uint32_t)resource_status; esp+=(uint32_t)(resource_status>>32); } \
+    else { RECOMP_ICALL(MEM32((table)+4*(method))); } \
+} while(0)
+#define FO2_RESOURCE_TAIL(table,method) do { \
+    uint64_t resource_status=fo2_resource_call((table),(method),esp+4,0,0); \
+    if (resource_status) { \
+        eax=(uint32_t)resource_status; RECOMP_FLAGS_OUT(); esp+=4+(uint32_t)(resource_status>>32); \
+    } else { RECOMP_ITAIL(MEM32((table)+4*(method))); } \
+} while(0)
+extern uint64_t fo2_resource_ref(uint32_t handle,uint32_t release);
+#define FO2_RESOURCE_REF(handle,release) fo2_resource_ref((handle),(release))
+extern uint32_t fo2_cached_device_table(uint32_t handle);
+// The source and destination may be the same guest register.
+static inline uint32_t fo2_device_load(uint32_t handle) {
+    const uint32_t table=fo2_cached_device_table(handle);
+    return table ? table : MEM32(handle);
+}
+#define FO2_DEVICE_LOAD(handle) fo2_device_load(handle)
+extern uint32_t fo2_submit_device(uint32_t table,uint32_t method,uint32_t words,
+                                   uint32_t stack,const uint32_t* values,int direct);
+#define FO2_DEVICE_DIRECT(method,words,...) \
+    fo2_submit_device(0,(method),(words),0,(const uint32_t[]){__VA_ARGS__},1)
+#define FO2_DEVICE_ARGS(table,method,words,...) \
+    fo2_submit_device((table),(method),(words),0,(const uint32_t[]){__VA_ARGS__},0)
+#define FO2_DEVICE_STACK(table,method,words) do { \
+    if (fo2_submit_device((table),(method),(words),esp,0,0)) { eax=0; esp+=4*(words); } \
+    else { RECOMP_ICALL(MEM32((table)+4*(method))); } \
+} while(0)
+extern unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
+                                 uint32_t stack,const uint32_t* values);
+#define FO2_STATE_ARGS(target,method,words,...) \
+    fo2_submit_state((target),(method),(words),0,(const uint32_t[]){__VA_ARGS__})
+#define FO2_STATE_STACK(target,method,words) do { \
+    uint32_t state_target=(target); \
+    unsigned state_bytes=fo2_submit_state(state_target,(method),(words),esp,0); \
+    if (state_bytes) { eax=0; esp+=state_bytes; } \
+    else { RECOMP_ICALL(state_target); } \
+} while(0)
+#else
+#define FO2_RESOURCE_ARGS(...) 0
+#define FO2_RESOURCE_STACK(table,method) RECOMP_ICALL(MEM32((table)+4*(method)))
+#define FO2_RESOURCE_TAIL(table,method) RECOMP_ITAIL(MEM32((table)+4*(method)))
+#define FO2_RESOURCE_REF(...) 0
+#define FO2_DEVICE_LOAD(handle) MEM32(handle)
+#define FO2_DEVICE_DIRECT(...) 0
+#define FO2_DEVICE_ARGS(...) 0
+#define FO2_DEVICE_STACK(table,method,words) RECOMP_ICALL(MEM32((table)+4*(method)))
+#define FO2_STATE_ARGS(...) 0
+#define FO2_STATE_STACK(target,method,words) RECOMP_ICALL(target)
+#endif
 // Only the three relevant generated translation units enable this observer.
 // Constants eliminate the test at every unrelated entry; full register/x87
 // synchronization surrounds the callback just as at ordinary lifted hooks.
 #ifdef FO2_RT_SCENE_OBSERVER
 extern int fo2_rt_scene_enabled;
+extern int fo2_scene_capture;
+extern void fo2_scene_observe(uint32_t);
+extern int fo2_scene_submitted(void);
+// A material group may execute several draws, or be replaced at entry.
+// Restore the outer key on every return, including a nested group.
+extern uint32_t fo2_exchange_material(uint32_t key);
+static inline void fo2_material_leave(uint32_t* saved) {
+    if (*saved!=UINT32_MAX) fo2_exchange_material(*saved);
+}
 extern void fo2_rt_scene_enter(uint32_t);
 extern void fo2_rt_scene_leave(uint32_t);
 static inline void nfs_rt_scope_leave(uint32_t* va){if(*va)fo2_rt_scene_leave(*va);}
-#define NFS_RT_SCOPE(va) uint32_t _fo2_rt_scope __attribute__((cleanup(nfs_rt_scope_leave))) = \
+#define NFS_RT_SCOPE(va) uint32_t _fo2_material_scope __attribute__((cleanup(fo2_material_leave))) = \
+    ((va)==0x00557060u && fo2_scene_capture) ? fo2_exchange_material(0) : UINT32_MAX; \
+    uint32_t _fo2_rt_scope __attribute__((cleanup(nfs_rt_scope_leave))) = \
     ((va)==0x00553CA0u&&fo2_rt_scene_enabled)?(va):0;
 #define NFS_RT_ENTER(va) do { \
+    if (((va)==0x00557140u||(va)==0x004C9DC0u||(va)==0x004C9B80u||(va)==0x00553CA0u||(va)==0x00557060u|| \
+         (va)==0x00555A60u||(va)==0x00555B60u) && fo2_scene_capture) { \
+        RECOMP_REGS_OUT(); fo2_scene_observe(va); RECOMP_REGS_IN(); \
+        /* Driver pass takes its arguments in registers and ends in a plain ret. */ \
+        if ((va)==0x00557140u && fo2_scene_submitted()) { RECOMP_FLAGS_OUT(); esp+=4; RECOMP_RETURN(); } \
+        /* The other three replaced functions return with ret 4. */ \
+        if (((va)==0x00557060u||(va)==0x00555A60u||(va)==0x00555B60u) && fo2_scene_submitted()) { RECOMP_FLAGS_OUT(); esp+=8; RECOMP_RETURN(); } \
+    } \
     if (((va)==0x004C9DC0u||(va)==0x004C9B80u|| \
          (va)==0x00553CA0u||(va)==0x005A6F20u||(va)==0x005A6EF0u) && fo2_rt_scene_enabled) { \
         RECOMP_REGS_OUT(); fo2_rt_scene_enter(va); RECOMP_REGS_IN(); \

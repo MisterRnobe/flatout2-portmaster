@@ -1,0 +1,74 @@
+#pragma once
+#include "material_bindings.h"
+#include "../render/frame_commands.h"
+
+namespace fo2scene {
+// Movie frames, menu atlases and loading screens share the same 2D
+// programs. Classify by input contract, never by asset or screen size.
+enum class FrontendPass { None, Color, Modulate, Paint, Diffuse };
+
+inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip) {
+    using namespace fo2render;
+    using P=FrontendPass;
+    if (!clip || s.rates[0].nonDefault || s.pipeline.raster.stencilOn ||
+        !s.layout.matches(0,0,Element::Float3,VertexSemantic::Position)) return P::None;
+    const auto vs=s.vertexProgram,ps=s.pixelProgram;
+    const auto stride=s.strides[0];
+    // The garage uses the same programs as vehicle passes but draws
+    // opaque surfaces. Keep its actual blend and depth state.
+    if (s.depthTarget && s.layout.matches(1,12,Element::Float3,VertexSemantic::Normal)) {
+        if (stride==32 && s.layout.matches(2,24,Element::Float2,VertexSemantic::TexCoord) &&
+            diffuseProgram(vs.hash,vs.bytes,ps.hash,ps.bytes)) return P::Diffuse;
+        if (stride==36 && s.layout.matches(2,24,Element::Color,VertexSemantic::Color) &&
+            s.layout.matches(3,28,Element::Float2,VertexSemantic::TexCoord) &&
+            vehicleProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,stride)==VehiclePass::FadedPaint)
+            return P::Paint;
+        return P::None;
+    }
+    if (stride!=24 || !s.layout.matches(1,12,Element::Color,VertexSemantic::Color)) return P::None;
+    const auto pass=overlayProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,24,clip+12,false);
+    if (pass==Overlay::Color) return P::Color;
+    if (pass==Overlay::Modulate && s.layout.matches(2,16,Element::Float2,VertexSemantic::TexCoord))
+        return P::Modulate;
+    return FrontendPass::None;
+}
+
+inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* clip,
+                               const fo2render::DrawRange& range,fo2render::Draw& draw) {
+    using namespace fo2render;
+    if (!s.colorTarget || range.fan || range.count<3 ||
+        (range.primitive!=Primitive::Triangles && range.primitive!=Primitive::TriangleStrip) ||
+        (range.primitive==Primitive::Triangles && range.count%3)) return FrontendPass::None;
+    const auto pass=frontendPass(s,clip);
+    if (pass==FrontendPass::None) return pass;
+    const auto geometry=s.materialGeometry(range.indexed);
+    if (!geometry.vertices || geometry.offset>geometry.vertices->bytes.size()) return FrontendPass::None;
+    const auto capacity=(geometry.vertices->bytes.size()-geometry.offset)/geometry.stride;
+    const uint64_t end=uint64_t(range.start)+range.count;
+    if (!capacity) return FrontendPass::None;
+    if (range.indexed) {
+        if (!geometry.indices || (geometry.indexBytes!=2 && geometry.indexBytes!=4) ||
+            end>geometry.indices->bytes.size()/geometry.indexBytes) return FrontendPass::None;
+    } else if (end>capacity) return FrontendPass::None;
+
+    s.bindTargets(draw);
+    const auto inputs=pass==FrontendPass::Paint ? materialInputs(VehiclePass::FadedPaint) :
+                      pass==FrontendPass::Diffuse ? materialInputs(LitMaterial::Diffuse) :
+                      materialInputs(pass==FrontendPass::Color ? Overlay::Color : Overlay::Modulate);
+    if (!bindMaterialInputs(s,draw,inputs)) return FrontendPass::None;
+    s.bindRaster(draw);
+    draw.origin=Draw::Origin::Scene;
+    draw.streams[0]=geometry.vertices;
+    draw.offsets[0]=geometry.offset;
+    draw.strides[0]=geometry.stride;
+    draw.primitive=range.primitive;
+    draw.count=range.count;
+    if (range.indexed) {
+        draw.indices=geometry.indices;
+        draw.indexSize=geometry.indexBytes;
+        draw.indexStart=range.start;
+        draw.baseVertex=range.base;
+    } else draw.vertexStart=range.start;
+    return pass;
+}
+}

@@ -1,4 +1,5 @@
 #include "../runtime/render/live_trace_scene.h"
+#include "../runtime/guest/material_parameters.h"
 #include <cassert>
 #include <cstdio>
 using namespace fo2render;
@@ -64,6 +65,18 @@ static void checkDriverPose(){
   assert(wet&&wet->tileRanges.empty());
   d.streams[1]->bytes[0]=255;
   auto rejected=capture(3);assert(rejected.scene.positions.empty() && rejected.invalid==1);
+  // Identical pose and projection after the material adapter packs the palette.
+  d.streams[1]->bytes[0]=0;
+  d.vs->nativeDriverParameters=true;
+  d.vs->uniforms={{0,0,4}};
+  float constants[256*4];
+  std::memcpy(constants,regs.data(),sizeof constants);
+  storeParameters(d.vsConstants,fo2guest::driverParameters(constants));
+  auto native=capture(4);
+  assert(native.scene.positions==second.scene.positions);
+  d.vsConstants.pop_back();
+  auto truncated=capture(5);
+  assert(truncated.scene.positions.empty() && truncated.invalid==1);
 }
 static void checkPoolProps(){
   auto d=fixture();d.vs->hash=1;d.vs->propDiffuseUV=d.vs->propVertexColor=true;

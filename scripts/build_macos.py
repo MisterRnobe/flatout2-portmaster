@@ -2,7 +2,7 @@
 """Build the lifted game with native Metal for Apple Silicon."""
 import concurrent.futures, os, subprocess, sys, shutil
 from pathlib import Path
-from refresh_guest_hooks import refresh as refresh_guest_hooks
+from refresh_guest_hooks import REFERENCE_UNITS, STATE_UNITS, refresh as refresh_guest_hooks
 root=Path(__file__).resolve().parent.parent
 os.chdir(root)
 import argparse
@@ -27,16 +27,22 @@ mojodef=['-DSUPPORT_PROFILE_'+x+'=0' for x in ['ARB1','ARB1_NV','HLSL','D3D','BY
 def inc(paths):return ['-I'+str(p) for p in paths]
 def defs(names):return ['-D'+s for s in names]
 mojodef+=['-DSUPPORT_PROFILE_METAL=1']+['-DSUPPORT_PROFILE_'+x+'=0' for x in ['GLSL','GLSL120','GLSLES','GLSLES3']]
-appdef=defs(['RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','NFS_PARALLEL_GUEST','NFS_FIXED_GUEST_BASE='+guestbase,'NFS_R36S','FO2_METAL','NFS_D3D9_BACKEND','NFS_SDL_AUDIO','RECOMP_STRICT_ICALL','RECOMP_X87_WINDOW','FO2_D3DX_LIFTED'])+mojodef
-appinc=inc([sdk/'dxvk',rt/'host',rt/'guest',rt/'native',out/'include',sdk/'recomp32',sdk/'win32hle','/opt/homebrew/include','/opt/homebrew/include/SDL2',sdk,gen,root/'work/metal/include',mojo])+sum((['-isystem',str(p)] for p in [dx,dx/'windows',dx/'directx']),[])
-if args.production: appdef.append('-DFO2_PRODUCTION')
+appdef=defs(['RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','NFS_PARALLEL_GUEST','NFS_FIXED_GUEST_BASE='+guestbase,'NFS_R36S','FO2_METAL','NFS_D3D9_BACKEND','NFS_SDL_AUDIO','RECOMP_STRICT_ICALL','RECOMP_X87_WINDOW','FO2_D3DX_LIFTED'])
+appinc=inc([sdk/'dxvk',rt/'host',rt/'guest',rt/'native',out/'include',sdk/'recomp32',sdk/'win32hle','/opt/homebrew/include','/opt/homebrew/include/SDL2',sdk,gen,root/'work/metal/include'])+sum((['-isystem',str(p)] for p in [dx,dx/'windows',dx/'directx']),[])
+if args.production:
+    appdef+=defs(['FO2_PRODUCTION','FO2_NATIVE_ONLY'])
+else:
+    appdef+=mojodef
+    appinc+=inc([mojo])
 units=[]
 for src in ['host/main.cpp','guest/guest_runtime.cpp','guest/d3d9_bridge.cpp','native/port_native.c','native/fo2_video.c']:
     units.append((rt/src,appdef+appinc))
-for src in ['d3d9_metal/adapter.cpp','d3d9_metal/shaders.cpp','d3d9_metal/renderer.mm','d3d9_metal/checks.cpp']:
+for src in ['d3d9_metal/adapter.cpp','d3d9_metal/renderer.mm','d3d9_metal/checks.cpp']:
     units.append((rt/src,appdef+appinc+(['-fobjc-arc'] if src.endswith('.mm') else [])))
-for src in ['mojoshader.c','mojoshader_common.c','profiles/mojoshader_profile_common.c','profiles/mojoshader_profile_metal.c']:
-    units.append((mojo/src,mojodef+inc([mojo])))
+if not args.production:
+    units.append((rt/'d3d9_metal/shaders.cpp',appdef+appinc))
+    for src in ['mojoshader.c','mojoshader_common.c','profiles/mojoshader_profile_common.c','profiles/mojoshader_profile_metal.c']:
+        units.append((mojo/src,mojodef+inc([mojo])))
 guestflags=defs(['NFS_FIXED_GUEST_BASE='+guestbase,'RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','RECOMP_STRICT_ICALL','RECOMP_LOCAL_REGS','RECOMP_X87_WINDOW','RECOMP_MEM_QUAL=','NFS_X87_LOCAL','NFS_X87_LW'])+['-fno-math-errno','-fno-stack-protector','-w','-fwrapv','-fexceptions','-g0','-fvisibility=hidden','-include',str(rt/'guest/arm64_guest.h')]+inc([out/'include',sdk/'recomp32',gen])
 guest_sources=sorted(gen.glob('*recomp_*.c'))
 if not guest_sources:
@@ -45,6 +51,11 @@ refreshed_units=refresh_guest_hooks(gen)
 reuse_guest=args.host_only and not args.sanitize_address
 guest_objects=[]
 if reuse_guest:
+    # Observer changes must also reach incremental builds.
+    refreshed_units=list(refreshed_units)
+    for unit in guest_sources:
+        if unit.stem in ('recomp_0010','recomp_0020','recomp_0023') and unit not in refreshed_units:
+            refreshed_units.append(unit)
     # Recompile refreshed hooks and reuse the other guest objects.
     guest_objects=[guestobj/(p.stem+'.o') for p in guest_sources if p not in refreshed_units]
     if any(not p.is_file() for p in guest_objects):
@@ -55,6 +66,10 @@ if reuse_guest:
 units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'] if p.name.startswith('d3dx_') else guestflags) for p in guest_sources]
 def compile_unit(unit):
     src,flags=unit; unitobj=guestobj if src.parent==gen else obj;unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
+    if src.parent==gen and src.name in (STATE_UNITS | REFERENCE_UNITS):
+        flags=flags+['-DFO2_STATE_HOOKS=1']
+    if src.parent==gen and src.stem in ('recomp_0023','recomp_0024'):
+        flags=flags+['-DFO2_SPRITE_BATCHES=1']
     if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0023'):
         flags=flags+['-DFO2_RT_SCENE_OBSERVER=1']
     deps=[src,Path(__file__),rt/'guest/arm64_guest.h',rt/'host/macos_compat.h',*list((out/'include').glob('*.h')),*list(gen.glob('*.h'))]
@@ -77,7 +92,7 @@ if args.production: binary=root/'work/production/fo2'
 if args.sanitize_address: binary=root/'work/metal/fo2-metal-asan'
 sdl=root/'work/portable-sdk/lib/libSDL2-2.0.0.dylib'
 sdlflags=[str(sdl),'-Wl,-rpath,'+str(sdl.parent)] if sdl.exists() else ['-L/opt/homebrew/lib','-lSDL2']
-libs=['-framework','Metal','-framework','Foundation','-framework','QuartzCore']
+libs=['-framework','Metal','-framework','MetalFX','-framework','Foundation','-framework','QuartzCore']
 subprocess.run([cxx,'-arch','arm64','-mmacosx-version-min=13.0',*(['-fsanitize=address'] if args.sanitize_address else []),*map(str,objects),*sdlflags,*libs,'-Wl,-rpath,@executable_path/lib','-Wl,-rpath,'+str(out/'lib'),'-o',str(binary)],check=True)
 (binary.parent/'lib').mkdir(exist_ok=True)
 for name in ['libavcodec.62.dylib','libavutil.60.dylib']:

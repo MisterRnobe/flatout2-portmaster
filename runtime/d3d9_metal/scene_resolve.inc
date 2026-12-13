@@ -1,0 +1,114 @@
+// Included in Renderer::Impl. A layer spans consecutive native draws sharing
+// the same output and projection. Zero alpha preserves earlier guest draws.
+uint64_t hdrResolves=0;
+id<MTLTexture> hdrLayer=nil, hdrOutput=nil;
+id<MTLRenderPipelineState> hdrPipeline=nil;
+MTLPixelFormat hdrFormat=MTLPixelFormatInvalid;
+fo2scene::Matrix hdrProjection{};
+
+bool prepareLayer(id<MTLTexture> output,id<MTLTexture> depth,const fo2scene::Matrix& projection) {
+    if (hdrOutput && (hdrOutput!=output || passDepth!=sceneDepth(depth) || hdrProjection!=projection))
+        endPass();
+    if (!hdrPipeline || hdrFormat!=output.pixelFormat) {
+        auto desc=[MTLRenderPipelineDescriptor new];
+        desc.vertexFunction=[nativeLibrary newFunctionWithName:@"resolveVS"];
+        desc.fragmentFunction=[nativeLibrary newFunctionWithName:@"resolveFS"];
+        desc.colorAttachments[0].pixelFormat=output.pixelFormat;
+        NSError* err=nil;
+        hdrPipeline=[device newRenderPipelineStateWithDescriptor:desc error:&err];
+        if (!hdrPipeline) {
+            NSLog(@"Scene resolve unavailable: %@",err);
+            return false;
+        }
+        hdrFormat=output.pixelFormat;
+    }
+    if (fxActive) return true;
+    if (!hdrLayer || hdrLayer.width!=output.width || hdrLayer.height!=output.height) {
+        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                      width:output.width height:output.height mipmapped:NO];
+        desc.storageMode=MTLStorageModePrivate;
+        desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+        meterTime={};
+        hdrLayer=[device newTextureWithDescriptor:desc];
+        hdrLayer.label=@"Native linear scene";
+    }
+    hdrProjection=projection;
+    return hdrLayer!=nil;
+}
+
+void resolveLayer() {
+    const bool show=motionActive && motionMode()==2;
+    const bool temporal=temporalActive && motionActive;
+    finishMotion();
+    temporalActive=false;
+
+    const bool taa=temporal && motionDone;
+    if (show && motionDone) {
+        postDraw(@"Motion vector preview",showMotion,hdrOutput,velocity,0,0);
+        atmosphereDepth=nil;
+        atmosphereDone=true;
+        ++hdrResolves;
+        hdrOutput=nil;
+        return;
+    }
+    static const float overrideExposure=[] {
+        auto s=std::getenv("FO2_SCENE_EXPOSURE");
+        float value=s ? std::strtof(s,nullptr) : 0;
+        return value>=.05f && value<=8.f ? value : 0.f;
+    }();
+    const float exposure=overrideExposure>0 ? overrideExposure : (unifiedActive ? 1.12f : .78f);
+    static const bool ao=[] {
+        auto s=std::getenv("FO2_SCENE_AO");
+        return !s || std::strcmp(s,"0");
+    }();
+    static const bool bounce=[] {
+        auto s=std::getenv("FO2_SCENE_BOUNCE");
+        return s ? !std::strcmp(s,"1") : ao;
+    }();
+    static const bool adapt=[] {
+        auto s=std::getenv("FO2_SCENE_AUTO_EXPOSURE");
+        return !s || std::strcmp(s,"0");
+    }();
+    static const bool bloom=[] {
+        auto s=std::getenv("FO2_SCENE_BLOOM");
+        return !s || std::strcmp(s,"0");
+    }();
+    const bool grade=unifiedActive && atmosphereDepth==passDepth && atmosphereDepth && !atmosphereDone;
+    const bool metered=grade && adapt && !overrideExposure && meterScene();
+    const bool glow=grade && bloom && bloomScene();
+    if (grade) {
+        atmosphereDone=true;
+        atmosphereDepth=nil;
+        ++atmospherePasses;
+    }
+    auto p=[MTLRenderPassDescriptor renderPassDescriptor];
+    static const bool enabled=[] {
+        auto flag=std::getenv("FO2_SCENE_SMAA");
+        return !flag || std::strcmp(flag,"0");
+    }();
+    const bool aa=!fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
+    p.colorAttachments[0].texture=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
+    p.colorAttachments[0].loadAction=(fxActive || aa || taa) ? MTLLoadActionDontCare : MTLLoadActionLoad;
+    p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    auto e=[command renderCommandEncoderWithDescriptor:p];
+    e.label=@"Native scene exposure and contact shadows";
+    [e setRenderPipelineState:hdrPipeline];
+    [e setFragmentTexture:hdrLayer atIndex:0];
+    [e setFragmentTexture:passDepth atIndex:1];
+    [e setFragmentTexture:(metered ? exposureHistory : hdrLayer) atIndex:2];
+    [e setFragmentTexture:(glow ? highlights : hdrLayer) atIndex:3];
+    [e setFragmentBytes:&atmosphereView length:sizeof(atmosphereView) atIndex:1];
+    auto& m=hdrProjection;
+    const float params[]={m[10],m[11],m[14],m[5],exposure,float(ao),m[0],m[8],m[9],float(bounce),
+                          float(grade),float(metered),float(glow)};
+    [e setFragmentBytes:params length:sizeof(params) atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e endEncoding];
+    ++passes;
+    ++hdrResolves;
+    if (fxActive) resolveFX();
+    else if (taa) applyTemporal(hdrOutput);
+    else if (aa) applyAA(aaInput,hdrOutput);
+    jitterX=jitterY=0;
+    hdrOutput=nil;
+}

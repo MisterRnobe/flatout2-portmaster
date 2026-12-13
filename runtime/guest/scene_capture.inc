@@ -1,0 +1,335 @@
+// Runs on the producer only. Only bypass the guest pass loop after queue publication.
+extern "C" {
+int fo2_scene_capture=[] {
+#if defined(FO2_IOS_SCENE_PREVIEW) || defined(FO2_NATIVE_ONLY)
+    // live() caches its first result before the iOS host enters main.
+    setenv("FO2_NATIVE_SCENE","1",0);
+    setenv("FO2_SCENE_HDR","1",0);
+#endif
+    const char* mode=std::getenv("FO2_SCENE_CAPTURE");
+    return int(fo2scene::live() || (mode && !std::strcmp(mode,"1")));
+}();
+}
+static thread_local fo2scene::GroupProgram sceneGroupProgram=fo2scene::GroupProgram::Unknown;
+extern "C" uint32_t fo2_exchange_material(uint32_t key) {
+    auto previous=sceneGroupProgram;
+    sceneGroupProgram=static_cast<fo2scene::GroupProgram>(key);
+    return static_cast<uint32_t>(previous);
+}
+static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
+    if (!a || !memory || !n || n-1>UINT32_MAX-a || !memory->readable(a,n)) return false;
+    std::memcpy(dst,ptr(a,n),n);
+    return true;
+}
+static thread_local bool sceneSubmitted=false;
+extern "C" int fo2_scene_submitted() { return sceneSubmitted; }
+extern "C" void fo2_scene_observe(uint32_t va) {
+    struct Capture {
+        fo2scene::Frame frame;
+        fo2guest::Track track;
+        fo2scene::PuddleCache puddles;
+        fo2scene::Lighting lighting;
+        std::shared_ptr<const fo2scene::ShadowView> shadow;
+        std::unordered_map<uint32_t,uint8_t> owners;
+        bool shadowPrepared=false;
+        fo2scene::Streams streams;
+        uint32_t context=0, camera=0, queues=0, slot=20, rejected=0, number=0;
+        uint32_t attempted=0, queued=0, projectionFailed=0, meshFailed=0, packetFailed=0;
+        bool disabled=false;
+        fo2render::TraceScene geometry;
+        uint32_t candidates=0;
+        size_t remaining=16u<<20;
+    };
+    static thread_local Capture c;
+    static const char* preview=std::getenv("FO2_SCENE_PREVIEW");
+    sceneSubmitted=false;
+    if (c.disabled) return;
+    auto read=readSceneGuest;
+    auto arg=[&](uint32_t offset) {
+        uint32_t v=0;
+        if (g_esp<=UINT32_MAX-offset) read(g_esp+offset,&v,4);
+        return v;
+    };
+    try {
+        if (va==0x004C9DC0u) {
+            if (!c.queues) c.track={};
+            if (c.queues) ++c.number;
+            if (c.queues && (c.number<=3 || c.number%120==0)) {
+                std::fprintf(stderr,"[FO2 SCENE] frame=%u groups=%zu instances=%zu rejected=%u\n",
+                    c.number,c.frame.batches.size(),c.frame.instances.size(),c.rejected);
+                if (c.attempted)
+                    std::fprintf(stderr,"[FO2 SCENE] attempted=%u queued=%u projection_fail=%u mesh_fail=%u packet_fail=%u enqueue_fail=%u\n",
+                        c.attempted,c.queued,c.projectionFailed,c.meshFailed,c.packetFailed,
+                        c.attempted-c.queued-c.projectionFailed-c.meshFailed-c.packetFailed);
+            }
+            c.attempted=c.queued=c.projectionFailed=c.meshFailed=c.packetFailed=0;
+#if defined(FO2_METAL) && defined(NFS_R36S)
+            if (preview && *preview && c.number==60 && c.queues) {
+                std::fprintf(stderr,"[FO2 SCENE] candidates=%u vertices=%zu triangles=%zu\n",
+                    c.candidates,c.geometry.positions.size(),c.geometry.meshIds.size());
+                if (!c.geometry.indices.empty()) {
+                    fo2PreviewScene(c.geometry,preview);
+                }
+                c.geometry={};
+            }
+#endif
+            c.streams.advance();
+            c.remaining=16u<<20;
+            c.frame.clear();
+            c.shadow.reset();
+            c.owners.clear();
+            c.shadowPrepared=false;
+            c.queues=c.rejected=0;
+            c.slot=20;
+        } else if (va==0x004C9B80u) {
+            c.queues=0;
+            c.slot=20;
+            uint32_t context=arg(4), camera=arg(8), views=0;
+            if (!fo2RaceSceneVisible() || arg(12) || !context || context>UINT32_MAX-0x1bf ||
+                !camera || camera>UINT32_MAX-0xbf || !read(context+0x1bc,&views,4) || views!=1 ||
+                !fo2guest::transform(read,camera+0x80,c.frame.camera)) return;
+            static const bool unlit=[] {
+                auto mode=std::getenv("FO2_SCENE_UNLIT");
+                return mode && !std::strcmp(mode,"1");
+            }();
+            c.lighting=unlit ? fo2scene::Lighting{} : fo2guest::readLighting(read,context);
+            c.context=context;
+            c.camera=camera;
+            read(context+0x1b4,&c.queues,4);
+            if (fo2scene::live() && c.queues) {
+                c.track.prepare(read,context);
+                c.lighting.ground=c.track.ground;
+            }
+#if defined(FO2_METAL) && defined(NFS_R36S)
+        } else if (va==0x00557140u) {
+            static const bool drivers=[] {
+                auto flag=std::getenv("FO2_SCENE_DRIVERS"),normals=std::getenv("FO2_SCENE_NORMALS");
+                return (!flag || std::strcmp(flag,"0")) && (!normals || std::strcmp(normals,"1"));
+            }();
+            if (!drivers || !c.queues || g_ecx!=c.queues || !c.lighting.valid ||
+                !fo2scene::live() || !fo2scene::directBodies() || fo2_rt_scene_enabled ||
+                fo2scene::unavailable.load()) return;
+            fo2scene::Packet packet;
+            packet.camera=c.frame.camera;
+            packet.lighting=c.lighting;
+            packet.shadow=c.shadow;
+            if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
+                !fo2guest::Track::validProjection(packet.projection)) return;
+            sceneSubmitted=fo2guest::submitDrivers(read,
+                [](uint32_t a,size_t n){return memory->writable(a,n);},fo2QueueScene,
+                [](uint32_t a,uint32_t v){write32(a,v);},c.queues,g_eax,packet,c.remaining);
+        } else if (va==0x00555A60u || va==0x00555B60u) {
+            const uint32_t slot=g_ecx,q=c.queues;
+            if (!fo2scene::live() || fo2_rt_scene_enabled || !q || g_eax!=q ||
+                q>UINT32_MAX-0x14f || (va==0x00555A60u ? slot!=10 : slot!=11 && slot!=12)) return;
+            uint32_t range[3],list=0;
+            if (!read(q+slot*16,range,12) || range[1]>range[2] || !read(q+0x140,&list,4) ||
+                !memory->writable(q+slot*16+4,4) || !memory->writable(q+0x144,12)) return;
+            fo2scene::Packet packet;
+            packet.camera=c.frame.camera;
+            packet.lighting=c.lighting;
+            packet.shadow=c.shadow;
+            if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
+                !fo2guest::Track::validProjection(packet.projection) ||
+                !c.track.trees(read,range[0],range[1],slot,arg(4),packet)) return;
+            size_t draws=packet.items.size();
+            if (std::getenv("FO2_SCENE_NORMALS") && !std::strcmp(std::getenv("FO2_SCENE_NORMALS"),"1")) {
+                packet.material={};
+                packet.lighting={};
+            }
+            static const bool extend=[] {
+                auto hdr=std::getenv("FO2_SCENE_HDR"),flag=std::getenv("FO2_SCENE_FAR_TREES");
+                return hdr && !std::strcmp(hdr,"1") && (!flag || std::strcmp(flag,"0"));
+            }();
+            size_t extra=extend && packet.lighting.valid ? c.track.extendTrees(slot,arg(4),packet) : 0;
+            size_t batches=packet.items.size()-draws;
+            if (!fo2QueueScene(std::move(packet))) return;
+            // Both specialized pass loops consume the queue and reset the cached world.
+            sceneSubmitted=true;
+            write32(q+slot*16+4,range[0]);
+            write32(q+0x144,list);
+            write32(q+0x14c,q);
+            if (c.number%120==0 && std::getenv("FO2_SCENE_STATS"))
+                std::fprintf(stderr,"[FO2 TREES] slot=%u queued=%u draws=%zu extra=%zu batches=%zu\n",slot,(range[1]-range[0])/16,draws,extra,batches);
+#endif
+        } else if (va==0x00553CA0u) {
+            c.slot=c.queues && arg(4)==c.queues ? arg(8) : 20;
+        } else if (va==0x00557060u && c.queues && arg(4)==c.queues && g_eax) {
+            // Other sorters also call 557060. Derive their slot from the first record.
+            uint32_t list=0,entry=0;
+            if (c.queues>UINT32_MAX-0x147 || !read(c.queues+0x140,&list,4) || !read(list,&entry,4)) {
+                ++c.rejected;
+                return;
+            }
+            auto owns=[&](uint32_t slot) {
+                uint32_t bounds[2];
+                return slot<20 && read(c.queues+slot*16,bounds,8) && entry>=bounds[0] && entry<bounds[1];
+            };
+            if (!owns(c.slot)) {
+                c.slot=0;
+                while (c.slot<20 && !owns(c.slot)) ++c.slot;
+            }
+            if (!fo2guest::appendGroup(c.frame,read,c.queues,c.slot,g_eax)) {
+                ++c.rejected;
+                return;
+            }
+#if defined(FO2_METAL) && defined(NFS_R36S)
+            sceneGroupProgram=fo2guest::groupProgram(read,c.slot,g_eax);
+            const bool snapshot=preview && *preview && c.number==59;
+            bool direct=fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load();
+            if (direct || snapshot) {
+                fo2scene::Packet packet;
+                static const bool normals=[] {
+                    auto mode=std::getenv("FO2_SCENE_NORMALS");
+                    return mode && !std::strcmp(mode,"1");
+                }();
+                if (direct && !normals) {
+                    static const bool terrain=[] {
+                        auto mode=std::getenv("FO2_SCENE_TERRAIN");
+                        return !mode || std::strcmp(mode,"0");
+                    }();
+                    static const bool parts=[] {
+                        auto mode=std::getenv("FO2_SCENE_VEHICLE_PARTS");
+                        return !mode || std::strcmp(mode,"0");
+                    }();
+                    if (parts && c.lighting.valid && fo2scene::directBodies() && (c.slot==7 || c.slot==8))
+                        packet.material.part=fo2guest::vehiclePart(read,c.slot,g_eax);
+                    if (packet.material.part!=fo2scene::VehiclePart::None) {
+                        packet.material.cubes[0]=fo2guest::baseColor(read,g_eax+4);
+                        if (packet.material.cubes[0]) packet.material.baseColor=fo2guest::baseColor(read,g_eax);
+                    } else if (c.slot==8 && c.lighting.valid && fo2scene::nativePuddles() &&
+                        fo2guest::puddleMaterial(read,g_eax)) {
+                        packet.material.puddle=true;
+                        packet.material.baseColor=fo2guest::baseColor(read,g_eax);
+                    } else if (fo2guest::basicMaterial(read,g_eax,&packet.material.surface)) {
+                        if (!packet.material.surface.layered) {
+                            packet.material.baseColor=fo2guest::baseColor(read,g_eax);
+                        } else if (fo2scene::directBodies() && c.lighting.valid) {
+                            packet.material.damage=fo2guest::baseColor(read,g_eax+8);
+                            packet.material.cubes={fo2guest::baseColor(read,g_eax+4),fo2guest::baseColor(read,g_eax+12)};
+                            if (packet.material.damage && packet.material.cubes[0] && packet.material.cubes[1])
+                                packet.material.baseColor=fo2guest::baseColor(read,g_eax);
+                        }
+                    } else if (terrain && (packet.material.detail=fo2guest::terrainDetail(read,g_eax)))
+                        packet.material.baseColor=fo2guest::baseColor(read,g_eax);
+                    if (packet.material.baseColor && !packet.material.surface.layered && !packet.material.puddle &&
+                        packet.material.part==fo2scene::VehiclePart::None)
+                        packet.material.surface.environment=fo2guest::environmentMaterial(read,g_eax,packet.material.detail!=0);
+                    direct=packet.material.baseColor!=0;
+                    if (!direct && !snapshot) return;
+                }
+                if (direct) ++c.attempted;
+                packet.lighting=c.lighting;
+                packet.camera=c.frame.camera;
+                // 5A7130 builds the engine's perspective projection, including its off-axis terms.
+                const bool valid=fo2guest::transform(read,0x8e5f40,packet.projection);
+                const auto& p=packet.projection;
+                if (!valid || !fo2guest::Track::validProjection(p)) {
+                    if (direct) ++c.projectionFailed;
+                    return;
+                }
+                auto& group=c.frame.batches.back();
+                uint32_t shader=0;
+                bool rim=direct && c.slot==1 && read(g_eax+140,&shader,4) && shader==9;
+                packet.items.reserve(group.count);
+                for (auto i=group.first;i<c.frame.instances.size();++i) {
+                    const auto& instance=c.frame.instances[i];
+                    if (direct && packet.material.part!=fo2scene::VehiclePart::None && !instance.transformKey)
+                        return; // Only the rigid, transformed vehicle layout is understood.
+                    if (direct && !snapshot && instance.world==fo2scene::identity) {
+                        auto found=c.track.lookup.find(instance.object);
+                        if (found!=c.track.lookup.end()) {
+                            const auto& fixed=c.track.meshes[found->second];
+                            if (!fixed.tree && fixed.material==g_eax) {
+                                if (fo2guest::visibleBox(fixed.box,packet.camera,p))
+                                    packet.items.push_back(fixed.item);
+                                continue;
+                            }
+                        }
+                    }
+                    fo2scene::Mesh mesh;
+                    if (!fo2guest::readMesh(read,c.frame.instances[i],i,mesh,c.remaining)) {
+                        if (direct) ++c.meshFailed;
+                        return;
+                    }
+                    if (direct && packet.material.detail && !fo2guest::terrainLayout(mesh)) {
+                        ++c.meshFailed;
+                        direct=false;
+                        if (!snapshot) return;
+                    }
+                    c.remaining-=mesh.updatedVertices.size()+mesh.updatedIndices.size();
+                    if (!packet.add(std::move(mesh),direct?&c.streams:nullptr,c.frame.instances[i].object)) {
+                        if (direct) ++c.packetFailed;
+                        return;
+                    }
+                    if (fo2scene::isSpring(packet.material.part) &&
+                        !fo2guest::poseSpring(read,instance.object,packet.items.back(),packet.material.part,c.remaining)) {
+                        ++c.meshFailed;
+                        return;
+                    }
+                    if (instance.transformKey || packet.material.surface.layered || rim) {
+                        auto& item=packet.items.back();
+                        item.motionKey=(uint64_t(instance.object)<<32)|instance.transformKey;
+                        item.rim=rim;
+                    }
+                }
+                if (direct && packet.material.puddle) {
+                    for (auto& item:packet.items)
+                        if (!c.puddles.prepare(item,c.frame.instances[item.mesh.instance].object)) return;
+                }
+                if (direct && packet.items.empty()) {
+                    // A complete, validated static group outside the camera.
+                    --c.attempted;
+                    sceneSubmitted=true;
+                    return;
+                }
+                if (snapshot) {
+                    c.geometry.projection={p[0],p[5],std::abs(p[10]),p[14]};
+                    for (auto& item:packet.items) {
+                        ++c.candidates;
+                        fo2scene::appendTriangles(c.geometry,item.mesh,packet.camera,item.vertices(),item.indices());
+                    }
+                }
+                if (direct) {
+                    static const bool shadows=[] {
+                        auto mode=std::getenv("FO2_SCENE_SHADOWS");
+                        return !mode || std::strcmp(mode,"0");
+                    }();
+                    if (shadows && !normals && packet.lighting.valid) {
+                        if (!c.shadowPrepared) {
+                            c.shadowPrepared=true;
+                            auto start=std::chrono::steady_clock::now();
+                            static const bool outside=[] {
+                                auto mode=std::getenv("FO2_SCENE_OFFCAMERA");
+                                return !mode || std::strcmp(mode,"0");
+                            }();
+                            c.shadow=fo2guest::shadowView(read,c.queues,packet.camera,packet.lighting,
+                                                           outside?c.context:0,c.camera,outside?&c.track:nullptr,&c.owners);
+                            if (c.number%120==0 && std::getenv("FO2_SCENE_STATS"))
+                                std::fprintf(stderr,"[FO2 SHADOW] casters=%zu near=%zu far=%zu offscreen=%u surfaces=%u indexed=%zu static=%u leaves=%u selection_failed=%d gather_ms=%.3f\n",
+                                    c.shadow?c.shadow->items.size():0,
+                                    c.shadow?c.shadow->draws[0].size():0,c.shadow?c.shadow->draws[1].size():0,
+                                    c.shadow?c.shadow->offscreen:0,c.track.count,c.track.meshes.size(),
+                                    c.shadow?c.shadow->staticCount:0,c.shadow?c.shadow->foliage:0,c.shadow && c.shadow->selectionFailed,
+                                    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+                        }
+                        packet.shadow=c.shadow;
+                    }
+                    if (packet.material.surface.layered) {
+                        for (auto& item:packet.items) {
+                            auto key=c.frame.instances[item.mesh.instance].transformKey;
+                            auto owner=c.owners.find(key);
+                            if (owner!=c.owners.end()) item.vehicle=owner->second;
+                        }
+                    }
+                    sceneSubmitted=fo2QueueScene(std::move(packet));
+                    if (sceneSubmitted) ++c.queued;
+                }
+            }
+#endif
+        }
+    } catch (...) {
+        c.disabled=true;
+        std::fprintf(stderr,"[FO2 SCENE] Capture disabled after read failure\n");
+    }
+}

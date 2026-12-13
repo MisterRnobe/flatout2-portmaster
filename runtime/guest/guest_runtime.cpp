@@ -3,6 +3,14 @@
 #include "scene_ai_park.h"
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
+#include "scene_shadows.h"
+#include "scene_pose.h"
+#include "state_update.h"
+#include "../scene/puddle.h"
+bool fo2QueueScene(fo2scene::Packet&&);
+#if defined(FO2_METAL) && defined(NFS_R36S)
+void fo2PreviewScene(const fo2render::TraceScene&,const char*);
+#endif
 static void testOffcameraLiftedScope();
 #ifndef FO2_IOS
 static void testSceneAiLifted();
@@ -1771,7 +1779,12 @@ extern "C" { uint32_t g_recomp_skip_function=0; } // a skippable function return
 // the file. Only the language itself is used: the game does not open every Lua library.
 #include "test_scene_runtime.inc"
 static fo2test::WaterLevelScript waterLevelScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-canal";}());
-static fo2test::AutoRaceMenuScript autoRaceMenuScript([]{const char* level=std::getenv("FO2_TEST_LEVEL");return !fo2SceneMode()&&level&&(std::string(level)=="water-canal"||std::string(level)=="water-derby");}(),[]{const char* level=std::getenv("FO2_TEST_LEVEL");return level&&std::string(level)=="water-derby";}());
+static auto autoRaceMenuScript=[] {
+    const char* level=std::getenv("FO2_TEST_LEVEL");
+    const std::string_view name=level ? level : "";
+    const bool forest=name=="timberlands",derby=name=="water-derby";
+    return fo2test::AutoRaceMenuScript(!fo2SceneMode() && (forest || derby || name=="water-canal"),derby,forest);
+}();
 static std::atomic<bool> waterLevelInjectedReady{false};
 bool fo2TestLevelInjected(){return waterLevelInjectedReady.load(std::memory_order_acquire);}
 static void fo2TestLevelRead(){
@@ -2198,6 +2211,7 @@ static void fo2EngineSoundGuard(){
 // Opt-in, read-only semantic water observation at the existing physics hook.
 // Never changes game memory or promotes collision candidates to render water.
 #include "offcamera_car_runtime.inc"
+#include "scene_capture.inc"
 static std::atomic<uint32_t> physicalWaterAsset{0};
 extern "C" uint32_t fo2WaterPhysicalAsset(){return physicalWaterAsset.load(std::memory_order_acquire);}
 static void fo2WaterSemanticTrace(){
@@ -2648,8 +2662,25 @@ static void d3dDispatchFromCallVa(){
             qpcStreak=0;g_eax=result;g_esp+=4+count*4;return;}
     }
     d3dToken=token;d3dDispatch();}
+#if defined(FO2_METAL) && defined(NFS_R36S)
+bool fo2QueueBlock(uint32_t method,const uint32_t* args);
+bool fo2QueueState(uint32_t method,const uint32_t* args);
+static bool directStateEnabled() {
+    static const bool enabled=[] {
+        const auto* flag=std::getenv("FO2_DIRECT_STATE");
+        return !flag || std::strcmp(flag,"0");
+    }();
+    return enabled && parallelGuest && !nfs_fx_cap_depth && fo2scene::live() && !fo2_rt_scene_enabled;
+}
+#endif
 // Effect state memo (src/runtime/fx_cache.c): replay a recorded deferred device call.
 extern "C" int nfsD3dReplay(uint32_t token,const uint32_t* args){
+#if defined(FO2_METAL) && defined(NFS_R36S)
+    if (token>=0x7e002000u && token<=0x7e002710u && !(token&15u) && directStateEnabled()) {
+        const uint32_t method=(token-0x7e002000u)/16;
+        if (fo2guest::stateMethod(method).words && fo2QueueState(method,args)) return 1;
+    }
+#endif
     uint32_t a[12]={};std::memcpy(a,args,9*4);uint32_t count=0,result=0;
     return dispatchGuestD3D9TryDefer(token,a,&count,&result)?1:0;
 }
@@ -2659,6 +2690,92 @@ extern "C" int nfsD3dReplay(uint32_t token,const uint32_t* args){
 // calls made while the effect memo captures (nfs_fx_cap_depth), take the generic path.
 extern "C" int nfsD3dShortcutsEnabled();
 extern "C" int nfsD3dDeviceCallShortcut(uint32_t method,const uint32_t* args,uint32_t* count);
+#ifdef FO2_METAL
+uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,bool direct);
+extern "C" uint64_t fo2_resource_call(uint32_t table,uint32_t method,uint32_t stack,
+                                      const uint32_t* values,uint32_t words) {
+    const auto expected=fo2guest::resourceWords(method);
+    if (!expected || !directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    if (values ? (words!=expected || (method!=11 && method!=12)) : !table) return 0;
+    // Keep the padding expected by synchronous dispatch, even for Unlock.
+    uint32_t args[12]{};
+    const auto bytes=expected*sizeof(uint32_t);
+    std::memcpy(args,values ? values : ptr(stack,bytes),bytes);
+    const auto result=fo2SubmitResource(table,method,args,values!=nullptr);
+    if (result) qpcStreak=0;
+    return result;
+}
+
+uint64_t fo2ResourceRef(uint32_t handle,bool release);
+extern "C" uint64_t fo2_resource_ref(uint32_t handle,uint32_t release) {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    const auto result=fo2ResourceRef(handle,release!=0);
+    if (result) qpcStreak=0;
+    return result;
+}
+uint32_t fo2CachedDeviceTable(uint32_t handle);
+extern "C" uint32_t fo2_cached_device_table(uint32_t handle) {
+    return directStateEnabled() ? fo2CachedDeviceTable(handle) : 0;
+}
+uint32_t fo2DeviceTable();
+uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,bool direct);
+extern "C" uint32_t fo2_submit_device(uint32_t table,uint32_t method,uint32_t words,
+                                      uint32_t stack,const uint32_t* values,int direct) {
+    if (!directStateEnabled()) return 0;
+    // A split setup can be an unrelated interface. Check its table before
+    // touching the stack. fo2QueueState also verifies the live device handle.
+    const auto current=fo2DeviceTable();
+    if (!current || (!direct && table!=current) ||
+        !words || words!=fo2guest::stateMethod(method).words) return 0;
+    uint32_t args[5]{};
+    if (!values) {
+        if (direct || words>5) return 0;
+        std::memcpy(args,ptr(stack,words*4),words*4);
+        values=args;
+    }
+    const auto result=fo2SubmitDevice(method,values,direct);
+    if (result) qpcStreak=0;
+    return result;
+}
+
+extern "C" unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
+                                      uint32_t stack,const uint32_t* values) {
+    // The same vtable offsets also occur on unrelated game objects.
+    const auto block=fo2guest::blockWords(token,method);
+    if (!block && (method>113 || token!=0x7e002000u+16*method)) return 0;
+    if (!words || words!=(block ? block : fo2guest::stateMethod(method).words) || !directStateEnabled()) return 0;
+    uint32_t args[5]{};
+    if (!values) {
+        std::memcpy(args,ptr(stack,words*4),words*4);
+        values=args;
+    }
+    if (!(block ? fo2QueueBlock(method,values) : fo2QueueState(method,values))) return 0;
+    qpcStreak=0;
+    return words*4;
+}
+
+uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t buffer,uint32_t stride);
+extern "C" uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t buffer,uint32_t stride) {
+    if (!parallelGuest || nfs_fx_cap_depth || !fo2scene::live() || fo2_rt_scene_enabled) return 0;
+    const auto table=fo2QueueBufferBinding(device,indices,buffer,stride);
+    if (table) qpcStreak=0;
+    return table;
+}
+
+uint32_t fo2QueueMaterialBatch(uint32_t device,const fo2scene::MaterialBatch& batch);
+extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
+                              uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices) {
+    if (!parallelGuest || nfs_fx_cap_depth || !fo2scene::live() || fo2_rt_scene_enabled) return 0;
+    fo2scene::MaterialBatch batch{};
+    if (!fo2scene::materialBatch(indexed,topology,start,triangles,int32_t(base),minimum,vertices,batch)) return 0;
+    batch.program=sceneGroupProgram;
+    if (batch.program==fo2scene::GroupProgram::Unknown)
+        batch.program=fo2guest::activeProgram(readSceneGuest);
+    const auto table=fo2QueueMaterialBatch(device,batch);
+    if (table) qpcStreak=0;
+    return table;
+}
+#endif
 template<uint32_t Method>void d3dDeviceCallShortcut(){
     uint32_t count=0;const auto args=static_cast<const uint32_t*>(ptr(g_esp+4,36));
     if(nfsD3dDeviceCallShortcut(Method,args,&count)){
