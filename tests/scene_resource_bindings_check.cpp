@@ -3,6 +3,23 @@
 
 int main() {
     using namespace fo2render;
+    SceneImages queued;
+    std::weak_ptr<Image> original;
+    {
+        SceneImages source;
+        source.base=source.detail=std::make_shared<Image>();
+        original=source.base;
+        source.leaves[1]=source.body[0]=source.base;
+        source.body[1]=source.body[2]=std::make_shared<Image>();
+        queued=source;
+        source.base=std::make_shared<Image>();
+        assert(source.base!=queued.base);
+    }
+    assert(!original.expired() && queued.base==original.lock());
+    assert(queued.detail==queued.leaves[1] && queued.body[0]==queued.base);
+    assert(queued.body[1] && queued.body[1]==queued.body[2]);
+    queued={};
+    assert(original.expired());
     ResourceBindings bindings;
     auto image=std::make_shared<Image>();
     auto mip=std::make_shared<Image>();

@@ -11,13 +11,12 @@ int main() {
     assert(!storage.upload(UINT32_MAX,input,2,true));
     assert(!storage.upload(2,input,UINT32_MAX,true));
     assert(!storage.upload(0,nullptr,1,true));
-    void* ptr=nullptr;
-    assert(!storage.map(0,4,true,true,&ptr));
-    assert(storage.map(2,0,true,false,&ptr));
-    assert(*static_cast<uint8_t*>(ptr)==3);
-    assert(!storage.upload(0,input,4,true));
-    assert(!storage.map(0,2,false,false,&ptr));
-    assert(storage.unmap() && !storage.unmap());
+    uint8_t part[2]={};
+    assert(storage.readRange(2,part,2) && part[0]==3 && part[1]==4);
+    assert(!storage.readRange(UINT32_MAX,part,2));
+    assert(!storage.readRange(3,part,2) && !storage.readRange(0,nullptr,1));
+    part[0]=42;
+    assert(storage.data->bytes[2]==3);
     assert(storage.data->version==version && !storage.discards);
     assert(storage.upload(2,input,2,false));
     assert((storage.data->bytes==Bytes{1,2,1,2}));
@@ -25,10 +24,8 @@ int main() {
     assert((storage.data->bytes==Bytes{0,0,1,2}));
     assert(storage.discards==1 && storage.data->version==version+2);
     uint8_t output[4]={};
-    assert(storage.map(0,1,false,false,&ptr));
-    assert(!storage.read(output,4));
-    *static_cast<uint8_t*>(ptr)=9;
-    assert(storage.unmap() && storage.read(output,4));
+    const uint8_t first=9;
+    assert(storage.upload(0,&first,1,false) && storage.read(output,4));
     assert(output[0]==9 && storage.data->version==version+3);
 
     const uint8_t padded[]={1,2,99,3,4};

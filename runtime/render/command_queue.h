@@ -1,0 +1,46 @@
+#pragma once
+#include "backend.h"
+#include <atomic>
+#include <exception>
+#include <functional>
+
+namespace fo2render::fifo {
+// Commands are copied into a single-producer ring. Variable-sized inputs
+// live in the frame arena. A synchronous callback borrows its caller's slot
+// until the consumer publishes completion.
+enum Op:uint16_t {
+    OpPresent,OpClear,OpTransfer,OpDraw,OpRelease,OpStateBlock,OpFunction,
+    OpBufferUpdate,OpTexUpload,OpInstancedDraw,OpSurfaceUpload,OpScene,
+    OpStateUpdate,OpTextureCopy,
+#ifdef FO2_IOS
+    OpCarProbeCamera,
+#endif
+    OpMaterialPass,OpCount
+};
+struct SyncSlot {
+    std::exception_ptr error;
+    std::function<void()> fn;
+    std::atomic<bool> done{false};
+};
+struct Cmd {
+    uint16_t op,detail;
+    uint32_t a[9];
+    const void* p0;
+    const void* p1;
+    union { void* obj=nullptr; fo2render::CommandContext* context; };
+    union { void* obj2=nullptr; fo2render::StateSnapshot* snapshot; void (*retire)(void*); };
+    SyncSlot* sync;
+    uint8_t rayOnly=0;
+    template<class T> void store(const T& value) {
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T)<=sizeof a);
+        std::memcpy(a,&value,sizeof value);
+    }
+    template<class T> T load() const {
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T)<=sizeof a);
+        T value;
+        std::memcpy(&value,a,sizeof value);
+        return value;
+    }
+};
+static_assert(std::is_trivially_copyable_v<Cmd>);
+}

@@ -45,6 +45,9 @@ private:
         addFree(address,capacity);
     }
 public:
+    // A compiler can serialize alignment bytes from its scratch storage.
+    // Zero new storage only on the thread building or verifying an FX pack.
+    inline static thread_local bool zeroScratch=false;
     static constexpr uint32_t process=0xf0000100u;
     explicit GuestHeaps(GuestMemory& memory):memory_(memory) {
         heaps_.emplace(process,Heap{0,0,0,{}});
@@ -60,6 +63,7 @@ public:
         heaps_.erase(h); return true;
     }
     uint32_t alloc(uint32_t heap,uint32_t flags,uint32_t bytes) {
+        if (zeroScratch) flags|=8;
         auto h=heaps_.find(heap); if(h==heaps_.end()) return 0;
         uint64_t capacity=(uint64_t(std::max(bytes,1u))+15)&~uint64_t(15);
         if (capacity>UINT32_MAX || (h->second.maximum &&
@@ -87,6 +91,7 @@ public:
         auto b=h->second.blocks.find(address); return b==h->second.blocks.end()?UINT32_MAX:b->second.capacity;
     }
     uint32_t realloc(uint32_t heap,uint32_t flags,uint32_t address,uint32_t bytes) {
+        if (zeroScratch) flags|=8;
         auto h=heaps_.find(heap); if(h==heaps_.end()) return 0;
         auto b=h->second.blocks.find(address); if(b==h->second.blocks.end()) return 0;
         auto old=b->second;

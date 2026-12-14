@@ -1,7 +1,27 @@
 #pragma once
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 namespace fo2render {
+struct Viewport {
+    uint32_t x=0,y=0,width=0,height=0;
+    float minDepth=0,maxDepth=1;
+};
+struct Scissor { int32_t left=0,top=0,right=0,bottom=0; };
+struct TransformMatrix { float m[4][4]; };
+struct SurfaceMaterial {
+    struct Color { float r,g,b,a; };
+    Color diffuse,ambient,specular,emissive;
+    float power;
+};
+// Payloads in the frame arena may have byte alignment.
+template<class T> T readPayload(const void* bytes) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    T value;
+    std::memcpy(&value,bytes,sizeof value);
+    return value;
+}
 // State deltas travel in the same FIFO as geometry. Resources are resolved
 // before submission. Variable-size data lives in the current frame arena.
 enum class StateField : uint32_t {

@@ -1,12 +1,12 @@
 #pragma once
-#include "../render/material_parameters.h"
+#include "../render/material_state.h"
 #include "../scene/lit_material.h"
 #include "../scene/sprites.h"
 #include "../scene/overlay.h"
 
 namespace fo2guest {
 // Only the compatibility boundary knows the original constant register layout.
-enum class VehicleSurface { Glass, Window, LitWindow, FadedPaint };
+using fo2render::VehicleSurface;
 inline fo2render::VehicleParameters vehicleParameters(const float* vertex,VehicleSurface surface) {
   fo2render::VehicleParameters out{};
   std::memcpy(out.clip,vertex,sizeof out.clip);

@@ -100,8 +100,6 @@ def main():
         target = include / source.name
         if not target.exists() or source.read_bytes() != target.read_bytes():
             shutil.copy2(source, target)
-    with (ios / 'interfaces.log').open('w') as log:
-        run(['python3', 'scripts/generate_metal_interfaces.py'], log)
     build = ios / args.sdk
     build.mkdir(exist_ok=True)
     ipa_build = build / 'ipa-full' if args.ipa else None

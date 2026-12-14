@@ -5,6 +5,7 @@
 #include "../scene/sky.h"
 #include "../scene/exposure.h"
 #include "../render/scene_post.h"
+#include "../render/frame_graph.h"
 #include "../scene/post_gate.h"
 #include "../scene/reflection_capture.h"
 #include "../render/vkbd.h"
@@ -1037,6 +1038,12 @@ struct Renderer::Impl {
     endPass();
   }
 };
+std::shared_ptr<Renderer> Renderer::open(void *window) {
+  auto renderer = std::make_shared<Renderer>();
+  renderer->attach(window);
+  return renderer;
+}
+
 Renderer::Renderer() {
   FO2_GPU_ACTIVITY;
   impl=std::make_unique<Impl>();
@@ -1154,7 +1161,8 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
       p.depthAttachment.loadAction =
           flags & 2 ? MTLLoadActionClear : MTLLoadActionLoad;
       p.depthAttachment.storeAction = MTLStoreActionStore;
-      p.depthAttachment.clearDepth = z;
+      // Some frontend clears supply 2.0, including passes that load depth.
+      p.depthAttachment.clearDepth = std::isfinite(z) ? std::clamp(double(z),0.0,1.0) : 1.0;
       if (depth->stencil) {
         p.stencilAttachment.texture = impl->image(depth);
         p.stencilAttachment.loadAction =

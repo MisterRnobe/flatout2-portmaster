@@ -1,5 +1,6 @@
 #pragma once
 #include "pipeline_state.h"
+#include "state_update.h"
 #include "resource_bindings.h"
 #include "shader_bindings.h"
 #include <algorithm>
@@ -9,13 +10,8 @@ namespace fo2render {
 // Store signed edges for round trips. Convert to extents only at draw time.
 struct DrawState : ResourceBindings, ShaderBindings {
   PipelineState pipeline;
-  struct Viewport {
-    uint32_t x=0,y=0,width=0,height=0;
-    float minDepth=0,maxDepth=1;
-  } viewport;
-  struct Scissor {
-    int32_t left=0,top=0,right=0,bottom=0;
-  } scissor;
+  Viewport viewport;
+  Scissor scissor;
 
   void bindRaster(Draw& draw) const {
     pipeline.bindRaster(draw);

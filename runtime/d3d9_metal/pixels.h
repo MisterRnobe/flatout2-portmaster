@@ -1,8 +1,9 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-#include <d3d9.h>
+#include "../guest/graphics_abi.h"
 namespace fo2metal {
+using namespace fo2guest::gfx;
 inline UINT d3dFormatBytesPerPixel(D3DFORMAT f) {
   switch (static_cast<DWORD>(f)) {
   case D3DFMT_R5G6B5:

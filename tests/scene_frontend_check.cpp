@@ -36,6 +36,28 @@ int main() {
     assert(select()==FrontendPass::None);
     r={Primitive::TriangleStrip,0,4};
     assert(select()==FrontendPass::Modulate);
+    {
+        auto saved=s;
+        s.vertexProgram={0xa98a38246889657eull,96};
+        s.pixelProgram={0x7e93d926fe2421f8ull,56};
+        s.sampled[1].image=std::make_shared<Image>();
+        assert(select()==FrontendPass::None);
+        s.depthTarget=std::make_shared<Image>();
+        assert(select()==FrontendPass::Flare);
+        s.sampled[1].image=s.colorTarget;
+        assert(select()==FrontendPass::None);
+        s.sampled[1].image=std::make_shared<Image>();
+        s.strides[0]=28;
+        s.offsets[0]=0;
+        s.layout.fields[1]={0,12,Element::Float2,VertexSemantic::TexCoord};
+        s.layout.fields[2]={0,20,Element::Float2,VertexSemantic::TexCoord,1};
+        s.vertexProgram={0x4743c644fa6274c5ull,84};
+        s.pixelProgram={0x91e5412692f751b8ull,52};
+        assert(select()==FrontendPass::Masked);
+        s.layout.fields[2].index=0;
+        assert(select()==FrontendPass::None);
+        s=saved;
+    }
     r.start=1;
     assert(select()==FrontendPass::None);
     r.start=0;

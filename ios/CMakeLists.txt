@@ -9,7 +9,6 @@ set(ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 get_filename_component(ROOT "${ROOT}" ABSOLUTE)
 set(RT "${ROOT}/runtime")
 set(SDK "${RT}/sdk/include")
-set(DX "${SDK}/dxvk/native")
 set(GEN "${ROOT}/work/gen")
 set(MOJO "${ROOT}/third_party/mojoshader")
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
@@ -103,10 +102,9 @@ target_compile_options(FlatOut2 PRIVATE -O2 -gline-tables-only -fno-strict-alias
 set_source_files_properties("${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/ios_touch_icons.mm"
     "${RT}/d3d9_metal/renderer.mm"
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_include_directories(FlatOut2 PRIVATE "${SDK}/dxvk" "${RT}/host" "${RT}/guest"
-    "${RT}/native" "${ROOT}/work/ios/include" "${ROOT}/work/metal/include"
+target_include_directories(FlatOut2 PRIVATE "${RT}/host" "${RT}/guest"
+    "${RT}/native" "${ROOT}/work/ios/include"
     "${SDK}/recomp32" "${SDK}/win32hle" "${SDK}" "${GEN}")
-target_include_directories(FlatOut2 SYSTEM PRIVATE "${DX}" "${DX}/windows" "${DX}/directx")
 # The compatibility SDK also vendors Linux SDL headers. Always select the
 # headers/configuration of the SDL library built for this exact iOS SDK.
 target_include_directories(FlatOut2 BEFORE PRIVATE

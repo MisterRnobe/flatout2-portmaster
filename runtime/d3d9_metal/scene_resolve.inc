@@ -74,41 +74,49 @@ void resolveLayer() {
         return !s || std::strcmp(s,"0");
     }();
     const bool grade=unifiedActive && atmosphereDepth==passDepth && atmosphereDepth && !atmosphereDone;
-    const bool metered=grade && adapt && !overrideExposure && meterScene();
-    const bool glow=grade && bloom && bloomScene();
-    if (grade) {
-        atmosphereDone=true;
-        atmosphereDepth=nil;
-        ++atmospherePasses;
-    }
-    auto p=[MTLRenderPassDescriptor renderPassDescriptor];
     static const bool enabled=[] {
         auto flag=std::getenv("FO2_SCENE_SMAA");
         return !flag || std::strcmp(flag,"0");
     }();
     const bool aa=!fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
-    p.colorAttachments[0].texture=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
-    p.colorAttachments[0].loadAction=(fxActive || aa || taa) ? MTLLoadActionDontCare : MTLLoadActionLoad;
-    p.colorAttachments[0].storeAction=MTLStoreActionStore;
-    auto e=[command renderCommandEncoderWithDescriptor:p];
-    e.label=@"Native scene exposure and contact shadows";
-    [e setRenderPipelineState:hdrPipeline];
-    [e setFragmentTexture:hdrLayer atIndex:0];
-    [e setFragmentTexture:passDepth atIndex:1];
-    [e setFragmentTexture:(metered ? exposureHistory : hdrLayer) atIndex:2];
-    [e setFragmentTexture:(glow ? highlights : hdrLayer) atIndex:3];
-    [e setFragmentBytes:&atmosphereView length:sizeof(atmosphereView) atIndex:1];
-    auto& m=hdrProjection;
-    const float params[]={m[10],m[11],m[14],m[5],exposure,float(ao),m[0],m[8],m[9],float(bounce),
-                          float(grade),float(metered),float(glow)};
-    [e setFragmentBytes:params length:sizeof(params) atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [e endEncoding];
-    ++passes;
-    ++hdrResolves;
-    if (fxActive) resolveFX();
-    else if (taa) applyTemporal(hdrOutput);
-    else if (aa) applyAA(aaInput,hdrOutput);
+    bool metered=false,glow=false;
+    using P=FrameGraph::Pass;
+    resolveGraph(grade && adapt && !overrideExposure,grade && bloom,fxActive,taa,aa,[&](P pass) {
+        switch (pass) {
+        case P::Exposure: metered=meterScene(); return;
+        case P::Bloom: glow=bloomScene(); return;
+        case P::MetalFX: resolveFX(); return;
+        case P::Temporal: applyTemporal(hdrOutput); return;
+        case P::Spatial: applyAA(aaInput,hdrOutput); return;
+        case P::Resolve: break;
+        default: throw std::logic_error("Unexpected HDR pass");
+        }
+        if (grade) {
+            atmosphereDone=true;
+            atmosphereDepth=nil;
+            ++atmospherePasses;
+        }
+        auto p=[MTLRenderPassDescriptor renderPassDescriptor];
+        p.colorAttachments[0].texture=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
+        p.colorAttachments[0].loadAction=(fxActive || aa || taa) ? MTLLoadActionDontCare : MTLLoadActionLoad;
+        p.colorAttachments[0].storeAction=MTLStoreActionStore;
+        auto e=[command renderCommandEncoderWithDescriptor:p];
+        e.label=@"Native scene exposure and contact shadows";
+        [e setRenderPipelineState:hdrPipeline];
+        [e setFragmentTexture:hdrLayer atIndex:0];
+        [e setFragmentTexture:passDepth atIndex:1];
+        [e setFragmentTexture:(metered ? exposureHistory : hdrLayer) atIndex:2];
+        [e setFragmentTexture:(glow ? highlights : hdrLayer) atIndex:3];
+        [e setFragmentBytes:&atmosphereView length:sizeof(atmosphereView) atIndex:1];
+        auto& m=hdrProjection;
+        const float params[]={m[10],m[11],m[14],m[5],exposure,float(ao),m[0],m[8],m[9],float(bounce),
+                              float(grade),float(metered),float(glow)};
+        [e setFragmentBytes:params length:sizeof(params) atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [e endEncoding];
+        ++passes;
+        ++hdrResolves;
+    });
     jitterX=jitterY=0;
     hdrOutput=nil;
 }

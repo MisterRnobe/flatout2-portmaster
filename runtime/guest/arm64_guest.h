@@ -3,7 +3,15 @@
 #include <time.h>
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
-// Mesh hooks return the cached guest table address for ECX/EDX, zero to decline.
+#include "graphics_descriptor.h"
+// Non-graphics receivers still carry ordinary guest pointers. Only read
+// their method slot when taking an indirect branch.
+static inline uint32_t fo2_method(uint32_t receiver, uint32_t slot) {
+    uint32_t kind=fo2_descriptor_kind(receiver);
+    return kind ? fo2_method_token(kind,slot) : MEM32(receiver+4*slot);
+}
+#define FO2_SLOT(receiver,offset) fo2_method((receiver),(offset)/4)
+// Mesh hooks return the cached descriptor for ECX/EDX, zero to decline.
 #if defined(FO2_SPRITE_BATCHES) || (defined(FO2_METAL) && defined(NFS_R36S))
 extern int fo2_skip_guest_post(void);
 #define FO2_SKIP_POST() fo2_skip_guest_post()
@@ -22,6 +30,8 @@ extern uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t buffer
 #ifdef FO2_STATE_HOOKS
 extern uint32_t fo2_clear_frame(uint32_t device,uint32_t flags,uint32_t color,uint32_t depthBits);
 extern uint32_t fo2_present_frame(uint32_t device);
+extern uint32_t fo2_open_adapter(void);
+#define FO2_OPEN_ADAPTER() fo2_open_adapter()
 extern uint32_t fo2_scene_boundary(uint32_t device);
 #define FO2_SCENE_BOUNDARY(device) fo2_scene_boundary(device)
 #define FO2_CLEAR_FRAME(...) fo2_clear_frame(__VA_ARGS__)
@@ -35,7 +45,7 @@ extern uint64_t fo2_setup_call(uint32_t table,uint32_t method,uint32_t stack);
 #define FO2_SETUP_STACK(table,method) do { \
     uint64_t setup=fo2_setup_call((table),(method),esp); \
     if (setup) { eax=(uint32_t)setup; esp+=(uint32_t)(setup>>32); RECOMP_FLAGS_OUT(); } \
-    else { RECOMP_ICALL(MEM32((table)+4*(method))); } \
+    else { RECOMP_ICALL(fo2_method((table),(method))); } \
 } while(0)
 extern uint64_t fo2_surface_call(uint32_t table,uint32_t method,uint32_t stack);
 #define FO2_SURFACE_STACK(table,method,fallback) do { \
@@ -51,13 +61,13 @@ extern uint64_t fo2_resource_call(uint32_t table,uint32_t method,uint32_t stack,
 #define FO2_RESOURCE_STACK(table,method) do { \
     uint64_t resource_status=fo2_resource_call((table),(method),esp,0,0); \
     if (resource_status) { eax=(uint32_t)resource_status; esp+=(uint32_t)(resource_status>>32); } \
-    else { RECOMP_ICALL(MEM32((table)+4*(method))); } \
+    else { RECOMP_ICALL(fo2_method((table),(method))); } \
 } while(0)
 #define FO2_RESOURCE_TAIL(table,method) do { \
     uint64_t resource_status=fo2_resource_call((table),(method),esp+4,0,0); \
     if (resource_status) { \
         eax=(uint32_t)resource_status; RECOMP_FLAGS_OUT(); esp+=4+(uint32_t)(resource_status>>32); \
-    } else { RECOMP_ITAIL(MEM32((table)+4*(method))); } \
+    } else { RECOMP_ITAIL(fo2_method((table),(method))); } \
 } while(0)
 extern uint64_t fo2_resource_ref(uint32_t handle,uint32_t release);
 #define FO2_RESOURCE_REF(handle,release) fo2_resource_ref((handle),(release))
@@ -72,15 +82,17 @@ extern uint32_t fo2_submit_device(uint32_t table,uint32_t method,uint32_t words,
                                    uint32_t stack,const uint32_t* values,int direct);
 #define FO2_DEVICE_DIRECT(method,words,...) \
     fo2_submit_device(0,(method),(words),0,(const uint32_t[]){__VA_ARGS__},1)
+#define FO2_DEVICE_ACTION(method,words,...) \
+    fo2_submit_device(0,(method),(words),0,(const uint32_t[]){__VA_ARGS__},2)
 #define FO2_DEVICE_ARGS(table,method,words,...) \
     fo2_submit_device((table),(method),(words),0,(const uint32_t[]){__VA_ARGS__},0)
 #define FO2_DEVICE_STACK(table,method,words) do { \
     if (fo2_submit_device((table),(method),(words),esp,0,0)) { eax=0; esp+=4*(words); } \
-    else { RECOMP_ICALL(MEM32((table)+4*(method))); } \
+    else { RECOMP_ICALL(fo2_method((table),(method))); } \
 } while(0)
 #define FO2_DEVICE_STACK_LW(table,method,words) do { \
     if (fo2_submit_device((table),(method),(words),esp,0,0)) { eax=0; esp+=4*(words); } \
-    else { RECOMP_ICALL_LW(0,MEM32((table)+4*(method))); RECOMP_FLAGS_IN(); } \
+    else { RECOMP_ICALL_LW(0,fo2_method((table),(method))); RECOMP_FLAGS_IN(); } \
 } while(0)
 extern unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
                                  uint32_t stack,const uint32_t* values);
@@ -90,27 +102,29 @@ extern unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
     uint32_t state_target=(target); \
     unsigned state_bytes=fo2_submit_state(state_target,(method),(words),esp,0); \
     if (state_bytes) { eax=0; esp+=state_bytes; } \
-    else { RECOMP_ICALL(state_target); } \
+    else { RECOMP_ICALL(fo2_method(state_target,method)); } \
 } while(0)
 #else
 #define FO2_SCENE_BOUNDARY(device) 0
+#define FO2_OPEN_ADAPTER() 0
 #define FO2_CLEAR_FRAME(...) 0
 #define FO2_PRESENT_FRAME(result) ((result)=0)
-#define FO2_SETUP_STACK(table,method) RECOMP_ICALL(MEM32((table)+4*(method)))
+#define FO2_SETUP_STACK(table,method) RECOMP_ICALL(fo2_method((table),(method)))
 #define FO2_SURFACE_STACK(table,method,fallback) fallback
 #define FO2_RESOURCE_ARGS(...) 0
-#define FO2_RESOURCE_STACK(table,method) RECOMP_ICALL(MEM32((table)+4*(method)))
-#define FO2_RESOURCE_TAIL(table,method) RECOMP_ITAIL(MEM32((table)+4*(method)))
+#define FO2_RESOURCE_STACK(table,method) RECOMP_ICALL(fo2_method((table),(method)))
+#define FO2_RESOURCE_TAIL(table,method) RECOMP_ITAIL(fo2_method((table),(method)))
 #define FO2_RESOURCE_REF(...) 0
 #define FO2_DEVICE_LOAD(handle) MEM32(handle)
 #define FO2_DEVICE_DIRECT(...) 0
+#define FO2_DEVICE_ACTION(...) 0
 #define FO2_DEVICE_ARGS(...) 0
-#define FO2_DEVICE_STACK(table,method,words) RECOMP_ICALL(MEM32((table)+4*(method)))
+#define FO2_DEVICE_STACK(table,method,words) RECOMP_ICALL(fo2_method((table),(method)))
 #define FO2_DEVICE_STACK_LW(table,method,words) do { \
-    RECOMP_ICALL_LW(0,MEM32((table)+4*(method))); RECOMP_FLAGS_IN(); \
+    RECOMP_ICALL_LW(0,fo2_method((table),(method))); RECOMP_FLAGS_IN(); \
 } while(0)
 #define FO2_STATE_ARGS(...) 0
-#define FO2_STATE_STACK(target,method,words) RECOMP_ICALL(target)
+#define FO2_STATE_STACK(target,method,words) RECOMP_ICALL(fo2_method(target,method))
 #endif
 // Only the three relevant generated translation units enable this observer.
 // Constants eliminate the test at every unrelated entry; full register/x87

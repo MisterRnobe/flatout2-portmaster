@@ -1,3 +1,15 @@
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+#include "../content/apple_assets.h"
+#endif
+#include <map>
+#include "effect_scope.h"
+#include "effect_field.h"
+#include "material_layout.h"
+#include "material_record.h"
+#include "material_source.h"
+#include "effect_pass.h"
+#include "effect_registers.h"
+#include "material_registers.h"
 #include "test_level_script.h"
 #include "test_scene_script.h"
 #include "scene_ai_park.h"
@@ -34,6 +46,10 @@ extern "C" void nfsInstallCrashHandler();
 #include "../native/fo2_video_options.h"
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
 #include "d3d9_bridge.h"
+#if defined(__APPLE__) && !defined(FO2_IOS)
+#include "surface_blocks.h"
+#endif
+#include "graphics_descriptor.h"
 #include "d3d9_inventory.h"
 #include "nfs_widescreen.h"
 #include "nfs_exe_addr.h"
@@ -129,6 +145,11 @@ uint32_t g_icall_trace_idx, g_icall_count;
 extern uint32_t g_cpuid_edx1;   // the lifted code's CPUID leaf 1 EDX (recomp_types.h; guest_kernel.inc, cpuidMaskInit)
 }
 
+uint64_t fo2ResourceRef(uint32_t,bool);
+bool fo2QueueState(uint32_t,const uint32_t*);
+bool fo2QueueBlock(uint32_t,const uint32_t*);
+bool fo2ComparePackedShader(uint32_t,bool,const std::vector<uint32_t>&);
+uint32_t fo2CreatePackedShader(bool,const std::vector<uint32_t>&);
 namespace {
 std::atomic<uint32_t> displayWidth{1280},displayHeight{720};
 std::atomic<uint32_t> renderWidth{0},renderHeight{0};
@@ -610,6 +631,17 @@ static long long startupThreadCpuUs(){
     return -1;
 }
 static uint64_t bridgeCalls=0;static std::chrono::nanoseconds bridgeTime{},presentTime{};
+#ifdef FO2_GRAPHICS_SITES
+// Record both outcomes of a speculative hook and every distinct real token.
+// Never dereference a receiver here. A successful Release may have retired it.
+extern "C" void fo2_graphics_site(const char* unit,unsigned line,uint32_t value) {
+    static std::mutex guard;
+    static std::set<std::tuple<std::string,unsigned,uint32_t>> seen;
+    std::lock_guard<std::mutex> lock(guard);
+    if (seen.emplace(unit,line,value).second)
+        std::fprintf(stderr,"[FO2 SITE] %s:%u %08x\n",unit,line,value);
+}
+#endif
 static void finishGuestPresent(uint32_t result){
     if (fo2guest::inventory::enabled()) {
         const auto line=fo2guest::inventory::counts().finish(fo2RaceSceneVisible());
@@ -683,10 +715,16 @@ void d3dDispatch(){uint32_t args[32];std::memcpy(args,ptr(g_esp+4,48),48);uint32
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 STARTUP D3D","leave token=%08x object=%08x result=%08x bridge_ms=%.3f thread=%u cpu_us=%lld",token,args[0],result,
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-startupCallStart).count(),startupHostThread(),startupThreadCpuUs());};
     if(token==0x7e002110u)guestFrameLog();
-    if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(token,nullptr,0,0);  // effect state memo: not replayable
-    // Fast path: a queued (or filtered) call other than Present returns straight away.
-    if(parallelGuest&&token!=0x7e002110u){uint32_t result;
-        if(dispatchGuestD3D9TryDefer(token,args,&count,&result)){finishStartupSurface(result);qpcStreak=0;ret(result,count);return;}}
+    // A declined lock may already have inspected its shadow. Never retry
+    // the same producer through a second indirect entry point.
+    if(parallelGuest && token!=0x7e002110u){
+        uint32_t result;
+        if(tryQueueGuestGraphics(token,args,&count,&result)){
+            if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(token,args,count,1);
+            finishStartupSurface(result);qpcStreak=0;ret(result,count);return;
+        }
+    }
+    if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(token,nullptr,0,0);
     qpcStreak=0;  // drawing: not a busy-wait (see performanceCounter)
     // Time one call in 64 (and every Present) so the statistic does not cost
     // two clock reads on each of the ~40k calls in a race frame; the stack-depth
@@ -695,15 +733,14 @@ void d3dDispatch(){uint32_t args[32];std::memcpy(args,ptr(g_esp+4,48),48);uint32
     if(timed&&!parallelGuest)sampleGuestStack();  // reads the guest page map: not without the machine
     std::chrono::steady_clock::time_point bridgeStart;if(timed)bridgeStart=std::chrono::steady_clock::now();uint32_t result;
     try{
-        if(!parallelGuest)result=dispatchGuestD3D9(token,args,&count);
-        else if(token!=0x7e002110u||!dispatchGuestD3D9TryDefer(token,args,&count,&result)){  // others: tried above
-            // Synchronous D3D9 call: the bridge allocates guest memory (heaps): needs the machine.
-            if(!freeRunning)result=dispatchGuestD3D9(token,args,&count);
-            else{
-                machine.lock();
-                try{result=dispatchGuestD3D9(token,args,&count);}catch(...){machine.unlock();throw;}
-                machine.unlock();
-            }
+        if(!parallelGuest || !freeRunning){
+            if ((parallelGuest && token!=0x7e002110u) || !tryQueueGuestGraphics(token,args,&count,&result))
+                result=finishGuestGraphics(token,args,&count);
+        } else if(token!=0x7e002110u || !tryQueueGuestGraphics(token,args,&count,&result)){
+            // Ordered resource operations may allocate guest memory.
+            machine.lock();
+            try{result=finishGuestGraphics(token,args,&count);}catch(...){machine.unlock();throw;}
+            machine.unlock();
         }
     }catch(...){
         NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSU2","D3D9 guest caller=%08x stack=%08x token=%08x self=%08x",g_cur_func,g_esp,token,args[0]);throw;}
@@ -1009,6 +1046,25 @@ uint32_t callGuest(uint32_t va, const std::vector<uint32_t>& args, uint32_t clea
 }
 #if defined(FO2_METAL) && defined(__APPLE__)
 #include "startup_surface_cache.inc"
+#endif
+#if defined(FO2_METAL) && defined(NFS_R36S)
+void saveSurfaceBitmap() {
+    constexpr uint32_t invalid=0x8876086cu,failed=0x80004005u;
+    fo2guest::BitmapRect crop{};
+    if (!arg(0) || arg(1) || arg(3) || (arg(4) && !memory->readable(arg(4),sizeof crop))) {
+        ret(invalid,5);
+        return;
+    }
+    if (arg(4)) std::memcpy(&crop,ptr(arg(4),sizeof crop),sizeof crop);
+    const auto path=gamePath(guestString(arg(0)));
+    std::vector<uint8_t> bytes;
+    const auto status=guestSurfaceBitmap(arg(2),arg(4) ? &crop : nullptr,bytes);
+    if (status) { ret(status,5); return; }
+    std::ofstream file(path,std::ios::binary|std::ios::trunc);
+    file.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    file.close();
+    ret(file ? 0 : failed,5);
+}
 #endif
 #include "guest_modules.inc"
 void testLiftedCopy() {
@@ -1631,11 +1687,25 @@ std::string connectGuestRuntime(const char* executable, bool checkOnly) {
         }
 #endif
         fresh.load();
-        bindGuestModuleImports();   // d3dx9_30.dll: mapped, DllMain run, the exe's IAT slots pointed at its exports
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+        gameMaterials.clear();
+#endif
+        bindGuestModuleImports();
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+        if (checkOnly || std::getenv("FO2_VERIFY_PACKED_SURFACES")) {
+            if (!loadGuestModule("d3dx9_30.dll"))
+                throw GuestStop("The compiler and reference tests require d3dx9_30.dll");
+        } else if (std::getenv("FO2_D3DX_TRACE")) {
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 D3DX","host imports, module=%x",guestModuleHandle("d3dx9_30.dll"));
+        }
+#endif
         if (checkOnly) {
             testGuestSocketAddresses();
             testGuestSocketSelect();
             testLiftedD3DXCompiler();
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+            if (const char* dir=std::getenv("FO2_BUILD_EFFECTS")) buildGameEffects(dir);
+#endif
             testPausedRaceRendering();
             testOffcameraLiftedScope();
 #ifndef FO2_IOS
@@ -2649,8 +2719,7 @@ extern "C" void nfsInstallCrashHandler(){
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
 // Cacheable D3D9 COM entry: the method comes from the call's VA (nfs_icall_va), not from a lookup side
 // effect, so call sites can cache it (arm64_guest.h NFS_ICALL_RESOLVE).
-// Indirect calls to D3D9 COM methods land here (cached per call site). Queued/filtered calls (~28k per race
-// frame) return without going through d3dDispatch; everything else (Present, synchronous calls) does.
+// Both cached and uncached guest calls share one queue attempt.
 extern "C" uint32_t getD3D9PresentCount();
 static void d3dDispatchFromCallVa(){
     const uint32_t token=nfs_icall_va;
@@ -2664,16 +2733,8 @@ static void d3dDispatchFromCallVa(){
             for(size_t i=0;i<rows.size()&&i<12;++i)line+=" k"+std::to_string((rows[i].second-0x7e000000u)/4096)+"/m"+std::to_string(((rows[i].second-0x7e000000u)%4096)/16)+"="+std::to_string(rows[i].first/600);
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","[D3D9 generic] calls per frame:%s",line.c_str());counts.clear();}
     }
-    if(parallelGuest&&token!=0x7e002110u){
-        uint32_t args[12];std::memcpy(args,ptr(g_esp+4,48),48);uint32_t count=0,result;
-        if(dispatchGuestD3D9TryDefer(token,args,&count,&result)){
-            if(__builtin_expect(nfs_fx_cap_depth!=0,0))nfs_fx_capture(token,args,count,1);
-            qpcStreak=0;g_eax=result;g_esp+=4+count*4;return;}
-    }
     d3dToken=token;d3dDispatch();}
 #if defined(FO2_METAL) && defined(NFS_R36S)
-bool fo2QueueBlock(uint32_t method,const uint32_t* args);
-bool fo2QueueState(uint32_t method,const uint32_t* args);
 static bool directStateEnabled() {
     static const bool enabled=[] {
         const auto* flag=std::getenv("FO2_DIRECT_STATE");
@@ -2691,7 +2752,7 @@ extern "C" int nfsD3dReplay(uint32_t token,const uint32_t* args){
     }
 #endif
     uint32_t a[12]={};std::memcpy(a,args,9*4);uint32_t count=0,result=0;
-    return dispatchGuestD3D9TryDefer(token,a,&count,&result)?1:0;
+    return tryQueueGuestGraphics(token,a,&count,&result)?1:0;
 }
 #if defined(NFS_R36S)
 // Device method calls from the lifted code, one handler per method (D3D9 device methods 0..118): the arguments stay on
@@ -2700,6 +2761,15 @@ extern "C" int nfsD3dReplay(uint32_t token,const uint32_t* args){
 extern "C" int nfsD3dShortcutsEnabled();
 extern "C" int nfsD3dDeviceCallShortcut(uint32_t method,const uint32_t* args,uint32_t* count);
 #ifdef FO2_METAL
+extern "C" uint32_t fo2_open_adapter() {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled() || freeRunning) return 0;
+    // The main guest thread already owns the machine while allocating the
+    // handle. Other threads retain the import's locking convention.
+    const auto handle=openGuestAdapter();
+    if (handle) qpcStreak=0;
+    return handle;
+}
+
 uint32_t fo2SceneBoundary(uint32_t device);
 extern "C" uint32_t fo2_scene_boundary(uint32_t device) {
     if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
@@ -2774,25 +2844,24 @@ extern "C" uint64_t fo2_resource_call(uint32_t table,uint32_t method,uint32_t st
     return result;
 }
 
-uint64_t fo2ResourceRef(uint32_t handle,bool release);
 extern "C" uint64_t fo2_resource_ref(uint32_t handle,uint32_t release) {
     if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
     const auto result=fo2ResourceRef(handle,release!=0);
     if (result) qpcStreak=0;
     return result;
 }
-uint32_t fo2CachedDeviceTable(uint32_t handle);
+uint32_t fo2CachedDeviceDescriptor(uint32_t handle);
 extern "C" uint32_t fo2_cached_device_table(uint32_t handle) {
-    return directStateEnabled() ? fo2CachedDeviceTable(handle) : 0;
+    return directStateEnabled() ? fo2CachedDeviceDescriptor(handle) : 0;
 }
-uint32_t fo2DeviceTable();
-uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,bool direct);
+uint32_t fo2DeviceDescriptor();
+uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,int direct);
 extern "C" uint32_t fo2_submit_device(uint32_t table,uint32_t method,uint32_t words,
                                       uint32_t stack,const uint32_t* values,int direct) {
     if (!directStateEnabled()) return 0;
     // A split setup can be an unrelated interface. Check its table before
     // touching the stack. fo2QueueState also verifies the live device handle.
-    const auto current=fo2DeviceTable();
+    const auto current=fo2DeviceDescriptor();
     if (!current || (!direct && table!=current) ||
         !words || words!=fo2guest::stateMethod(method).words) return 0;
     uint32_t args[5]{};
@@ -2806,18 +2875,155 @@ extern "C" uint32_t fo2_submit_device(uint32_t table,uint32_t method,uint32_t wo
     return result;
 }
 
-extern "C" unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
+bool fo2EvaluatingPass();
+uint64_t fo2SubmitEffectField(const fo2guest::EffectField&,bool,const float* literal=nullptr);
+static int effectEvalMode() {
+    static const int mode=[] {
+        const auto* flag=std::getenv("FO2_EFFECT_EVAL");
+        if (flag && !std::strcmp(flag,"verify")) return 2;
+        return flag && !std::strcmp(flag,"0") ? 0 : 1;
+    }();
+    return mode;
+}
+
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+static bool verifyMaterialBindings() {
+    static const bool verify=std::getenv("FO2_VERIFY_MATERIALS")!=nullptr || fo2content::verify();
+    return verify;
+}
+// The lifted DLL is still linked for the build-time compiler and surface
+// imports. Its generated hook symbols must link, but no FX object runs.
+extern "C" int fo2_plan_effect_pass(uint32_t,uint32_t,uint32_t*,uint32_t*,uint32_t*,uint32_t*,uint32_t*,int*) { return 0; }
+#else
+bool fo2AcceptEffectPass(uint32_t device);
+extern "C" int fo2_plan_effect_pass(uint32_t effect,uint32_t pass,uint32_t* parent,
+                                   uint32_t* threshold,uint32_t* current,uint32_t* first,
+                                   uint32_t* end,int* shader) {
+    const int mode=effectEvalMode();
+    if (!mode || !fo2EvaluatingPass()) return 0;
+    const auto plan=fo2guest::EffectPass::decode(effect,pass,readSceneGuest,
+        [](uint32_t address,uint32_t bytes) { return memory->readable(address,bytes); });
+    if (!fo2AcceptEffectPass(plan.device)) return 0;
+    *parent=plan.parent;
+    *threshold=plan.threshold;
+    *current=plan.current;
+    *first=plan.first;
+    *end=plan.end;
+    *shader=plan.shader;
+    return mode;
+}
+#endif
+
+uint32_t fo2SubmitMaterialRegisters(uint32_t,const fo2guest::MaterialRegisters&,bool);
+extern "C" uint32_t fo2_material_registers(uint32_t key) {
+    const int mode=effectEvalMode();
+    if (!mode || !directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    fo2guest::MaterialRegisters bank;
+    // The material globals share one contiguous guest region. Check it
+    // once instead of looking up page protection for each vector.
+    constexpr uint32_t first=0x8e56f0,end=0x8e5e00;
+    if (!memory->writable(first,end-first)) return 0;
+    auto read=[](uint32_t a,void* out,size_t n) {
+        if (a<first || a>=end || n>end-a) return readSceneGuest(a,out,n);
+        std::memcpy(out,ptr(a,n),n);
+        return true;
+    };
+    if (!bank.prepare(key,read32(0x8e5dfc),read32(0x8e5df8)!=0,read,mode==2)) return 0;
+    const auto descriptor=fo2SubmitMaterialRegisters(read32(0x8da788),bank,mode==2);
+    if (descriptor>1) qpcStreak=0;
+    return descriptor;
+}
+
+uint32_t fo2SubmitRegisters(uint32_t,const fo2guest::EffectRegisters&,bool);
+extern "C" uint32_t fo2_effect_registers(uint32_t stack) {
+    const int mode=effectEvalMode();
+    if (!mode || !directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    fo2guest::EffectRegisters bank;
+    if (!bank.prepare(stack,readSceneGuest) || !memory->readable(bank.address,bank.count*16)) return 0;
+    const auto descriptor=fo2SubmitRegisters(read32(0x8da788),bank,mode==2);
+    if (descriptor>1) qpcStreak=0;
+    return descriptor;
+}
+
+extern "C" uint64_t fo2_material_stage(uint32_t,uint32_t) { return 0; }
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+extern "C" uint64_t fo2_effect_program(uint32_t,uint32_t,uint32_t) { return 0; }
+extern "C" uint64_t fo2_effect_sequence(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t*,uint32_t) { return 0; }
+extern "C" int fo2_start_material_pass() { return 0; }
+extern "C" uint32_t fo2_effect_scope(uint32_t,uint32_t,uint32_t) { return 0; }
+#else
+extern "C" uint64_t fo2_effect_program(uint32_t device,uint32_t binding,uint32_t vertex) {
+    const int mode=effectEvalMode();
+    if (!mode || !fo2EvaluatingPass()) return 0;
+    auto field=fo2guest::EffectField::program(device,binding,vertex!=0,readSceneGuest);
+    const auto result=fo2SubmitEffectField(field,mode==2);
+    if (result>1) qpcStreak=0;
+    return result;
+}
+
+static uint64_t submitEffectField(uint32_t effect,uint32_t pass,uint32_t entry,uint32_t selector) {
+    const int mode=effectEvalMode();
+    if (!mode || !fo2EvaluatingPass()) return 0;
+    const auto field=fo2guest::EffectField::decode(effect,pass,entry,selector,readSceneGuest,
+        [](uint32_t address,uint32_t bytes) {
+            return bytes-1<=UINT32_MAX-address && memory->readable(address,bytes);
+        });
+    const auto result=fo2SubmitEffectField(field,mode==2);
+    if (result>1) qpcStreak=0;
+    return result;
+}
+
+void fo2CountEffectSequence(uint32_t count);
+extern "C" uint64_t fo2_effect_sequence(uint32_t effect,uint32_t pass,uint32_t entry,
+                                        uint32_t selector,uint32_t* next,uint32_t end) {
+    auto submit=[&](uint32_t address) { return submitEffectField(effect,pass,address,selector); };
+    // Unplanned calls have no validated end. Verification runs the same
+    // cursor as production but yields for every lifted assignment.
+    if (!next) return submit(entry);
+    uint32_t cursor=entry;
+    const auto result=fo2guest::EffectPass::run(cursor,end,submit);
+    *next=cursor;
+    fo2CountEffectSequence((cursor-entry)/32);
+    return result;
+}
+
+bool fo2StartMaterialPass();
+extern "C" int fo2_start_material_pass() {
+    return directStateEnabled() && fo2StartMaterialPass();
+}
+uint32_t fo2QueueEffectScope(const fo2guest::EffectScope&);
+extern "C" uint32_t fo2_effect_scope(uint32_t technique,uint32_t flags,uint32_t restore) {
+    static const bool enabled=[] {
+        const auto* flag=std::getenv("FO2_EFFECT_SCOPES");
+        return !flag || std::strcmp(flag,"0");
+    }();
+    if (!enabled || !directStateEnabled()) return 0;
+    auto scope=fo2guest::EffectScope::decode(technique,flags,restore!=0,[](uint32_t va){return read32(va);});
+    const auto descriptor=fo2QueueEffectScope(scope);
+    if (descriptor) qpcStreak=0;
+    return descriptor;
+}
+
+#endif
+
+bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor);
+extern "C" unsigned fo2_submit_state(uint32_t descriptor,uint32_t method,uint32_t words,
                                       uint32_t stack,const uint32_t* values) {
-    // The same vtable offsets also occur on unrelated game objects.
-    const auto block=fo2guest::blockWords(token,method);
-    if (!block && (method>113 || token!=0x7e002000u+16*method)) return 0;
-    if (!words || words!=(block ? block : fo2guest::stateMethod(method).words) || !directStateEnabled()) return 0;
+    // Slot numbers overlap with unrelated game interfaces.
+    const auto kind=fo2_descriptor_kind(descriptor);
+    const bool block=kind==11 && (method==4 || method==5);
+    const bool recording=kind==2 && method>=59 && method<=61;
+    if (!block && kind!=2) return 0;
+    const auto expected=block ? 1u : recording ? (method==59 ? 3u : method==60 ? 1u : 2u)
+                                               : fo2guest::stateMethod(method).words;
+    if (!words || words!=expected || words>5 || !directStateEnabled()) return 0;
     uint32_t args[5]{};
     if (!values) {
         std::memcpy(args,ptr(stack,words*4),words*4);
         values=args;
     }
-    if (!(block ? fo2QueueBlock(method,values) : fo2QueueState(method,values))) return 0;
+    if (!fo2MatchesDescriptor(values[0],descriptor)) return 0;
+    if (!((block || recording) ? fo2QueueBlock(method,values) : fo2QueueState(method,values))) return 0;
     qpcStreak=0;
     return words*4;
 }
@@ -2837,6 +3043,23 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
     fo2scene::MaterialBatch batch{};
     if (!fo2scene::materialBatch(indexed,topology,start,triangles,int32_t(base),minimum,vertices,batch)) return 0;
     batch.program=sceneGroupProgram;
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+    if (batch.program==fo2scene::GroupProgram::Unknown && !gameMaterials.empty()) {
+        uint32_t wrapper=0,object=0;
+        if (readSceneGuest(0x8e5698,&wrapper,4) && wrapper && wrapper<=UINT32_MAX-0x57 &&
+            readSceneGuest(wrapper+0x54,&object,4)) {
+            auto it=gameMaterials.find(object);
+            if (it!=gameMaterials.end() && it->second.effect.pass.program!=fo2scene::GroupProgram::Unknown) {
+                batch.program=it->second.effect.pass.program;
+                if (verifyMaterialBindings() && batch.program!=fo2guest::activeProgram(readSceneGuest))
+                    throw GuestStop("Native material program mismatch");
+                static thread_local uint64_t hits=0;
+                if ((++hits==1 || hits%10000==0) && std::getenv("FO2_CONTENT_TRACE"))
+                    std::fprintf(stderr,"[FO2 CONTENT] material draws=%llu\n",(unsigned long long)hits);
+            }
+        }
+    }
+#endif
     if (batch.program==fo2scene::GroupProgram::Unknown)
         batch.program=fo2guest::activeProgram(readSceneGuest);
     const auto table=fo2QueueMaterialBatch(device,batch);

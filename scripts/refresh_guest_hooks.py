@@ -1,4 +1,5 @@
 """Add shared runtime hooks to already lifted Zoom game code."""
+import hashlib
 import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -445,6 +446,21 @@ FRAME_END = """    ecx = MEM32(eax); /* 0x005AACBC: mov ecx, dword ptr [eax] */
     RECOMP_FLAGS_IN();"""
 
 
+# Both calls pass SDK 32 to the same import thunk. The probe and the
+# permanent adapter need distinct guest identities, even in native mode.
+ADAPTER_SITES = (('005A5867', '005A5869'), ('005A5A06', '005A5A08'))
+
+
+def direct_adapter(source: str) -> str:
+    for push, call in ADAPTER_SITES:
+        original = (f'    PUSH32(esp, 0x20u); /* 0x{push}: push 0x20 */\n'
+                    f'    RECOMP_CALL(sub_005FFA80); /* 0x{call}: call 0x5ffa80 */\n'
+                    '    RECOMP_FLAGS_IN();')
+        fallback = '\n'.join('    ' + line for line in original.splitlines())
+        source = source.replace(original, '    if (!(eax = FO2_OPEN_ADAPTER())) {\n' + fallback + '\n    }')
+    return source
+
+
 def direct_frame(source: str) -> str:
     boundary = """    if ((ecx = FO2_SCENE_BOUNDARY(eax)) != 0) {
         eax = 0;
@@ -472,9 +488,426 @@ def direct_frame(source: str) -> str:
     return source
 
 
-def refresh_unit(path: Path) -> Path:
+# Decode only method operands. Ordinary memory loads, including reads of
+# resources and unrelated tables, retain the original MEM32 semantics.
+METHOD_OPERAND = re.compile(
+    r'(RECOMP_I(?:CALL|TAIL)(?:_LW)?\((?:-?\d+, )?)MEM32\((e[abcd]x|e[sd]i|ebp)'
+    r'(?: \+ (0x[0-9A-F]+))?\)(?=\))')
+STATE_OPERAND = re.compile(
+    r'(FO2_STATE_(?:ARGS|STACK)\()MEM32\((\w+) \+ (0x[0-9A-F]+)\), (\d+),')
+SLOT = re.compile(r'FO2_SLOT\((\w+),(0x[0-9A-F]+|0)\)')
+
+
+def descriptor_calls(source):
+    def method(m):
+        offset = m[3] or '0'
+        if int(offset, 0) % 4 or int(offset, 0) > 118 * 4:
+            return m[0]
+        return f'{m[1]}FO2_SLOT({m[2]},{offset})'
+
+    def state(m):
+        if int(m[3], 16) != 4 * int(m[4]):
+            raise ValueError(f'Unexpected state offset {m[0]}')
+        return f'{m[1]}{m[2]}, {m[4]},'
+
+    return STATE_OPERAND.sub(state, METHOD_OPERAND.sub(method, source))
+
+
+def original_slots(source):
+    return SLOT.sub(lambda m: f'MEM32({m[1]}' + (f' + {m[2]}' if m[2] != '0' else '') + ')', source)
+
+
+def discard_device_results(source):
+    # The same bounded proof drives the inventory and the rewrite.
+    from graphics_sites import discards_result, instruction
+    lines = source.splitlines(keepends=True)
+    candidates = {}
+    keep = set()
+    for i, line in enumerate(lines):
+        if ' = FO2_DEVICE_DIRECT(' not in line and 'if (FO2_DEVICE_ACTION(' not in line:
+            continue
+        end, address, _ = instruction(lines, i, 'DEVICE_DIRECT')
+        # Recheck previously optimized sites if the following code changed.
+        if 'FO2_DEVICE_ACTION(' in line:
+            load = re.match(r'        (e[abcd]x) = MEM32\(', lines[i+3])
+            if not load:
+                raise ValueError(f'Cannot restore destination at {address:#x}')
+            lines[i] = re.sub(r'if \(FO2_DEVICE_ACTION\((.+)\)\) \{',
+                              rf'if (({load[1]} = FO2_DEVICE_DIRECT(\1)) != 0) {{', line)
+        if discards_result(lines, i, end):
+            candidates.setdefault(address, []).append(i)
+        else:
+            keep.add(address)
+    for address in candidates.keys() - keep:
+        for i in candidates[address]:
+            lines[i] = re.sub(r'if \(\(e[abcd]x = FO2_DEVICE_DIRECT\((.+)\)\) != 0\) \{',
+                              r'if (FO2_DEVICE_ACTION(\1)) {', lines[i])
+    return ''.join(lines)
+
+
+# Hash the full skipped lift, including side effects and branch targets.
+# Regeneration with different instructions requires reviewing both regions.
+EFFECT_SCOPES = (
+    ('B07CAF', 'B07DEB', 'e4a0fe595a1912258a252bdec1d8062707f49796ade67d811233f0a21ed8f149',
+     """    // Existing technique only. The original loop creates cold blocks.
+    {
+        extern uint32_t fo2_effect_scope(uint32_t,uint32_t,uint32_t);
+        uint32_t last=fo2_effect_scope(esi,MEM8(ebx + 0x134),0);
+        if (last) {
+            ecx=last;
+            eax=0;
+            MEM32(ebp - 4)=0;
+            goto L_00B07DEB;
+        }
+    }
+"""),
+    ('AFF33B', 'AFF3CB', 'bebd826c261bd52d7222b58e36c1943d5342d961b9ea8e0c7dbeba132ccb5284',
+     """    {
+        extern uint32_t fo2_effect_scope(uint32_t,uint32_t,uint32_t);
+        uint32_t bits=MEM8(edi + 0x134);
+        uint32_t last=fo2_effect_scope(esi,bits,1);
+        if (last) {
+            ecx=last;
+            eax=0;
+            if (bits & 0x10) {
+                RECOMP_FLAGS_IN();
+            } else {
+                _flag_a=bits << 24;
+                _flag_b=0x10u << 24;
+                _cf=0;
+                _flag_k=FK_NARROW(FK_TEST, 24);
+            }
+            goto L_00AFF3CB;
+        }
+    }
+"""),
+)
+
+
+def direct_effect_scopes(source):
+    for start, end, digest, body in EFFECT_SCOPES:
+        label = f'L_00{start}:\n'
+        terminal = f'L_00{end}:\n'
+        hook = '#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)\n' + body + '#endif\n'
+        clean = source.replace(label + hook, label)
+        region, found, _ = clean.partition(label)[2].partition(terminal)
+        if clean.count(label) != 1 or not found or hashlib.sha256(region.encode()).hexdigest() != digest:
+            raise ValueError(f'Changed D3DX effect region {start}..{end}')
+        source = clean.replace(label, label + hook)
+    # Only the BeginPass evaluator. CommitChanges and cold compilation
+    # have other callers of the same routine and must stay independent.
+    call = '    RECOMP_CALL(sub_00B08892); /* 0x00B09B73: call 0xb08892 */\n'
+    begin = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    extern int fo2_start_material_pass(void);
+    extern void fo2_finish_material_pass(void);
+    int fo2_collecting_pass = fo2_start_material_pass();
+#endif
+"""
+    end = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    if (fo2_collecting_pass) fo2_finish_material_pass();
+#endif
+"""
+    clean = source.replace(begin + call + end, call)
+    if clean.count(call) != 1 or call + '    RECOMP_FLAGS_IN();' not in clean:
+        raise ValueError('Changed D3DX BeginPass evaluator')
+    return direct_effect_field(clean.replace(call, begin + call + end))
+
+
+# The local plan lives in sub_00B08892's stack frame so recursive passes
+# cannot overwrite one another. Keep a single copy of each field handler.
+PASS_FLOW = (
+    ('    PUSH32(esp, esi); /* 0x00B08916: push esi */\n', """    extern uint64_t fo2_material_stage(uint32_t,uint32_t);
+    extern void fo2_verify_effect_field(uint32_t,uint32_t,uint32_t);
+    uint64_t stageResult=passMode && matchedPass ? fo2_material_stage(edi,esi) : 0;
+    if (stageResult>1) {
+        esp+=4;
+        ecx=(uint32_t)stageResult;
+        edx=(uint32_t)(stageResult>>32);
+        _flag_a=_flag_b=1u<<16;
+        _cf=0;
+        _flag_k=FK_NARROW(FK_CMP,16);
+        goto L_00B0897A;
+    }
+"""),
+    ('    RECOMP_CALL(sub_00B0852D); /* 0x00B08919: call 0xb0852d */\n    RECOMP_FLAGS_IN();\n',
+     """    if (stageResult==1) fo2_verify_effect_field(ecx,edx,MEM32(edi + 0x28));
+"""),
+    ('L_00B088F6:\n', """    {
+    extern int fo2_plan_effect_pass(uint32_t,uint32_t,uint32_t*,uint32_t*,uint32_t*,uint32_t*,uint32_t*,int*);
+    extern void fo2_finish_effect_pass(int,int,int);
+    uint32_t parentRevision,passThreshold,currentRevision,nextField,endField;
+    int shaderPass,seenShader=0,matchedPass=1;
+    int passMode=fo2_plan_effect_pass(edi,esi,&parentRevision,&passThreshold,&currentRevision,
+                                       &nextField,&endField,&shaderPass);
+    if (passMode==1) {
+        MEM32(ebp - 4)=parentRevision;
+        MEM32(edi + 0x34)=passThreshold;
+        MEM32(esi + 0x10)=currentRevision;
+        if (shaderPass) {
+            eax=currentRevision;
+            _flag_a=(uint32_t)MEM8(esi + 12)<<24;
+            _flag_b=2u<<24;
+            _flag_k=FK_NARROW(FK_TEST,24);
+            _cf=0;
+            goto L_00B08916;
+        }
+        ebx=endField;
+        eax=nextField;
+        MEM32(ebp + 8)=nextField;
+        goto fo2_pass_test;
+    }
+"""),
+    ('L_00B08916:\n', """    if (passMode) {
+        seenShader=1;
+        matchedPass=shaderPass && MEM32(edi + 0x34)==passThreshold && MEM32(esi + 16)==currentRevision;
+    }
+"""),
+    ('L_00B08933:\n', """    if (passMode) {
+        matchedPass=matchedPass && !shaderPass && nextField!=endField && MEM32(ebp + 8)==nextField &&
+                    MEM32(edi + 0x34)==passThreshold && MEM32(esi + 16)==currentRevision;
+    }
+"""),
+    ('            if (result==1) fo2_verify_effect_field(ecx,edx,eax);\n        }\n    }\n#endif\n', """    if (passMode==1) {
+        MEM32(ebp + 8)=nextField;
+fo2_pass_test:
+        _flag_a=nextField;
+        _flag_b=endField;
+        _cf=nextField<endField;
+        _flag_k=FK_CMP;
+        RECOMP_BACKEDGE();
+        if (nextField!=endField) goto L_00B08933;
+        goto L_00B0897A;
+    }
+"""),
+    ('L_00B0897A:\n', """    if (passMode) {
+        matchedPass=matchedPass && seenShader==shaderPass && nextField==endField &&
+                    MEM32(edi + 0x34)==passThreshold && MEM32(esi + 16)==currentRevision &&
+                    (shaderPass || MEM32(ebp + 8)==endField);
+    }
+"""),
+    ('    MEM32(edi + 0x34) = eax; /* 0x00B0897D: mov dword ptr [edi + 0x34], eax */\n',
+     """    if (passMode) fo2_finish_effect_pass(shaderPass,passMode==2,
+                                          matchedPass && eax==parentRevision && MEM32(edi + 0x34)==parentRevision);
+    }
+"""),
+)
+
+
+def pass_flow(source, install):
+    for anchor, body in PASS_FLOW:
+        hook = '#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)\n' + body + '#endif\n'
+        if install:
+            if source.count(anchor) != 1:
+                raise ValueError('Changed D3DX pass control flow')
+            source = source.replace(anchor, anchor + hook)
+        else:
+            if anchor == 'L_00B08933:\n':
+                # Earlier hooks advanced before submitting one field.
+                source = source.replace(anchor + hook.replace('    }\n#endif', '        nextField+=32;\n    }\n#endif'), anchor)
+            source = source.replace(anchor + hook, anchor)
+    return source
+
+
+def direct_effect_field(source):
+    source = pass_flow(source, False)
+    # Verify both the loop site and the actual evaluator, including its epilogue.
+    call = """    PUSH32(esp, MEM32(ebp + 0xC)); /* 0x00B08933: push dword ptr [ebp + 0xc] */
+    ecx = edi; /* 0x00B08936: mov ecx, edi */
+    PUSH32(esp, MEM32(ebp + 0x8)); /* 0x00B08938: push dword ptr [ebp + 8] */
+    PUSH32(esp, esi); /* 0x00B0893B: push esi */
+    RECOMP_CALL(sub_00B0898C); /* 0x00B0893C: call 0xb0898c */
+    RECOMP_FLAGS_IN();
+"""
+    hook = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    {
+        extern uint64_t fo2_effect_field(uint32_t,uint32_t,uint32_t,uint32_t);
+        extern void fo2_verify_effect_field(uint32_t,uint32_t,uint32_t);
+        uint64_t result=fo2_effect_field(edi,esi,MEM32(ebp + 8),MEM32(ebp + 12));
+        if (result>1) {
+            eax=0;
+            ecx=(uint32_t)result;
+            edx=(uint32_t)(result>>32);
+        } else {
+#endif
+""" + call + """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+            if (result==1) fo2_verify_effect_field(ecx,edx,eax);
+        }
+    }
+#endif
+"""
+    # Accept the previous field-only hook in an incremental checkout.
+    clean = source.replace(hook, call)
+    nested = """        extern void fo2_verify_nested_pass(uint32_t);
+        if (result>2 && !(uint32_t)result) {
+            edx=MEM32(MEM32(ebp + 8) + 0x1A);
+            eax=edx*0x6C;
+            PUSH32(esp,0xFFFFu);
+            PUSH32(esp,(uint32_t)(result>>32));
+            ecx=edi;
+            RECOMP_CALL(sub_00B08892);
+            RECOMP_FLAGS_IN();
+            if ((int32_t)MEM32(edi + 0x28)>=0) MEM32(edi + 0x28)=0;
+            eax=0;
+        } else if (result>2) {
+"""
+    hook = hook.replace('        if (result>1) {\n', nested).replace(
+        '            if (result==1)', '            if (result==2) fo2_verify_nested_pass(0);\n            if (result==1)')
+    observe = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    {
+        extern void fo2_verify_nested_pass(uint32_t);
+        fo2_verify_nested_pass(ecx);
+    }
+#endif
+"""
+    label = 'L_00B09434:\n'
+    clean = clean.replace(hook, call).replace(label + observe, label)
+    # Strip the previous single-field hook above as well as the current
+    # sequence hook. Only validated plans expose a cursor to the host.
+    hook = hook.replace('fo2_effect_field(uint32_t,uint32_t,uint32_t,uint32_t);',
+                        'fo2_effect_sequence(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t*,uint32_t);').replace(
+        'uint64_t result=fo2_effect_field(edi,esi,MEM32(ebp + 8),MEM32(ebp + 12));',
+        '''uint64_t result=fo2_effect_sequence(edi,esi,MEM32(ebp + 8),MEM32(ebp + 12),
+                                            passMode ? &nextField : 0,passMode ? endField : 0);
+        if (passMode==1) MEM32(ebp + 8)=nextField-32;''')
+    clean = clean.replace(hook, call)
+    setup = clean.partition('L_00B088F6:')[2].partition('L_00B08933:')[0]
+    if hashlib.sha256(setup.encode()).hexdigest() != '79d64c3b520e2b55e88d0004601f1b6bd141b112631305be96d49f1e71c7a712':
+        raise ValueError('Changed D3DX pass setup')
+    deps = clean.partition('void sub_00AFF4F2(void) {')[2].partition('void sub_00AFF52D(void) {')[0]
+    if hashlib.sha256(deps.encode()).hexdigest() != 'e95570bb33f1b0866f6bdcd94c6dfa44f87fc7dc40b620898e00065054767a54':
+        raise ValueError('Changed D3DX dependency walk')
+    body = clean.partition('L_00B08933:')[2].partition('void sub_00B096EA(void) {')[0]
+    digest = "acbd0874a9a2571124bce3236a348b91ff334e1e465c1fe3823e3595a1a2c607"
+    if clean.count(call) != 1 or hashlib.sha256(body.encode()).hexdigest() != digest:
+        raise ValueError('Changed D3DX field evaluator')
+    source = direct_pass_program(clean.replace(call, hook).replace(label, label + observe))
+    stage = source.partition('void sub_00B0852D(void) {')[2].partition('void sub_00B08892(void) {')[0]
+    if hashlib.sha256(('void sub_00B0852D(void) {' + stage).encode()).hexdigest() != '57d973707f8d8bba984b2e0d5e3fc5f335ba78ff8f12129db986a15fa138bb38':
+        raise ValueError('Changed D3DX shader stage evaluator')
+    return pass_flow(source, True)
+
+
+def direct_pass_program(source):
+    # The lift has already checked the shader revision at B08557. Keep
+    # the original error propagation and remaining parameters at B08577.
+    start, end = 'L_00B08559:\n', 'L_00B08577:\n'
+    before = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    {
+        extern uint64_t fo2_effect_program(uint32_t,uint32_t,uint32_t);
+        extern void fo2_verify_effect_field(uint32_t,uint32_t,uint32_t);
+        uint64_t program=fo2_effect_program(MEM32(esi + 8),MEM32(edi + 0x1A),eax);
+        if (program>1) {
+            eax=0;
+            ecx=(uint32_t)program;
+            edx=(uint32_t)(program>>32);
+            goto L_00B08577;
+        }
+#endif
+"""
+    after = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+        if (program==1) fo2_verify_effect_field(ecx,edx,eax);
+    }
+#endif
+"""
+    clean = source.replace(start + before, start).replace(end + after, end)
+    region = clean.partition(start)[2].partition(end)[0]
+    digest = "10bbef56ba8c53c26dc1a0626e425622b10d90e7df4351c0446b3410ec9eac49"
+    if clean.count(start)!=1 or clean.count(end)!=1 or hashlib.sha256(region.encode()).hexdigest()!=digest:
+        raise ValueError('Changed D3DX program binding')
+    return clean.replace(start, start + before).replace(end, end + after)
+
+
+def direct_material_registers(source):
+    start = 'L_005B11AA:\n'
+    end = '    MEM32(0x8E5DFC) = edi; /* 0x005B13C0: mov dword ptr [0x8e5dfc], edi */\n'
+    before = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    {
+        extern uint32_t fo2_material_registers(uint32_t);
+        extern void fo2_verify_material_registers(uint32_t,uint32_t,uint32_t);
+        uint32_t descriptor=fo2_material_registers(edi);
+        if (descriptor>1) {
+            // Recover the scratch registers and the last compare/test.
+            _cf=0;
+            if (esi==eax) {
+                _flag_a=esi;
+                _flag_b=eax;
+                _flag_k=FK_CMP;
+            } else {
+                _flag_a=_flag_b=MEM32(0x8E5DF0);
+                _flag_k=FK_TEST;
+                ecx=_flag_a ? descriptor : MEM32(0x8E570C);
+            }
+            eax=0;
+            edx=descriptor;
+        } else {
+#endif
+"""
+    after = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+            if (descriptor==1) fo2_verify_material_registers(ecx,edx,eax);
+        }
+    }
+#endif
+"""
+    clean = source.replace(start + before, start).replace(after + end, end)
+    region = start + clean.partition(start)[2].partition(end)[0]
+    digest = '072bb97a69db25c8acdc005a9ae8706e7da108ebb80fe931d995a4af91d98ab6'
+    if clean.count(start)!=1 or clean.count(end)!=1 or hashlib.sha256(region.encode()).hexdigest()!=digest:
+        raise ValueError('Changed game material registers')
+    return clean.replace(start, start + before).replace(end, after + end)
+
+
+def direct_game_registers(source, transforms):
+    if transforms:
+        start = 'L_005A6D33:\n'
+        end = 'L_005A6EDB:\n'
+        digest = '9cede5242be7bda1198d97711d2fd35533f98060e45ea7817d75450a64e176f8'
+        success = """            MEM32(0x8E5DF4)=0;
+            MEM32(0x8E5E04)=0;
+            edx=esp;
+"""
+    else:
+        start = '    eax = MEM32(0x8E5710); /* 0x005ACE95: mov eax, dword ptr [0x8e5710] */\n'
+        end = '    ebx = MEM32(ebx + 0x54); /* 0x005ACED8: mov ebx, dword ptr [ebx + 0x54] */\n'
+        digest = '3a02181617cbee639112a1d289dba4f809acfcb08c03739deb334d598d9f7e96'
+        success = '            edx=MEM32(0x8E5718);\n'
+    before = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    {
+        extern uint32_t fo2_effect_registers(uint32_t);
+        extern void fo2_verify_effect_registers(uint32_t,uint32_t,uint32_t,uint32_t);
+        uint32_t bank=fo2_effect_registers(""" + ('esp' if transforms else '0') + """);
+        if (bank>1) {
+            eax=0;
+            ecx=bank;
+""" + success + """        } else {
+#endif
+"""
+    after = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+            if (bank==1) fo2_verify_effect_registers(ecx,edx,eax,esp);
+        }
+    }
+#endif
+"""
+    clean = source.replace(start + before, start) if transforms else source.replace(before + start, start)
+    clean = clean.replace(after + end, end)
+    region = start + clean.partition(start)[2].partition(end)[0]
+    if clean.count(start)!=1 or clean.count(end)!=1 or hashlib.sha256(region.encode()).hexdigest()!=digest:
+        raise ValueError('Changed game register producer')
+    return clean.replace(start, start + before if transforms else before + start).replace(end, after + end)
+
+
+def check_matrix_helpers(source):
+    for name, digest in (
+        ('0052A250', '93499c689e3ea86444e275ced77c9a899f1965840835c0c872f80d78ab2eea47'),
+        ('0052AA70', 'f299a437310d88062721c856827a7fbd37eab5ef4c012cc7b7ef31c7342b6cc4'),
+    ):
+        body = source.partition('void sub_' + name + '(void) {')[2].partition('\n}')[0]
+        if hashlib.sha256(body.encode()).hexdigest()!=digest:
+            raise ValueError('Changed game matrix helper ' + name)
+
+
+def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
-    updated = source
+    updated = original_slots(source) if descriptors else source
     sites = SHARED_HOOKS.get(path.name, {})
     for address, statement in sites.items():
         instruction = '    ' + statement
@@ -493,7 +926,7 @@ def refresh_unit(path: Path) -> Path:
         tail = clean.partition(start + end)[2].partition('\n}')[0]
         if clean.count(start + end) != 1 or 'L_005AA71C:' not in tail:
             raise ValueError(f'Missing guest postprocess block in {path}')
-        updated = direct_frame(clean.replace(start + end, start + hook + end))
+        updated = direct_adapter(direct_frame(clean.replace(start + end, start + hook + end)))
     if path.name == 'recomp_0024.c':
         updated = direct_resources(direct_ranges(updated, path))
     if path.name in STATE_UNITS:
@@ -510,6 +943,18 @@ def refresh_unit(path: Path) -> Path:
         updated = direct_references(updated, SETUP_REFS[path.name])
     if path.name in SURFACE_UNITS:
         updated = direct_surfaces(updated)
+    if descriptors:
+        if path.name in STATE_UNITS:
+            updated = discard_device_results(updated)
+        updated = descriptor_calls(updated)
+        if path.name == "d3dx_recomp_0020.c":
+            updated = direct_effect_scopes(updated)
+        if path.name in ('recomp_0023.c', 'recomp_0024.c'):
+            updated = direct_game_registers(updated, path.name=='recomp_0023.c')
+        if path.name=='recomp_0024.c':
+            updated = direct_material_registers(updated)
+        if path.name=='recomp_0017.c':
+            check_matrix_helpers(updated)
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)
@@ -518,4 +963,6 @@ def refresh_unit(path: Path) -> Path:
 
 
 def refresh(folder: Path) -> list[Path]:
-    return [refresh_unit(folder / unit) for unit in sorted(STATE_UNITS | REFERENCE_UNITS | SURFACE_UNITS | SHARED_HOOKS.keys())]
+    required = STATE_UNITS | REFERENCE_UNITS | SURFACE_UNITS | SHARED_HOOKS.keys()
+    paths = {folder / unit for unit in required} | set(folder.glob('*recomp_*.c'))
+    return [refresh_unit(path, descriptors=True) for path in sorted(paths)]

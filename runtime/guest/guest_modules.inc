@@ -1,7 +1,5 @@
-// Game DLLs that run as lifted code next to the exe. NFSU2 had server.dll (LoadLibrary'd for LAN races);
-// FlatOut 2 imports d3dx9_30.dll statically (D3DXCreateEffect compiles its HLSL effects at run time), so
-// its IAT slots are bound to the lifted DLL's exports once the guest stack exists (bindGuestModuleImports).
-//
+// The Mac player binds all three game imports to host implementations.
+// Headless compilation, explicit reference checks and iOS use the lifted DLL.
 // Lifted code bakes absolute addresses, so each DLL is lifted (run_lift.py
 // --prefix) from a copy relocated to a fixed guest base (prepare_module.py) and
 // mapped here at that same base: the original file from the game folder, with
@@ -119,10 +117,36 @@ bool freeGuestModule(uint32_t handle){
     guestModules.erase(handle);
     return true;
 }
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+#include "effect_cache.inc"
+#endif
 // The exe's static imports from a lifted DLL (recorded by bindImports): mapped and DllMain'd once the guest stack
 // exists, then each IAT slot gets the export's own VA, so calls go straight into the lifted code.
 void bindGuestModuleImports(){
     for(auto& pending:pendingModuleImports){
+#if defined(FO2_METAL) && defined(NFS_R36S)
+        if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXSaveSurfaceToFileA") {
+            write32(pending.slot,importBase+uint32_t(imports.size())*16);
+            imports.push_back({pending.dll+"!"+pending.name,saveSurfaceBitmap});
+            continue;
+        }
+#endif
+#if defined(FO2_METAL) && defined(__APPLE__)
+        if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXLoadSurfaceFromMemory") {
+            write32(pending.slot,importBase+uint32_t(imports.size())*16);
+            imports.push_back({pending.dll+"!"+pending.name,loadGameSurface});
+            continue;
+        }
+#endif
+#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+        if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXCreateEffect") {
+            // The game import now creates a prepared material directly.
+            write32(pending.slot,importBase+uint32_t(imports.size())*16);
+            imports.push_back({pending.dll+"!"+pending.name,createGameEffect});
+            installMaterialMethods();
+            continue;
+        }
+#endif
         uint32_t handle=guestModuleHandle(pending.dll);
         if(!handle&&!(handle=loadGuestModule(pending.dll))){
             // A build without the DLL's lifted code: the import stops with its name only if it is called.
@@ -131,18 +155,10 @@ void bindGuestModuleImports(){
         }
         uint32_t va;
         if(!guestModuleExport(handle,pending.name,va))throw GuestStop(pending.dll+" has no export "+pending.name);
-#if defined(FO2_METAL) && defined(__APPLE__)
-        if(pending.dll=="d3dx9_30.dll"&&pending.name=="D3DXLoadSurfaceFromMemory"&&
-           va==0x00abe805u&&startupSurfaceCacheEnabled()){
-            liftedLoadSurface=va;
-            va=importBase+uint32_t(imports.size())*16;
-            imports.push_back({pending.dll+"!"+pending.name,loadStartupSurface});
-        }
-#endif
         write32(pending.slot,va);
     }
     if(!pendingModuleImports.empty())
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","%zu imports bound to lifted DLL exports",pendingModuleImports.size());
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","%zu guest module imports resolved",pendingModuleImports.size());
     pendingModuleImports.clear();
 }
 

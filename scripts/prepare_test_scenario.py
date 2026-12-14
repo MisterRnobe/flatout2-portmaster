@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ('FlatOut2.exe', 'd3dx9_30.dll', 'data.bfs', 'zoom_platform.bfs')
+ASSETS = ('FlatOut2.exe', 'data.bfs', 'zoom_platform.bfs')
 
 def copy_asset(source: Path, target: Path):
     # The guest confines resolved paths to its game root: external symlinks fail.
@@ -45,6 +45,9 @@ def prepare(source: Path, session: Path, seed: Path) -> Path:
     target.mkdir(parents=True)
     for name in ASSETS:
         copy_asset(source / name, target / name)
+    # Optional for the Mac player, used by reference tests and iOS.
+    if (source / 'd3dx9_30.dll').is_file():
+        copy_asset(source / 'd3dx9_30.dll', target / 'd3dx9_30.dll')
     shutil.copy2(source / 'filesystem', target / 'filesystem')
     shutil.copytree(seed, target / 'Savegame')
     return target

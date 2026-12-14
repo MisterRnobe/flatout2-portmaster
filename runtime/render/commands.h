@@ -179,6 +179,9 @@ class Renderer {
   std::unique_ptr<Impl> impl;
 
 public:
+  // Called on the render thread after the host has prepared the window.
+  // A null window selects the offscreen renderer used by GPU checks.
+  static std::shared_ptr<Renderer> open(void *sdlWindow);
   Renderer();
   ~Renderer();
   Renderer(const Renderer &) = delete;

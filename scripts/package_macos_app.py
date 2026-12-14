@@ -12,7 +12,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ['FlatOut2.exe', 'd3dx9_30.dll', 'filesystem', 'data.bfs', 'zoom_platform.bfs']
+ASSETS = ['FlatOut2.exe', 'filesystem', 'data.bfs', 'zoom_platform.bfs']
 
 
 def run(*args, **kwargs):
@@ -65,6 +65,7 @@ def package(output):
         folder.mkdir(parents=True, exist_ok=True)
     engine = macos/'fo2'
     copy(ROOT/'work/production/fo2', engine)
+    copy(ROOT/'work/production/fo2-materials.bin', resources/'fo2-materials.bin')
     for source, name in [(ROOT/'work/portable-sdk/lib/libSDL2-2.0.0.dylib', 'libSDL2-2.0.0.dylib'),
                          (ROOT/'work/portable-sdk/lib/libSDL3.0.dylib', 'libSDL3.dylib'),
                          (ROOT/'work/macos/lib/libavcodec.62.dylib', 'libavcodec.62.dylib'),

@@ -10,16 +10,23 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--renderer',choices=['metal'],help=argparse.SUPPRESS)
 parser.add_argument('--production',action='store_true',help='Build the player-facing Metal executable')
 parser.add_argument('--host-only',action='store_true')
+parser.add_argument('--graphics-sites',action='store_true',help='Build a separate instrumented production binary for graphics_sites.py')
 parser.add_argument('--sanitize-address',action='store_true',help='Build an isolated Metal host memory diagnostic executable')
+assets=parser.add_mutually_exclusive_group()
+assets.add_argument('--prepare-content',type=Path,metavar='GAMEDATA',
+                    help='Compile local effects, native materials, texture levels and model streams')
+assets.add_argument('--prepare-effects',type=Path,metavar='GAMEDATA',
+                    help='Override the gamedata directory for the required material pack')
 args=parser.parse_args()
+if args.graphics_sites and (not args.production or args.sanitize_address or args.host_only):
+    parser.error('--graphics-sites requires --production and a dedicated guest build')
 guestbase='0x200000000000ULL' if args.sanitize_address else '0x10000000000ULL'
 guestobj=root/'work/metal/obj-asan-guest' if args.sanitize_address else root/'work/macos/obj'
 if args.production and args.sanitize_address: parser.error('--production requires the regular Metal renderer')
-subprocess.run([sys.executable,str(root/'scripts/generate_metal_interfaces.py')],check=True)
 out=root/'work/macos'; obj=root/'work/metal/obj'
 if args.production: obj=root/'work/production/obj'
 if args.sanitize_address: obj=root/'work/metal/obj-asan'
-rt=root/'runtime';sdk=rt/'sdk/include';dx=sdk/'dxvk/native';mojo=root/'third_party/mojoshader';gen=root/'work/gen'
+rt=root/'runtime';sdk=rt/'sdk/include';mojo=root/'third_party/mojoshader';gen=root/'work/gen'
 cc=os.environ.get('CC','/opt/homebrew/opt/llvm/bin/clang'); cxx=os.environ.get('CXX','/opt/homebrew/opt/llvm/bin/clang++')
 common=['-arch','arm64','-mmacosx-version-min=13.0','-O2','-DNDEBUG','-D_DARWIN_C_SOURCE','-fno-strict-aliasing','-ffp-contract=off','-include',str(rt/'host/macos_compat.h')]
 if args.sanitize_address: common += ['-O1','-g','-fno-omit-frame-pointer','-fno-optimize-sibling-calls','-fsanitize=address','-DFO2_ADDRESS_SANITIZER=1']
@@ -28,7 +35,7 @@ def inc(paths):return ['-I'+str(p) for p in paths]
 def defs(names):return ['-D'+s for s in names]
 mojodef+=['-DSUPPORT_PROFILE_METAL=1']+['-DSUPPORT_PROFILE_'+x+'=0' for x in ['GLSL','GLSL120','GLSLES','GLSLES3']]
 appdef=defs(['RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','NFS_PARALLEL_GUEST','NFS_FIXED_GUEST_BASE='+guestbase,'NFS_R36S','FO2_METAL','NFS_D3D9_BACKEND','NFS_SDL_AUDIO','RECOMP_STRICT_ICALL','RECOMP_X87_WINDOW','FO2_D3DX_LIFTED'])
-appinc=inc([sdk/'dxvk',rt/'host',rt/'guest',rt/'native',out/'include',sdk/'recomp32',sdk/'win32hle','/opt/homebrew/include','/opt/homebrew/include/SDL2',sdk,gen,root/'work/metal/include'])+sum((['-isystem',str(p)] for p in [dx,dx/'windows',dx/'directx']),[])
+appinc=inc([rt/'host',rt/'guest',rt/'native',out/'include',sdk/'recomp32',sdk/'win32hle','/opt/homebrew/include','/opt/homebrew/include/SDL2',sdk,gen])
 if args.production:
     appdef+=defs(['FO2_PRODUCTION','FO2_NATIVE_ONLY'])
 else:
@@ -45,6 +52,10 @@ if not args.production:
         units.append((mojo/src,mojodef+inc([mojo])))
 guestflags=defs(['NFS_FIXED_GUEST_BASE='+guestbase,'RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','RECOMP_STRICT_ICALL','RECOMP_LOCAL_REGS','RECOMP_X87_WINDOW','RECOMP_MEM_QUAL=','NFS_X87_LOCAL','NFS_X87_LW'])+['-fno-math-errno','-fno-stack-protector','-w','-fwrapv','-fexceptions','-g0','-fvisibility=hidden','-include',str(rt/'guest/arm64_guest.h')]+inc([out/'include',sdk/'recomp32',gen])
 guest_sources=sorted(gen.glob('*recomp_*.c'))
+if args.graphics_sites:
+    obj=guestobj=root/'work/graphics-sites/obj'
+    guestflags+=['-include',str(rt/'guest/graphics_sites.h')]
+    units=[(src,flags+['-DFO2_GRAPHICS_SITES']) for src,flags in units]
 if not guest_sources:
     raise SystemExit('Run scripts/lift_macos.py to generate the guest sources first')
 refreshed_units=refresh_guest_hooks(gen)
@@ -72,12 +83,21 @@ def compile_unit(unit):
         flags=flags+['-DFO2_SPRITE_BATCHES=1']
     if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0023'):
         flags=flags+['-DFO2_RT_SCENE_OBSERVER=1']
-    deps=[src,Path(__file__),rt/'guest/arm64_guest.h',rt/'host/macos_compat.h',*list((out/'include').glob('*.h')),*list(gen.glob('*.h'))]
+    deps=[src,Path(__file__),rt/'guest/arm64_guest.h',rt/'guest/graphics_descriptor.h',rt/'host/macos_compat.h',*list((out/'include').glob('*.h')),*list(gen.glob('*.h'))]
     # Host headers change often during porting; generated sources are stable between lifts.
+    material_unit = src.parent == gen and src.name == 'recomp_0024.c'
+    if material_unit: deps.append(root/'scripts/material_calls.py')
+    if args.graphics_sites: deps.append(rt/'guest/graphics_sites.h')
     if src.parent==gen and dest.exists() and dest.stat().st_mtime>max(p.stat().st_mtime for p in deps): return dest
+    compile_src=src
+    if material_unit:
+        # Keep the shared lift unchanged for iOS.
+        from material_calls import direct_material_calls
+        compile_src=unitobj/'recomp_0024_materials.c'
+        compile_src.write_text(direct_material_calls(src.read_text()))
     cpp=src.suffix in ('.cpp','.mm')
     with log.open('w') as f:
-        result=subprocess.run([cxx if cpp else cc,*(common if src.parent!=gen else [f for f in common if f not in ['-fsanitize=address','-DFO2_ADDRESS_SANITIZER=1']]),*(['-std=c++17'] if cpp else []),*flags,'-c',str(src),'-o',str(dest)+'.tmp'],stdout=f,stderr=f)
+        result=subprocess.run([cxx if cpp else cc,*(common if src.parent!=gen else [f for f in common if f not in ['-fsanitize=address','-DFO2_ADDRESS_SANITIZER=1']]),*(['-std=c++17'] if cpp else []),*flags,'-c',str(compile_src),'-o',str(dest)+'.tmp'],stdout=f,stderr=f)
     if result.returncode:
         print(log.read_text()[-10000:],file=sys.stderr,flush=True)
         raise RuntimeError('compile failed: '+str(src))
@@ -89,6 +109,7 @@ if reuse_guest:
     objects+=guest_objects
 binary=root/'work/metal/fo2-metal'
 if args.production: binary=root/'work/production/fo2'
+if args.graphics_sites: binary=root/'work/graphics-sites/fo2'
 if args.sanitize_address: binary=root/'work/metal/fo2-metal-asan'
 sdl=root/'work/portable-sdk/lib/libSDL2-2.0.0.dylib'
 sdlflags=[str(sdl),'-Wl,-rpath,'+str(sdl.parent)] if sdl.exists() else ['-L/opt/homebrew/lib','-lSDL2']
@@ -100,3 +121,9 @@ for name in ['libavcodec.62.dylib','libavutil.60.dylib']:
     if source.exists():shutil.copy2(source,binary.parent/'lib'/name)
 subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
 print('Built '+str(binary))
+if args.prepare_content:
+    from prepare_content import prepare_player
+    prepare_player(binary, args.prepare_content.resolve())
+else:
+    from prepare_effects import prepare
+    prepare(binary, (args.prepare_effects or root/"gamedata").resolve())

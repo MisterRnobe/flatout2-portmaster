@@ -1,8 +1,9 @@
 #pragma once
-#include <d3d9.h>
+#include "../guest/graphics_abi.h"
 #include <stdexcept>
 #include <string>
 namespace fo2metal {
+using namespace fo2guest::gfx;
 struct FFPStage {
   DWORD colorOp, colorArg0, colorArg1, colorArg2;
   DWORD alphaOp, alphaArg0, alphaArg1, alphaArg2;

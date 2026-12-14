@@ -635,7 +635,7 @@ including this selector. The race strict-mode counters are separate.
 
 The engine and lifted D3DX effect code can submit texture, program,
 constant and pipeline changes through the same encoder as recorded effect
-replay. A verified device token and argument count are required. Simple
+replay. A verified device descriptor and argument count are required. Simple
 consecutive pushes become local C arguments. Split control flow keeps the
 original stack arguments. Recording and pass tracking retain their hooks.
 Set `FO2_DIRECT_STATE=0` to disable these producer shortcuts for comparison.
@@ -664,8 +664,9 @@ With `FO2_SCENE_INVENTORY=1`, `[FO2 STATE]` reports accepted direct calls
 The counts cover different stages and should not be added together.
 `blocks` counts queued state-block commands, `cached` counts local state
 reads and `reads` counts ordered adapter queries.
-`legacy` counts light and clip-plane setters routed to synchronous compatibility
-handling. Software vertex processing stays disabled. `[FO2 INPUT]` details rejected material slots during strict runs.
+`legacy` counts ignored fixed-function light and clip-plane setters. Their
+first use per slot is logged. Software vertex processing stays disabled.
+`[FO2 INPUT]` details rejected material slots during strict runs.
 
 The lifted engine submits stream-zero bindings directly at `0x005AB659`,
 `0x005AD55A` and `0x005AD5F6`, and index bindings at `0x005AB68A` and
@@ -692,7 +693,7 @@ The quad flush at `0x005AB6E1` and the mesh draws at `0x005AD582` and
 `0x005AD64E` submit mesh ranges directly from the lifted engine. The fast
 branch reads the fields before argument pushes, preserves the engine's
 draw-cache writes and builds a `MaterialBatch` without a guest device
-call or stack argument decoding. The device token and handle guard the
+call or stack argument decoding. The device descriptor and handle guard the
 route. The hook refresher matches the entire original instruction sequence
 and rejects changed offsets. The game
 still sets up texture and effect state. The batch owns its
@@ -820,8 +821,10 @@ Recording a state block leaves live shader
 bindings untouched. Applying it restores only the recorded constant ranges.
 Only builds with the compatibility path translate bytecode for other draws.
 
-`runtime/guest/material_parameters.h` maps the original register layout to
-`runtime/render/material_parameters.h`. Sprite shaders receive clip rows
+`runtime/guest/material_update.h` translates writes into named properties
+in `runtime/render/material_state.h`. The draw builders pack the properties
+into the layouts in `runtime/render/material_parameters.h`. The older reader
+in `runtime/guest/material_parameters.h` supplies reference fixtures. Sprite shaders receive clip rows
 and a tint. Overlay passes use clip rows, visibility or filter weights
 according to the selected program. Ordinary lit vertex shaders receive transform rows, ambient
 lighting, light direction, eye position and material-specific factors.
@@ -1026,8 +1029,8 @@ Present is outside the report.
 - `shortcut` counts successful cached device and reference calls.
 - `deferred` counts calls accepted by the general queue path, including
   filtered calls, immediate answers and effect replay.
-- `sync` counts the synchronous dispatcher, including resource and surface
-  fallbacks. Rejected queue attempts do not add another count.
+- `sync` counts indirect calls that need a result after the producer
+  declines them. Some can be answered locally without waiting for the GPU.
 - `hud` counts accepted replay operations separately from recording.
 - `factory` records Direct3DCreate9.
 
@@ -1036,13 +1039,580 @@ Direct scene commands, native state submissions and internal backend calls
 are outside its scope. Use `FO2_SCENE_INVENTORY=1` for direct path counters.
 Logging adds synchronization and per-frame I/O. Disable it for timing runs.
 
-The startup hooks validate the receiver and its method table before reading
+The startup hooks validate the receiver and its descriptor before reading
 the remaining stack arguments. For example, slot 4 consumes one word for
 the adapter and three for a shader. A handled call returns the consumed
 byte count in the high word even when its status is zero. Returning zero
 for the whole pair would run the original call again.
 
-The inventory still reports the two adapter factory requests during startup.
 Direct setup and upload sites can use compatibility objects internally.
 A clean race interval only establishes that the guest did not go through
 the measured dispatcher paths in that interval.
+
+### Renderer startup
+
+The native Metal build recognizes the two SDK 32 adapter requests in
+the lifted game. Each gets its own guest handle. Only the later device
+request opens a renderer on the render thread, after the host has prepared
+the window. The compatibility device takes ownership of that renderer.
+A headless GPU check can open the same renderer with a null window.
+
+With the direct hooks enabled, the adapter requests bypass the original
+import. With `FO2_DIRECT_STATE=0`, the inventory should show two factory
+requests through the import. Both routes use the same Metal initialization.
+The legacy import name remains available to the guest.
+
+### Guest graphics ABI
+
+The macOS and iOS build definitions no longer generate COM stubs or
+include DXVK headers. The inventory script still reads the bundled
+header offline to name slots in historical logs.
+
+`runtime/guest/graphics_abi.h` records numeric keys, status codes and
+layouts shared with the lifted game. Pointer-bearing records for mapped
+pixels and presentation parameters are host-only. The bridge translates
+the guest addresses explicitly. `graphics_handles.h` defines the host
+objects behind the handle table. Their C++ method order is independent
+of the guest slots. Surface parent queries retain a typed texture handle.
+
+Run `tests/scene_graphics_abi_check.cpp` as a standalone C++17 test to
+check guest offsets and pixel regions without an SDK include path.
+The Metal memory and GPU checks cover ownership across queued releases,
+reset, surface aliases and texture uploads.
+
+### Mapping guest graphics call sites
+
+The ordinary inventory counts dispatches. A lifted call may bypass all
+those counters while still loading a descriptor or returning its value
+in a guest register. For an address-level inventory, build the diagnostic
+executable separately on macOS. It recompiles the guest and keeps its
+objects under `work/graphics-sites`. Normal builds have no site probes.
+
+```sh
+python3 scripts/build_macos.py --production --graphics-sites
+python3 scripts/graphics_sites.py --csv work/graphics-sites/static.csv
+work/graphics-sites/fo2 gamedata --windowed 2>work/graphics-sites/game.log
+FO2_DIRECT_STATE=0 work/graphics-sites/fo2 gamedata --windowed 2>work/graphics-sites/control.log
+python3 scripts/graphics_sites.py --log work/graphics-sites/game.log \
+    --control work/graphics-sites/control.log --csv work/graphics-sites/sites.csv
+```
+
+Use the same lift for compilation and reporting. Repeat `--log` or
+`--control` to combine scenarios. The probes log the first occurrence of
+each outcome per generated line, so the report measures coverage rather
+than frequency. Use `FO2_D3D9_INVENTORY=1` for per-frame dispatch counts.
+The instrumented build adds locking and logging and is unsuitable for
+frame-time comparisons.
+
+| Dependency | Meaning |
+|---|---|
+| factory | Opens an adapter directly and returns a guest handle |
+| load | Looks up the cached device descriptor, reading guest memory on a miss |
+| restore | Returns a descriptor to preserve guest register values |
+| descriptor | Checks the receiver's descriptor against the current object |
+| state | Checks the descriptor kind and argument count for a known method |
+| status | Returns only success when the destination is overwritten |
+| indirect | Observed an actual guest graphics token outside a known hook |
+
+Each row groups copies of a hook at one original instruction. A single
+address can probe both state-block and setup interfaces. The accepted
+and declined columns can both be set. A declined probe alone does not
+identify a graphics call because unrelated interfaces reuse slot offsets.
+The indirect and control columns list observed graphics targets separately.
+Disabling direct state leaves the mesh hooks enabled. A blank target gives
+no information about unobserved branches. Unhooked indirect calls only enter
+the report when a graphics token was observed.
+
+The CSV marks `overwritten` only for direct device setters whose successful
+arm clears the destination immediately or whose next straight-line moves
+overwrite it before a read. Every generated copy must pass this check.
+These sites now return a success flag on the direct path. The fallback
+still needs the receiver to select the correct method.
+
+#### Initial macOS coverage before descriptor conversion (8.1)
+
+The baseline lift contained 1,825 hook expansions at 1,131 original instruction
+addresses. Nine addresses have two different probes. The table counts a
+hook once per original address, including duplicates of lifted blocks.
+The observed column combines startup, menus, water derby and Rocket on
+Timberlands with SSR. It counts addresses where the probe succeeded at
+least once, including cache hits in the load row.
+
+| Dependency | Address and hook pairs | Observed |
+|---|---:|---:|
+| Factory | 2 | 2 |
+| Load | 231 | 49 |
+| Restore | 376 | 145 |
+| Table | 355 | 112 |
+| Token | 176 | 37 |
+
+Those runs covered 344 distinct addresses with successful probes and
+no observed indirect graphics tokens. A separate water derby run with
+`FO2_DIRECT_STATE=0` identified 76 distinct graphics methods at 279
+addresses, all within the mapped hooks. At `0x005AD84F` the same call
+released both 2D and cube textures. Keep receiver validation there.
+
+Of the 298 direct device setters, 46 pass the local overwrite check.
+Four of them were confirmed in the normal and control runs.
+
+| Original address | Method |
+|---|---|
+| `0x005A5F95` | SetTransform |
+| `0x005A64BC` | SetRenderState |
+| `0x005A6568` | SetRenderState |
+| `0x005AA999` | SetSamplerState |
+
+#### Graphics descriptors (8.2)
+
+The guest handle still points to a four-byte object. Its first word now
+encodes the interface kind and the low 20 bits of the creation serial.
+The host retains the complete serial for caches. The short serial wraps
+and cannot establish identity by itself. No guest method array is allocated
+or freed. This removes 119 words per device and 22 per 2D texture.
+
+The refresh pass rewrites aligned register-relative indirect call operands
+through `FO2_SLOT`. For graphics descriptors the resolver synthesizes a
+compatibility token from the kind and a bounds-checked method index.
+Other interfaces still load the original function pointer from memory.
+This pass handles call operands only. Audit separate method pointer loads
+when adding new lifted code.
+
+The same 1,131 addresses now have 46 status, 330 restore, 355 descriptor,
+176 state, 231 load and two factory probes. The 46 status addresses account
+for 74 generated copies. The coverage figures above describe the original
+inventory, not an execution of every converted site.
+
+### Native submission and compatibility boundaries (8.3–8.8)
+
+**Resource access (8.3).** The guest receives a staging address for buffer
+access. Both ordered and synchronous writes commit through
+`GeometryStorage::upload`. Only a committed write advances the revision.
+A partial replacement clears the other bytes. A synchronous read copies
+the requested range without exposing the backing store. Releasing a handle
+also cancels its pending staging allocation. A pixel mapping retains the
+texture storage and addresses a face and mip directly, including cube faces.
+The adapter still interprets guest rectangles, formats and access flags.
+
+**Materials (8.4).** The compatibility layer preserves raw constants for
+queries and recording. Vertex and pixel writes also update overlapping
+material properties, even if the corresponding shader is currently unbound.
+For instance row 33 supplies both glass Fresnel parameters and the first
+row of the driver projection. State replay runs the same conversion.
+`scene_material_update_check.cpp` compares the packed results with the
+reference reader after each partial upload and after full-bank replacement.
+
+**State (8.5).** Each recording has a separate working state. Capture
+compiles the mask into a sequence of edits to the live context. Adjacent
+constant rows share an edit. Saved edits own only selected bindings and
+never retain color or depth targets. Recapture replaces the sequence.
+The original effect producers still issue Begin, End, Capture and Apply.
+These operations must stay ordered with uploads and draws.
+
+**Submission (8.6).** `DrawPacket` fits the nine-word FIFO payload and
+covers bound geometry, frame-arena inline geometry and grouped materials.
+Scene groups keep their richer mesh packet. The consumer resolves bindings
+against its context in FIFO order. Production draws do not call Device
+draw methods. The development build can still exercise the translator.
+
+**Pass dependencies (8.7).** `frame_graph.h` schedules two segments.
+The first imports scene attachments after motion completion. Exposure
+and bloom can feed HDR resolve. At most one of MetalFX, temporal AA and
+spatial AA runs afterwards. The second segment selects reflections or a
+debug view, then overlay, optional capture and presentation. Each segment
+checks for cycles before encoding. Scene geometry, shadow maps, motion
+and transfers still run in producer order outside these two graphs.
+
+**Cleanup (8.8).** The FIFO has one draw opcode for the three ranges.
+The experimental state replay bypass and the old geometry mapping methods
+are gone. The original guest graphics ABI, raw state query data, indirect
+method tokens and effect recording remain in use. Removing these also
+requires changing the corresponding lifted call sites.
+
+### Effect scopes and material passes (9.1, historical)
+
+The following evaluator diagnostics describe the earlier guest FX path.
+Since 10.6 the macOS player only uses prepared material passes. The game-side
+register producers below still run independently of the FX evaluator.
+
+The hook refresher verifies two lifted regions of d3dx9_30 before inserting
+the scope calls. In Begin at `0x00B07CAF`, the original helpers have already
+initialized the optional state groups. The primary snapshot at technique
+offset `0x98` must exist. On a cold technique the original path creates it.
+The two optional pairs are selected by flag bits `0x10` and `0x20`.
+End at `0x00AFF33B` visits the same snapshots in reverse order. A missing,
+duplicated or stale handle declines the whole group before publication.
+The original effect prologue, flags, pass count and cleanup remain live.
+
+Each accepted group uses one generic state block command. The effect
+boundary exists only in the guest adapter. The backend compiles the
+selection once at block creation and refreshes saved values in place,
+including register ranges and retained resources. Applying the block skips
+unchanged raster, sampler and program values. The consumer still captures
+or applies each selected snapshot, including on a mixed cold Begin and
+warm End. This preserves separately observable state blocks. The queue
+orders retirement of the borrowed storage after both operations.
+
+At `0x00B09B73` BeginPass enables guest assignment evaluation. It does
+not reserve or publish a renderer packet. After register setup,
+the hook at `0x00B088F6` snapshots the parent effect revision, the previous
+pass revision and the current clock. In mode 4 on the live device, the
+previous pass revision becomes the dependency threshold and the clock
+becomes the new pass revision. A shader pass dispatches the existing
+shader parameter handler. A list pass walks the checked range of 32-byte
+assignments in order. Both paths use the original epilogue to restore
+the parent revision. Each recursive invocation keeps its own snapshot,
+independent of packet lifetime. Other modes and invalid ranges retain
+the original control flow.
+
+During guest evaluation,
+the loop at `0x00B08933` can submit a resolved assignment directly.
+The refresher checks the loop, evaluator and dependency walk against
+the known lift. The decoder checks the effect mode, status, selector,
+dependency versions and device. An assignment can supply a raster or
+sampler value, a bound texture or program, or a range of float registers.
+For whole-pass uploads it reconstructs the base address and range from
+the stage-specific pass metadata. A resolved texture or shader slot can
+still be used after a revision change. For a changed shader the producer
+marks the pass only after accepting the resource. Unresolved slots, dirty
+expressions and rejected resources keep the original evaluator.
+
+A type 14 assignment can point to another pass. When the base and index
+still select the active pass, the hook calls the nested pass directly,
+preserving its revision scope and parameter processing. Changing the
+active pass still needs the original stage links and retirement logic.
+At `0x00B08559` the nested pass has checked its shader revision. The
+producer can submit the current vertex or pixel program directly, then
+resume the original status check at `0x00B08577`.
+
+The producer collects consecutive program, texture, raster, sampler and
+float parameter writes in a native material packet. Collection starts
+on the first compatible write, including outside a guest effect. Guest
+evaluation ending does not force publication. The consumer applies
+them to the render context. The first incompatible command, a synchronous
+operation, a full packet or arena rollover publishes the accumulated
+prefix before normal execution continues. CommitChanges and EndPass
+retain their original bookkeeping. The guest still computes animations,
+manages effect lifetimes and can query the original register values.
+
+With `FO2_SCENE_INVENTORY=1`, read the following every 120 presents.
+
+- `[FO2 EFFECT]` reports accepted begin/end groups and total snapshot
+  operations inside them. `[FO2 STATE] blocks` counts ungrouped operations.
+- `[FO2 MATERIAL PASS]` counts packets, writes and packets terminated by
+  a barrier. The state counters still include the individual input writes.
+- `[FO2 PASS FLOW]` counts list and shader passes planned during guest
+  evaluation. `declined` counts plans that failed validation. In verification
+  mode the original walk runs and the hooks check the branch, field
+  addresses, revisions and restored parent. `verified` counts successful
+  comparisons. `mismatch` also reports invariant failures in native mode.
+  `runs` counts host sequence invocations and `entries` counts list
+  assignments visited, including the entry that caused a yield. A native
+  run submits consecutive resolved fields up to a nested pass, unsupported
+  assignment or list end. Only the interrupted entry needs guest handling.
+  The caller keeps the resume address on its own stack across recursion.
+  Verification yields at every entry so the original loop independently
+  checks the cursor. Shader preparation and child execution still use the
+  lifted routine. This does not change CommitChanges or cold compilation.
+- `[FO2 EVAL]` counts native assignments and original calls at the
+  guarded loop during guest evaluation, before redundant state filtering.
+  `FO2_EFFECT_EVAL=0` disables the shortcut. `FO2_EFFECT_EVAL=verify`
+  runs the original once and checks each prediction against the observed
+  method, argument words and return registers. For constants this checks
+  the source address and count. For a changed shader it also checks the
+  pass flags. For a nested selection it checks the original target at
+  `0x00B09434`. The counters include both the selection (`nested`) and
+  the subsequent shader binding (`program`) as separate operations.
+  They exclude processing outside the guarded sites and do not measure
+  rendered pixels or time spent in the evaluator.
+- Set `FO2_EFFECT_SCOPES=0` or `FO2_EFFECT_PASSES=0` to isolate either
+  change. Set both to zero to compare against the pre-9.1 direct paths.
+  The graphics site tracing build and `FO2_DIRECT_STATE=0` disable both.
+
+### Game-side shader constants
+
+The game prepares some constants outside D3DX passes. At `0x005A6D33`
+the guest bridge multiplies world and view using the affine path, rounds
+the intermediate rows to float, adds the translation, and projects the
+result. VS registers 0–9 receive two transposed matrices and two padded
+vectors. At `0x005ACE95` the bridge copies one vector to VS register 22.
+Both sites preserve the original guest destinations and submit through
+the shared register shadow and command queue. The refresher checks both
+producers and the two lifted matrix helpers for changes.
+
+At `0x005B11AA` the material key controls two updates. Bits 16–23 scale
+VS 17–19 with a separate offset for each fourth component. Bits 24–31
+scale VS 21–22 and refresh the PS 2 copy. A forced refresh updates both
+groups. The guest owns VS 16 and 20 and keeps unchanged components.
+When enabled and the tint changes, PS 2 precedes the full VS 16–22
+upload. The original epilogue records the key and clears the refresh flag.
+
+`[FO2 MATERIAL REGISTERS]` counts VS and PS submissions before filtering,
+the two independently refreshed groups, and declined calls. In verification
+mode each comparison covers one material update, including the setter order,
+all uploaded bytes, the PS copy even if unused, and the return registers.
+
+`FO2_EFFECT_EVAL=verify` executes the original producers and compares
+the predicted register range, source address, bytes before filtering,
+and return registers. With scene inventory enabled, `[FO2 REGISTERS]`
+reports transform and vector counts, rejections and comparisons. Use
+`FO2_EFFECT_EVAL=0` to disable these shortcuts along with field evaluation.
+The pass collection switch alone does not affect these sites.
+
+### Queued scene images
+
+The guest bridge resolves the native image when it wraps a texture.
+Each queued scene retains its own references to base, detail, leaf,
+damage and cube images until the frame arena is recycled after Present.
+The references identify storage. Uploads still run in FIFO order, so
+queueing a scene does not take a snapshot of the pixels. As before,
+2D render targets are excluded from these scene texture slots.
+
+The scene command reads the current viewport and targets through the
+render context. The compatibility device owns this context even when
+the inventory reports zero calls.
+
+### Pixel uploads
+
+The bridge resolves a texture or surface to a `PixelTarget` when creating
+its guest handle. The target retains the storage, face and mip. A queued
+upload owns that target until the render thread consumes it. DXT jobs also
+retain the guest's compressed bytes for later reads. Both worker and inline
+decoding produce RGBA8.
+
+Surface shadows read the selected mip on the render thread before the
+first edit. Mappings are tracked per face and mip across aliases. An upload
+cannot overwrite a mapped level. Unsupported locks still use the synchronous
+guest path before submission. The FIFO no longer retries a failed upload
+through LockRect.
+
+### Vertex and index bindings
+
+Direct hooks and ordinary state setters submit the same stream and index
+updates. Their resource field points to buffer storage. The ordered guest
+release keeps this pointer valid until the update executes. Live state and
+recorded state blocks then hold shared references to storage. Draws retain
+the underlying bytes through their own buffer references.
+
+GetStreamSource and GetIndices return the existing guest interface while
+it is live. A query after final release recreates the interface over the
+same storage, including the original buffer description. The Metal check
+records both bindings, retires their interfaces, restores the block and
+checks the data, layout, identity and final release.
+
+### Texture slots
+
+The 16 sampler slots and saved state blocks retain texture storage for
+both 2D and cube textures. The FIFO borrows the storage pointer until the
+ordered release, just as it does for geometry. The draw bindings use the
+image and its render target and depth flags.
+
+GetTexture reuses a live interface, including one kept alive by a child
+surface. If the interface has expired, the query recreates it over the
+same storage. The LOD, mip filter and original DXT blocks survive this
+round trip. The Metal check exercises slot 15 with both texture types,
+including a read of the last cube face, and checks that unbinding releases
+the compressed data after the recorded block and guest handles retire.
+
+### Color and depth attachments
+
+The backbuffer, automatic depth buffer and current targets retain native
+surface descriptors. Each descriptor selects a specific image, mip and
+cube face. Setting color slot zero resets the viewport to the selected
+view dimensions. Changing depth alone preserves the viewport.
+
+Texture storage keeps weak references to child views. A target query can
+recreate both the surface interface and its texture container after guest
+release. Queries through either interface share the same live surface.
+Retiring a guest surface invalidates cached target handles before its
+address can be reused. Reset replaces the default attachments and can
+disable or recreate depth/stencil without creating guest interfaces.
+
+### Shader and vertex declaration bindings
+
+The guest bridge checks the resource kind before updating the state cache.
+The FIFO borrows the storage pointer until the ordered guest release. Live
+state and saved blocks retain shader bytecode, program identity and vertex
+declarations independently of the guest interfaces. The native vertex
+layout is decoded once at creation. The original declaration, including
+its terminator, stays available for guest reads.
+
+Queries recreate a missing interface over the same storage. They do not
+repeat shader capture or translation. The Metal checks compare the bytes
+returned after guest retirement and exercise state block replay across a
+switch to a fixed vertex format (FVF).
+
+### Surface transfers and texture copies
+
+The bridge converts guest rectangles and points to pixel regions relative
+to the selected mip. The FIFO stores both regions inline and borrows the
+two storage descriptors until their ordered release. Uploads copy rows
+with independent pitches. Blits and readbacks use the renderer associated
+with the source storage. A readback still waits for the GPU before the CPU
+can inspect the result.
+
+Texture copies check the face count and mip count independently. For a
+DXT destination the original compressed blocks follow the decoded pixels,
+including on block-aligned partial uploads. The GPU check queues a partial
+upload, texture copy, scaled blit and readback, overwrites the input
+rectangles, retires the guest handles and compares all 64 output pixels.
+
+### Native command queue
+
+The FIFO and backend command declarations compile with the C++ standard
+library alone. Commands refer to a CommandContext and recorded state
+through a StateSnapshot. The guest bridge supplies an ordered retirement
+callback for objects that must survive earlier commands. Synchronous
+guest calls use the same callback slot as other synchronous work. The
+caller waits for completion before releasing the slot.
+
+Viewport, scissor, transform and material updates use native payloads.
+The consumer copies them from potentially unaligned arena storage.
+Some numeric state keys still follow the guest encoding. The adapter
+interprets those keys. A zero inventory only describes the measured route.
+
+The Metal check queues matrix multiplication, material updates and two
+clipped clears, reads the state back and compares all 256 output pixels.
+
+### Indirect graphics calls
+
+The guest still uses method tokens and stdcall stack sizes. Cached and
+uncached indirect calls share a single queue attempt. The generated COM
+method switches and render-thread token interpreter have been removed.
+The Metal build always starts the render thread. The former
+`NFSU2_RENDER_THREAD=0` bypass is gone. `FO2_DIRECT_STATE=0` still exercises
+indirect calls through the same command queue.
+
+Setup, reset, locks, target queries and final releases can require ordered
+work. The guest waits for these operations without holding the object map
+lock. A rejected transfer returns an error without attempting a second
+copy. An unknown interface slot stops at the guest boundary with the kind
+and slot in the log because its stack cleanup cannot be inferred safely.
+
+### DirectX dependencies on macOS (10.8)
+
+The Zoom executable imports three functions from d3dx9_30.dll. The Mac
+player binds all three to host code before resolving guest modules.
+
+| Original import | Host implementation |
+| --- | --- |
+| D3DXCreateEffect | FMT1 lookup and native material installation |
+| D3DXSaveSurfaceToFileA | Metal readback and full or cropped BMP output |
+| D3DXLoadSurfaceFromMemory | Pixel copies, alpha extraction and BC conversion |
+
+The normal Mac player needs no DLL file. The app package omits it. The
+lifted module code and dispatch table are still linked. Local lifting,
+headless compilation through `--check-runtime`, and the optional packed
+pixel reference check require the original file. iOS still uses the
+lifted module. The game also retains its graphics device ABI, resource
+handles and shader model 1.1 token streams.
+
+Full-level BGRA/BGRX copies and BGRA alpha extraction use guest surface
+formats. A compressed texture may have RGBA backing storage. The native
+converter handles the observed square BC3 atlas reductions to 2048 and
+1024 or 2048 square BGRX uploads to BC1. It decodes four source rows at
+a time and uses a separable triangle filter with eight horizontal rows
+in flight. Color and alpha endpoint selection can produce different
+pixels from the original lossy compressor. Unsupported pairs return an
+error and log their formats.
+
+Five resize slots and three compression slots use separate native cache
+files keyed by the input digest, dimensions, format, filter and encoder
+revision. Disabling the cache or missing an entry runs the same native
+converter. `FO2_VERIFY_STARTUP_SURFACE_CACHE=1` recomputes hits and compares
+blocks exactly. `FO2_D3DX_TRACE=1` reports the module handle, conversion
+paths and cache hits. `FO2_VERIFY_PACKED_SURFACES=1` explicitly loads the
+DLL for comparison of uncompressed uploads.
+
+### Prepared materials on macOS (10.6)
+
+The Mac build prepares the required `fo2-materials.bin` from local
+`gamedata` by default. Override the archive directory with
+`--prepare-effects GAMEDATA`. To regenerate the pack for an existing player
+run `python3 scripts/prepare_effects.py work/production/fo2 gamedata`.
+The player searches beside the executable and in the app's Resources
+directory. `FO2_MATERIAL_PACK` overrides this path.
+
+The scanner deduplicates sources by SHA-256. The tested archives contain
+71 candidates. The build prepares 43 catalogued sources plus the base
+car window and body variants normally overridden by zoom_platform.bfs.
+It skips 25 emu variants and pro_decalpaint. Both decalpaint variants
+were rejected by the original compiler. Only catalogued materials are
+compiled. The lifted compiler remains part of the headless build check.
+
+FMT1 entries contain a technique, texture mask, stream format, ordered
+writes and separate shader model 1.1 token streams. The builder checks
+a byte-for-byte round trip. The loader checks entry bounds, checksums
+and shader termination. Missing or corrupt packs stop material loading.
+An unknown source returns an error to the game and logs its SHA-256.
+There is no automatic source compilation or guest FX factory on macOS.
+The old FFX1 file and FX reference switches are unused.
+
+### Native content pack on macOS
+
+Use `python3 scripts/build_macos.py --production --prepare-content gamedata`
+to build the player with both the material and native content packs. For an
+existing player run `python3 scripts/prepare_content.py gamedata work/production/fo2`.
+Validate all payloads and model references with
+`python3 scripts/check_content.py work/production/fo2-content.bin`.
+Keep these local game-derived files alongside the executable.
+
+FAC1 stores 16-byte aligned payloads followed by a SHA-256 checked
+directory. Each key contains a type, three type-specific fields and the
+source SHA-256. The reader keeps the directory in memory and checks
+individual payloads on demand. The original BFS archives are still required.
+
+* Material records mirror the native group program selected by source digest.
+  The manifest in `config/material_programs.inc` covers the unambiguous
+  effect slots observed in the PC library. The explicit current draw group
+  takes priority. Unmapped effects use the original table lookup. D3DX
+  still handles effect creation and parameter management.
+* Sampled DDS levels with a longest side of 64 or 128 texels use RGBA8
+  generated by the same decoder as the live path. Keys include the DXT
+  mode, dimensions and actual block digest so modified uploads remain
+  valid. The guest still reads the source blocks. This is a bounded set
+  of resolutions for testing compatibility and storage cost.
+* For supported version 0x20000 models the builder validates the MATC
+  table, 32/36-byte vertex layouts and 16-bit indices. Mesh records link
+  shared streams to ranges in element units, material slots and triangle
+  list or strip topology. These records are for offline validation until
+  the native scene can resolve model instances, skins and damage updates.
+  Runtime geometry still comes from the game.
+
+Set `FO2_CONTENT_PACK` to override the file location or to an empty string
+to disable it. `FO2_CONTENT_TRACE=1` logs RGBA hits and program usage.
+`FO2_VERIFY_CONTENT=1` compares hits to the DXT decoder and the active
+effect slot lookup. Disable verification for regular play.
+
+### Native material passes on macOS
+
+The game still calls its original loader import. The adapter hashes the
+source, selects the prepared record and exposes the technique, parameter
+names and stream format through the existing game interface. A single
+material owns its texture references and shader handles. Device loss and
+release drop them. GPU resource creation waits for first use.
+
+The T0 converter accepts explicit texture assignments, clamp, point and
+linear filtering and literal float4 constants. A parameter may feed
+multiple slots, including the four shadow taps. Values come from the
+compiled literal programs. Box4 uses a separate fingerprinted layout
+with four sampler expressions and an inline pixel shader.
+
+### Direct game material submission on macOS (10.7)
+
+The Mac build applies `scripts/material_calls.py` to a private compilation
+copy of recomp_0024.c. Six complete instruction ranges are checked by
+SHA-256 before replacement. The shared lift used by iOS stays unchanged.
+The loader table retains metadata, device reset and release methods only.
+
+The texture producer at 005AD305 sends four resolved handles in one call.
+The material retains changed references, including transitions to null.
+Three wrapper entries capture texture and sampler state and report one
+pass. Selection at 005B1650 submits the ordered writes and shaders after
+game-side constants are ready. Repeated selection resubmits the writes.
+The wrapper at 005B1090 clears the selected index and restores the block
+once, leaving shaders bound. No virtual pass or texture setter is installed.
+
+`FO2_D3DX_TRACE=1` logs `prepared=1` at load and `[FO2 PROGRAMS] native`
+at first use. The direct bind counter reports every 10,000 submissions.
+`FO2_VERIFY_MATERIALS=1` checks the active material program
+and reads back the Box4 shader even when the pass is never drawn.

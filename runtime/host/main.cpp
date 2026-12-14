@@ -449,6 +449,17 @@ extern int fo2CheckMetalMemoryCPU();
 int fo2HostMain(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
+    if (argc && !std::getenv("FO2_CONTENT_PACK")) {
+        const auto path=std::filesystem::absolute(argv[0]).parent_path()/"fo2-content.bin";
+        if (std::filesystem::is_regular_file(path)) setenv("FO2_CONTENT_PACK",path.c_str(),0);
+    }
+    if (argc && !std::getenv("FO2_MATERIAL_PACK")) {
+        const auto dir=std::filesystem::absolute(argv[0]).parent_path();
+        auto pack=dir/"fo2-materials.bin";
+        if (!std::filesystem::is_regular_file(pack) && dir.filename()=="MacOS")
+            pack=dir.parent_path()/"Resources"/"fo2-materials.bin";
+        if (std::filesystem::is_regular_file(pack)) setenv("FO2_MATERIAL_PACK",pack.c_str(),0);
+    }
 #endif
     // The port's version: "--version" prints it (the launcher's update check), and the game shows it for its first
     // seconds, with the update the launcher found (FO2_UPDATE_AVAILABLE=<tag>). FO2_PORT_VERSION_TEST replaces it (tests).
@@ -666,7 +677,6 @@ int main(int argc, char** argv) {
     fo2IOSAttachControls(g_window, controller && SDL_GameControllerGetAttached(controller));
 #endif
     setD3D9RenderSize(config.targetWidth, config.targetHeight);
-    acknowledgeD3D9Surface(true);
 
     // Test guest virtual memory reservation
     try {
@@ -1191,11 +1201,6 @@ int main(int argc, char** argv) {
         if (g_gamepad.tickDpad() || modeChanged) publishGamepad();
 
         fo2MetalSetRaceActive(fo2RaceSceneVisible());
-
-        // Check if D3D9 backend requested surface
-        if (d3d9RequestsSurface()) {
-            acknowledgeD3D9Surface(true);
-        }
 
         // Keep event loop responsive for KMSDRM display flips while avoiding 100% CPU on Core 0
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

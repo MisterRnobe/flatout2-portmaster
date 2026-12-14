@@ -1,15 +1,24 @@
+#include "content_texture.h"
+#include "effect_scope.h"
+#include "effect_field.h"
+#include "effect_registers.h"
+#include "material_registers.h"
 #include "d3d9_bridge.h"
+#include "graphics_descriptor.h"
 #include "d3d9_inventory.h"
 #include "buffer_bindings.h"
 #include "state_update.h"
 #include "draw_range.h"
+#include "surface_transfer.h"
 #include "../scene/live.h"
 #include "../scene/material_batch.h"
 #include "../scene/post_gate.h"
 #include "../render/reflection_mode.h"
 #include "../scene/coverage.h"
 
-#include "../render/backend.h"
+#include "backend_compat.h"
+#include "../render/command_queue.h"
+#include "../render/resource_bindings.h"
 #include "../render/row_upload.h"
 #include "../render/command_payload.h"
 #ifdef FO2_METAL
@@ -21,9 +30,6 @@ extern "C" int fo2_rt_scene_enabled;
 #include "runtime_log.h"
 #include "dxt_shadow.h"
 #include "vertex_formats.h"
-#include <d3d9.h>
-bool fo2DrawMaterialBatch(IUnknown*,const fo2scene::MaterialBatch&);
-bool fo2DrawScene(IUnknown*,const fo2scene::Packet&,IUnknown*,IUnknown*,const std::array<IUnknown*,2>&,const std::array<IUnknown*,3>&);
 #include <algorithm>
 #include <map>
 #include <type_traits>
@@ -41,28 +47,31 @@ bool fo2DrawScene(IUnknown*,const fo2scene::Packet&,IUnknown*,IUnknown*,const st
 #include <cstdlib>
 #include <unistd.h>
 
-extern "C" IDirect3D9* Direct3DCreate9(UINT sdk);
-extern "C" void dxvkAndroidSetWindow(ANativeWindow* window);
-extern "C" HWND dxvkAndroidGetWindowHandle();
-extern "C" void dxvkAndroidSetRenderSize(uint32_t width,uint32_t height);
+#include "../render/commands.h"
+using namespace fo2guest::gfx;
+extern "C" void fo2MetalSetWindow(ANativeWindow* window);
+extern "C" void fo2MetalSetRenderSize(uint32_t width,uint32_t height);
 
 void setD3D9RenderSize(unsigned width,unsigned height){
-    dxvkAndroidSetRenderSize(width,height);
+    fo2MetalSetRenderSize(width,height);
 }
-#if !defined(__ANDROID__) && !defined(NFS_R36S)
-extern "C" ANativeWindow* dxvkCreateTestWindow();
-extern "C" void dxvkDestroyTestWindow(ANativeWindow* window);
-#endif
-namespace rt{void forgetBufferShadow(uint32_t address);void forgetTextureLocks(uint32_t address);}  // d3d9_render_thread.inc (R36S)
+namespace rt{void forgetBufferShadow(uint32_t address);void forgetTextureLocks(uint32_t address);void forgetTarget(uint32_t address);}  // d3d9_render_thread.inc (R36S)
 namespace {
 constexpr uint32_t methodBase=0x7e000000;
 enum class Kind:uint32_t {D3D9=1,Device=2,Texture=3,Cube=4,Surface=5,VertexBuffer=6,IndexBuffer=7,
     VertexShader=8,PixelShader=9,Declaration=10,StateBlock=11,Query=12,SwapChain=13,VolumeTexture=14,Volume=15};
-struct Object {IUnknown* native;Kind kind;uint32_t references=1;CompressedView compressed;uint32_t parent=0;uint32_t children=0;
+struct Object {GraphicsObject* native;Kind kind;uint32_t references=1;CompressedView compressed;uint32_t parent=0;uint32_t children=0;
 #ifdef FO2_METAL
     BackendGeometry* geometry=nullptr; // owned by native, retired in FIFO order
 #endif
-    uint32_t guestTable=0;
+    fo2render::StateSnapshot* snapshot=nullptr;
+    BackendPipelineResource* pipeline=nullptr;
+    BackendSurface* surface=nullptr; // borrowed until the ordered guest release
+    BackendTexture* texture=nullptr; // borrowed until the ordered guest release
+    fo2render::PixelTarget pixels;
+    std::shared_ptr<fo2render::Image> sceneImage;
+    struct { uint32_t guest=0,offset=0,size=0,flags=0; } staging;
+    uint32_t descriptor=0;
     uint32_t serial=0;  // unique per created guest object: a handle reused by a new object gets a new serial
 };
 std::recursive_mutex objectsMutex;
@@ -78,57 +87,65 @@ std::atomic<uint64_t> handlesRetiredEpoch{0};
 std::atomic<uint32_t> textureChurn{0};  // texture objects created or retired so far
 uint32_t nextObjectSerial=1;            // under objectsMutex
 bool isTextureKind(Kind kind){return kind==Kind::Texture||kind==Kind::Cube||kind==Kind::VolumeTexture;}
-std::map<IUnknown*,uint32_t> addresses;
+std::map<GraphicsObject*,uint32_t> addresses;
 void* guestBase;
 uint32_t (*allocateGuest)(uint32_t);
 void (*freeGuest)(uint32_t);
 std::atomic<ANativeWindow*> hostWindow{nullptr};
-std::atomic<bool> surfaceRequested{false},surfaceAvailable{false};
 void* pointer(uint32_t address){return address?static_cast<uint8_t*>(guestBase)+address:nullptr;}
 void write(uint32_t address,uint32_t value){if(!address)throw std::runtime_error("Null D3D9 output");std::memcpy(pointer(address),&value,4);}
-uint32_t wrap(IUnknown* native,Kind kind){
+uint32_t wrap(GraphicsObject* native,Kind kind){
     if(!native)return 0;
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-    // Create/Get/QueryInterface return an owned reference. Keep one per
+    // Create/Get return an owned reference. Keep one per
     // live handle even when the game acquires the same interface again.
     auto previous=addresses.find(native);
     if(previous!=addresses.end()){
         const auto handle=previous->second;
         ++objects.at(handle).references;
-        native->Release();
+        native->release();
         return handle;
     }
-    static constexpr uint32_t sizes[]={0,17,119,22,22,17,14,14,5,5,5,6,8,10,22,11};
-    // The guest object is a pointer to a method table whose entries are dispatch tokens (kind, method index).
-    const uint32_t methodCount=sizes[static_cast<uint32_t>(kind)];
-    const uint32_t methodTable=allocateGuest(methodCount*4),guestObject=allocateGuest(4);
-    for(uint32_t method=0;method<methodCount;++method)write(methodTable+method*4,methodBase+static_cast<uint32_t>(kind)*4096+method*16);
-    write(guestObject,methodTable);
+    const auto guestObject=allocateGuest(sizeof(uint32_t));
+    if (!guestObject) {
+        native->release();
+        throw std::bad_alloc();
+    }
     Object& created=objects.emplace(guestObject,Object{native,kind}).first->second;
-    created.guestTable=methodTable;
     created.serial=nextObjectSerial++;
+    created.descriptor=fo2_descriptor(uint32_t(kind),created.serial);
+    write(guestObject,created.descriptor);
 #ifdef FO2_METAL
     if (kind==Kind::VertexBuffer || kind==Kind::IndexBuffer)
-        created.geometry=dynamic_cast<BackendGeometry*>(native);
+        created.geometry=backendGeometry(native);
+    if (kind==Kind::Texture || kind==Kind::Cube) {
+        created.texture=backendTexture(native);
+        if (created.texture) created.compressed.texture=created.texture->guestDXT;
+        created.sceneImage=backendSceneImage(native,kind==Kind::Cube);
+    }
+    if (kind==Kind::VertexShader || kind==Kind::PixelShader || kind==Kind::Declaration)
+        created.pipeline=backendPipelineResource(native);
+    if (kind==Kind::StateBlock) created.snapshot=backendSnapshot(native);
+    if (kind==Kind::Surface) created.surface=backendSurface(native);
+    if (kind==Kind::Texture || kind==Kind::Surface)
+        created.pixels=backendPixelTarget(native);
 #endif
     if (fo2scene::tracking() && (kind==Kind::VertexBuffer || kind==Kind::IndexBuffer))
         fo2scene::resources.retire(guestObject);
     if(isTextureKind(kind))textureChurn.fetch_add(1,std::memory_order_release);
     addresses.emplace(native,guestObject);return guestObject;
 }
-// The guest handle's kind decides the interface: D3D9 interfaces form single
-// inheritance chains from IUnknown, so once the kind matches, static_cast is
-// exact. dynamic_cast on every SetTexture/SetStreamSource cost ~3% of a race.
+// Validate the handle kind before downcasting its host object.
 template<class T>bool kindMatches(Kind kind){
-    if constexpr(std::is_same_v<T,IDirect3DSurface9>)return kind==Kind::Surface;
-    else if constexpr(std::is_same_v<T,IDirect3DBaseTexture9>)return kind==Kind::Texture||kind==Kind::Cube||kind==Kind::VolumeTexture;
-    else if constexpr(std::is_same_v<T,IDirect3DTexture9>)return kind==Kind::Texture;
-    else if constexpr(std::is_same_v<T,IDirect3DCubeTexture9>)return kind==Kind::Cube;
-    else if constexpr(std::is_same_v<T,IDirect3DVertexBuffer9>)return kind==Kind::VertexBuffer;
-    else if constexpr(std::is_same_v<T,IDirect3DIndexBuffer9>)return kind==Kind::IndexBuffer;
-    else if constexpr(std::is_same_v<T,IDirect3DVertexShader9>)return kind==Kind::VertexShader;
-    else if constexpr(std::is_same_v<T,IDirect3DPixelShader9>)return kind==Kind::PixelShader;
-    else if constexpr(std::is_same_v<T,IDirect3DVertexDeclaration9>)return kind==Kind::Declaration;
+    if constexpr(std::is_same_v<T,SurfaceHandle>)return kind==Kind::Surface;
+    else if constexpr(std::is_same_v<T,TextureHandle>)return kind==Kind::Texture||kind==Kind::Cube||kind==Kind::VolumeTexture;
+    else if constexpr(std::is_same_v<T,ImageHandle>)return kind==Kind::Texture;
+    else if constexpr(std::is_same_v<T,CubeHandle>)return kind==Kind::Cube;
+    else if constexpr(std::is_same_v<T,VertexBufferHandle>)return kind==Kind::VertexBuffer;
+    else if constexpr(std::is_same_v<T,IndexBufferHandle>)return kind==Kind::IndexBuffer;
+    else if constexpr(std::is_same_v<T,VertexShaderHandle>)return kind==Kind::VertexShader;
+    else if constexpr(std::is_same_v<T,PixelShaderHandle>)return kind==Kind::PixelShader;
+    else if constexpr(std::is_same_v<T,DeclarationHandle>)return kind==Kind::Declaration;
     else return false;
 }
 template<class T>T* nativeObject(uint32_t address){
@@ -149,7 +166,7 @@ template<class T>T* nativeObject(uint32_t address){
     }
     return native;
 }
-uint32_t wrapTexture(IDirect3DBaseTexture9* texture){if(!texture)return 0;switch(texture->GetType()){case D3DRTYPE_TEXTURE:return wrap(texture,Kind::Texture);case D3DRTYPE_CUBETEXTURE:return wrap(texture,Kind::Cube);case D3DRTYPE_VOLUMETEXTURE:return wrap(texture,Kind::VolumeTexture);default:throw std::runtime_error("Unknown D3D9 base texture type");}}
+uint32_t wrapTexture(TextureHandle* texture){if(!texture)return 0;switch(texture->GetType()){case D3DRTYPE_TEXTURE:return wrap(texture,Kind::Texture);case D3DRTYPE_CUBETEXTURE:return wrap(texture,Kind::Cube);case D3DRTYPE_VOLUMETEXTURE:return wrap(texture,Kind::VolumeTexture);default:throw std::runtime_error("Unknown D3D9 base texture type");}}
 template<class Release> void retireGuestObject(uint32_t address,Release release){
     std::unique_lock<std::recursive_mutex> lock(objectsMutex);
     auto found=objects.find(address);if(found==objects.end())return;
@@ -159,12 +176,13 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
 #if defined(NFS_R36S)
     if(found->second.kind==Kind::VertexBuffer||found->second.kind==Kind::IndexBuffer)::rt::forgetBufferShadow(address);
     if(found->second.kind==Kind::Texture)::rt::forgetTextureLocks(address);
+    if(found->second.kind==Kind::Surface)::rt::forgetTarget(address);
 #endif
     if (fo2scene::tracking() && (found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer))
         fo2scene::resources.retire(address);
     if(isTextureKind(found->second.kind))textureChurn.fetch_add(1,std::memory_order_release);
-    uint32_t methodTable;std::memcpy(&methodTable,pointer(address),4);
-    freeGuest(methodTable);freeGuest(address);addresses.erase(found->second.native);objects.erase(found);handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
+    if(found->second.staging.guest)freeGuest(found->second.staging.guest);
+    freeGuest(address);addresses.erase(found->second.native);objects.erase(found);handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
     bool lastChild=false;
     if(parent){
         auto& owner=objects.at(parent);
@@ -206,12 +224,6 @@ CompressedView compressionView(uint32_t address){
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
     auto found=objects.find(address);return found==objects.end()?CompressedView{}:found->second.compressed;
 }
-// DXVK lets the CPU run at most BackBufferCount+1 frames ahead of the GPU.
-// Fewer back buffers (the game's request is logged) serialise a CPU-heavy frame
-// with its GPU work (Present waited 7-10 ms with the GPU 67% busy). Two
-// back buffers allow DXVK's default latency of 3; the game only ever reads
-// back buffer 0, so the extra buffers are invisible to it.
-// Launcher "Sincronía CPU/GPU": 2 (default) or 1 for the lowest input latency.
 std::atomic<uint32_t> configuredBackBuffers{2};
 // Launcher "Texturas comprimidas: convertir en CPU": DXT decoded to RGBA8 even when the
 // driver reports BC support, for drivers whose BC sampling is broken.
@@ -225,18 +237,18 @@ uint32_t hostBackBufferCount(uint32_t requested){
 D3DPRESENT_PARAMETERS presentation(uint32_t address){
     auto p=static_cast<const uint32_t*>(pointer(address));if(!p)throw std::runtime_error("Null D3D9 presentation parameters");
     D3DPRESENT_PARAMETERS result{};result.BackBufferWidth=p[0];result.BackBufferHeight=p[1];result.BackBufferFormat=static_cast<D3DFORMAT>(p[2]);result.BackBufferCount=hostBackBufferCount(p[3]);
-    result.MultiSampleType=static_cast<D3DMULTISAMPLE_TYPE>(p[4]);result.MultiSampleQuality=p[5];result.SwapEffect=static_cast<D3DSWAPEFFECT>(p[6]);result.hDeviceWindow=dxvkAndroidGetWindowHandle();
+    result.MultiSampleType=static_cast<D3DMULTISAMPLE_TYPE>(p[4]);result.MultiSampleQuality=p[5];result.SwapEffect=static_cast<D3DSWAPEFFECT>(p[6]);result.hDeviceWindow=hostWindow.load();
     result.Windowed=p[8];result.EnableAutoDepthStencil=p[9];result.AutoDepthStencilFormat=static_cast<D3DFORMAT>(p[10]);result.Flags=p[11];result.FullScreen_RefreshRateInHz=p[12];result.PresentationInterval=D3DPRESENT_INTERVAL_IMMEDIATE;return result;
 }
 #include "d3d9_locks.inc"
 bool compressedFormat(D3DFORMAT format){return format>=D3DFMT_DXT1&&format<=D3DFMT_DXT5;}
-D3DFORMAT nativeTextureFormat(IDirect3DDevice9* device,D3DFORMAT format,DWORD usage,D3DRESOURCETYPE type){
+D3DFORMAT nativeTextureFormat(DeviceHandle* device,D3DFORMAT format,DWORD usage,D3DRESOURCETYPE type){
     if(!compressedFormat(format)||(usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)))return format;
     if(forceCpuTextures.load())return D3DFMT_A8B8G8R8;
-    IDirect3D9* d3d=nullptr;D3DDEVICE_CREATION_PARAMETERS parameters{};D3DDISPLAYMODE mode{};
+    AdapterHandle* d3d=nullptr;D3DDEVICE_CREATION_PARAMETERS parameters{};D3DDISPLAYMODE mode{};
     if(FAILED(device->GetDirect3D(&d3d)))return format;
     device->GetCreationParameters(&parameters);d3d->GetAdapterDisplayMode(parameters.AdapterOrdinal,&mode);
-    HRESULT supported=d3d->CheckDeviceFormat(parameters.AdapterOrdinal,parameters.DeviceType,mode.Format,usage,type,format);d3d->Release();
+    HRESULT supported=d3d->CheckDeviceFormat(parameters.AdapterOrdinal,parameters.DeviceType,mode.Format,usage,type,format);d3d->release();
     return SUCCEEDED(supported)?format:D3DFMT_A8B8G8R8;
 }
 void describeOriginal(uint32_t address,D3DSURFACE_DESC* desc){auto view=compressionView(address);if(view.texture&&desc)desc->Format=static_cast<D3DFORMAT>(view.texture->format);}
@@ -246,15 +258,6 @@ void setD3D9Compatibility(bool cpuTextures,unsigned backBuffers){
 }
 void configureD3D9Bridge(void* base,uint32_t (*allocator)(uint32_t),void (*deallocator)(uint32_t)){
     guestBase=base;allocateGuest=allocator;freeGuest=deallocator;
-#ifdef __ANDROID__
-    // android_main provides a writable private cache before creating DXVK.
-    // Other bring-up callers can still run without a writable working directory.
-    if(!std::getenv("DXVK_STATE_CACHE_PATH"))setenv("DXVK_STATE_CACHE","0",1);
-    setenv("DXVK_LOG_PATH","none",1);
-#endif
-#if !defined(__ANDROID__) && !defined(NFS_R36S)
-    if(std::getenv("NFS_D3D9_TEST_DISPLAY")){auto window=dxvkCreateTestWindow();if(!window)throw std::runtime_error("Xlib test display unavailable");setD3D9HostWindow(window);acknowledgeD3D9Surface(true);}
-#endif
 }
 #if defined(NFS_R36S)
 namespace rt {void stop();void runOnRenderThread(std::function<void()> fn);}
@@ -271,36 +274,33 @@ static void shutdownD3D9BridgeNow(){
     for(auto& lock:resourceLocks)freeGuest(lock.second.guest);resourceLocks.clear();
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
-        auto object=it->second;object.native->Release();
-        uint32_t table;std::memcpy(&table,pointer(it->first),4);freeGuest(table);freeGuest(it->first);addresses.erase(object.native);it=objects.erase(it);
+        auto object=it->second;object.native->release();
+        if(object.staging.guest)freeGuest(object.staging.guest);
+        freeGuest(it->first);addresses.erase(object.native);it=objects.erase(it);
     }
-    surfaceRequested=false;surfaceAvailable=false;
-#if !defined(__ANDROID__) && !defined(NFS_R36S)
-    if(std::getenv("NFS_D3D9_TEST_DISPLAY")){auto window=hostWindow.load();setD3D9HostWindow(nullptr);dxvkDestroyTestWindow(window);}
-#endif
 }
 void setD3D9HostWindow(ANativeWindow* window){
     hostWindow=window;
-    dxvkAndroidSetWindow(window);
+    fo2MetalSetWindow(window);
 }
-bool d3d9RequestsSurface(){return surfaceRequested;}
-void acknowledgeD3D9Surface(bool available){surfaceAvailable=available;}
 #if defined(NFS_R36S)
 namespace rt {void start();void runOnRenderThread(std::function<void()> fn);void stop();}
 #endif
-uint32_t createGuestD3D9(uint32_t sdk){
-    fo2guest::inventory::record(fo2guest::inventory::Route::factory,0,0);
+#ifdef FO2_METAL
+uint32_t openGuestAdapter() {
 #if defined(NFS_R36S)
     rt::start();
-    uint32_t created=0;
-    rt::runOnRenderThread([&]{auto native=Direct3DCreate9(sdk);created=wrap(native,Kind::D3D9);});
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Direct3DCreate9 sdk=%u (render thread)",sdk);
-    return created;
-#else
-    auto native=Direct3DCreate9(sdk);
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","DXVK native Direct3DCreate9 sdk=%u",sdk);
-    return wrap(native,Kind::D3D9);
 #endif
+    // Probing an adapter needs only the guest interface. Do not start a GPU
+    // session until the game has chosen its window and display parameters.
+    return wrap(backendCreateGuestAdapter(),Kind::D3D9);
+}
+#endif
+
+uint32_t createGuestD3D9(uint32_t sdk){
+    fo2guest::inventory::record(fo2guest::inventory::Route::factory,0,0);
+    (void)sdk;
+    return openGuestAdapter();
 }
 // Logs each vertex declaration type the first time the game uses it, flagging the
 // ones this GPU cannot fetch (see vertex_formats.h): the evidence for stretched geometry.
@@ -314,36 +314,25 @@ void noteVertexDeclaration(const D3DVERTEXELEMENT9* elements){
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 game vertex type %s (usage %u)",name,unsigned(elements[i].Usage));
     }
 }
-// Set when DXVK could not rebuild the swap chain in Reset. DXVK's TestCooperativeLevel
-// always reports D3D_OK, so the game would keep drawing on the half-reset device and
-// crash (null dereference, Mali reports); until a Reset succeeds the device reads as
-// lost and needing a reset, which the game handles as on Windows.
-bool deviceResetPending=false;
-static std::atomic<uint32_t> s_presentCount{0};
-#if defined(NFS_R36S)
-extern "C" uint32_t getD3D9PresentCount();   // d3d9_metal/adapter.cpp
-#else
-extern "C" uint32_t getD3D9PresentCount() {
-    return s_presentCount.load(std::memory_order_relaxed);
-}
-#endif
-// The caller holds objectsMutex while publishing child handles and views.
-static HRESULT querySurfaceObject(uint32_t kind,uint32_t method,IUnknown* object,const uint32_t* args) {
+static bool deviceResetPending=false;
+extern "C" uint32_t getD3D9PresentCount();
+
+static HRESULT querySurfaceObject(uint32_t kind,uint32_t method,GraphicsObject* object,const uint32_t* args) {
     if (method==12 || method==17) {
         auto* desc=static_cast<D3DSURFACE_DESC*>(pointer(args[method==12 ? 1 : 2]));
-        HRESULT status=kind==5 ? static_cast<IDirect3DSurface9*>(object)->GetDesc(desc) :
-            kind==4 ? static_cast<IDirect3DCubeTexture9*>(object)->GetLevelDesc(args[1],desc) :
-                      static_cast<IDirect3DTexture9*>(object)->GetLevelDesc(args[1],desc);
+        HRESULT status=kind==5 ? static_cast<SurfaceHandle*>(object)->GetDesc(desc) :
+            kind==4 ? static_cast<CubeHandle*>(object)->GetLevelDesc(args[1],desc) :
+                      static_cast<ImageHandle*>(object)->GetLevelDesc(args[1],desc);
         if (SUCCEEDED(status)) describeOriginal(args[0],desc);
         return status;
     }
     const bool cube=kind==4;
     const auto level=args[cube ? 2 : 1],out=args[cube ? 3 : 2];
     if (!out) return D3DERR_INVALIDCALL;
-    IDirect3DSurface9* surface=nullptr;
-    HRESULT status=cube ? static_cast<IDirect3DCubeTexture9*>(object)->GetCubeMapSurface(
+    SurfaceHandle* surface=nullptr;
+    HRESULT status=cube ? static_cast<CubeHandle*>(object)->GetCubeMapSurface(
                               static_cast<D3DCUBEMAP_FACES>(args[1]),level,&surface)
-                        : static_cast<IDirect3DTexture9*>(object)->GetSurfaceLevel(level,&surface);
+                        : static_cast<ImageHandle*>(object)->GetSurfaceLevel(level,&surface);
     const auto address=SUCCEEDED(status) ? wrap(surface,Kind::Surface) : 0;
     if (address) {
         attachTextureSurface(args[0],address);
@@ -358,7 +347,7 @@ static HRESULT querySurfaceObject(uint32_t kind,uint32_t method,IUnknown* object
 
 // Shared by the original ABI and lifted initialization sites. Read-only
 // adapter queries run locally on Metal. Device creation stays on the FIFO.
-static uint32_t adapterSetup(IDirect3D9* d3d,uint32_t method,const uint32_t* args,uint32_t* argumentCount) {
+static uint32_t adapterSetup(AdapterHandle* d3d,uint32_t method,const uint32_t* args,uint32_t* argumentCount) {
     switch(method){
         case 3:*argumentCount=2;return D3DERR_NOTAVAILABLE;
         case 4:*argumentCount=1;return d3d->GetAdapterCount();
@@ -380,17 +369,11 @@ static uint32_t adapterSetup(IDirect3D9* d3d,uint32_t method,const uint32_t* arg
         case 16:{
             *argumentCount=7;auto p=static_cast<const uint32_t*>(pointer(args[5]));if(!p||!args[6])return D3DERR_INVALIDCALL;
             if(!hostWindow.load())throw std::runtime_error("D3D9 CreateDevice requires a host window");
-#if !defined(NFS_R36S)
-            surfaceRequested=true;auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-            while(!surfaceAvailable){if(std::chrono::steady_clock::now()>deadline)throw std::runtime_error("Android surface handover timed out");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
-#endif
-            auto window=dxvkAndroidGetWindowHandle();
-            if(!window)return D3DERR_DEVICELOST;
-            D3DPRESENT_PARAMETERS parameters{};parameters.BackBufferWidth=p[0];parameters.BackBufferHeight=p[1];parameters.BackBufferFormat=static_cast<D3DFORMAT>(p[2]);parameters.BackBufferCount=hostBackBufferCount(p[3]);
-            parameters.MultiSampleType=static_cast<D3DMULTISAMPLE_TYPE>(p[4]);parameters.MultiSampleQuality=p[5];parameters.SwapEffect=static_cast<D3DSWAPEFFECT>(p[6]);parameters.hDeviceWindow=window;
-            parameters.Windowed=p[8];parameters.EnableAutoDepthStencil=p[9];parameters.AutoDepthStencilFormat=static_cast<D3DFORMAT>(p[10]);parameters.Flags=p[11];parameters.FullScreen_RefreshRateInHz=p[12];parameters.PresentationInterval=D3DPRESENT_INTERVAL_IMMEDIATE;
-            IDirect3DDevice9* device=nullptr;HRESULT status=d3d->CreateDevice(args[1],static_cast<D3DDEVTYPE>(args[2]),window,args[4],&parameters,&device);
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 backbuffer %ux%u CreateDevice result=%08x",parameters.BackBufferWidth,parameters.BackBufferHeight,uint32_t(status));
+            const auto parameters=presentation(args[5]);
+            auto renderer=fo2render::Renderer::open(hostWindow.load());
+            auto* device=backendWrapDevice(d3d,parameters,std::move(renderer));
+            const HRESULT status=device ? D3D_OK : D3DERR_INVALIDCALL;
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Renderer backbuffer %ux%u device result=%08x",parameters.BackBufferWidth,parameters.BackBufferHeight,uint32_t(status));
             // Without a device the game carries on and faults later in its own
             // code (PowerVR GE8322 reports): after its retry also fails, stop
             // here with the reason instead.
@@ -403,28 +386,32 @@ static uint32_t adapterSetup(IDirect3D9* d3d,uint32_t method,const uint32_t* arg
     throw std::runtime_error("Unknown adapter method");
 }
 
-static uint32_t createGuestTexture(IDirect3DDevice9* device,const uint32_t* args) {
+static void setCompressedTexture(Object& object,std::shared_ptr<CompressedTexture> shadow) {
+    if (object.texture) object.texture->guestDXT=shadow;
+    object.compressed.texture=std::move(shadow);
+}
+static uint32_t createGuestTexture(DeviceHandle* device,const uint32_t* args) {
     if(args[8])throw std::runtime_error("Shared texture handle pending");if(!args[7])return D3DERR_INVALIDCALL;
-    auto original=static_cast<D3DFORMAT>(args[5]),format=nativeTextureFormat(device,original,args[4],D3DRTYPE_TEXTURE);IDirect3DTexture9* texture=nullptr;
+    auto original=static_cast<D3DFORMAT>(args[5]),format=nativeTextureFormat(device,original,args[4],D3DRTYPE_TEXTURE);ImageHandle* texture=nullptr;
     HRESULT status=backendCreateTexture(device,args[1],args[2],args[3],args[4],format,static_cast<D3DPOOL>(args[6]),&texture);
     uint32_t address=SUCCEEDED(status)?wrap(texture,Kind::Texture):0;
-    if(address&&format!=original){objects.at(address).compressed.texture=std::make_shared<CompressedTexture>(original,args[1],args[2],texture->GetLevelCount(),1);NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","CPU DXT fallback texture %ux%u format=%u",args[1],args[2],original);}
+    if(address&&format!=original){setCompressedTexture(objects.at(address),std::make_shared<CompressedTexture>(original,args[1],args[2],texture->GetLevelCount(),1));NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","CPU DXT fallback texture %ux%u format=%u",args[1],args[2],original);}
     write(args[7],address);return status;
 }
 
-static uint32_t createGuestCube(IDirect3DDevice9* device,const uint32_t* args) {
+static uint32_t createGuestCube(DeviceHandle* device,const uint32_t* args) {
     if(args[7])throw std::runtime_error("Shared cube handle pending");if(!args[6])return D3DERR_INVALIDCALL;
-    auto original=static_cast<D3DFORMAT>(args[4]),format=nativeTextureFormat(device,original,args[3],D3DRTYPE_CUBETEXTURE);IDirect3DCubeTexture9* texture=nullptr;
+    auto original=static_cast<D3DFORMAT>(args[4]),format=nativeTextureFormat(device,original,args[3],D3DRTYPE_CUBETEXTURE);CubeHandle* texture=nullptr;
     HRESULT status=backendCreateCubeTexture(device,args[1],args[2],args[3],format,static_cast<D3DPOOL>(args[5]),&texture);
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 CreateCubeTexture edge=%u levels=%u usage=%08x format=%u nativeFormat=%u pool=%u status=%08x output=%08x",args[1],args[2],args[3],unsigned(original),unsigned(format),args[5],uint32_t(status),args[6]);
     uint32_t address=SUCCEEDED(status)?wrap(texture,Kind::Cube):0;
-    if(address&&format!=original)objects.at(address).compressed.texture=std::make_shared<CompressedTexture>(original,args[1],args[1],texture->GetLevelCount(),6);
+    if(address&&format!=original)setCompressedTexture(objects.at(address),std::make_shared<CompressedTexture>(original,args[1],args[1],texture->GetLevelCount(),6));
     write(args[6],address);return status;
 }
 
-static uint32_t queryGuestTarget(IDirect3DDevice9* device,uint32_t method,const uint32_t* args) {
+static uint32_t queryGuestTarget(DeviceHandle* device,uint32_t method,const uint32_t* args) {
     const auto out=args[method==38 ? 2 : 1];
-    IDirect3DSurface9* surface=nullptr;
+    SurfaceHandle* surface=nullptr;
     auto status=method==38 ? device->GetRenderTarget(args[1],out ? &surface : nullptr)
                            : device->GetDepthStencilSurface(out ? &surface : nullptr);
     if (out) {
@@ -435,150 +422,129 @@ static uint32_t queryGuestTarget(IDirect3DDevice9* device,uint32_t method,const 
     return status;
 }
 
-static uint32_t createGuestProgram(IDirect3DDevice9* device,uint32_t method,const uint32_t* args) {
+static uint32_t createGuestProgram(DeviceHandle*,uint32_t method,const uint32_t* args) {
     const auto out=args[2];
-    auto finish=[&](HRESULT status,IUnknown* native,Kind kind) {
+    auto finish=[&](HRESULT status,GraphicsObject* native,Kind kind) {
         if (out) write(out,SUCCEEDED(status) ? wrap(native,kind) : 0);
         return uint32_t(status);
     };
     if (method==86) {
         auto elements=static_cast<const D3DVERTEXELEMENT9*>(pointer(args[1]));
         noteVertexDeclaration(elements);
-        IDirect3DVertexDeclaration9* decl=nullptr;
-        auto status=device->CreateVertexDeclaration(elements,out ? &decl : nullptr);
+        DeclarationHandle* decl=nullptr;
+        auto status=backendCreateDeclaration(elements,out ? &decl : nullptr);
         return finish(status,decl,Kind::Declaration);
     }
     auto code=static_cast<const DWORD*>(pointer(args[1]));
     if (method==91) {
-        IDirect3DVertexShader9* shader=nullptr;
-        auto status=device->CreateVertexShader(code,out ? &shader : nullptr);
+        VertexShaderHandle* shader=nullptr;
+        auto status=backendCreateVertexShader(code,out ? &shader : nullptr);
         return finish(status,shader,Kind::VertexShader);
     }
-    IDirect3DPixelShader9* shader=nullptr;
-    auto status=device->CreatePixelShader(code,out ? &shader : nullptr);
+    PixelShaderHandle* shader=nullptr;
+    auto status=backendCreatePixelShader(code,out ? &shader : nullptr);
     return finish(status,shader,Kind::PixelShader);
 }
 
-static uint32_t guestImageLock(Kind kind,IUnknown* object,uint32_t method,const uint32_t* args) {
+static uint32_t guestImageLock(Kind kind,GraphicsObject* object,uint32_t method,const uint32_t* args) {
     if (kind==Kind::Texture) {
         if (method==19) return lockTexture(args[0],args[1],args[2],static_cast<const RECT*>(pointer(args[3])),args[4]);
         copyLockBack(args[0],args[1]);
-        auto status=static_cast<IDirect3DTexture9*>(object)->UnlockRect(args[1]);
+        auto status=static_cast<ImageHandle*>(object)->UnlockRect(args[1]);
         releaseLock(args[0],args[1]);
         return status;
     }
     if (method==13) return lockSurface(args[0],args[1],static_cast<const RECT*>(pointer(args[2])),args[3]);
     copyLockBack(args[0],0);
-    auto status=static_cast<IDirect3DSurface9*>(object)->UnlockRect();
+    auto status=static_cast<SurfaceHandle*>(object)->UnlockRect();
     releaseLock(args[0],0);
     return status;
 }
 
-static uint32_t dispatchGuestD3D9Inner(uint32_t token,const uint32_t* args,uint32_t* argumentCount){
-    uint32_t kind=(token-methodBase)/4096,method=((token-methodBase)%4096)/16;
-    // Diagnostics: NFSU2_COM_HISTO=N prints how often each COM method was called every N presents.
-    static const uint32_t histoEvery=[]{const char* e=std::getenv("NFSU2_COM_HISTO");return e?uint32_t(std::atoi(e)):0u;}();
-    static uint32_t histo[4096];static uint32_t presents=0;
-    if(histoEvery){histo[((token-methodBase)/16)&4095]++;
-        if(kind==2&&method==17&&++presents%histoEvery==0){
-            for(uint32_t i=0;i<4096;++i)if(histo[i])NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","COM histo present=%u kind=%u method=%u calls=%u",presents,i/256,i%256,histo[i]);
-            std::memset(histo,0,sizeof(histo));}}
-    // Diagnostics: NFSU2_COM_SEQ=<present index> logs every COM call made during that frame.
-    static const int seqFrame=[]{const char* e=std::getenv("NFSU2_COM_SEQ");return e?std::atoi(e):-1;}();
-    // Or on demand: creating /tmp/fo2_seq logs the next whole frame (the file is removed).
-    static uint32_t seqTriggerFrame=UINT32_MAX,seqPresents=0;
-    if(kind==2&&method==17&&++seqPresents%30==0&&::access("/tmp/fo2_seq",F_OK)==0){::unlink("/tmp/fo2_seq");seqTriggerFrame=seqPresents;}
-    if((seqFrame>=0&&static_cast<int>(getD3D9PresentCount())==seqFrame)||seqPresents==seqTriggerFrame)
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","COM seq kind=%u method=%u obj=%08x a1=%08x a2=%08x a3=%08x",kind,method,args[0],args[1],args[2],args[3]);
-    std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-    auto found=objects.find(args[0]);
-    if(found==objects.end()||static_cast<uint32_t>(found->second.kind)!=kind){
-        NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSU2","Invalid D3D9 COM call object=%08x token=%08x kind=%u method=%u actualKind=%u",args[0],token,kind,method,
-            found==objects.end()?0:static_cast<uint32_t>(found->second.kind));
-        throw std::runtime_error("Invalid guest D3D9 COM object");
+// A cube parent may receive another Release while acquired faces keep it alive.
+static uint32_t releaseGuest(uint32_t handle) {
+    auto& object=objects.at(handle);
+    if (!object.references) {
+        if (object.children) return 0;
+        throw std::runtime_error("Release without owned guest reference");
     }
-    auto object=found->second.native;
-    // Android may replace ANativeWindow after backgrounding, even at the same
-    // pointer address. Override the destination with this surface generation so
-    // DXVK recreates its presenter while keeping the game's device/resources.
-    if((kind==2&&method==17)||(kind==13&&method==3)){
-        *argumentCount=kind==2?5:6;auto window=dxvkAndroidGetWindowHandle();
-        if(!window||deviceResetPending)return D3DERR_DEVICELOST;
-        auto source=static_cast<const RECT*>(pointer(args[1])),destination=static_cast<const RECT*>(pointer(args[2]));
-        auto dirty=static_cast<const RGNDATA*>(pointer(args[4]));
-        s_presentCount.fetch_add(1, std::memory_order_relaxed);
-        return kind==2?static_cast<IDirect3DDevice9*>(object)->Present(source,destination,window,dirty):
-            static_cast<IDirect3DSwapChain9*>(object)->Present(source,destination,window,dirty,args[5]);
-    }
-    // Log the first calls of each method; tokens span 0x7e000000..0x7e00ffff.
-    static uint8_t methodCalls[4096];auto& calls=methodCalls[((token-methodBase)/16)&4095];
-    if(calls<3&&++calls)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 COM kind=%u method=%u",kind,method);
-    // Native bindings and child surfaces must not affect guest-visible counts.
-    if(method==1){*argumentCount=1;return ++found->second.references;}
-    if(method==2){*argumentCount=1;
-        // The game's detail rebuild releases the cube parent after every face
-        // lookup, although only its first Release owns a parent reference.
-        // Keep the callable wrapper until the acquired faces are released.
-        if(!found->second.references){
-            if(found->second.children)return 0;
-            throw std::runtime_error("D3D9 COM Release without owned reference");
+    const auto remaining=--object.references;
+    if (!remaining) retireGuestObject(handle,[](GraphicsObject* p){p->release();});
+    return remaining;
+}
+
+static uint32_t createPlainSurface(DeviceHandle* device,const uint32_t* args) {
+    if (!args[5] || args[6]) return D3DERR_INVALIDCALL;
+    SurfaceHandle* surface=nullptr;
+    auto status=device->CreateOffscreenPlainSurface(args[1],args[2],D3DFORMAT(args[3]),
+                                                   D3DPOOL(args[4]),&surface,nullptr);
+    write(args[5],SUCCEEDED(status) ? wrap(surface,Kind::Surface) : 0);
+    return status;
+}
+
+// The synchronous ABI uses private staging too. Never publish a pointer
+// into render storage or change its revision until a write is committed.
+static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const uint32_t* args) {
+    auto* storage=object.geometry;
+    auto& span=object.staging;
+    if (!storage) return D3DERR_INVALIDCALL;
+    if (method==11) {
+        const auto offset=args[1],flags=args[4];
+        if (span.guest || !args[3] || offset>storage->size ||
+            ((flags&D3DLOCK_READONLY) && (flags&D3DLOCK_DISCARD))) return D3DERR_INVALIDCALL;
+        const auto size=args[2] ? args[2] : storage->size-offset;
+        if (size>storage->size-offset) return D3DERR_INVALIDCALL;
+        const auto guest=allocateGuest(size ? size : 1);
+        if (!guest) return D3DERR_INVALIDCALL;
+        if (flags&D3DLOCK_DISCARD) std::memset(pointer(guest),0,size);
+        else if (!storage->readRange(offset,pointer(guest),size)) {
+            freeGuest(guest);
+            return D3DERR_INVALIDCALL;
         }
-        const auto references=--found->second.references;
-        if(!references)retireGuestObject(args[0],[](IUnknown* p){p->Release();});
-        return references;}
-    if(method==0){
-        *argumentCount=3;IUnknown* result=nullptr;HRESULT status=object->QueryInterface(*static_cast<const GUID*>(pointer(args[1])),reinterpret_cast<void**>(&result));
-        if(SUCCEEDED(status))write(args[2],wrap(result,found->second.kind));else write(args[2],0);return status;
+        span={guest,offset,size,flags};
+        write(args[3],guest);
+        return D3D_OK;
     }
-    if(kind==1)return adapterSetup(static_cast<IDirect3D9*>(object),method,args,argumentCount);
-    if(kind==2){auto device=static_cast<IDirect3DDevice9*>(object);switch(method){
-        case 9:{*argumentCount=2;D3DDEVICE_CREATION_PARAMETERS p{};HRESULT status=device->GetCreationParameters(&p);if(SUCCEEDED(status)){write(args[1],p.AdapterOrdinal);write(args[1]+4,p.DeviceType);write(args[1]+8,0xf0000301);write(args[1]+12,p.BehaviorFlags);}return status;}
-        case 13:{*argumentCount=3;auto p=presentation(args[1]);IDirect3DSwapChain9* result=nullptr;HRESULT status=device->CreateAdditionalSwapChain(&p,&result);write(args[2],SUCCEEDED(status)?wrap(result,Kind::SwapChain):0);return status;}
-        case 16:{*argumentCount=2;auto p=presentation(args[1]);HRESULT status=D3DERR_DEVICELOST;
-            // DXVK throws (DxvkError) when it cannot rebuild the swap chain; Windows
-            // would report a lost device, which the game retries (Mali G615 report).
-            // The old Android window can stay busy for a moment: retry once before giving up.
-            for(int attempt=0;attempt<2;++attempt){
-                try{status=device->Reset(&p);break;}catch(...){
-                    NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSU2","D3D9 Reset raised a DXVK error (attempt %d)",attempt+1);status=D3DERR_DEVICELOST;
-                    if(!attempt)std::this_thread::sleep_for(std::chrono::milliseconds(100));}
-            }
-            deviceResetPending=status==D3DERR_DEVICELOST;
-            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 Reset backbuffer %ux%u result=%08x",p.BackBufferWidth,p.BackBufferHeight,uint32_t(status));return status;}
-        case 23:*argumentCount=9;return createGuestTexture(device,args);
-        case 25:*argumentCount=8;return createGuestCube(device,args);
-#include "d3d9_device_methods.inc"
-    }}
-    if ((kind==5 && method==12) || ((kind==3 || kind==4) && (method==17 || method==18))) {
-        *argumentCount=fo2guest::surfaceWords(kind,method);
-        return querySurfaceObject(kind,method,object,args);
+    if (!span.guest) return D3DERR_INVALIDCALL;
+    if (!(span.flags&D3DLOCK_READONLY)) {
+        const bool replace=span.flags&D3DLOCK_DISCARD;
+        auto* bytes=pointer(span.guest);
+        if (!storage->upload(span.offset,bytes,span.size,replace)) return D3DERR_INVALIDCALL;
+        if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,storage->size,
+            span.offset,bytes,span.size,replace,storage->dynamic);
     }
-    if(kind==3 && (method==19 || method==20)){
-        *argumentCount=method==19 ? 5 : 2;
-        return guestImageLock(Kind::Texture,object,method,args);
-    }
-    if(kind==4){auto texture=static_cast<IDirect3DCubeTexture9*>(object);
-        if(method==19){*argumentCount=6;return lockCube(args[0],args[1],args[2],args[3],static_cast<const RECT*>(pointer(args[4])),args[5]);}
-        if(method==20){*argumentCount=3;uint32_t subresource=args[1]*32+args[2];copyLockBack(args[0],subresource);HRESULT status=texture->UnlockRect(static_cast<D3DCUBEMAP_FACES>(args[1]),args[2]);releaseLock(args[0],subresource);return status;}}
-    if(kind==5 && (method==13 || method==14)){
-        *argumentCount=method==13 ? 4 : 1;
-        return guestImageLock(Kind::Surface,object,method,args);
-    }
-    if(kind==6||kind==7){
-        if(method==11){*argumentCount=5;return kind==6?lockBuffer<IDirect3DVertexBuffer9,D3DVERTEXBUFFER_DESC>(args[0],args[1],args[2],args[3],args[4]):lockBuffer<IDirect3DIndexBuffer9,D3DINDEXBUFFER_DESC>(args[0],args[1],args[2],args[3],args[4]);}
-        if(method==12){*argumentCount=1;copyLockBack(args[0],0);
-            if (fo2scene::tracking()) {
-                auto& l=resourceLocks.at(lockKey(args[0],0));
-                if (!(l.flags&D3DLOCK_READONLY))
-                    fo2scene::resources.upload(args[0],kind==7,l.bufferSize,l.bufferOffset,l.native,l.size,
-                        l.flags&D3DLOCK_DISCARD,l.dynamic);
-            }
-            HRESULT status=kind==6?static_cast<IDirect3DVertexBuffer9*>(object)->Unlock():static_cast<IDirect3DIndexBuffer9*>(object)->Unlock();releaseLock(args[0],0);return status;}}
-#include "d3d9_resource_methods.inc"
-    throw std::runtime_error("D3D9 guest method pending: kind="+std::to_string(kind)+" slot="+std::to_string(method));
+    freeGuest(span.guest);
+    span={};
+    return D3D_OK;
 }
 
 #include "d3d9_render_thread.inc"
+
+#ifdef FO2_METAL
+static HRESULT captureGameFrame(DeviceHandle* device,SurfaceHandle* target) {
+    // The guest requests the front buffer of swap chain 0. Read only the
+    // game's Metal output. The host desktop is never a capture source.
+    SurfaceHandle* back=nullptr;
+    auto status=device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back);
+    if (FAILED(status)) return status;
+    status=device->GetRenderTargetData(back,target);
+    back->release();
+    return status;
+}
+
+static HRESULT encodeGameBitmap(SurfaceHandle* surface,const fo2guest::BitmapRect* crop,
+                                std::vector<uint8_t>& out) {
+    D3DSURFACE_DESC desc{};
+    if (FAILED(surface->GetDesc(&desc)) || desc.Format!=D3DFMT_A8R8G8B8)
+        return D3DERR_INVALIDCALL;
+    D3DLOCKED_RECT lock{};
+    auto status=surface->LockRect(&lock,nullptr,D3DLOCK_READONLY);
+    if (FAILED(status)) return status;
+    struct Unlock { SurfaceHandle* s; ~Unlock(){s->UnlockRect();} } unlock{surface};
+    return fo2guest::surfaceBitmap(lock.pBits,desc.Width,desc.Height,lock.Pitch,crop,out)
+        ? D3D_OK : D3DERR_INVALIDCALL;
+}
+#endif
 #ifdef FO2_IOS
 void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
     if (!rt::enabled) {
@@ -592,16 +558,15 @@ void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
 }
 #endif
 #ifdef FO2_METAL
-void fo2CheckMetalDXTUploadCPU(IDirect3DTexture9* texture){
+void fo2CheckMetalDXTUploadCPU(fo2render::PixelTarget target){
     const uint8_t red[]={0,248,0,0,0,0,0,0};
     auto shadow=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
     std::weak_ptr<CompressedTexture> lifetime=shadow;
     rt::Cmd upload{};
     upload.op=rt::OpTexUpload;
-    upload.obj=texture;
     upload.a[1]=sizeof red;
     upload.p0=rt::copyData(red,sizeof red);
-    rt::prepareDecode(upload,shadow,false);
+    rt::prepareDecode(upload,std::move(target),shadow,false);
     shadow.reset();
     if(lifetime.expired())throw std::runtime_error("DXT shadow retired before upload");
     rt::exec(upload);
@@ -609,7 +574,7 @@ void fo2CheckMetalDXTUploadCPU(IDirect3DTexture9* texture){
 }
 // Drive the producer and consumer separately to guarantee that the guest
 // retires its blocks before any of the recorded commands are consumed.
-void fo2CheckMetalBridgeState(IDirect3DDevice9* device){
+void fo2CheckMetalBridgeState(DeviceHandle* device){
     if(rt::running || rt::enabled || !objects.empty() || rt::queue || guestBase)
         throw std::runtime_error("State queue check requires an idle bridge");
     static uint32_t guest[1024],next;
@@ -623,7 +588,7 @@ void fo2CheckMetalBridgeState(IDirect3DDevice9* device){
     freeGuest=[](uint32_t){};
     rt::queue=new rt::Cmd[rt::queueSize];
     rt::head=0;rt::tail=0;
-    device->AddRef();
+    device->retain();
     auto handle=wrap(device,Kind::Device);
     auto call=[](uint32_t kind,uint32_t method,uint32_t self,uint32_t a=0,uint32_t b=0,uint32_t c=0){
         uint32_t args[10]={self,a,b,c},count=0,result=0;
@@ -632,12 +597,22 @@ void fo2CheckMetalBridgeState(IDirect3DDevice9* device){
         return result;
     };
     auto consume=[]{
+        rt::flushMaterialWrites();
         while(rt::tail!=rt::head){
             auto i=rt::tail.load();
             rt::exec(rt::queue[i]);rt::tail=i+1;
         }
     };
     const auto out=allocateGuest(4);
+    // Device references used to bypass the common reference path.
+    if (call(2,1,handle)!=2 || call(2,2,handle)!=1 || rt::head!=rt::tail)
+        throw std::runtime_error("Device reference changed the command stream");
+    {
+        uint32_t args[10]={handle},words=0;
+        if (finishGuestGraphics(methodBase+2*4096+82*16,args,&words)!=uint32_t(D3DERR_INVALIDCALL) ||
+            words!=7 || rt::head!=rt::tail)
+            throw std::runtime_error("Rejected draw retried or lost stack cleanup");
+    }
     DWORD previous=0;
     device->GetRenderState(D3DRS_CULLMODE,&previous);
     call(2,57,handle,D3DRS_CULLMODE,D3DCULL_NONE);
@@ -667,9 +642,87 @@ void fo2CheckMetalBridgeState(IDirect3DDevice9* device){
     if(call(2,58,handle,D3DRS_CULLMODE,out) || guest[out/4]!=D3DCULL_CW ||
        objects.size()!=1 || !rt::blockViewports.empty())
         throw std::runtime_error("State snapshot ordering or retirement failed");
+    {
+        fo2guest::EffectScope scope{};
+        scope.count=3;
+        for (unsigned i=0;i<scope.count;++i) {
+            call(2,59,handle,D3DSBT_ALL,out);
+            scope.handles[i]=guest[out/4];
+        }
+        auto bad=scope;
+        bad.handles[2]=handle; // Fail on the last part, without emitting a prefix.
+        const auto before=rt::head.load();
+        if (rt::queueEffectScope(bad) || rt::head!=before)
+            throw std::runtime_error("Partial effect capture escaped validation");
+        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_NONE);
+        const auto start=rt::head.load();
+        if (rt::queueEffectScope(scope)!=objects.at(scope.handles[2]).descriptor || rt::head!=start+2 ||
+            rt::queue[start].op!=rt::OpMaterialPass || rt::queue[start+1].op!=rt::OpStateBlock)
+            throw std::runtime_error("Effect capture was not atomic");
+        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_CW);
+        scope.restore=true;
+        std::swap(scope.handles[0],scope.handles[2]);
+        if (rt::queueEffectScope(scope)!=objects.at(scope.handles[2]).descriptor)
+            throw std::runtime_error("Effect restore lost its final descriptor");
+        for (unsigned i=0;i<scope.count;++i) call(11,2,scope.handles[i]);
+        consume();
+        if (call(2,58,handle,D3DRS_CULLMODE,out) || guest[out/4]!=D3DCULL_NONE ||
+            objects.size()!=1 || !rt::blockViewports.empty())
+            throw std::runtime_error("Effect scope failed after ordered retirement");
+        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_CW);
+        consume();
+        std::puts("[Metal check] Warm effect scope, atomic decline and ordered retirement passed");
+    }
+    {
+        const auto start=rt::head.load();
+        const auto data=allocateGuest(16);
+        const float row[4]={1,2,3,4};
+        std::memcpy(pointer(data),row,sizeof row);
+        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_NONE);
+        call(2,109,handle,1,data,1);
+        std::memset(pointer(data),0,sizeof row);
+        if (rt::head!=start || !rt::pendingPass.pass || rt::pendingPass.pass->count!=2)
+            throw std::runtime_error("Material field published before pass boundary");
+        call(2,60,handle); // Recording is a barrier even inside an effect evaluator.
+        if (rt::head!=start+2 || rt::queue[start].op!=rt::OpMaterialPass ||
+            rt::queue[start+1].op!=rt::OpStateBlock)
+            throw std::runtime_error("Material pass ordering failed");
+        call(2,61,handle,out);
+        call(11,2,guest[out/4]);
+        consume();
+        rt::forgetShadow(); // Read back from the consumer, not the producer cache.
+        if (call(2,110,handle,1,data,1) || std::memcmp(pointer(data),row,sizeof row) ||
+            call(2,58,handle,D3DRS_CULLMODE,out) || guest[out/4]!=D3DCULL_NONE)
+            throw std::runtime_error("Material pass lost copied constants or raster state");
+        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_CW);
+        std::memset(pointer(data),0,sizeof row);
+        call(2,109,handle,1,data,1);
+        consume();
+        std::puts("[Metal check] Material pass payload lifetime and recording barrier passed");
+    }
     auto* buffer=backendCreateGeometry(false,64,D3DUSAGE_DYNAMIC,0,D3DPOOL_DEFAULT);
     auto vb=wrap(buffer,Kind::VertexBuffer);
-    backendBindStream(device,2,static_cast<IDirect3DVertexBuffer9*>(buffer),4,16);
+    {
+        auto& object=objects.at(vb);
+        uint32_t args[]={vb,4,4,out,D3DLOCK_DISCARD};
+        auto version=object.geometry->data->version;
+        if (bufferAccess(6,11,object,args) || !bufferAccess(6,11,object,args))
+            throw std::runtime_error("Overlapping staging ranges allowed");
+        write(guest[out/4],0x12345678);
+        if (object.geometry->data->version!=version || bufferAccess(6,12,object,args) ||
+            !bufferAccess(6,12,object,args))
+            throw std::runtime_error("Staging commit ordering failed");
+        args[4]=D3DLOCK_READONLY;
+        if (bufferAccess(6,11,object,args) || guest[guest[out/4]/4]!=0x12345678 ||
+            bufferAccess(6,12,object,args) || object.geometry->data->version!=version+1)
+            throw std::runtime_error("Staging read changed buffer version");
+        args[1]=63;
+        if (!bufferAccess(6,11,object,args)) throw std::runtime_error("Staging overrun accepted");
+    }
+    uint32_t bind[]={handle,2,vb,4,16},bindWords=0,bindStatus=0;
+    if (!rt::tryDeferImpl(2,100,bind,&bindWords,&bindStatus) || bindWords!=5 || bindStatus)
+        throw std::runtime_error("Native stream submission failed");
+    consume();
     const auto offset=allocateGuest(4),stride=allocateGuest(4);
     uint32_t query[]={handle,2,out,offset,stride},words=0,status=0;
     if(!rt::tryDeferImpl(2,101,query,&words,&status) || words!=5 || status ||
@@ -678,14 +731,283 @@ void fo2CheckMetalBridgeState(IDirect3DDevice9* device){
        guest[out/4]!=0)
         throw std::runtime_error("Native stream query ownership or bounds failed");
     backendBindStream(device,2,nullptr,0,0);
-    uint32_t release[]={vb,0,0,0};
-    dispatchGuestD3D9Inner(methodBase+6*4096+2*16,release,&words);
-    dispatchGuestD3D9Inner(methodBase+6*4096+2*16,release,&words);
+    releaseGuest(vb);
+    releaseGuest(vb);
+    {
+        const DWORD vertex[]={0xfffe0200,0x0000ffff},pixel[]={0xffff0200,0x0000ffff};
+        const D3DVERTEXELEMENT9 elements[]={
+            {0,0,D3DDECLTYPE_FLOAT3,0,D3DDECLUSAGE_POSITION,0},
+            {1,4,D3DDECLTYPE_FLOAT2,0,D3DDECLUSAGE_TEXCOORD,1},D3DDECL_END()};
+        auto roundTrip=[&](uint32_t method,const void* source,uint32_t bytes) {
+            const auto input=allocateGuest(bytes);
+            std::memcpy(pointer(input),source,bytes);
+            const uint32_t args[]={handle,input,out};
+            if (createGuestProgram(device,method,args) || !guest[out/4])
+                throw std::runtime_error("Shader or declaration creation failed");
+            const auto original=guest[out/4];
+            auto* storage=objects.at(original).pipeline;
+            std::memset(pointer(input),0,bytes);
+            if (!storage || call(2,method+1,handle,original))
+                throw std::runtime_error("Pipeline resource submission failed");
+            --objects.at(original).references;
+            rt::retireQueued(original);
+            consume();
+            if (call(2,method+2,handle,out) || !guest[out/4])
+                throw std::runtime_error("Missing restored pipeline interface");
+            const auto restored=guest[out/4];
+            auto& object=objects.at(restored);
+            if (object.pipeline!=storage || call(2,method+2,handle,out) ||
+                guest[out/4]!=restored || object.references!=2)
+                throw std::runtime_error("Pipeline query changed storage or interface identity");
+            UINT size=bytes;
+            HRESULT hr;
+            if (method==86) {
+                size/=sizeof(D3DVERTEXELEMENT9);
+                hr=static_cast<DeclarationHandle*>(object.native)->GetDeclaration(
+                    static_cast<D3DVERTEXELEMENT9*>(pointer(input)),&size);
+                size*=sizeof(D3DVERTEXELEMENT9);
+            } else if (method==91) {
+                hr=static_cast<VertexShaderHandle*>(object.native)->GetFunction(pointer(input),&size);
+            } else {
+                hr=static_cast<PixelShaderHandle*>(object.native)->GetFunction(pointer(input),&size);
+            }
+            if (FAILED(hr) || size!=bytes || std::memcmp(pointer(input),source,bytes))
+                throw std::runtime_error("Pipeline readback changed original bytes");
+            object.references-=2;
+            rt::retireQueued(restored);
+            call(2,method+1,handle,0);
+            consume();
+            if (call(2,method+2,handle,out) || guest[out/4])
+                throw std::runtime_error("Stale pipeline binding after unbind");
+        };
+        roundTrip(86,elements,sizeof elements);
+        roundTrip(91,vertex,sizeof vertex);
+        roundTrip(106,pixel,sizeof pixel);
+        std::puts("[Metal check] FIFO vertex declaration and both shader bytecodes survived guest retirement");
+    }
+    for (bool cube:{false,true}) {
+        TextureHandle* original=nullptr;
+        if (cube) {
+            CubeHandle* t=nullptr;
+            backendCreateCubeTexture(device,8,2,0,D3DFMT_A8B8G8R8,D3DPOOL_MANAGED,&t);
+            original=t;
+        } else {
+            ImageHandle* t=nullptr;
+            backendCreateTexture(device,8,8,2,0,D3DFMT_A8B8G8R8,D3DPOOL_MANAGED,&t);
+            original=t;
+        }
+        if (!original) throw std::runtime_error("Texture slot fixture creation failed");
+        original->SetLOD(1);
+        original->SetAutoGenFilterType(D3DTEXF_POINT);
+        const auto texture=wrapTexture(original);
+        auto& object=objects.at(texture);
+        auto* storage=object.texture;
+        setCompressedTexture(object,std::make_shared<CompressedTexture>(D3DFMT_DXT1,8,8,2,cube ? 6 : 1));
+        const auto face=cube ? 5u : 0u;
+        object.compressed.texture->bytes(face,1)[0]=73;
+        std::weak_ptr<CompressedTexture> shadow=object.compressed.texture;
+        call(2,60,handle);
+        call(2,65,handle,15,texture);
+        call(2,61,handle,out);
+        const auto saved=guest[out/4];
+        --object.references;
+        rt::retireQueued(texture);
+        consume();
+        if (shadow.expired() || call(2,64,handle,15,out) || guest[out/4])
+            throw std::runtime_error("Recording changed live texture or lost DXT data");
+        call(11,5,saved);
+        call(11,2,saved);
+        consume();
+        if (call(2,64,handle,15,out) || !guest[out/4])
+            throw std::runtime_error("Missing restored texture");
+        const auto restored=guest[out/4];
+        auto& bound=objects.at(restored);
+        auto* view=static_cast<TextureHandle*>(bound.native);
+        if (bound.kind!=(cube ? Kind::Cube : Kind::Texture) || bound.texture!=storage ||
+            !bound.compressed.texture || bound.compressed.texture->bytes(face,1)[0]!=73 ||
+            view->GetLOD()!=1 || view->GetAutoGenFilterType()!=D3DTEXF_POINT ||
+            call(2,64,handle,15,out) || guest[out/4]!=restored || bound.references!=2)
+            throw std::runtime_error("Texture slot identity, settings or compressed mip lost");
+        bound.references-=2;
+        rt::retireQueued(restored);
+        call(2,65,handle,15,0);
+        consume();
+        if (!shadow.expired() || call(2,64,handle,15,out) || guest[out/4])
+            throw std::runtime_error("Unbound texture retained storage");
+    }
+    std::puts("[Metal check] FIFO 2D and cube slots restored DXT, mip settings and identity after release");
+    {
+        SurfaceHandle *back=nullptr,*depth=nullptr,*face=nullptr,*temporary=nullptr;
+        CubeHandle* cube=nullptr;
+        if (FAILED(device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back)) ||
+            FAILED(device->GetDepthStencilSurface(&depth)) || !back || !depth ||
+            FAILED(backendCreateCubeTexture(device,16,2,D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&cube)) ||
+            FAILED(cube->GetCubeMapSurface(D3DCUBEMAP_FACE_NEGATIVE_Z,1,&face)) ||
+            FAILED(device->CreateDepthStencilSurface(8,8,D3DFMT_D24S8,D3DMULTISAMPLE_NONE,0,0,&temporary,nullptr)))
+            throw std::runtime_error("Target fixture creation failed");
+        auto colorHandle=wrap(face,Kind::Surface),depthHandle=wrap(temporary,Kind::Surface);
+        auto* colorStorage=objects.at(colorHandle).surface;
+        auto* depthStorage=objects.at(depthHandle).surface;
+        std::weak_ptr<fo2render::Image> colorView=colorStorage->view,depthView=depthStorage->view;
+        cube->release();
+        call(2,37,handle,0,colorHandle);
+        call(2,39,handle,depthHandle);
+        if (!rt::viewportKnown || rt::viewportShadow.Width!=8 || rt::viewportShadow.Height!=8 ||
+            !rt::targetKnown[0] || !rt::depthKnown)
+            throw std::runtime_error("Queued target viewport mismatch");
+        for (auto h:{colorHandle,depthHandle}) {
+            --objects.at(h).references;
+            rt::retireQueued(h);
+        }
+        if (rt::targetKnown[0] || rt::depthKnown)
+            throw std::runtime_error("Retired target still cached");
+        consume();
+        SurfaceHandle *colorRead=nullptr,*depthRead=nullptr,*alias=nullptr;
+        D3DVIEWPORT9 vp{};
+        if (FAILED(device->GetRenderTarget(0,&colorRead)) || FAILED(device->GetDepthStencilSurface(&depthRead)) ||
+            FAILED(device->GetViewport(&vp)) || vp.Width!=8 || vp.Height!=8 ||
+            backendSurface(colorRead)!=colorStorage || backendSurface(depthRead)!=depthStorage ||
+            colorStorage->view->baseFace!=5 || colorStorage->view->baseLevel!=1 ||
+            !depthStorage->view->depth || !depthStorage->view->stencil)
+            throw std::runtime_error("Target storage lost after queued release");
+        auto* parent=colorRead->acquireParent();
+        if (!parent || parent->GetType()!=D3DRTYPE_CUBETEXTURE)
+            throw std::runtime_error("Restored cube surface lost container");
+        auto* restoredCube=static_cast<CubeHandle*>(parent);
+        if (FAILED(restoredCube->GetCubeMapSurface(D3DCUBEMAP_FACE_NEGATIVE_Z,1,&alias)) || alias!=colorRead)
+            throw std::runtime_error("Restored cube surface lost identity");
+        alias->release();
+        restoredCube->release();
+        colorRead->release();
+        depthRead->release();
+        device->SetRenderTarget(0,back);
+        device->SetDepthStencilSurface(depth);
+        back->release();
+        depth->release();
+        rt::viewportKnown=false;
+        if (!colorView.expired() || !depthView.expired())
+            throw std::runtime_error("Unbound target views retained");
+        std::puts("[Metal check] FIFO cube mip and depth/stencil survived release and restored their views");
+    }
+    {
+        SurfaceHandle *source=nullptr,*mip=nullptr,*copyMip=nullptr,*target=nullptr,*stage=nullptr;
+        ImageHandle *texture=nullptr,*copy=nullptr;
+        constexpr auto format=D3DFMT_A8R8G8B8;
+        if (FAILED(device->CreateOffscreenPlainSurface(6,4,format,D3DPOOL_SYSTEMMEM,&source,nullptr)) ||
+            FAILED(backendCreateTexture(device,16,16,2,0,format,D3DPOOL_MANAGED,&texture)) ||
+            FAILED(backendCreateTexture(device,16,16,2,0,format,D3DPOOL_MANAGED,&copy)) ||
+            FAILED(texture->GetSurfaceLevel(1,&mip)) || FAILED(copy->GetSurfaceLevel(1,&copyMip)) ||
+            FAILED(device->CreateRenderTarget(8,8,format,D3DMULTISAMPLE_NONE,0,0,&target,nullptr)) ||
+            FAILED(device->CreateOffscreenPlainSurface(8,8,format,D3DPOOL_SYSTEMMEM,&stage,nullptr)))
+            throw std::runtime_error("Transfer fixture creation failed");
+        D3DLOCKED_RECT lock{};
+        if (FAILED(source->LockRect(&lock,nullptr,0))) throw std::runtime_error("Transfer fixture lock failed");
+        for (int y=0;y<4;y++) for (int x=0;x<6;x++) {
+            const uint32_t color=0xff112200u+uint32_t(y*6+x);
+            std::memcpy(static_cast<uint8_t*>(lock.pBits)+y*lock.Pitch+x*4,&color,4);
+        }
+        source->UnlockRect();
+        const auto src=wrap(source,Kind::Surface),dst=wrap(mip,Kind::Surface);
+        const auto first=wrapTexture(texture),second=wrapTexture(copy),sample=wrap(copyMip,Kind::Surface);
+        const auto rtHandle=wrap(target,Kind::Surface),read=wrap(stage,Kind::Surface);
+        auto put=[](const auto& value) {
+            auto h=allocateGuest(sizeof value);
+            std::memcpy(pointer(h),&value,sizeof value);
+            return h;
+        };
+        const auto rect=put(RECT{2,1,4,3}),point=put(POINT{3,4});
+        const auto crop=put(RECT{3,4,5,6}),region=put(RECT{2,2,6,6});
+        uint32_t upload[]={handle,src,rect,dst,point},clone[]={handle,first,second};
+        uint32_t blit[]={handle,sample,crop,rtHandle,region,D3DTEXF_POINT},download[]={handle,rtHandle,read};
+        if (!rt::queueSurfaceTransfer(30,upload,&words,&status) || words!=5 || status ||
+            !rt::queueTextureCopy(clone,&words,&status) || words!=3 || status ||
+            !rt::queueSurfaceTransfer(34,blit,&words,&status) || words!=6 || status ||
+            !rt::queueSurfaceTransfer(32,download,&words,&status) || words!=3 || status)
+            throw std::runtime_error("Transfer queue rejected valid regions");
+        for (auto h:{rect,crop,region}) std::memset(pointer(h),0,sizeof(RECT));
+        std::memset(pointer(point),0,sizeof(POINT));
+        for (auto h:{src,dst,first,second,sample,rtHandle}) {
+            --objects.at(h).references;
+            rt::retireQueued(h);
+        }
+        consume();
+        if (FAILED(stage->LockRect(&lock,nullptr,D3DLOCK_READONLY)))
+            throw std::runtime_error("Transfer fixture read failed");
+        for (int y=0;y<8;y++) for (int x=0;x<8;x++) {
+            uint32_t actual;
+            std::memcpy(&actual,static_cast<uint8_t*>(lock.pBits)+y*lock.Pitch+x*4,4);
+            const uint32_t expected=x>=2 && x<6 && y>=2 && y<6 ?
+                0xff112200u+uint32_t((1+(y-2)/2)*6+2+(x-2)/2) : 0;
+            if (actual!=expected) throw std::runtime_error("Queued mip upload/copy/blit/readback pixel mismatch");
+        }
+        stage->UnlockRect();
+        --objects.at(read).references;
+        rt::retireQueued(read);
+        consume();
+        std::puts("[Metal check] FIFO partial mip upload, texture copy, scaled blit and 64 readback pixels passed");
+    }
+    {
+        D3DMATRIX transform{},scale{};
+        for (int i=0;i<4;i++) transform.m[i][i]=scale.m[i][i]=1;
+        transform.m[3][0]=3;
+        scale.m[0][0]=2;
+        D3DMATERIAL9 material{};
+        material.Diffuse.g=0.25f;
+        material.Specular.r=0.75f;
+        material.Power=11;
+        const auto input=allocateGuest(sizeof material);
+        std::memcpy(pointer(input),&transform,sizeof transform);
+        call(2,44,handle,D3DTS_WORLD,input);
+        std::memcpy(pointer(input),&scale,sizeof scale);
+        call(2,46,handle,D3DTS_WORLD,input);
+        std::memcpy(pointer(input),&material,sizeof material);
+        call(2,49,handle,input);
+        const D3DRECT rects[]={{-2,1,3,4},{13,14,20,20}};
+        std::memcpy(pointer(input),rects,sizeof rects);
+        if (!rt::queueClear(rt::commandContext,{0,D3DCLEAR_TARGET,0xff000000,1,0},0,false) ||
+            !rt::queueClear(rt::commandContext,{2,D3DCLEAR_TARGET,0xffff0000,1,0},input,false))
+            throw std::runtime_error("Partial clear submission failed");
+        std::memset(pointer(input),0,sizeof material);
+        consume();
+        transform.m[0][0]=2;
+        transform.m[3][0]=6;
+        if (call(2,45,handle,D3DTS_WORLD,input) || std::memcmp(pointer(input),&transform,sizeof transform) ||
+            call(2,50,handle,input) || std::memcmp(pointer(input),&material,sizeof material))
+            throw std::runtime_error("Queued transform or material round trip failed");
+        SurfaceHandle *source=nullptr,*stage=nullptr;
+        if (FAILED(device->GetRenderTarget(0,&source)) ||
+            FAILED(device->CreateOffscreenPlainSurface(16,16,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&stage,nullptr)) ||
+            FAILED(device->GetRenderTargetData(source,stage)))
+            throw std::runtime_error("Clear fixture readback failed");
+        D3DLOCKED_RECT lock{};
+        if (FAILED(stage->LockRect(&lock,nullptr,D3DLOCK_READONLY)))
+            throw std::runtime_error("Clear fixture lock failed");
+        for (int y=0;y<16;y++) for (int x=0;x<16;x++) {
+            uint32_t actual;
+            std::memcpy(&actual,static_cast<uint8_t*>(lock.pBits)+y*lock.Pitch+x*4,4);
+            const bool red=(x<3 && y>=1 && y<4) || (x>=13 && y>=14);
+            if (actual!=(red ? 0xffff0000u : 0xff000000u))
+                throw std::runtime_error("Queued clipped clear mismatch");
+        }
+        stage->UnlockRect();
+        std::vector<uint8_t> bmp;
+        const fo2guest::BitmapRect crop{1,1,4,5};
+        if (FAILED(encodeGameBitmap(stage,&crop,bmp)) || bmp.size()!=54+4*3*4 ||
+            bmp[56]!=0 || bmp[54+3*12+2]!=255 || bmp[54+3*12+10]!=0)
+            throw std::runtime_error("Cropped guest screenshot mismatch");
+        if (FAILED(captureGameFrame(device,stage)) || FAILED(encodeGameBitmap(stage,nullptr,bmp)) ||
+            bmp.size()!=54+16*16*4)
+            throw std::runtime_error("Full guest screenshot readback failed");
+        std::puts("[Metal check] Native full and cropped guest BMP readback passed");
+        stage->release();
+        source->release();
+        std::puts("[Metal check] Native transforms, material and two clipped clears passed (256 pixels)");
+    }
     device->SetRenderState(D3DRS_CULLMODE,previous);
     --objects.at(handle).references;
-    retireGuestObject(handle,[](IUnknown* p){p->Release();});
+    retireGuestObject(handle,[](GraphicsObject* p){p->release();});
     delete[] rt::queue;rt::queue=nullptr;rt::head=0;rt::tail=0;
-    rt::deviceNative=nullptr;rt::deviceHandle=rt::deviceTable=rt::deviceSerial=0;rt::forgetShadow();
+    rt::commandContext=nullptr;rt::deviceNative=nullptr;rt::deviceHandle=rt::deviceDescriptor=rt::deviceSerial=0;rt::forgetShadow();
     guestBase=nullptr;allocateGuest=nullptr;freeGuest=nullptr;
     std::puts("[Metal check] FIFO state recording, live reads, snapshot and early retirement passed");
 }
@@ -694,12 +1016,11 @@ void fo2CheckMetalBridgeState(IDirect3DDevice9* device){
 int fo2CheckMetalBridgeResetCPU(){
     if(!objects.empty()||rt::running.load()||!rt::heldSurfaces.empty())
         throw std::runtime_error("Reset bridge CPU test requires an idle bridge");
-    struct CounterObject : IUnknown {
-        std::atomic<ULONG> refs{1};std::atomic<unsigned>& destroyed;IUnknown* parent;
-        CounterObject(std::atomic<unsigned>& d,IUnknown* p=nullptr):destroyed(d),parent(p){if(parent)parent->AddRef();}
-        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void** out) override {if(!out)return E_POINTER;*out=this;AddRef();return S_OK;}
-        ULONG STDMETHODCALLTYPE AddRef() override {return ++refs;}
-        ULONG STDMETHODCALLTYPE Release() override {auto n=--refs;if(!n){if(parent)parent->Release();++destroyed;delete this;}return n;}
+    struct CounterObject : GraphicsObject {
+        std::atomic<ULONG> refs{1};std::atomic<unsigned>& destroyed;GraphicsObject* parent;
+        CounterObject(std::atomic<unsigned>& d,GraphicsObject* p=nullptr):destroyed(d),parent(p){if(parent)parent->retain();}
+        ULONG retain() override {return ++refs;}
+        ULONG release() override {auto n=--refs;if(!n){if(parent)parent->release();++destroyed;delete this;}return n;}
     };
     static std::vector<uint8_t> guest(8192);static uint32_t next=16;
     static std::vector<uint32_t> freed;
@@ -717,20 +1038,20 @@ int fo2CheckMetalBridgeResetCPU(){
     const uint32_t parentHandle=wrap(parent,Kind::Texture),surfaceHandle=wrap(surface,Kind::Surface);
     attachTextureSurface(parentHandle,surfaceHandle);
     const auto savedEnabled=rt::enabled;
-    surface->AddRef(); // the render target binding; Reset drops it after queued holds
+    surface->retain(); // the render target binding; Reset drops it after queued holds
     bool binding=true;
     auto cleanup=[&]{
         // Only this test's objects exist; do not dereference retired native pointers.
         if(!destroyed.load()){while(rt::tail.load()!=rt::head.load()){
             auto i=rt::tail.load();rt::exec(rt::queue[i&(rt::queueSize-1)]);rt::tail=i+1;}}
-        if(binding){binding=false;surface->Release();}
+        if(binding){binding=false;surface->release();}
         objects.clear();addresses.clear();handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
         rt::enabled=savedEnabled;
         rt::heldSurfaces.clear();delete[] rt::queue;rt::queue=savedQueue;
         rt::head=savedHead;rt::tail=savedTail;guestBase=savedBase;allocateGuest=savedAllocate;freeGuest=savedFree;
     };
     try{
-        parent->AddRef(); // simulate a second owned result from Get*
+        parent->retain(); // simulate a second owned result from Get*
         rt::enabled=true;
         auto checkRefs=[&](uint32_t h) {
             uint32_t table=0;
@@ -748,7 +1069,7 @@ int fo2CheckMetalBridgeResetCPU(){
                 const auto before=retired.load();
                 auto* temporary=new CounterObject(retired);
                 const auto h=wrap(temporary,kind);
-                const auto table=objects.at(h).guestTable;
+                const auto table=objects.at(h).descriptor;
                 if (kind==Kind::Surface) rt::plainSurfaces[h]=temporary;
                 if (fo2ResourceRef(h,true)!=(uint64_t(table)<<32) || rt::cachedObject(h) ||
                     rt::plainSurfaces.count(h) || retired.load()!=before || rt::head.load()!=1)
@@ -769,10 +1090,7 @@ int fo2CheckMetalBridgeResetCPU(){
            parent->refs!=2 || rt::head.load())
             throw std::runtime_error("Guest references leaked into native ownership");
         rt::enabled=savedEnabled;
-        uint32_t args[4]={parentHandle};
-        const auto releaseParent=methodBase+3*4096+2*16;
-        if(dispatchGuestD3D9Inner(releaseParent,args,&count)!=0 || count!=1 ||
-           dispatchGuestD3D9Inner(releaseParent,args,&count)!=0 ||
+        if(releaseGuest(parentHandle)!=0 || releaseGuest(parentHandle)!=0 ||
            rt::head.load() || !objects.count(parentHandle) || parent->refs!=2)
             throw std::runtime_error("Live child lost its parent handle");
         // The guest may overwrite the source and retire a handle before
@@ -824,12 +1142,12 @@ int fo2CheckMetalBridgeResetCPU(){
         if(!rt::cachedObject(surfaceHandle))throw std::runtime_error("Reset CPU surface lookup failed");
         rt::releaseHeldSurfaces();
         if(!objects.empty()||!addresses.empty()||!rt::heldSurfaces.empty()||
-           freed.size()!=4||rt::cachedObject(surfaceHandle)||rt::head.load()!=2 || rt::queue[0].obj!=surface || rt::queue[1].obj!=parent)
+           freed.size()!=2||rt::cachedObject(surfaceHandle)||rt::head.load()!=2 || rt::queue[0].obj!=surface || rt::queue[1].obj!=parent)
             throw std::runtime_error("Reset retained a zero-reference surface/parent wrapper");
         rt::exec(rt::queue[0]);rt::tail=1;
         rt::exec(rt::queue[1]);rt::tail=2;
         if(destroyed.load())throw std::runtime_error("Reset hold release destroyed a still-bound surface");
-        binding=false;surface->Release();
+        binding=false;surface->release();
         if(destroyed.load()!=2)throw std::runtime_error("Reset binding/parent ownership did not retire cleanly");
         cleanup();
         std::puts("[Metal check] CPU reset: held surfaces/parents retired, cached handles invalidated, binding ownership preserved");
@@ -846,23 +1164,20 @@ static CompressedView startupSurfaceView(uint32_t address) {
         !object->second.parent || resourceLocks.count(lockKey(address, 0))) return {};
     auto view = object->second.compressed;
     if (!view.texture || view.level != 0 || view.face != 0 || view.texture->faces != 1 ||
-        view.texture->width != 2048 || view.texture->height != 2048) return {};
+        view.texture->width != view.texture->height ||
+        (view.texture->width != 1024 && view.texture->width != 2048)) return {};
     return view;
 }
-uint32_t startupSurfaceFormat(uint32_t address) {
-    std::lock_guard<std::recursive_mutex> guard(objectsMutex);
-    auto view = startupSurfaceView(address);
-    return view.texture ? view.texture->format : 0;
-}
-bool transferStartupSurface(uint32_t address, uint32_t format, uint8_t* bytes, bool upload) {
+bool transferStartupSurface(uint32_t address, uint32_t format, std::vector<uint8_t>& bytes, bool upload) {
     bool success = false;
     rt::runOnRenderThread([&]{
         std::lock_guard<std::recursive_mutex> guard(objectsMutex);
         auto view = startupSurfaceView(address);
         if (!view.texture || view.texture->format != format) return;
         auto& blocks = view.texture->bytes(0, 0);
+        if (bytes.size()!=blocks.size()) return;
         if (!upload) {
-            std::memcpy(bytes, blocks.data(), blocks.size());
+            std::memcpy(bytes.data(), blocks.data(), blocks.size());
             success = true;
             return;
         }
@@ -874,9 +1189,9 @@ bool transferStartupSurface(uint32_t address, uint32_t format, uint8_t* bytes, b
         freeGuest(output);
         if (FAILED(result)) return;
         auto& lock = resourceLocks.at(lockKey(address, 0));
-        std::memcpy(pointer(lock.guest), bytes, blocks.size());
+        std::memcpy(pointer(lock.guest), bytes.data(), blocks.size());
         copyLockBack(address, 0);
-        auto* surface = static_cast<IDirect3DSurface9*>(objects.at(address).native);
+        auto* surface = static_cast<SurfaceHandle*>(objects.at(address).native);
         success = SUCCEEDED(surface->UnlockRect());
         releaseLock(address, 0);
     });
@@ -884,7 +1199,7 @@ bool transferStartupSurface(uint32_t address, uint32_t format, uint8_t* bytes, b
 }
 #endif
 
-bool dispatchGuestD3D9TryDefer(uint32_t token,const uint32_t* args,uint32_t* argumentCount,uint32_t* result){
+bool tryQueueGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* argumentCount,uint32_t* result){
 #if defined(NFS_R36S)
     if(!rt::enabled)return false;
     uint32_t kind=(token-methodBase)/4096,method=((token-methodBase)%4096)/16;
@@ -892,33 +1207,6 @@ bool dispatchGuestD3D9TryDefer(uint32_t token,const uint32_t* args,uint32_t* arg
 #else
     (void)token;(void)args;(void)argumentCount;(void)result;return false;
 #endif
-}
-
-// Diagnostics: NFSU2_COM_FAILS=1 logs COM calls whose result looks like a failing HRESULT.
-extern "C" void nfsGuestFramePresented();   // guest_kernel.inc: the game's clock, held back on slow frames
-uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumentCount){
-    uint32_t result;
-    if(token==methodBase+2*4096+17*16)nfsGuestFramePresented();   // IDirect3DDevice9::Present
-#if defined(NFS_R36S)
-    if(rt::enabled){
-        uint32_t kind=(token-methodBase)/4096,method=((token-methodBase)%4096)/16;
-        if(rt::tryDefer(kind,method,args,argumentCount,&result))return result;
-        fo2guest::inventory::record(fo2guest::inventory::Route::sync,kind,method);
-        result=rt::syncCall(token,args,argumentCount);
-        if(kind==2&&(method==38||method==40)&&result==D3D_OK)rt::noteSurfaceQuery(method,args);  // later queries answered at once
-    }else
-#endif
-    {
-        fo2guest::inventory::record(fo2guest::inventory::Route::sync,(token-methodBase)/4096,((token-methodBase)%4096)/16);
-        result=dispatchGuestD3D9Inner(token,args,argumentCount);
-    }
-    static const bool logFails=std::getenv("NFSU2_COM_FAILS")!=nullptr;
-    if(logFails&&(result&0x80000000u)){
-        uint32_t kind=(token-methodBase)/4096,method=((token-methodBase)%4096)/16;
-        static uint32_t seen[4096];auto& n=seen[((token-methodBase)/16)&4095];
-        if(n++<5)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","COM FAIL kind=%u method=%u result=%08x a1=%08x a2=%08x a3=%08x",kind,method,result,args[1],args[2],args[3]);
-    }
-    return result;
 }
 
 #if defined(FO2_METAL) && defined(NFS_R36S)
@@ -934,20 +1222,20 @@ static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
 // queueDeviceCall. Metal pass boundaries follow render targets and clears.
 // Preserve the lifted table register and leave capture paths untouched.
 uint32_t fo2SceneBoundary(uint32_t device) {
-    return !rt::passMode && sceneDeviceCurrent(device) ? rt::deviceTable : 0;
+    return !rt::passMode && sceneDeviceCurrent(device) ? rt::deviceDescriptor : 0;
 }
 
 uint32_t fo2ClearFrame(uint32_t device,uint32_t flags,uint32_t color,uint32_t depthBits) {
-    if (rt::passMode || !rt::deviceTable || !sceneDeviceCurrent(device)) return 0;
+    if (rt::passMode || !rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
     fo2render::ClearRegion region{0,flags,color,0,0};
     std::memcpy(&region.depth,&depthBits,sizeof region.depth);
-    return rt::queueClear(rt::deviceNative,region,0,true) ? rt::deviceTable : 0;
+    return rt::queueClear(rt::commandContext,region,0,true) ? rt::deviceDescriptor : 0;
 }
 
 uint32_t fo2PresentFrame(uint32_t device,void (*begin)()) {
-    if (rt::passMode || !rt::deviceTable || !sceneDeviceCurrent(device) ||
-        !dxvkAndroidGetWindowHandle()) return 0;
-    const auto table=rt::deviceTable;
+    if (rt::passMode || !rt::deviceDescriptor || !sceneDeviceCurrent(device) ||
+        deviceResetPending || !hostWindow.load()) return 0;
+    const auto table=rt::deviceDescriptor;
     begin();
     rt::queuePresent(true);
     return table;
@@ -964,18 +1252,59 @@ template<class Work> static uint32_t orderedResource(Work work) {
     return status;
 }
 
+fo2guest::SurfaceInfo guestSurfaceInfo(uint32_t handle) {
+    std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+    auto it=objects.find(handle);
+    if (it==objects.end() || it->second.kind!=Kind::Surface) return {};
+    D3DSURFACE_DESC desc{};
+    if (FAILED(static_cast<SurfaceHandle*>(it->second.native)->GetDesc(&desc))) return {};
+    describeOriginal(handle,&desc);
+    return {desc.Width,desc.Height,uint32_t(desc.Format)};
+}
+
+static bool prepareSurfaceWrite(uint32_t handle) {
+    auto shadow=rt::surfaceShadows.find(handle);
+    if (shadow!=rt::surfaceShadows.end()) {
+        if (shadow->second.locked) return false;
+        rt::dropSurfaceShadows(shadow->second.parent);
+    }
+    return true;
+}
+
+bool transferPackedSurface(uint32_t handle,fo2guest::SurfaceInfo dst,std::vector<uint8_t>& bytes,bool upload) {
+    if (!dst.height || bytes.empty() || (upload && !prepareSurfaceWrite(handle))) return false;
+    return orderedResource([&]() -> uint32_t {
+        const auto info=guestSurfaceInfo(handle);
+        if (info.width!=dst.width || info.height!=dst.height || info.format!=dst.format ||
+            resourceLocks.count(lockKey(handle,0))) return 0;
+        const auto& target=objects.at(handle).pixels;
+        const uint32_t pitch=uint32_t(bytes.size()/dst.height);
+        return upload ? target.upload({bytes.data(),bytes.size(),pitch,dst.height,pitch})
+                      : target.read(bytes.data(),bytes.size(),pitch);
+    })!=0;
+}
+
+uint32_t guestSurfaceBitmap(uint32_t handle,const fo2guest::BitmapRect* crop,std::vector<uint8_t>& out) {
+    return orderedResource([&]() -> uint32_t {
+        auto it=objects.find(handle);
+        if (it==objects.end() || it->second.kind!=Kind::Surface || resourceLocks.count(lockKey(handle,0)))
+            return D3DERR_INVALIDCALL;
+        return encodeGameBitmap(static_cast<SurfaceHandle*>(it->second.native),crop,out);
+    });
+}
+
 uint32_t fo2SetupWords(uint32_t handle,uint32_t table,uint32_t method) {
     if (!rt::enabled || !table || rt::passMode || rt::hudRecording || rt::capActive ||
         (rt::recordingBlock && method!=60) || fo2scene::unavailable.load()) return 0;
     auto* obj=rt::cachedObject(handle);
-    if (!obj || !obj->references || obj->guestTable!=table) return 0;
+    if (!obj || !obj->references || obj->descriptor!=table) return 0;
     if (method==60 && !sceneDeviceCurrent(handle,true)) return 0;
     return fo2guest::setupWords(uint32_t(obj->kind),method);
 }
 
 template<class Shader> static uint32_t shaderInfo(Shader* shader,uint32_t method,const uint32_t* args) {
     if (method==4) return shader->GetFunction(pointer(args[1]),static_cast<UINT*>(pointer(args[2])));
-    IDirect3DDevice9* device=nullptr;
+    DeviceHandle* device=nullptr;
     auto status=shader->GetDevice(args[1] ? &device : nullptr);
     if (args[1]) write(args[1],SUCCEEDED(status) ? wrap(device,Kind::Device) : 0);
     return status;
@@ -984,7 +1313,7 @@ template<class Shader> static uint32_t shaderInfo(Shader* shader,uint32_t method
 uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
     const auto& obj=*rt::cachedObject(args[0]);
     if (obj.kind==Kind::D3D9) {
-        auto* adapter=static_cast<IDirect3D9*>(obj.native);
+        auto* adapter=static_cast<AdapterHandle*>(obj.native);
         uint32_t count=0;
         auto setup=[&]{return adapterSetup(adapter,method,args,&count);};
         if (method!=16) return setup();
@@ -997,10 +1326,10 @@ uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
         return status;
     }
     if (obj.kind==Kind::VertexShader)
-        return shaderInfo(static_cast<IDirect3DVertexShader9*>(obj.native),method,args);
+        return shaderInfo(static_cast<VertexShaderHandle*>(obj.native),method,args);
     if (obj.kind==Kind::PixelShader)
-        return shaderInfo(static_cast<IDirect3DPixelShader9*>(obj.native),method,args);
-    auto* device=static_cast<IDirect3DDevice9*>(obj.native);
+        return shaderInfo(static_cast<PixelShaderHandle*>(obj.native),method,args);
+    auto* device=static_cast<DeviceHandle*>(obj.native);
     switch (method) {
     case 4:return device->GetAvailableTextureMem();
     case 5:return D3D_OK; // Metal has no managed resource eviction.
@@ -1023,9 +1352,29 @@ uint32_t fo2SurfaceWords(uint32_t handle,uint32_t table,uint32_t method) {
     if (!rt::enabled || !table || rt::passMode || rt::hudRecording || rt::capActive ||
         rt::recordingBlock || fo2scene::unavailable.load()) return 0;
     auto* obj=rt::cachedObject(handle);
-    if (!obj || obj->guestTable!=table) return 0;
+    if (!obj || obj->descriptor!=table) return 0;
     if (obj->kind==Kind::Device && !sceneDeviceCurrent(handle)) return 0;
     return fo2guest::surfaceWords(uint32_t(obj->kind),method);
+}
+
+// A declined transfer has already been checked against the native storage.
+// Never retry it through a COM blit or run a second lock attempt.
+static uint32_t finishResource(uint32_t kind,uint32_t method,const uint32_t* args) {
+    if (kind==2 && (method==30 || method==31 || method==32 || method==34))
+        return D3DERR_INVALIDCALL;
+    return orderedResource([&]() -> uint32_t {
+        auto& obj=objects.at(args[0]);
+        if (uint32_t(obj.kind)!=kind) return D3DERR_INVALIDCALL;
+        if ((kind==6 || kind==7) && (method==11 || method==12))
+            return bufferAccess(kind,method,obj,args);
+        if (kind==2 && (method==26 || method==27)) {
+            if (!args[5] || args[6]) return D3DERR_INVALIDCALL;
+            auto* buffer=backendCreateGeometry(method==27,args[1],args[2],args[3],D3DPOOL(args[4]));
+            write(args[5],buffer ? wrap(buffer,method==26 ? Kind::VertexBuffer : Kind::IndexBuffer) : 0);
+            return buffer ? D3D_OK : D3DERR_INVALIDCALL;
+        }
+        throw std::logic_error("Unexpected ordered resource operation");
+    });
 }
 
 uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args) {
@@ -1045,14 +1394,14 @@ uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args) {
             else ++stats.transfers;
         }
         if (!handled && (method==38 || method==40)) {
-            auto* device=static_cast<IDirect3DDevice9*>(obj->native);
+            auto* device=static_cast<DeviceHandle*>(obj->native);
             status=orderedResource([&]{return queryGuestTarget(device,method,args);});
             if (status==D3D_OK) rt::noteSurfaceQuery(method,args);
             ++stats.targets;
             handled=true;
         }
     } else if (method==13 && (kind==3 || kind==4)) {
-        status=static_cast<IDirect3DBaseTexture9*>(obj->native)->GetLevelCount();
+        status=static_cast<TextureHandle*>(obj->native)->GetLevelCount();
         ++stats.queries;
         handled=true;
     } else if (method==13 || method==14) {
@@ -1062,7 +1411,7 @@ uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args) {
             handled=true;
         }
         ++stats.locks;
-    } else if (method!=18 || rt::asyncBuffersOn()) {
+    } else {
         std::lock_guard<std::recursive_mutex> lock(objectsMutex);
         status=querySurfaceObject(kind,method,obj->native,args);
         handled=true;
@@ -1070,7 +1419,7 @@ uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args) {
     }
     if (!handled) {
         ++stats.slow;
-        status=dispatchGuestD3D9(methodBase+kind*4096+method*16,args,&count);
+        status=finishResource(kind,method,args);
     }
     return (uint64_t(count*4)<<32) | status;
 }
@@ -1081,8 +1430,8 @@ uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,b
     if (!rt::enabled || rt::passMode || rt::hudRecording || rt::capActive || rt::recordingBlock ||
         fo2scene::unavailable.load()) return 0;
     auto* obj=rt::cachedObject(args[0]);
-    if (!obj || !obj->guestTable || (!direct && table!=obj->guestTable)) return 0;
-    const auto savedTable=obj->guestTable;
+    if (!obj || !obj->descriptor || (!direct && table!=obj->descriptor)) return 0;
+    const auto savedTable=obj->descriptor;
     const auto kind=uint32_t(obj->kind);
     // A synchronous lock may return D3D_OK (zero). Preserve the consumed
     // stack size so the lift never retries a completed lock or unlock.
@@ -1106,7 +1455,7 @@ uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,b
     } else {
         if (!sceneDeviceCurrent(args[0])) return 0;
         if (method==23 || method==25) {
-            auto* device=static_cast<IDirect3DDevice9*>(obj->native);
+            auto* device=static_cast<DeviceHandle*>(obj->native);
             if (method==25 || !rt::createTextureAsync(device,args,&count,&status)) {
                 status=orderedResource([&]{return method==25 ? createGuestCube(device,args)
                                                              : createGuestTexture(device,args);});
@@ -1120,12 +1469,303 @@ uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,b
         }
     }
     if (!handled) {
-        // Match d3dDispatchFromCallVa after the first deferred attempt.
-        // Re-entering the lifted call would retry a partially prepared lock.
         ++stats.slow;
-        status=dispatchGuestD3D9(methodBase+kind*4096+method*16,args,&count);
+        status=finishResource(kind,method,args);
     }
     return (uint64_t(direct ? savedTable : count*4)<<32) | status;
+}
+
+// Indirect guest calls still need stdcall stack cleanup. Route them to the
+// same producers as the lifted sites. No method tokens cross the FIFO.
+extern "C" void nfsGuestFramePresented();
+uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words) {
+    const auto kind=(token-methodBase)/4096, method=((token-methodBase)%4096)/16;
+    if (kind==2 && method==17) nfsGuestFramePresented();
+    uint32_t result=0;
+    auto* obj=rt::cachedObject(args[0]);
+    if (!obj || uint32_t(obj->kind)!=kind) throw std::runtime_error("Invalid graphics receiver");
+    fo2guest::inventory::record(fo2guest::inventory::Route::sync,kind,method);
+    if (rt::hudRecording) rt::hudRecordInvalidate();
+    if (rt::passMode==2) rt::passConflict=true;
+    if (rt::capActive) rt::capBad=true;
+    if (method==2) {
+        *words=1;
+        if (kind==5) rt::plainSurfaces.erase(args[0]);
+        if (kind==11) rt::blockViewports.erase(args[0]);
+        return orderedResource([&]{return releaseGuest(args[0]);});
+    }
+    if ((*words=fo2guest::setupWords(kind,method))) return fo2SubmitSetup(method,args);
+    if ((*words=fo2guest::surfaceWords(kind,method))) {
+        if (kind==2 && method!=38 && method!=40) return finishResource(kind,method,args);
+        if (kind==5) return orderedResource([&]{return guestImageLock(Kind::Surface,obj->native,method,args);});
+        if (method==13) return static_cast<TextureHandle*>(obj->native)->GetLevelCount();
+        auto* device=static_cast<DeviceHandle*>(obj->native);
+        result=orderedResource([&]{return queryGuestTarget(device,method,args);});
+        if (result==D3D_OK) rt::noteSurfaceQuery(method,args);
+        return result;
+    }
+    if (((kind==6 || kind==7) && (method==11 || method==12)) ||
+        (kind==2 && (method==26 || method==27))) {
+        *words=fo2guest::resourceWords(method);
+        return finishResource(kind,method,args);
+    }
+    if (kind==2 && (method==23 || method==25)) {
+        *words=fo2guest::resourceWords(method);
+        auto* device=static_cast<DeviceHandle*>(obj->native);
+        return orderedResource([&]{return method==25 ? createGuestCube(device,args) : createGuestTexture(device,args);});
+    }
+    if (kind==3 && (method==19 || method==20)) {
+        *words=fo2guest::resourceWords(method);
+        return orderedResource([&]{return guestImageLock(Kind::Texture,obj->native,method,args);});
+    }
+    if (kind==4 && (method==19 || method==20)) {
+        *words=method==19 ? 6 : 3;
+        rt::dropSurfaceShadows(args[0]);
+        return orderedResource([&]{
+            if (method==19) return lockCube(args[0],args[1],args[2],args[3],static_cast<const RECT*>(pointer(args[4])),args[5]);
+            auto sub=args[1]*32+args[2];
+            copyLockBack(args[0],sub);
+            auto status=static_cast<CubeHandle*>(obj->native)->UnlockRect(D3DCUBEMAP_FACES(args[1]),args[2]);
+            releaseLock(args[0],sub);
+            return status;
+        });
+    }
+    if (kind==2 && method==33) {
+        *words=3;
+        if (args[1]!=0) return D3DERR_INVALIDCALL;
+        if (!prepareSurfaceWrite(args[2])) return D3DERR_INVALIDCALL;
+        return orderedResource([&]() -> uint32_t {
+            auto it=objects.find(args[2]);
+            if (it==objects.end() || it->second.kind!=Kind::Surface || resourceLocks.count(lockKey(args[2],0)))
+                return D3DERR_INVALIDCALL;
+            return captureGameFrame(static_cast<DeviceHandle*>(obj->native),
+                                    static_cast<SurfaceHandle*>(it->second.native));
+        });
+    }
+    if (kind==2 && method==3) {
+        *words=1;
+        return deviceResetPending ? D3DERR_DEVICENOTRESET : D3D_OK;
+    }
+    if (kind==2 && method==16) {
+        *words=2;
+        rt::viewportKnown=false;
+        rt::dropSurfaceShadows();
+        auto params=presentation(args[1]);
+        result=orderedResource([&]{return static_cast<DeviceHandle*>(obj->native)->Reset(&params);});
+        deviceResetPending=result==uint32_t(D3DERR_DEVICELOST);
+        return result;
+    }
+    if (kind==2 && method==17) {
+        *words=5;
+        return D3DERR_DEVICELOST;
+    }
+    // A rejected command with a known ABI still consumes its stack words.
+    if (kind==2) {
+        *words=fo2guest::stateMethod(method).words;
+        if (method==43) *words=7;
+        if (method>=81 && method<=84) {
+            constexpr uint32_t drawWords[]={4,7,5,9};
+            *words=drawWords[method-81];
+        }
+        if (*words) return D3DERR_INVALIDCALL;
+    }
+    if ((*words=fo2guest::blockWords(token,method))) return D3DERR_INVALIDCALL;
+    // Never guess the number of stack words for an unknown interface.
+    throw std::runtime_error("Unsupported guest graphics call kind="+std::to_string(kind)+" slot="+std::to_string(method));
+}
+
+bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor) {
+    auto* obj=rt::cachedObject(handle);
+    return obj && obj->references && obj->descriptor==descriptor;
+}
+
+bool fo2EvaluatingPass() {
+    return rt::evaluatingEffect && !rt::passMode && !rt::recordingBlock && !rt::evalProbe.expected.method;
+}
+
+bool fo2AcceptEffectPass(uint32_t device) {
+    if (device && sceneDeviceCurrent(device)) return true;
+    ++rt::effectPassStats.declined;
+    return false;
+}
+
+void fo2CountEffectSequence(uint32_t count) {
+    ++rt::effectPassStats.runs;
+    rt::effectPassStats.entries+=count;
+}
+
+extern "C" void fo2_finish_effect_pass(int shader,int verify,int matched) {
+    auto& stats=rt::effectPassStats;
+    if (shader) ++stats.shaders;
+    else ++stats.lists;
+    if (!matched) ++stats.mismatch;
+    else if (verify) ++stats.verified;
+}
+
+uint32_t fo2SubmitMaterialRegisters(uint32_t device,const fo2guest::MaterialRegisters& bank,bool verify) {
+    auto& stats=rt::materialRegisterStats;
+    if (rt::passMode || !sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 ||
+        rt::materialProbe.device || rt::evalProbe.expected.method) {
+        ++stats.declined;
+        return 0;
+    }
+    const auto descriptor=rt::deviceDescriptor;
+    if (verify) {
+        rt::materialProbe={bank,device,descriptor};
+    } else {
+        // Only write changed groups. The pixel copy is visible to guest
+        // readers even when the current program skips the pixel setter.
+        if (bank.lighting) std::memcpy(pointer(bank.vertexAddress+16),bank.vertex.data()+4,48);
+        if (bank.tint) {
+            std::memcpy(pointer(bank.vertexAddress+80),bank.vertex.data()+20,32);
+            std::memcpy(pointer(bank.pixelAddress),bank.pixel.data(),16);
+        }
+        // Preserve the original pixel-before-vertex update order.
+        if (bank.sendPixel) rt::queueParameters(false,2,1,bank.pixel.data(),rt::commandContext);
+        rt::queueParameters(true,16,7,bank.vertex.data(),rt::commandContext);
+    }
+    ++stats.vertex;
+    stats.pixel+=bank.sendPixel;
+    stats.lighting+=bank.lighting;
+    stats.tint+=bank.tint;
+    return verify ? 1 : descriptor;
+}
+
+extern "C" void fo2_verify_material_registers(uint32_t cx,uint32_t dx,uint32_t ax) {
+    auto& p=rt::materialProbe;
+    if (p.matched && p.calls==1u+p.bank.sendPixel && !ax && dx==p.descriptor &&
+        cx==(p.bank.sendPixel ? p.descriptor : p.bank.cx) &&
+        !std::memcmp(pointer(p.bank.pixelAddress),p.bank.pixel.data(),16))
+        ++rt::materialRegisterStats.verified;
+    else ++rt::materialRegisterStats.mismatch;
+    p={};
+}
+
+uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& bank,bool verify) {
+    auto& stats=rt::registerStats;
+    if (rt::passMode || !sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 || rt::evalProbe.expected.method) {
+        ++stats.rejected;
+        return 0;
+    }
+    const auto descriptor=rt::deviceDescriptor;
+    fo2guest::EffectField field{94,{device,bank.first,bank.address,bank.count}};
+    if (verify) {
+        rt::evalProbe={field,(uint64_t(bank.dx)<<32)|descriptor};
+        rt::evalProbe.bank=bank;
+    } else {
+        // The guest can still observe its scratch block after the call.
+        std::memcpy(pointer(bank.address),bank.data.data(),bank.count*16);
+        rt::queueParameters(true,bank.first,bank.count,bank.data.data(),rt::commandContext);
+    }
+    if (bank.first) ++stats.vector;
+    else ++stats.transforms;
+    return verify ? 1 : descriptor;
+}
+
+extern "C" void fo2_verify_effect_registers(uint32_t cx,uint32_t dx,uint32_t ax,uint32_t stack) {
+    auto& probe=rt::evalProbe;
+    if (probe.calls==1 && probe.matched && !ax && probe.registers==((uint64_t(dx)<<32)|cx) &&
+        (probe.bank.first || stack==probe.bank.address)) ++rt::registerStats.verified;
+    else ++rt::registerStats.mismatch;
+    probe={};
+}
+
+static thread_local uint32_t expectedNestedPass=0;
+extern "C" void fo2_verify_nested_pass(uint32_t target) {
+    if (!expectedNestedPass) return;
+    if (expectedNestedPass==target) ++rt::evalStats.verified;
+    else ++rt::evalStats.mismatch;
+    expectedNestedPass=0;
+}
+
+uint64_t fo2SubmitEffectField(const fo2guest::EffectField& field,bool verify,const float* literal) {
+    auto& stats=rt::evalStats;
+    if (field.nestedPass && !expectedNestedPass && sceneDeviceCurrent(field.args[0])) {
+        ++stats.nested;
+        if (verify) {
+            expectedNestedPass=field.nestedPass;
+            return 2;
+        }
+        ++stats.native;
+        // A zero low word distinguishes a pass address from setter registers.
+        return uint64_t(field.nestedPass)<<32;
+    }
+    if (!field.method || !rt::deviceDescriptor || !sceneDeviceCurrent(field.args[0])) {
+        ++stats.original;
+        return 0;
+    }
+    const auto registers=field.registers(rt::deviceDescriptor);
+    if (verify) {
+        rt::evalProbe={field,registers};
+        if (literal) {
+            rt::evalProbe.bank.count=1;
+            std::memcpy(rt::evalProbe.bank.data.data(),literal,16);
+        }
+    } else if (literal) {
+        rt::queueParameters(field.method==94,field.args[1],1,literal,rt::commandContext);
+        ++stats.native;
+    } else {
+        uint32_t count=0;
+        if (!rt::queueState(fo2guest::stateMethod(field.method),field.method,field.args.data(),
+                            &count,rt::commandContext)) {
+            ++stats.original;
+            return 0;
+        }
+        if (field.passAddress) write(field.passAddress,field.passFlags);
+        ++stats.native;
+    }
+    switch (field.method) {
+    case 57: ++stats.raster; break;
+    case 69: ++stats.sampler; break;
+    case 65: ++stats.texture; break;
+    case 92: case 107: ++stats.program; break;
+    case 94: case 109: ++stats.constants; break;
+    }
+    return verify ? 1 : registers;
+}
+
+extern "C" void fo2_verify_effect_field(uint32_t cx,uint32_t dx,uint32_t ax) {
+    auto& p=rt::evalProbe;
+    uint32_t passFlags=0;
+    if (p.expected.passAddress) std::memcpy(&passFlags,pointer(p.expected.passAddress),4);
+    if (passFlags==p.expected.passFlags && p.calls==1 && p.matched && !ax && p.registers==((uint64_t(dx)<<32)|cx)) {
+        ++rt::evalStats.verified;
+    } else if (++rt::evalStats.mismatch<=4) {
+        std::fprintf(stderr,"[FO2 EVAL mismatch] method=%u calls=%u match=%u ax=%x dx:cx=%x:%x expected=%x:%x\n",
+                     p.expected.method,p.calls,unsigned(p.matched),ax,dx,cx,uint32_t(p.registers>>32),uint32_t(p.registers));
+    }
+    p={};
+}
+
+bool fo2ComparePackedShader(uint32_t handle,bool vertex,const std::vector<uint32_t>& code) {
+    auto* entry=rt::cachedObject(handle);
+    if (!entry || entry->kind!=(vertex ? Kind::VertexShader : Kind::PixelShader)) return false;
+    auto* shader=static_cast<ShaderHandle*>(entry->native);
+    UINT size=0;
+    if (shader->GetFunction(nullptr,&size) || size!=code.size()*4) return false;
+    std::vector<uint32_t> actual(code.size());
+    return !shader->GetFunction(actual.data(),&size) && actual==code;
+}
+
+uint32_t fo2CreatePackedShader(bool vertex,const std::vector<uint32_t>& code) {
+    if (vertex) {
+        VertexShaderHandle* shader=nullptr;
+        return backendCreateVertexShader(code.data(),&shader) ? 0 : wrap(shader,Kind::VertexShader);
+    }
+    PixelShaderHandle* shader=nullptr;
+    return backendCreatePixelShader(code.data(),&shader) ? 0 : wrap(shader,Kind::PixelShader);
+}
+
+bool fo2StartMaterialPass() {
+    if (!rt::materialPacketsEnabled() || rt::passMode || !sceneDeviceCurrent(rt::deviceHandle) || !rt::commandContext) return false;
+    rt::evaluatingEffect=true;
+    return true;
+}
+extern "C" void fo2_finish_material_pass() { rt::evaluatingEffect=false; }
+
+uint32_t fo2QueueEffectScope(const fo2guest::EffectScope& scope) {
+    if (rt::passMode || !sceneDeviceCurrent(rt::deviceHandle)) return 0;
+    return rt::queueEffectScope(scope);
 }
 
 bool fo2QueueBlock(uint32_t method,const uint32_t* args) {
@@ -1145,39 +1785,39 @@ bool fo2QueueState(uint32_t method,const uint32_t* args) {
                           method==92 || method==94 || method==107 || method==109;
     if (rt::passMode || !sceneDeviceCurrent(args[0],recordable)) return false;
     uint32_t count=0;
-    if (!rt::queueState(fo2guest::stateMethod(method),method,args,&count,rt::deviceNative)) return false;
+    if (!rt::queueState(fo2guest::stateMethod(method),method,args,&count,rt::commandContext)) return false;
     ++rt::stateStats.direct;
     return true;
 }
 
-uint32_t fo2CachedDeviceTable(uint32_t handle) {
+uint32_t fo2CachedDeviceDescriptor(uint32_t handle) {
     // Loads are read-only even inside state block recording. The caller
     // must still validate each setter independently before queueing it.
     if (handle!=rt::deviceHandle) {
         ++rt::stateStats.otherHandles;
         return 0;
     }
-    if (!rt::deviceTable || !sceneDeviceCurrent(handle,true)) {
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle,true)) {
         ++rt::stateStats.tableMisses;
         return 0;
     }
     ++rt::stateStats.tableHits;
-    return rt::deviceTable;
+    return rt::deviceDescriptor;
 }
 
-uint32_t fo2DeviceTable() { return rt::deviceTable; }
+uint32_t fo2DeviceDescriptor() { return rt::deviceDescriptor; }
 
-uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,bool direct) {
+uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,int direct) {
     if (!fo2QueueState(method,values)) return 0;
     if (direct) ++rt::stateStats.noTable;
     else ++rt::stateStats.noSlot;
-    return rt::deviceTable;
+    return direct==2 ? 1u : rt::deviceDescriptor;
 }
 
 uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint32_t stride) {
-    if (rt::passMode || !rt::deviceTable || !sceneDeviceCurrent(device)) return 0;
+    if (rt::passMode || !rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
     auto* buffer=rt::cachedObject(handle);
-    if (handle && (!buffer || !buffer->native ||
+    if (handle && (!buffer || !buffer->geometry ||
         buffer->kind!=(indices ? Kind::IndexBuffer : Kind::VertexBuffer))) return 0;
 
     // Finish validation before updating either shadow. A declined hook runs
@@ -1192,30 +1832,25 @@ uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint
     if (indices ? bindings.redundantIndices(handle,epoch) : bindings.redundantStream(0,handle,0,stride,epoch)) {
         ++rt::filtered;
         ++rt::bindingStats.elided;
-        return rt::deviceTable;
+        return rt::deviceDescriptor;
     }
-    // The queued native object remains alive until the ordered final release.
+    using F=fo2render::StateField;
     rt::Cmd cmd{};
-    cmd.obj=rt::deviceNative;
-    if (indices) {
-        cmd.op=rt::OpBindIndices;
-        cmd.obj2=buffer ? static_cast<IDirect3DIndexBuffer9*>(buffer->native) : nullptr;
-        ++rt::bindingStats.indices;
-    } else {
-        cmd.op=rt::OpBindVertices;
-        cmd.obj2=buffer ? static_cast<IDirect3DVertexBuffer9*>(buffer->native) : nullptr;
-        cmd.a[0]=stride;
-        ++rt::bindingStats.vertices;
-    }
+    cmd.context=rt::commandContext;
+    cmd.op=rt::OpStateUpdate;
+    cmd.store(fo2render::StateUpdate{indices ? F::Indices : F::Stream,0,0,stride,
+                                    buffer ? buffer->geometry : nullptr});
+    if (indices) ++rt::bindingStats.indices;
+    else ++rt::bindingStats.vertices;
     ++rt::statPushed;
     rt::push(cmd);
-    return rt::deviceTable;
+    return rt::deviceDescriptor;
 }
 
 uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& batch) {
     const auto stride=rt::streamBind[0][2];
     if (!fo2scene::materialRoutes().accepts(stride)) return 0;
-    if (!rt::deviceTable || !sceneDeviceCurrent(handle)) return 0;
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
     // Silhouettes and overlays may be orthographic. The render thread
     // verifies program IDs, declaration and bound targets in queue order.
     if (stride!=12 && !(stride==36 && fo2scene::materialRoutes().shadows) &&
@@ -1229,11 +1864,11 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
         if (sparks && *sparks=='0') return 0;
     }
     rt::Cmd cmd{};
-    cmd.op=rt::OpMaterialBatch;
-    cmd.obj=rt::deviceNative;
-    cmd.store(batch);
+    cmd.op=rt::OpDraw;
+    cmd.context=rt::commandContext;
+    cmd.store(fo2render::DrawPacket(batch));
     rt::push(cmd);
-    return rt::deviceTable;
+    return rt::deviceDescriptor;
 }
 
 extern bool fo2MetalRaceActive();
@@ -1262,51 +1897,47 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
         auto device=rt::cachedObject(rt::deviceHandle);
         if (!device || device->kind!=Kind::Device || device->native!=rt::deviceNative) return false;
     }
-    IUnknown* baseColor=nullptr;
+    fo2render::SceneImages images;
     if (auto handle=packet.material.baseColor) {
         auto texture=rt::cachedObject(handle);
         if (!texture || texture->kind!=Kind::Texture || !texture->native) return false;
         for (auto& item:packet.items) if (!item.mesh.uvOffset) return false;
-        baseColor=texture->native;
+        images.base=texture->sceneImage;
     }
-    IUnknown* detail=nullptr;
     if (auto handle=packet.material.detail) {
         auto texture=rt::cachedObject(handle);
-        if (!baseColor || !texture || texture->kind!=Kind::Texture || !texture->native) return false;
-        detail=texture->native;
+        if (!packet.material.baseColor || !texture || texture->kind!=Kind::Texture || !texture->native) return false;
+        images.detail=texture->sceneImage;
     }
-    std::array<IUnknown*,3> body{};
     if (packet.material.part!=fo2scene::VehiclePart::None) {
-        if (!baseColor || detail || packet.material.surface.layered || packet.material.puddle) return false;
+        if (!packet.material.baseColor || packet.material.detail || packet.material.surface.layered || packet.material.puddle) return false;
         for (auto& item:packet.items)
             if (!item.motionKey || !fo2scene::vehiclePartLayout(item.mesh)) return false;
         auto cube=rt::cachedObject(packet.material.cubes[0]);
         if (!cube || cube->kind!=Kind::Cube || !cube->native) return false;
-        body[1]=cube->native;
+        images.body[1]=cube->sceneImage;
     } else if (packet.material.surface.layered) {
         for (auto& item:packet.items)
             if (!fo2scene::bodyLayout(item.mesh)) return false;
         for (unsigned i=0;i<3;i++) {
             auto obj=rt::cachedObject(i ? packet.material.cubes[i-1] : packet.material.damage);
             if (!obj || obj->kind!=(i ? Kind::Cube : Kind::Texture) || !obj->native) return false;
-            body[i]=obj->native;
+            images.body[i]=obj->sceneImage;
         }
     }
-    // Same FIFO lifetime as SetTexture. Later releases retire after the draw.
     auto& groups=rt::sceneGroups[rt::arenaIndex];
-    std::array<IUnknown*,2> leaves{};
-    if (packet.shadow) for (size_t i=0;i<leaves.size();++i) {
+    if (packet.shadow) for (size_t i=0;i<images.leaves.size();++i) {
         if (auto key=packet.shadow->leafTextures[i]) {
             auto obj=rt::cachedObject(key);
-            if (obj && obj->kind==Kind::Texture) leaves[i]=obj->native;
+            if (obj && obj->kind==Kind::Texture) images.leaves[i]=obj->sceneImage;
         }
     }
     auto& gate=rt::postGates[rt::arenaIndex];
-    if (baseColor && packet.lighting.valid) gate.scheduled=true;
-    groups.push_back({std::move(packet),baseColor,detail,leaves,body,&gate});
+    if (packet.material.baseColor && packet.lighting.valid) gate.scheduled=true;
+    groups.push_back({std::move(packet),std::move(images),&gate});
     rt::Cmd command{};
     command.op=rt::OpScene;
-    command.obj=rt::deviceNative;
+    command.context=rt::commandContext;
     command.p0=&groups.back();
     rt::push(command);
     return true;

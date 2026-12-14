@@ -5,9 +5,15 @@ import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from refresh_guest_hooks import SETUP_SITES, direct_setup, FRAME_BEGIN, FRAME_END, FRAME_CLEAR, FRAME_PRESENT, direct_frame, BUFFER_BINDS, DRAW_RANGES, STATE_WORDS, device_setters, direct_references, direct_resources, direct_state, direct_surfaces, refresh_unit, split_device_loads
+from refresh_guest_hooks import ADAPTER_SITES, direct_adapter, SETUP_SITES, direct_setup, FRAME_BEGIN, FRAME_END, FRAME_CLEAR, FRAME_PRESENT, direct_frame, BUFFER_BINDS, DRAW_RANGES, STATE_WORDS, device_setters, direct_references, direct_resources, direct_state, direct_surfaces, refresh_unit, split_device_loads
 
 SITES = DRAW_RANGES + BUFFER_BINDS
+
+
+def descriptor_helpers(header):
+    include = (Path(__file__).resolve().parents[1] / 'runtime/guest/graphics_descriptor.h')
+    return f'#include "{include}"\n' + header[header.index('static inline uint32_t fo2_method('):
+                                           header.index('// Mesh hooks')]
 
 
 class SpriteHooks(unittest.TestCase):
@@ -109,6 +115,41 @@ L_00B08571:
             source = load + barrier + branch
             self.assertEqual(split_device_loads(source), source)
 
+    def test_adapter_probe_and_device(self):
+        code = r"""
+#include <stdint.h>
+#include <assert.h>
+static unsigned native, calls, probes, flags;
+#define FO2_OPEN_ADAPTER() (native ? 100u + ++probes : 0u)
+#define PUSH32(sp,v) do { assert((v)==32); (sp)-=4; } while(0)
+#define RECOMP_CALL(fn) do { assert(esp==508); esp+=4; eax=100u + ++calls; } while(0)
+#define RECOMP_FLAGS_IN() (++flags)
+int main(void) {
+    for (native=0;native<=1;++native) {
+        uint32_t eax=0,esp=512;
+        probes=calls=flags=0;
+"""
+        for index, (push, call) in enumerate(ADAPTER_SITES, 1):
+            original = (f'    PUSH32(esp, 0x20u); /* 0x{push}: push 0x20 */\n'
+                        f'    RECOMP_CALL(sub_005FFA80); /* 0x{call}: call 0x5ffa80 */\n'
+                        '    RECOMP_FLAGS_IN();')
+            lifted = direct_adapter(original)
+            self.assertIn('FO2_OPEN_ADAPTER()', lifted)
+            self.assertEqual(direct_adapter(lifted), lifted)
+            for changed in (original.replace('0x20u','0x21u'), original.replace('005FFA80','005FFA81'),
+                            original.replace('RECOMP_FLAGS_IN();', '')):
+                self.assertEqual(direct_adapter(changed), changed)
+            code += lifted + f'\n        assert(esp==512 && eax=={100+index});\n'
+        code += """
+        assert(probes==2*native && calls==2*(1-native) && flags==calls);
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'adapter'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)], input=code, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_setup_stack(self):
         for method, sites in SETUP_SITES.items():
             for site in sites:
@@ -119,7 +160,7 @@ L_00B08571:
                 for other in (raw.replace(site, '00000000'), raw.replace(f'0x{method*4:X}', '0x11')):
                     self.assertEqual(direct_setup(other), other)
         header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
-        macros = header[header.index('extern uint64_t fo2_setup_call'):header.index('extern uint64_t fo2_surface_call')]
+        macros = descriptor_helpers(header) + header[header.index('extern uint64_t fo2_setup_call'):header.index('extern uint64_t fo2_surface_call')]
         code = r"""
 #include <stdint.h>
 #include <assert.h>
@@ -164,7 +205,7 @@ int main(void) {
         pushes = ''.join(f'    PUSH32(esp, {arg}); /* push */\n' for arg in ('edi', '2', 'eax'))
         call = '    RECOMP_ICALL(MEM32(ecx + 0x104)); /* 0x005A0000: call dword ptr */\n'
         header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
-        macros = header[header.index('#ifdef FO2_STATE_HOOKS'):header.index('// Only the three')]
+        macros = descriptor_helpers(header) + header[header.index('#ifdef FO2_STATE_HOOKS'):header.index('// Only the three')]
         code = r"""
 #include <stdint.h>
 #include <assert.h>
@@ -349,7 +390,7 @@ uint64_t fo2_surface_call(uint32_t table,uint32_t method,uint32_t sp) {
         self.assertEqual(direct_resources(body), body)
         self.assertIn('FO2_RESOURCE_STACK(edx, 23)', direct_resources(split))
         header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
-        macros = header[header.index('extern uint64_t fo2_resource_call'):header.index('extern uint64_t fo2_resource_ref')]
+        macros = descriptor_helpers(header) + header[header.index('extern uint64_t fo2_resource_call'):header.index('extern uint64_t fo2_resource_ref')]
         code = r"""
 #include <stdint.h>
 #include <assert.h>

@@ -1,0 +1,68 @@
+"""Validate the full FAC1 directory, payloads and native mesh references."""
+import argparse
+from pathlib import Path
+import struct
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, digest, material_programs
+
+
+def require(condition, label):
+    if not condition:
+        raise ValueError(f'Invalid content pack {label}')
+
+
+def check(path):
+    programs = material_programs()
+    entries = {}
+    surfaces = 0
+    with path.open('rb') as f:
+        magic, count, checksum = HEADER.unpack(f.read(HEADER.size))
+        end = path.stat().st_size-count*ENTRY.size
+        require(magic == b'FAC1' and 0 < count <= 100000 and end >= HEADER.size, 'header')
+        f.seek(end)
+        directory = f.read()
+        require(digest(directory) == checksum, 'directory checksum')
+        for *fields, sha, offset, length in ENTRY.iter_unpack(directory):
+            key = tuple(fields)
+            require(key not in entries and HEADER.size <= offset <= end-length and
+                    offset % 16 == 0 and 0 < length <= 32 << 20, 'entry')
+            entries[key] = (offset, length, sha)
+
+        def read(key):
+            require(key in entries, 'stream reference')
+            offset, length, sha = entries[key]
+            f.seek(offset)
+            data = f.read(length)
+            require(digest(data) == sha, 'payload checksum')
+            return data
+
+        for key in entries:
+            kind, a, b, c, source = key
+            data = read(key)
+            if kind == MESH:
+                n, draws, materials = struct.unpack_from('<3I', data)
+                require(len(data) == 12+48*n+32*draws, 'mesh size')
+                refs = list(struct.iter_unpack('<4I32s', data[12:12+48*n]))
+                require(all(ref in entries for ref in refs), 'mesh references')
+                indices = {i: memoryview(read(ref)).cast('H') for i, ref in enumerate(refs)
+                           if ref[0] == INDICES}
+                for mat, vb, first, nv, ib, start, ni, strip in struct.iter_unpack('<8I', data[12+48*n:]):
+                    require(mat < materials and vb < n and refs[vb][0] == VERTICES and
+                            first+nv <= refs[vb][3] and ib in indices and ni >= 3 and
+                            start+ni <= len(indices[ib]) and strip in (0, 1), 'draw')
+                    selected = indices[ib][start:start+ni]
+                    require(first <= min(selected) and max(selected) < first+nv, 'vertex range')
+                    surfaces += 1
+            elif kind in (VERTICES, INDICES):
+                require(len(data) == a*c and digest(data) == source, 'stream')
+            elif kind == RGBA:
+                require(a in (1, 3, 5) and len(data) == b*c*4, 'pixels')
+            else:
+                require(kind == MATERIAL and programs.get(source) == data, 'program')
+    return count, surfaces
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('pack', type=Path)
+    count, draws = check(parser.parse_args().pack)
+    print(f'Validated {count} payloads and {draws} surface ranges')

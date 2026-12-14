@@ -3,6 +3,15 @@
 #include "vertex_layout.h"
 
 namespace fo2render {
+// A queued scene owns its images independently of the guest handles.
+// Pixel uploads still execute in FIFO order. Only identity is captured here.
+struct SceneImages {
+  std::shared_ptr<Image> base, detail;
+  std::array<std::shared_ptr<Image>,2> leaves{};
+  // Damage map, environment cube, reflection cube.
+  std::array<std::shared_ptr<Image>,3> body{};
+};
+
 // Resolved on the render thread at bind time. Draws retain their resources
 // even after a later command replaces the slot or drops the guest handle.
 struct ResourceBindings {

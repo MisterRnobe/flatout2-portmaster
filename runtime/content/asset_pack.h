@@ -1,0 +1,72 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include <vector>
+
+namespace fo2content {
+using Digest=std::array<uint8_t,32>;
+using Bytes=std::vector<uint8_t>;
+using Key=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,Digest>;
+enum Type : uint32_t { Material=1, RGBA=2, Vertices=3, Indices=4, Mesh=5 };
+
+// FAC1 is little-endian. Keep the directory resident and read only requested
+// payloads. Atomic replacement leaves readers on the same open file.
+class Pack {
+    struct Entry { Digest checksum; uint64_t offset; uint32_t size; };
+    std::map<Key,Entry> entries;
+    std::ifstream file;
+    std::mutex lock;
+    using Hash=Digest(*)(const void*,size_t);
+    Hash hash;
+    template<class T> static T get(const uint8_t* src) {
+        T out;
+        std::memcpy(&out,src,sizeof out);
+        return out;
+    }
+public:
+    Pack(const char* path,Hash digest):hash(digest) {
+        if (!path || !*path) return;
+        file.open(path,std::ios::binary|std::ios::ate);
+        const auto size=file.tellg();
+        uint8_t header[40];
+        if (size<40 || !file.seekg(0).read(reinterpret_cast<char*>(header),40) ||
+            std::memcmp(header,"FAC1",4)) return;
+        const auto count=get<uint32_t>(header+4);
+        if (!count || count>100000 || uint64_t(size)<40+92ull*count) return;
+        const uint64_t end=uint64_t(size)-92ull*count;
+        Bytes directory(92*count);
+        if (!file.seekg(end).read(reinterpret_cast<char*>(directory.data()),directory.size()) ||
+            hash(directory.data(),directory.size())!=get<Digest>(header+8)) return;
+        decltype(entries) parsed;
+        for (size_t i=0;i<directory.size();i+=92) {
+            auto p=directory.data()+i;
+            Key key{get<uint32_t>(p),get<uint32_t>(p+4),get<uint32_t>(p+8),
+                    get<uint32_t>(p+12),get<Digest>(p+16)};
+            Entry e{get<Digest>(p+48),get<uint64_t>(p+80),get<uint32_t>(p+88)};
+            if (!e.size || e.offset<40 || e.offset>end || e.size>end-e.offset ||
+                !parsed.emplace(key,e).second) return;
+        }
+        entries.swap(parsed);
+    }
+    bool empty() const { return entries.empty(); }
+    Bytes read(const Key& key,size_t limit) {
+        auto it=entries.find(key);
+        if (it==entries.end() || it->second.size>limit) return {};
+        const auto& e=it->second;
+        Bytes data(e.size);
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            file.clear();
+            if (!file.seekg(e.offset).read(reinterpret_cast<char*>(data.data()),e.size)) return {};
+        }
+        if (hash(data.data(),data.size())!=e.checksum) return {};
+        return data;
+    }
+};
+}

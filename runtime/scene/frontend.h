@@ -5,7 +5,7 @@
 namespace fo2scene {
 // Movie frames, menu atlases and loading screens share the same 2D
 // programs. Classify by input contract, never by asset or screen size.
-enum class FrontendPass { None, Color, Modulate, Paint, Diffuse };
+enum class FrontendPass { None, Color, Modulate, Paint, Diffuse, Flare, Masked };
 
 inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip) {
     using namespace fo2render;
@@ -25,11 +25,18 @@ inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip
             return P::Paint;
         return P::None;
     }
+    // A long pipeline compilation can outlast the host's race heartbeat.
+    // Recognize the last two HUD passes by their full input contracts.
+    const auto pass=overlayProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,stride,clip+12,false);
+    if (pass==Overlay::Masked && s.depthTarget &&
+        s.layout.matches(1,12,Element::Float2,VertexSemantic::TexCoord) &&
+        s.layout.matches(2,20,Element::Float2,VertexSemantic::TexCoord,1)) return P::Masked;
     if (stride!=24 || !s.layout.matches(1,12,Element::Color,VertexSemantic::Color)) return P::None;
-    const auto pass=overlayProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,24,clip+12,false);
     if (pass==Overlay::Color) return P::Color;
-    if (pass==Overlay::Modulate && s.layout.matches(2,16,Element::Float2,VertexSemantic::TexCoord))
-        return P::Modulate;
+    if (s.layout.matches(2,16,Element::Float2,VertexSemantic::TexCoord)) {
+        if (pass==Overlay::Modulate) return P::Modulate;
+        if (pass==Overlay::Flare && s.depthTarget) return P::Flare;
+    }
     return FrontendPass::None;
 }
 
@@ -54,6 +61,8 @@ inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* c
     s.bindTargets(draw);
     const auto inputs=pass==FrontendPass::Paint ? materialInputs(VehiclePass::FadedPaint) :
                       pass==FrontendPass::Diffuse ? materialInputs(LitMaterial::Diffuse) :
+                      pass==FrontendPass::Flare ? materialInputs(Overlay::Flare) :
+                      pass==FrontendPass::Masked ? materialInputs(Overlay::Masked) :
                       materialInputs(pass==FrontendPass::Color ? Overlay::Color : Overlay::Modulate);
     if (!bindMaterialInputs(s,draw,inputs)) return FrontendPass::None;
     s.bindRaster(draw);
