@@ -29,7 +29,9 @@ extern "C" int fo2_rt_scene_enabled;
 #endif
 #include "runtime_log.h"
 #include "dxt_shadow.h"
+#ifndef FO2_METAL
 #include "vertex_formats.h"
+#endif
 #include <algorithm>
 #include <map>
 #include <type_traits>
@@ -302,15 +304,22 @@ uint32_t createGuestD3D9(uint32_t sdk){
     (void)sdk;
     return openGuestAdapter();
 }
-// Logs each vertex declaration type the first time the game uses it, flagging the
-// ones this GPU cannot fetch (see vertex_formats.h): the evidence for stretched geometry.
+// Log each declaration type once without pulling the Vulkan probe into Metal.
 void noteVertexDeclaration(const D3DVERTEXELEMENT9* elements){
     static bool seen[32]{};
     for(unsigned i=0;elements&&i<64&&elements[i].Stream!=0xff;++i){
         unsigned type=elements[i].Type;
         if(type>=32||seen[type])continue;
         seen[type]=true;
+#ifdef FO2_METAL
+        static constexpr const char* names[]={
+            "FLOAT1","FLOAT2","FLOAT3","FLOAT4","D3DCOLOR","UBYTE4","SHORT2","SHORT4",
+            "UBYTE4N","SHORT2N","SHORT4N","USHORT2N","USHORT4N","UDEC3","DEC3N","FLOAT16_2","FLOAT16_4"
+        };
+        const char* name=type<std::size(names)?names[type]:"?";
+#else
         const char* name="?";for(auto& entry:kD3DVertexFormats)if(entry.type==type)name=entry.name;
+#endif
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 game vertex type %s (usage %u)",name,unsigned(elements[i].Usage));
     }
 }
