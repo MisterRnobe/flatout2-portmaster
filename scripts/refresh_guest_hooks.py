@@ -648,6 +648,41 @@ def check_matrix_helpers(source):
             raise ValueError('Changed game matrix helper ' + name)
 
 
+def model_surfaces(source):
+    start = '    goto L_0058D890; /* 0x0058D888: jmp 0x58d890 */'
+    end = 'L_0058DA06:'
+    before = """#ifdef __APPLE__
+    { extern int fo2_model_surfaces(uint32_t, uint32_t, int);
+      if (fo2_model_surfaces(esp, edi, 0)) {
+          esi = MEM32(esp + 0x24);
+          edi += 0x34u * MEM32(esp + 0x5C);
+          goto L_0058DA06;
+      } }
+#endif
+"""
+    after = """#ifdef __APPLE__
+    { extern int fo2_model_surfaces(uint32_t, uint32_t, int);
+      fo2_model_surfaces(esp, edi, 1); }
+#endif
+"""
+    clean = source.replace(before + start, start).replace(after + end, end)
+    if start not in clean and 'RECOMP_ENTER(0x0058D1D0u)' not in clean:
+        return source
+    # Only the four complete copies have the preheader and allocation.
+    # Leave lifted entries into the middle of the loop alone.
+    if clean.count(start) != 4:
+        raise ValueError('Missing model surface loop')
+    def patch(match):
+        body = match[1]
+        if hashlib.sha256(body.encode()).hexdigest() != '60dce3f7b6571d7ee683d7746538d81d066fdb4d3f60bfbfbabfdcf61be8e881':
+            raise ValueError('Changed model surface loop')
+        return before + start + body + after + end
+    updated, count = re.subn(re.escape(start) + '(.*?)' + end, patch, clean, flags=re.S)
+    if count != 4:
+        raise ValueError('Missing model surface exit')
+    return updated
+
+
 def model_windows(source):
     # Both synchronous reads and forward seeks use the same refill helper.
     # Preserve the original open/close routines and their zlib ownership.
@@ -718,6 +753,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
             updated = direct_material_registers(updated)
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
+    if path.name == "recomp_0023.c":
+        updated = model_surfaces(updated)
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)

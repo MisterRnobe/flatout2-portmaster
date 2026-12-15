@@ -1680,6 +1680,26 @@ compressed source for identification and preserves the original CPU model
 parser. `FO2_CONTENT_TRACE=1` logs each successful open as
 `[FO2 MODEL FILE]`. Run the impact and rocket checks above to exercise it.
 
+### Constructing CPU surfaces (12.5)
+
+A verified compressed file also retains its FAC1 surface table and stream
+layouts until close. At 0x58D888 the Zoom loader has resolved materials,
+created buffers and allocated the array of 52-byte surface objects.
+The guest adapter binds live handles to FAC1 element ranges and derives
+flags from the current material. It checks all rows before writing the
+array and moving the file cursor to the object table at 0x58DA06.
+Unsupported ranges, other readers and pending asynchronous work keep
+the original loop. This adapter has no graphics API dependencies.
+
+With `--verify-content`, the impact scenario sets
+`FO2_COMPARE_MODEL_SURFACES=1` to run the original loop and compare every
+byte of its results to the new builder. Rocket uses direct construction.
+Trace output records the mode and row count per table under
+`[FO2 MODEL SURFACES]`. The original CPU loader still handles material and
+stream creation, object hierarchy, and files without a verified table.
+The source byte view is still reconstructed to verify the whole file and
+support fallback.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

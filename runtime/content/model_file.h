@@ -2,10 +2,17 @@
 #include "model.h"
 
 namespace fo2content {
+struct SurfaceTable {
+    uint32_t offset=0,materials=0;
+    struct StreamLayout { uint32_t count,stride,layout; };
+    std::vector<StreamLayout> streams;
+    std::vector<Surface> surfaces;
+};
+
 // Rebuild the exact byte view still consumed by the game's CPU model loader.
 // The compressed source selects the recipe. Check the complete result before
 // returning even one block, so a failed match can use the original inflater.
-inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed) {
+inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed,SurfaceTable* table=nullptr) {
     if (packed.size()>(32u<<20) || !pack.hasModelFile(raw,packed.size())) return {};
     auto residual=pack.read({ModelFile,raw,uint32_t(packed.size()),0,
                              pack.fingerprint(packed.data(),packed.size())},32u<<20);
@@ -38,6 +45,7 @@ inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed) {
         out.insert(out.end(),stream.bytes.begin(),stream.bytes.end());
     }
     word(model->surfaces.size());
+    const auto offset=uint32_t(out.size());
     for (const auto& s:model->surfaces) {
         const auto& v=model->streams[s.vertexStream];
         word(0); word(s.material); word(s.vertexCount); word(v.layout);
@@ -48,6 +56,12 @@ inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed) {
     }
     out.insert(out.end(),split,residual.end());
     if (pack.fingerprint(out.data(),out.size())!=source) return {};
+    if (table) {
+        SurfaceTable result{offset,model->materialCount,{},std::move(model->surfaces)};
+        for (const auto& stream:model->streams)
+            result.streams.push_back({stream.count,stream.stride,stream.layout});
+        *table=std::move(result);
+    }
     return out;
 }
 }

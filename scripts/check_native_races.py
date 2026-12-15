@@ -44,6 +44,8 @@ def run_case(name, player, output, verify_content=False):
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
         if verify_content:
             env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
+            if name == 'impact':
+                env['FO2_COMPARE_MODEL_SURFACES'] = '1'
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -86,6 +88,11 @@ def run_case(name, player, output, verify_content=False):
         files = text.count('[FO2 MODEL FILE] ')
         if name in ('impact', 'rocket'):
             checks['prepared model files'] = files > 0
+            mode = 'compare' if name == 'impact' else 'direct'
+            counts = re.findall(rf'\[FO2 MODEL SURFACES\] mode={mode} count=(\d+)', text)
+            checks['prepared surface objects'] = (len(counts) == files and all(map(int, counts)) and
+                                                  'FAC1 surface object mismatch' not in text)
+            print(f'{name}: {sum(map(int, counts))} surface objects ({mode})', flush=True)
         hits = text.count('[FO2 CONTENT] rgba ')
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
         geometry = re.findall(r'\[FO2 MODELS\] frame=\d+ pairs=(\d+) indices_only=(\d+) layered=(\d+)', text)

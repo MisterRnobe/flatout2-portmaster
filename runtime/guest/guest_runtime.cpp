@@ -1,6 +1,7 @@
 #if defined(FO2_METAL) && defined(__APPLE__)
 #include "../content/apple_assets.h"
 #include "../content/model_file.h"
+#include "model_surfaces.h"
 #include "../scene/model_bindings.h"
 #endif
 #include <map>

@@ -1,3 +1,4 @@
+#include "../runtime/guest/model_surfaces.h"
 #include "../runtime/content/model_file.h"
 #include "../runtime/scene/model_upload.h"
 #include "../runtime/scene/model_bindings.h"
@@ -145,7 +146,27 @@ static void bindings(Pack& pack,const Model& model) {
     assert(cache.bind(original)==Hit::Both);
     cache.prune();
 }
+static void surfaceObjects() {
+    using namespace fo2guest;
+    ModelStream v{1,100000,32,0x112,10},i{2,100000,2,0,20};
+    Surface s{0,0,3,7,1,6,9,false};
+    auto row=makeSurface(s,v,i,100,1,0x10);
+    const uint32_t expected[]={100,0,0x80000c10,0x112,32,4,0x30007,9,0x60003,10,20,0,0};
+    assert(row && !std::memcmp(&*row,expected,sizeof expected));
+    s.strip=true;
+    row=makeSurface(s,v,i,100,0,4);
+    assert(row && row->triangles==7 && row->topology==5 && row->flags==0xc04);
+    assert(!makeSurface(s,v,i,0,0,0) && !makeSurface(s,i,v,100,0,0));
+    s.firstIndex=65536;
+    assert(!makeSurface(s,v,i,100,0,0));
+    s.firstIndex=65535;
+    assert(makeSurface(s,v,i,100,0,0));
+    i.count=65536;
+    assert(!makeSurface(s,v,i,100,0,0));
+}
+
 int main(int argc,char** argv) {
+    surfaceObjects();
     if (argc<2) return 1;
 #ifdef __APPLE__
     if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject")) {
@@ -160,7 +181,25 @@ int main(int argc,char** argv) {
             assert(modelFile(pack,original.size(),packed).empty());
             return 0;
         }
-        assert(modelFile(pack,original.size(),packed)==original);
+        SurfaceTable table;
+        assert(modelFile(pack,original.size(),packed,&table)==original);
+        assert(table.materials && !table.streams.empty() && !table.surfaces.empty());
+        assert(table.offset+48*table.surfaces.size()<=original.size());
+        size_t pos=table.offset;
+        for (const auto& surface:table.surfaces) {
+            assert(surface.material<table.materials);
+            const auto& v=table.streams.at(surface.vertexStream);
+            const auto& i=table.streams.at(surface.indexStream);
+            auto row=fo2guest::makeSurface(surface,{1,v.count,v.stride,v.layout,10},
+                {2,i.count,i.stride,i.layout,20},surface.material+1,0,0);
+            uint32_t fields[12];
+            std::memcpy(fields,original.data()+pos,sizeof fields);
+            pos+=sizeof fields;
+            assert(row && row->material==fields[1]+1 && row->vertices==fields[2]);
+            assert(row->layout==fields[3] && row->triangles==fields[4]);
+            assert(row->topology==fields[5] && row->indices==fields[6]);
+            assert(row->firstVertex*row->stride==fields[9] && row->firstIndex*2u==fields[11]);
+        }
         assert(modelFile(pack,original.size()-1,packed).empty());
         packed.back()^=1;
         assert(modelFile(pack,original.size(),packed).empty());
