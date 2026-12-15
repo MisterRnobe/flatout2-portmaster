@@ -1,5 +1,6 @@
 #if defined(FO2_METAL) && defined(__APPLE__)
 #include "../content/apple_assets.h"
+#include "../content/model_file.h"
 #include "../scene/model_bindings.h"
 #endif
 #include <map>
@@ -1402,6 +1403,7 @@ void testGeneratedCallbacks(){
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Generated callbacks passed 300 calls, long context reload, signed clamps, 32-bit multiply/add/subtract, stack cleanup and guards");
 }
 } // namespace
+#include "model_file.inc"
 // QueryPerformanceCounter for native code (src/runtime/native_math.c: sub_0043BE50), with the busy-wait
 // detection of the import.
 extern "C" uint64_t nfsQpcNow(){return qpcRead();}

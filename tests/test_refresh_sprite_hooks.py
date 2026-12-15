@@ -17,6 +17,19 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_model_window_hooks(self):
+        from refresh_guest_hooks import model_windows
+        source = """    SET_LO8(eax, MEM8(edi + 0x4070)); /* 0x00560720: mov al, byte ptr [edi + 0x4070] */
+    PUSH32(esp, esi); /* 0x00560570: push esi */
+"""
+        updated = model_windows(source)
+        self.assertEqual(model_windows(updated), updated)
+        self.assertEqual(updated.count('fo2_model_window(edi, 0)'), 1)
+        self.assertEqual(updated.count('fo2_model_window(ecx, 1)'), 1)
+        for invalid in (source + source, source.replace('0x00560720', '0x00560721')):
+            with self.assertRaises(ValueError):
+                model_windows(invalid)
+
     def test_post_init_and_epilogue_are_preserved(self):
         source = """    RECOMP_CALL(sub_005A7740); /* 0x005AA3B2: call 0x5a7740 */
     RECOMP_FLAGS_IN();

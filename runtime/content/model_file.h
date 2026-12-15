@@ -1,0 +1,53 @@
+#pragma once
+#include "model.h"
+
+namespace fo2content {
+// Rebuild the exact byte view still consumed by the game's CPU model loader.
+// The compressed source selects the recipe. Check the complete result before
+// returning even one block, so a failed match can use the original inflater.
+inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed) {
+    if (packed.size()>(32u<<20) || !pack.hasModelFile(raw,packed.size())) return {};
+    auto residual=pack.read({ModelFile,raw,uint32_t(packed.size()),0,
+                             pack.fingerprint(packed.data(),packed.size())},32u<<20);
+    if (residual.size()<36) return {};
+    Digest source;
+    uint32_t prefix;
+    std::memcpy(source.data(),residual.data(),32);
+    std::memcpy(&prefix,residual.data()+32,4);
+    if (prefix<8 || prefix>residual.size()-36) return {};
+    auto model=readModel(pack,source);
+    if (!model) return {};
+    size_t size=residual.size()-36+8+48*model->surfaces.size();
+    for (const auto& stream:model->streams)
+        size+=stream.bytes.size()+(stream.type==Vertices ? 20 : 12);
+    if (size!=raw) return {};
+    Bytes out;
+    out.reserve(raw);
+    auto word=[&](uint32_t value) {
+        auto p=reinterpret_cast<const uint8_t*>(&value);
+        out.insert(out.end(),p,p+4);
+    };
+    auto split=residual.begin()+36+prefix;
+    out.insert(out.end(),residual.begin()+36,split);
+    word(model->streams.size());
+    for (const auto& stream:model->streams) {
+        word(stream.type==Vertices ? 1 : 2);
+        word(0);
+        word(stream.count);
+        if (stream.type==Vertices) { word(stream.stride); word(stream.layout); }
+        out.insert(out.end(),stream.bytes.begin(),stream.bytes.end());
+    }
+    word(model->surfaces.size());
+    for (const auto& s:model->surfaces) {
+        const auto& v=model->streams[s.vertexStream];
+        word(0); word(s.material); word(s.vertexCount); word(v.layout);
+        word(s.strip ? s.indexCount-2 : s.indexCount/3);
+        word(s.strip ? 5 : 4); word(s.indexCount); word(2);
+        word(s.vertexStream); word(s.firstVertex*v.stride);
+        word(s.indexStream); word(s.firstIndex*2);
+    }
+    out.insert(out.end(),split,residual.end());
+    if (pack.fingerprint(out.data(),out.size())!=source) return {};
+    return out;
+}
+}

@@ -12,14 +12,14 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH = 1, 2, 3, 4, 5
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE = 1, 2, 3, 4, 5, 6
 
 
 def digest(data):
     return hashlib.sha256(data).digest()
 
 
-def archive_entries(path):
+def archive_entries(path, *, stored=False):
     size = path.stat().st_size
     with path.open('rb') as f:
         magic, _, data, count, _, table = struct.unpack('<6I', f.read(24))
@@ -41,6 +41,7 @@ def archive_entries(path):
                 continue
             f.seek(offset)
             blob = f.read(packed)
+            packed_model = blob if stored and flags == 1 and prefix[8:12] == b'MATC' else None
             if flags & 1:
                 dec = zlib.decompressobj()
                 blob = dec.decompress(blob, raw+1)
@@ -48,7 +49,7 @@ def archive_entries(path):
                     raise ValueError('Bad compressed asset')
             if len(blob) != raw:
                 raise ValueError('Bad asset size')
-            yield key, blob
+            yield (key, blob, packed_model) if stored else (key, blob)
 
 
 def records(path):
@@ -84,7 +85,7 @@ def levels(blob, max_side=128):
         yield mode, width, height, blob[offset:offset+size]
 
 
-def model(blob, slots=None):
+def model(blob, slots=None, packed=None):
     # FlatOut 2 v2 MATC tables precede the shared model vertex/index streams.
     version, materials = struct.unpack_from('<II', blob)
     if version != 0x20000 or not 0 < materials <= 1024:
@@ -103,6 +104,7 @@ def model(blob, slots=None):
             pos = end+1
         if slots is not None:
             slots.append(dict(name=name.decode('latin1'), textures=textures))
+    prefix_end = pos
     count, = struct.unpack_from('<I', blob, pos)
     pos += 4
     if not 0 < count <= 256:
@@ -150,8 +152,14 @@ def model(blob, slots=None):
         if min(indices) < first or max(indices) >= first+nv:
             return []
         draws.extend(struct.pack('<8I', mat, vb, first, nv, ib, io//2, ni, int(topology == 5)))
-    return [(key, stream[4]) for key, stream in zip(keys, result)] + [
+    records = [(key, stream[4]) for key, stream in zip(keys, result)] + [
         ((MESH, 0, 0, 0, digest(blob)), draws)]
+    if packed:
+        # Keep only material and object metadata. Geometry is already in FAC1.
+        residual = struct.pack('<32sI', records[-1][0][-1], prefix_end) + blob[:prefix_end] + blob[pos:]
+        if len(residual) <= 32 << 20:
+            records.append(((MODEL_FILE, len(blob), len(packed), 0, digest(packed)), residual))
+    return records
 
 
 def material_programs():
@@ -177,7 +185,7 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*6
+    counts = [0]*7
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         helper = Path(tmp)/'decode'
         subprocess.run(['clang++', '-std=c++17', '-O2', ROOT/'scripts/asset_decode.cpp',
@@ -198,7 +206,7 @@ def build(game, output, max_side=128, catalog=None):
             for name in ('data.bfs', 'zoom_platform.bfs'):
                 if not (game/name).exists():
                     continue
-                for archive_key, blob in archive_entries(game/name):
+                for archive_key, blob, packed in archive_entries(game/name, stored=True):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
                         if sha in programs:
@@ -217,12 +225,12 @@ def build(game, output, max_side=128, catalog=None):
                     else:
                         try:
                             slots = []
-                            mesh = model(blob, slots)
+                            mesh = model(blob, slots, packed)
                         except (ValueError, struct.error):
                             continue
                         if mesh and catalog:
                             models.append(dict(archive=name, key=f'{archive_key:08x}',
-                                               source=mesh[-1][0][-1].hex(), slots=slots))
+                                               source=next(k[-1].hex() for k, _ in mesh if k[0] == MESH), slots=slots))
                         for key, payload in mesh:
                             add(key, payload)
             decoder.stdin.close()
@@ -238,7 +246,7 @@ def build(game, output, max_side=128, catalog=None):
             catalog.write_text(json.dumps(dict(directory_sha256=digest(directory).hex(),
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
-          f'{counts[4]} index streams, {counts[5]} meshes, {output.stat().st_size} bytes')
+          f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} compressed models, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

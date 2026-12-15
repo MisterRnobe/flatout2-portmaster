@@ -83,6 +83,9 @@ def run_case(name, player, output, verify_content=False):
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text,
     }
     if verify_content:
+        files = text.count('[FO2 MODEL FILE] ')
+        if name in ('impact', 'rocket'):
+            checks['prepared model files'] = files > 0
         hits = text.count('[FO2 CONTENT] rgba ')
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
         geometry = re.findall(r'\[FO2 MODELS\] frame=\d+ pairs=(\d+) indices_only=(\d+) layered=(\d+)', text)
@@ -92,7 +95,7 @@ def run_case(name, player, output, verify_content=False):
         checks['geometry recognized on upload'] = 0 < early_i <= pairs + indices and 0 < early_v <= pairs
         checks['prepared geometry'] = (pairs > 0 and indices > 0 and bodies > 0 and
                                        'Capture disabled' not in text and 'Cooked geometry mismatch' not in text)
-        print(f'{name}: {hits} verified RGBA uploads, {pairs} geometry pairs, '
+        print(f'{name}: {files} prepared model files, {hits} verified RGBA uploads, {pairs} geometry pairs, '
               f'{indices} index-only draws, {bodies} layered draws, '
               f'{early_i} early indices, {early_v} early vertices', flush=True)
     if name == 'rocket':

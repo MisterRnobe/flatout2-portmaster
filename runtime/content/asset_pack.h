@@ -13,7 +13,7 @@ namespace fo2content {
 using Digest=std::array<uint8_t,32>;
 using Bytes=std::vector<uint8_t>;
 using Key=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,Digest>;
-enum Type : uint32_t { Material=1, RGBA=2, Vertices=3, Indices=4, Mesh=5 };
+enum Type : uint32_t { Material=1, RGBA=2, Vertices=3, Indices=4, Mesh=5, ModelFile=6 };
 
 // FAC1 is little-endian. Keep the directory resident and read only requested
 // payloads. Atomic replacement leaves readers on the same open file.
@@ -60,6 +60,12 @@ public:
                 uint64_t(stride)*n==entry.size)
                 streams.emplace(std::make_tuple(type==Indices,entry.size,id),key);
         }
+    }
+    bool hasModelFile(uint32_t raw,uint32_t packed) const {
+        if (!raw || !packed || raw>(32u<<20) || packed>(32u<<20)) return false;
+        auto it=entries.lower_bound({ModelFile,raw,packed,0,{}});
+        return it!=entries.end() && std::get<0>(it->first)==ModelFile &&
+               std::get<1>(it->first)==raw && std::get<2>(it->first)==packed;
     }
     bool empty() const { return entries.empty(); }
     Digest fingerprint(const void* data,size_t size) const { return hash(data,size); }

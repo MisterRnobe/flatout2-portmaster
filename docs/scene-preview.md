@@ -1658,6 +1658,28 @@ index buffer with live vertices. `layered` is the subset of both counts
 using layered paint. `early_indices` and `early_vertices` count draws that
 reused the corresponding upload directly. All counters include repeats.
 
+### Compressed model files (12.4)
+
+FAC1 kind 6 uses (raw size, packed size, zero, SHA-256 of the compressed
+BFS entry). Its payload is the 32-byte mesh source ID, a little-endian
+uint32 prefix length, the original material prefix up to the stream count
+and the opaque object data after the surface table. The geometry lives in
+the mesh and stream records. Uncompressed files keep the normal BFS path.
+
+The Zoom guest hooks cover the 16 KiB read/seek refill at 0x560720 and
+close at 0x560570. On first refill, check sizes and read the actual
+compressed bytes from the open archive with pread. The portable
+`fo2content::modelFile` reconstructs stream headers, payloads and surfaces
+from FAC1, including the original byte offsets, and checks the full source
+digest before exposing any bytes. Missing records, altered files or bad
+payloads leave the original inflater available. The file object owns the
+verified byte view until close. Older packs without kind 6 remain usable.
+
+This bypasses guest inflation for matching entries. It still reads the
+compressed source for identification and preserves the original CPU model
+parser. `FO2_CONTENT_TRACE=1` logs each successful open as
+`[FO2 MODEL FILE]`. Run the impact and rocket checks above to exercise it.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

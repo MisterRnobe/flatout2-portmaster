@@ -4,10 +4,11 @@ import subprocess
 import tempfile
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER
+from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE
 from check_content import check
 
 
@@ -67,6 +68,39 @@ class AssetsTest(unittest.TestCase):
                              source=digest(blob).hex(), slots=[dict(name='panel', textures=['skin1.tga', '', ''])])])
             with self.assertRaises(ValueError):
                 build(folder, pack, 0, pack)
+
+    def test_compressed_model_file(self):
+        blob = self.geometry() + b'opaque object table'
+        packed = zlib.compress(blob)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            pack = folder/'a.bin'
+            (folder/'data.bfs').write_bytes(
+                struct.pack('<6I', 0x31736662, 0, 48, 1, 0, 24) +
+                struct.pack('<6I', 1, 48, len(blob), len(packed), 0, 15) + packed)
+            build(folder, pack, 0)
+            self.assertEqual(check(pack), (4, 1))
+            if sys.platform == 'darwin':
+                exe = folder/'model'
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
+                                '-o', exe], check=True)
+                (folder/'packed').write_bytes(packed)
+                (folder/'raw').write_bytes(blob)
+                subprocess.run([exe, pack, '--file', folder/'packed', folder/'raw'], check=True)
+            # Even an internally checksummed recipe must match the original model ID.
+            data = bytearray(pack.read_bytes())
+            directory = len(data) - 4*ENTRY.size
+            for pos in range(directory, len(data), ENTRY.size):
+                kind, *_, offset, length = ENTRY.unpack_from(data, pos)
+                if kind == MODEL_FILE:
+                    data[offset+length-1] ^= 1
+                    data[pos+48:pos+80] = digest(data[offset:offset+length])
+            data[8:40] = digest(data[directory:])
+            pack.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'model reconstruction'):
+                check(pack)
+            if sys.platform == 'darwin':
+                subprocess.run([exe, pack, '--reject', folder/'packed', folder/'raw'], check=True)
 
     def test_surface_ranges(self):
         records = model(self.geometry())

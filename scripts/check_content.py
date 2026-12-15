@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, digest, material_programs
 
 
 def require(condition, label):
@@ -35,7 +35,7 @@ def check(path):
             require(digest(data) == sha, 'payload checksum')
             return data
 
-        for key in entries:
+        for key in sorted(entries):
             kind, a, b, c, source = key
             data = read(key)
             if kind == MESH:
@@ -56,6 +56,29 @@ def check(path):
                     selected = indices[ib][start:start+ni]
                     require(first <= min(selected) and max(selected) < first+nv, 'vertex range')
                     surfaces += 1
+            elif kind == MODEL_FILE:
+                require(0 < a <= 32 << 20 and 0 < b <= 32 << 20 and c == 0 and
+                        len(data) >= 44, 'compressed model')
+                model_id, split = struct.unpack_from('<32sI', data)
+                require(8 <= split <= len(data)-36, 'model prefix')
+                # Verify the original byte view independently of the C++ loader.
+                mesh = read((MESH, 0, 0, 0, model_id))
+                n, draws, _ = struct.unpack_from('<3I', mesh)
+                out = bytearray(data[36:36+split])
+                out.extend(struct.pack('<I', n))
+                refs = list(struct.iter_unpack('<4I32s', mesh[12:12+48*n]))
+                for ref in refs:
+                    kind_id, stride, layout, count_items, _ = ref
+                    out.extend(struct.pack('<3I', 1 if kind_id == VERTICES else 2, 0, count_items))
+                    if kind_id == VERTICES:
+                        out.extend(struct.pack('<2I', stride, layout))
+                    out.extend(read(ref))
+                out.extend(struct.pack('<I', draws))
+                for mat, vb, first, nv, ib, start, ni, strip in struct.iter_unpack('<8I', mesh[12+48*n:]):
+                    out.extend(struct.pack('<12I', 0, mat, nv, refs[vb][2], ni-2 if strip else ni//3,
+                                           5 if strip else 4, ni, 2, vb, first*refs[vb][1], ib, start*2))
+                out.extend(data[36+split:])
+                require(len(out) == a and digest(out) == model_id, 'model reconstruction')
             elif kind in (VERTICES, INDICES):
                 layouts = ((2, 0),) if kind == INDICES else ((12, 2), (32, 0x112), (36, 0x152))
                 require((a, b) in layouts and len(data) == a*c and digest(data) == source, 'stream')

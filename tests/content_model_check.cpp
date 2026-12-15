@@ -1,3 +1,4 @@
+#include "../runtime/content/model_file.h"
 #include "../runtime/scene/model_upload.h"
 #include "../runtime/scene/model_bindings.h"
 #include <cassert>
@@ -147,6 +148,24 @@ static void bindings(Pack& pack,const Model& model) {
 int main(int argc,char** argv) {
     if (argc<2) return 1;
 #ifdef __APPLE__
+    if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject")) {
+        Pack pack(argv[1],sha);
+        auto read=[](const char* path) {
+            std::ifstream file(path,std::ios::binary);
+            return Bytes(std::istreambuf_iterator<char>(file),{});
+        };
+        auto packed=read(argv[3]),original=read(argv[4]);
+        assert(!packed.empty() && !original.empty());
+        if (std::string(argv[2])=="--reject") {
+            assert(modelFile(pack,original.size(),packed).empty());
+            return 0;
+        }
+        assert(modelFile(pack,original.size(),packed)==original);
+        assert(modelFile(pack,original.size()-1,packed).empty());
+        packed.back()^=1;
+        assert(modelFile(pack,original.size(),packed).empty());
+        return 0;
+    }
     if (argc>2) {
         Pack pack(argv[1],sha);
         size_t draws=0;

@@ -648,6 +648,24 @@ def check_matrix_helpers(source):
             raise ValueError('Changed game matrix helper ' + name)
 
 
+def model_windows(source):
+    # Both synchronous reads and forward seeks use the same refill helper.
+    # Preserve the original open/close routines and their zlib ownership.
+    for instruction, action in (
+        ('SET_LO8(eax, MEM8(edi + 0x4070)); /* 0x00560720: mov al, byte ptr [edi + 0x4070] */',
+         'if (MEM8(edi + 0x4070) && fo2_model_window(edi, 0)) { esp += 4; RECOMP_RETURN(); }'),
+        ('PUSH32(esp, esi); /* 0x00560570: push esi */',
+         'fo2_model_window(ecx, 1);'),
+    ):
+        anchor = '    ' + instruction
+        block = ('#ifdef __APPLE__\n    { extern int fo2_model_window(uint32_t, int);\n'
+                 '      ' + action + ' }\n#endif\n')
+        if source.count(anchor) != 1:
+            raise ValueError('Missing or ambiguous BFS model hook: ' + instruction)
+        source = source.replace(block + anchor, anchor).replace(anchor, block + anchor)
+    return source
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -660,6 +678,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         # A lifted block can appear in more than one dispatch entry.
         unhooked = updated.replace(hook + instruction, instruction)
         updated = unhooked.replace(instruction, hook + instruction)
+    if path.name == 'recomp_0021.c':
+        updated = model_windows(updated)
     if path.name == 'recomp_0023.c':
         # Keep effect option initialization and the original register/stack epilogue.
         start = '    RECOMP_CALL(sub_005A7740); /* 0x005AA3B2: call 0x5a7740 */\n    RECOMP_FLAGS_IN();\n'
