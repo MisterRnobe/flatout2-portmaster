@@ -8,6 +8,18 @@ struct PreparedModelFile {
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
 
+bool strictModels() {
+    static const bool enabled=std::getenv("FO2_STRICT_MODELS")!=nullptr;
+    return enabled;
+}
+
+void modelFallback(uint32_t file,const char* section,uint32_t position) {
+    if (!strictModels() && !std::getenv("FO2_CONTENT_TRACE")) return;
+    std::fprintf(stderr,"[FO2 MODEL FALLBACK] file=%08x section=%s position=%u strict=%d\n",
+                 file,section,position,int(strictModels()));
+    if (strictModels()) throw GuestStop("FAC1 strict model fallback");
+}
+
 bool pendingModelIO() {
     const auto manager=read32(0x8da72c);
     return manager && read32(manager+0x58)!=read32(manager+0x5c);
@@ -19,6 +31,29 @@ void advanceModelFile(uint32_t file,uint32_t end) {
 }
 }
 #endif
+// A missing FAC1 entry never reaches the prepared refill path. Check
+// inside the model constructor so unrelated BFS files are never required
+// to have a model record. A loose file need not have the BFS layout.
+extern "C" void fo2_model_version(uint32_t stack) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    if (!strictModels() && !std::getenv("FO2_CONTENT_TRACE")) return;
+    std::lock_guard<MachineMutex> guard(machine);
+    const auto file=read32(stack+0x4c);
+    const auto it=preparedFiles.find(file);
+    if (it==preparedFiles.end()) {
+        modelFallback(file,"unprepared",0);
+        return;
+    }
+    const auto& state=it->second;
+    if (std::getenv("FO2_CONTENT_TRACE"))
+        std::fprintf(stderr,"[FO2 MODEL VERSION] file=%08x version=%08x direct=%d\n",
+                     file,read32(stack+0xc4),int(state.scalarWords==1 && !state.windowBytes));
+    if (strictModels() && (state.scalarWords!=1 || state.windowBytes ||
+                           read32(stack+0xc4)!=0x20000 || read32(file+0x4008)!=4))
+        modelFallback(file,"version",0);
+#endif
+}
+
 static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
@@ -68,6 +103,13 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
     }
     const auto count=data.windowSize(position);
     if (!count) return 0;
+    // Every direct block invalidates the window. Any compatibility read
+    // must pass this point before the old parser can consume its bytes.
+    const char* section=position<8 ? "header" :
+                        position<data.prefix.size() ? "materials" :
+                        position<data.offset-4 ? "streams" :
+                        position<data.tailOffset ? "surfaces" : "objects";
+    modelFallback(file,section,position);
     if (!data.read(position,ptr(file+4,count),count))
         throw GuestStop("FAC1 model read outside verified range");
     it->second.windowBytes+=count;

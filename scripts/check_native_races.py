@@ -22,6 +22,20 @@ CASES = {
 }
 
 
+def check_model_parser(text, files, reference):
+    versions = re.findall(r'\[FO2 MODEL VERSION\] file=([0-9a-f]+) version=00020000 direct=([01])', text)
+    fallbacks = re.findall(r'\[FO2 MODEL FALLBACK\] file=([0-9a-f]+) section=(\w+) position=(\d+) strict=([01])', text)
+    if not files or len(versions) != files or any(direct != ('0' if reference else '1') for _, direct in versions):
+        return False
+    if not reference:
+        return '[FO2 MODEL FALLBACK]' not in text
+    # The reference pass deliberately reads each header via the window.
+    # An unprepared file would escape the existing per-FAC1 counters.
+    headers = [file for file, section, pos, _ in fallbacks if section == 'header' and pos == '0']
+    return (headers == [file for file, _ in versions] and
+            all(section != 'unprepared' and strict == '0' for _, section, _, strict in fallbacks))
+
+
 def run_case(name, player, output, verify_content=False):
     level, settings = CASES[name]
     session = output / name
@@ -50,6 +64,8 @@ def run_case(name, player, output, verify_content=False):
                 env['FO2_COMPARE_MODEL_MATERIALS'] = '1'
                 env['FO2_COMPARE_MODEL_OBJECTS'] = '1'
                 env['FO2_COMPARE_MODEL_SCALARS'] = '1'
+            else:
+                env['FO2_STRICT_MODELS'] = '1'
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -90,6 +106,9 @@ def run_case(name, player, output, verify_content=False):
     }
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
+        checks['model parser'] = check_model_parser(text, files, name == 'impact')
+        print(f"{name}: {text.count('[FO2 MODEL VERSION]')} constructors, "
+              f"{text.count('[FO2 MODEL FALLBACK]')} compatibility reads", flush=True)
         if name in ('impact', 'rocket'):
             checks['prepared model files'] = files > 0
             mode = 'compare' if name == 'impact' else 'direct'

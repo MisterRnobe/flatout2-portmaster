@@ -1828,6 +1828,34 @@ The mixed archive test in `tests/test_prepare_content.py` checks both
 keys, alias deduplication and rejection of changed raw bytes. A race
 only exercises uncompressed reads if its log includes `storage=raw`.
 
+### Auditing the original model parser (12.12)
+
+Set `FO2_CONTENT_TRACE=1` to audit compatibility reads. After the first
+version read in the Zoom constructor (0x58D223), the adapter checks
+whether the file actually acquired a prepared model. This catches
+missing pack entries and loose files that never reach a successful
+FAC1 open. Each prepared constructor logs `[FO2 MODEL VERSION]`.
+The file address can be reused after close.
+
+`[FO2 MODEL FALLBACK]` reports the file address, section and logical
+byte offset. An unprepared constructor reports `unprepared` at offset
+zero. Prepared reads are reported at window refill, before any data is
+copied. One refill can serve multiple field reads. A section identifies
+the beginning of that refill. The direct adapters invalidate the window
+as they advance. String assignment using scratch space is independent
+of these refills.
+
+Set `FO2_STRICT_MODELS=1` to stop guest execution on the first such
+fallback, even without tracing. This also requires the version word to
+arrive directly with the expected cursor and value. Leave the variable
+unset for ordinary compatibility or intentional comparison runs.
+
+`scripts/check_native_races.py --verify-content` enables strict mode
+for direct runs. Impact leaves it off and requires a reference header
+refill for every prepared constructor. Both modes reject unprepared
+constructors. This checks parser coverage while the original allocation,
+resource locking and object construction code is still in use.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

@@ -669,6 +669,14 @@ def model_objects(source):
     def hook(text):
         return '// FAC1 node begin\n#ifdef __APPLE__\n' + text + '\n#endif\n// FAC1 node end\n'
 
+    # After the first read the BFS hook has had a chance to resolve FAC1.
+    # This constructor also sees loose files and missing pack entries.
+    version = '    PUSH32(esp, 4); /* 0x0058D223: push 4 */'
+    if body.count(version) != 1:
+        raise ValueError('Missing or ambiguous model version check')
+    body = body.replace(version, hook('    { extern void fo2_model_version(uint32_t); '
+                                      'fo2_model_version(esp); }') + version)
+
     decl = 'extern uint32_t fo2_model_node(uint32_t,uint32_t,unsigned,unsigned,uint32_t*);'
     for start, end, kind, phase, digest in blocks:
         i, j = offset(start), offset(end)
