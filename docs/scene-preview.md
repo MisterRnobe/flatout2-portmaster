@@ -1916,7 +1916,8 @@ for every direct model and no native build messages in reference mode.
 ### Native model hierarchy (12.15)
 
 `fo2_model_build_nodes` in `runtime/guest/model_nodes.inc` fills three
-arrays initialized by the game. Groups resolve FAC1 surface indices
+arrays initialized by the game through 12.15 and by C++ since 12.16.
+Groups resolve FAC1 surface indices
 into guest pointers. Meshes store up to three group pointers and LOD
 distances, using the first group's bounds. Meshes and named objects
 receive both copies of their transform and a game-owned string.
@@ -1945,6 +1946,33 @@ For the extended Impact check, use a temporary copy of
 two rows from Z = ±19 to ±23. Run the production player for 48 seconds
 after race readiness with both probes enabled. AI collisions vary, so
 the standard race check keeps its fixed grid and has no damage quota.
+
+### Native model arrays (12.16)
+
+The direct constructor calls `fo2_model_array` in
+`runtime/guest/model_arrays.inc` for each nonempty section. It passes
+the allocation size to the game's heap and publishes the first row
+through the existing model fields. The count is at the start of the
+allocation. The original deleting destructors depend on these offsets.
+
+| Section | Row bytes | Prefix bytes | Initial state |
+| --- | ---: | ---: | --- |
+| Surface | 52 | 4 | Flags 0x300 and topology 4 |
+| Group | 60 | 4 | Group vtable, one reference and an empty vector |
+| Mesh | 288 | 16 | Mesh vtable, one reference, two identity transforms, empty name and invalid index |
+| Named object | 240 | 16 | Base vtable, two identity transforms and empty name |
+
+Secondary entry DA50 initializes the remaining group rows in place.
+The other publication entries accept an existing allocation. The
+reference player retains its lifted allocation and initialization loops.
+
+`python3 scripts/check_native_races.py --verify-content` compares the
+array trace against surface and hierarchy totals. On the direct path it
+sets `FO2_VERIFY_MODEL_ARRAYS=1`. The first use of each section exercises
+three private arrays with 3, 1 and 2 rows. Group, mesh and object deletion
+must return the allocation address. Surface rows use a direct heap free.
+The check also exercises a group with allocated vector storage. It does
+not unload a live race or measure heap leaks.
 
 ### Native material passes on macOS
 

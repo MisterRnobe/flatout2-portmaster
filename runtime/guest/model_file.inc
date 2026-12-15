@@ -266,6 +266,7 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
 }
 
 #include "model_resources.inc"
+#include "model_arrays.inc"
 
 // At 0x58D888 the guest has allocated the entire array and resolved its
 // material and stream tables. Commit all surfaces or leave the cursor and

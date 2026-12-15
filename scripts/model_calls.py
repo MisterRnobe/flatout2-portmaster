@@ -50,8 +50,22 @@ L_0058D5E0:
     # The direct adapters jump past these blocks. A declined adapter must
     # stop before any allocations or file reads can resume with stale data.
     cut('    goto L_0058D890; /* 0x0058D888:', 'L_0058DA06:', 'D888')
-    # Zoom allocates and initializes the arrays. C++ fills each section
-    # from the validated index, including all links and mesh group counts.
+    # Preserve the zero-count branches and publication sites. The result
+    # must replace EAX after the register reload, which restores old EAX.
+    for section, (first, last) in enumerate([('D7FF','D86D'), ('DA1F','DA74'),
+                                             ('DCC5','DD40'), ('E014','E058')]):
+        i = body.index('L_0058'+first+':')
+        j = body.index('L_0058'+last+':', i)
+        block = 'L_0058'+first+':\n    {\n'
+        block += bridge(f'uint32_t rows = fo2_model_array(esp,{section},eax,0);')
+        block += '    eax = rows;\n    }\n'
+        if section == 1:
+            block += '    goto L_0058DA74;\nL_0058DA50:\n'
+            block += bridge('fo2_model_array(esp,1,edx,ecx);')
+            block += '    eax = edi;\n'
+        body = body[:i] + block + body[j:]
+
+    # Fill all links and mesh group counts from the validated index.
     for kind, first, last in [(0,'DA94','DCA2'), (1,'DD60','DFF5'), (2,'E072','E22C')]:
         i = body.index('L_0058'+first+':')
         j = body.index('L_0058'+last+':', i)
@@ -100,6 +114,7 @@ L_0058D5E0:
             'extern void fo2_model_require_word(uint32_t,uint32_t);\n'
             'extern void fo2_model_build_materials(uint32_t,uint32_t);\n'
             'extern void fo2_model_build_streams(uint32_t,uint32_t,uint32_t);\n'
+            'extern uint32_t fo2_model_array(uint32_t,unsigned,uint32_t,uint32_t);\n'
             'extern void fo2_model_build_nodes(uint32_t,uint32_t,unsigned);\n'
             'static void fo2_construct_model(uint32_t entry) {' + body + '\n}\n\n' +
             '\n'.join(wrappers) + '\n\n' + end + tail)

@@ -50,6 +50,21 @@ def check_model_builds(text, reference):
                                         for row in (('materials', materials), ('streams', streams))]
 
 
+def check_model_arrays(text, reference):
+    if reference:
+        return '[FO2 MODEL ARRAY]' not in text and '[FO2 MODEL DELETE]' not in text
+    surfaces = re.findall(r'\[FO2 MODEL SURFACES\] mode=direct count=(\d+)', text)
+    nodes = re.findall(r'\[FO2 MODEL FILE\].* nodes=(\d+),(\d+),(\d+)', text)
+    if not nodes or len(nodes) != len(surfaces):
+        return False
+    expected = [(str(k), n, '4' if k < 2 else '16')
+                for count, row in zip(surfaces, nodes)
+                for k, n in enumerate((count, *row)) if int(n)]
+    arrays = re.findall(r'\[FO2 MODEL ARRAY\] section=(\d+) count=(\d+) prefix=(\d+)', text)
+    deleted = re.findall(r'\[FO2 MODEL DELETE\] section=(\d+) cycles=(\d+)', text)
+    return arrays == expected and sorted(deleted) == [(k, '3') for k in sorted({a[0] for a in expected})]
+
+
 def run_case(name, player, output, verify_content=False):
     level, settings = CASES[name]
     session = output / name
@@ -83,6 +98,7 @@ def run_case(name, player, output, verify_content=False):
                 env['FO2_COMPARE_MODEL_SCALARS'] = '1'
             else:
                 env['FO2_STRICT_MODELS'] = '1'
+                env['FO2_VERIFY_MODEL_ARRAYS'] = '1'
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -125,6 +141,7 @@ def run_case(name, player, output, verify_content=False):
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
         checks['model parser'] = check_model_parser(text, files, name == 'impact')
+        checks['model arrays'] = check_model_arrays(text, name == 'impact')
         checks['model resources'] = check_model_builds(text, name == 'impact')
         print(f"{name}: {text.count('[FO2 MODEL VERSION]')} constructors, "
               f"{text.count('[FO2 MODEL FALLBACK]')} compatibility reads", flush=True)

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_native_races import check_model_parser, check_model_builds
+from check_native_races import check_model_parser, check_model_builds, check_model_arrays
 from refresh_guest_hooks import model_objects
 from model_calls import direct_model_calls
 
@@ -43,6 +43,11 @@ class ModelParserTest(unittest.TestCase):
         self.assertEqual(body.count('RECOMP_CALL(sub_0054C5A0)'), 7)
         self.assertEqual(body.count('fo2_model_require_word(esp,'), 7)
         self.assertNotIn('RECOMP_CALL(sub_0058D100)', body)
+        self.assertNotIn('RECOMP_CALL(sub_006035CE)', body)
+        self.assertNotIn('RECOMP_CALL(sub_0054CEC0)', body)
+        for section in range(4):
+            self.assertEqual(body.count(f'fo2_model_array(esp,{section},eax,0)'), 1)
+        self.assertIn('fo2_model_array(esp,1,edx,ecx)', body)
         self.assertNotIn('L_0058D890:', body)
         self.assertIn('default: fo2_model_failure(entry);', body)
         self.assertIn('RECOMP_ENTER(0x0058E058u)', body)
@@ -66,6 +71,19 @@ class ModelParserTest(unittest.TestCase):
         for site in ('0058D2AD', '0058D695', '0058D89F', '0058E18D'):
             with self.assertRaises(ValueError):
                 direct_model_calls(source.replace('0x'+site+':', 'changed:', 1))
+
+    def test_model_arrays(self):
+        rows = '[FO2 MODEL FILE] nodes=2,0,1\n[FO2 MODEL SURFACES] mode=direct count=4\n'
+        arrays = ''.join(f'[FO2 MODEL ARRAY] section={k} count={n} prefix={p}\n'
+                         for k, n, p in [(0, 4, 4), (1, 2, 4), (3, 1, 16)])
+        deleted = ''.join(f'[FO2 MODEL DELETE] section={k} cycles=3\n' for k in (0, 1, 3))
+        self.assertTrue(check_model_arrays(rows, True))
+        self.assertFalse(check_model_arrays(rows+arrays, True))
+        valid = deleted + (rows+arrays)*2
+        self.assertTrue(check_model_arrays(valid, False))
+        for bad in (rows+arrays, valid.replace('prefix=16', 'prefix=4'),
+                    valid.replace('cycles=3', 'cycles=1'), valid+arrays):
+            self.assertFalse(check_model_arrays(bad, False))
 
     def test_native_resources(self):
         opened = '[FO2 MODEL FILE] raw=9 streams=3 materials=5 nodes=1,1,1\n'
