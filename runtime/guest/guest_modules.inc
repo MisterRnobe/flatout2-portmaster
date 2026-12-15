@@ -1,5 +1,5 @@
-// The Mac player binds all three game imports to host implementations.
-// Headless compilation, explicit reference checks and iOS use the lifted DLL.
+// Each Apple player binds all three game imports to host implementations.
+// Headless compilation and explicit reference checks use the lifted DLL.
 // Lifted code bakes absolute addresses, so each DLL is lifted (run_lift.py
 // --prefix) from a copy relocated to a fixed guest base (prepare_module.py) and
 // mapped here at that same base: the original file from the game folder, with
@@ -13,6 +13,13 @@ bool isGuestModuleName(const std::string& name){
     for(auto& spec:guestModuleSpecs)if(name==spec.name)return true;
     return false;
 }
+#ifndef FO2_D3DX_LIFTED
+bool isGuestModule(uint32_t) { return false; }
+uint32_t guestModuleHandle(const std::string&) { return 0; }
+bool guestModuleExport(uint32_t,const std::string&,uint32_t&) { return false; }
+uint32_t loadGuestModule(const std::string&) { return 0; }
+bool freeGuestModule(uint32_t) { return false; }
+#else
 struct GuestModule {
     const GuestModuleSpec* spec;uint32_t entry=0,references=0;
     std::map<std::string,uint32_t> exports;  // name or "#ordinal" -> VA
@@ -52,16 +59,9 @@ uint32_t loadGuestModule(const std::string& name){
     const GuestModuleSpec* spec=nullptr;
     for(auto& candidate:guestModuleSpecs)if(name==candidate.name)spec=&candidate;
     if(!spec)return 0;
-#ifndef FO2_D3DX_LIFTED
-    NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","%s: this build has no lifted code for it",name.c_str());
-    return 0;
-#endif
     std::ifstream stream(gamePath(std::string("C:\\nfsu2\\")+name),std::ios::binary);
     if(!stream){NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","%s is missing from the game folder",name.c_str());return 0;}
     std::vector<unsigned char> file((std::istreambuf_iterator<char>(stream)),{});
-#if defined(FO2_METAL) && defined(__APPLE__)
-    if(name=="d3dx9_30.dll")startupSurfaceModuleDigest=startupSurfaceDigest(file.data(),file.size());
-#endif
     auto dos=fileStruct<pe_dos_header>(file,0);
     if(dos.e_magic!=0x5a4d||dos.e_lfanew<0)throw GuestStop(name+": invalid DOS header");
     auto nt=fileStruct<pe_nt_headers32>(file,dos.e_lfanew);auto opt=nt.OptionalHeader;
@@ -117,7 +117,8 @@ bool freeGuestModule(uint32_t handle){
     guestModules.erase(handle);
     return true;
 }
-#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+#endif
+#if defined(FO2_METAL) && defined(__APPLE__)
 #include "effect_cache.inc"
 #endif
 // The exe's static imports from a lifted DLL (recorded by bindImports): mapped and DllMain'd once the guest stack
@@ -138,7 +139,7 @@ void bindGuestModuleImports(){
             continue;
         }
 #endif
-#if defined(FO2_METAL) && defined(__APPLE__) && !defined(FO2_IOS)
+#if defined(FO2_METAL) && defined(__APPLE__)
         if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXCreateEffect") {
             // The game import now creates a prepared material directly.
             write32(pending.slot,importBase+uint32_t(imports.size())*16);

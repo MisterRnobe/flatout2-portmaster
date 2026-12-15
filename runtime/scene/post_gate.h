@@ -20,6 +20,11 @@ struct PostGate {
         return true;
     }
     bool missed() const { return bypassed && !seeded; }
+    // Read only after Present. Empty menu frames prove nothing about HDR.
+    // A successful scene seed proves the native pass can take over again.
+    bool needsGuestPost(bool previous) const {
+        return seeded ? false : missed() || previous;
+    }
 };
 inline thread_local bool seededPost=false;
 }

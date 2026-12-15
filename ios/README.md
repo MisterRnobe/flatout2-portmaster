@@ -57,7 +57,12 @@ Choose a bundle ID available to your team. Reuse the installed app's bundle ID
 and signing team to keep its saves when updating.
 
 `work/ios/dist/FlatOut2-full.ipa` is a development-signed package for registered
-devices. It contains the EXE, DLL, manifest, listed BFS archives and game icon.
+devices. It contains the EXE, prepared material pack, manifest, listed BFS archives and game icon.
+The build runs the local Mac compiler in `work/production/fo2-effects`,
+building it first if missing. The original DLL stays on the Mac. Each SDK
+gets its own `fo2-materials.bin` under `work/ios/<sdk>`. Rebuild the compiler
+with `python3 scripts/build_macos.py --production` after changing the offline
+material format or converter.
 The game reads those files directly from the signed app bundle. The normal
 Xcode and Simulator app builds also include the local game files.
 
@@ -184,7 +189,8 @@ With the CMake option `FO2_IOS_SCENE_PREVIEW=ON`, the app uses native Metal
 shaders without MojoShader. Unsupported draws are logged and skipped.
 The launcher also saves
 a choice of SMAA (default), TAA or MetalFX. MetalFX is available on devices
-that support temporal scaling. At 1920×1080 it renders the unified scene
+that support temporal scaling. The Simulator builds without MetalFX.
+At 1920×1080 it renders the unified scene
 at 1280×720 and reconstructs it before the HUD. SSR is independent of this
 choice. It uses visible scene color and depth for reflections on supported
 surfaces and cannot recover objects outside the frame.

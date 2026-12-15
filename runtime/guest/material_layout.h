@@ -13,8 +13,6 @@ inline bool knownEffectLayout(std::string_view digest) {
         "18339cb6c05e23575dacac815e054e985ea08c07f3b1827e6f28251ac0dbf4fa", // pro_lightmapped.sha
         "1f1c1a85b74100f02bebce6523f96f2069a9bb33588787385ccbec34bd4066cd", // post_luminance_to_alpha.sha
         "2752cb67a1b29ca30a4e175397298d0cc499e1cc6e1548dcdcd5c4eafd8b4720", // pro_clouds.sha
-        "2c30a35185ac2f05c13c94a8655750828d61486cbf647561b969b456d8df3f60", // pro_static_nonlit.sha
-        "453d6093d85e6d6f11961f5615183210aca139fe7681bc81bfee025e3edf81af", // pro_water.sha
         "545e6f027b789d7012f0cc518afc9aa3ebd026653c5d1dc4b872086415c94487", // highpass4.fx
         "7321847aa421620e8b7cfa4ca118661533cb2a017e50abe996b9d7b02eaefe8b", // combine2.fx
         "7cf7d8829f756ca33cd44bb28c1fe34eec116f3df5850903544e576946f66c09", // highpass_luminance.fx
@@ -24,7 +22,6 @@ inline bool knownEffectLayout(std::string_view digest) {
         "afcae7fd844071bb6ee9ec8ac68a4ac2eaf457d36851d62b84973e3fac2d79ed", // post_colorremap_by_alpha.sha
         "b2ee09b6605b6e9cfa01de4e294e3f31c31617eab956f6d9b9e22b888b25d4a7", // pro_lightmapped_spec.sha
         "e88e5dd3f7e0a12dae365bae9a3807fee08b8aa373a7af7019cdeae11a17f70e", // copy.fx
-        "f25a035a4145a1f7a36a7622213d4ae86fbf5898ec389502f5ee29420e209183", // pro_window_dynamic.sha
         "f7e7602f3ceba7886acdfd21f86e52f19b735a5ec4917e26d87169ec0d9773d9", // pro_car_body.sha
     };
     for (auto key:extra) if (key==digest) return true;

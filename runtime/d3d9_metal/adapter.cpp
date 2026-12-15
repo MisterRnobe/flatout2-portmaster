@@ -1568,7 +1568,7 @@ HRESULT Device::clearRegion(const ClearRegion& region,const Scissor* rects) {
 }
 
 struct ParticleCounters {
-  uint64_t groupDraws=0, programMismatches=0, groupDiffuse=0, groupSpecular=0, groupLamp=0, groupDirectional=0, groupScreen=0;
+  uint64_t waterDraws=0, textureDraws=0, groupDraws=0, programMismatches=0, groupDiffuse=0, groupSpecular=0, groupLamp=0, groupDirectional=0, groupScreen=0;
   uint64_t groupMasks=0, groupProjections=0, groupGlass=0, fallbackSprites=0, fallbackLit=0, fallbackVehicle=0;
   uint64_t candidates = 0, flat = 0, indexed = 0, strips = 0,
            corrected = 0, vertices = 0, static2x = 0, modulate = 0,
@@ -1624,7 +1624,7 @@ static bool saveDiagnosticMark(const DiagnosticMark& mark,Renderer& renderer,con
       (unsigned long long)mark.id,mark.requestedFrame,frame,(unsigned long long)renderer.frames(),elapsedMs,int(reflection),destination.c_str());return true;
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 MARK] failed id=%llu frame=%u: %s\n",(unsigned long long)mark.id,frame,error.what());return false;}
 }
-struct FrontendStats { unsigned textured=0,color=0,paint=0,diffuse=0,other=0; };
+struct FrontendStats { unsigned textured=0,color=0,paint=0,diffuse=0,glass=0,other=0; };
 static thread_local FrontendStats frontendStats;
 HRESULT Device::presentFrame() {
   const bool frameSSR=fo2MetalSSREnabled();
@@ -1712,14 +1712,14 @@ HRESULT Device::presentFrame() {
   const auto frame = ++presentCount;
   if (fo2scene::coverage::inventory() && (frame%120==0 || fo2MetalRaceActive())) {
     auto& f=frontendStats;
-    if (f.textured || f.color || f.paint || f.diffuse || f.other) {
+    if (f.textured || f.color || f.paint || f.diffuse || f.glass || f.other) {
 #ifdef FO2_NATIVE_ONLY
       constexpr auto unhandled="rejected";
 #else
       constexpr auto unhandled="compatibility";
 #endif
-      std::fprintf(stderr,"[FO2 FRONTEND] frame=%u textured=%u color=%u paint=%u diffuse=%u %s=%u\n",
-                   unsigned(frame),f.textured,f.color,f.paint,f.diffuse,unhandled,f.other);
+      std::fprintf(stderr,"[FO2 FRONTEND] frame=%u textured=%u color=%u paint=%u diffuse=%u glass=%u %s=%u\n",
+                   unsigned(frame),f.textured,f.color,f.paint,f.diffuse,f.glass,unhandled,f.other);
       f={};
     }
   }
@@ -1742,10 +1742,11 @@ HRESULT Device::presentFrame() {
           unsigned(frame),(unsigned long long)p.hud,(unsigned long long)p.overlays,(unsigned long long)p.visibility,
           (unsigned long long)p.unboundOverlays);
     if (fo2scene::coverage::inventory())
-      std::fprintf(stderr,"[FO2 GROUPS] frame=%u draws=%llu mismatches=%llu diffuse=%llu specular=%llu lamp=%llu directional=%llu screen=%llu\n",
+      std::fprintf(stderr,"[FO2 GROUPS] frame=%u draws=%llu mismatches=%llu diffuse=%llu specular=%llu lamp=%llu directional=%llu screen=%llu texture=%llu water=%llu\n",
           unsigned(frame),(unsigned long long)p.groupDraws,(unsigned long long)p.programMismatches,
           (unsigned long long)p.groupDiffuse,(unsigned long long)p.groupSpecular,
-          (unsigned long long)p.groupLamp,(unsigned long long)p.groupDirectional,(unsigned long long)p.groupScreen);
+          (unsigned long long)p.groupLamp,(unsigned long long)p.groupDirectional,(unsigned long long)p.groupScreen,
+          (unsigned long long)p.textureDraws,(unsigned long long)p.waterDraws);
     if (fo2scene::coverage::inventory())
       std::fprintf(stderr,"[FO2 PASSES] frame=%u masks=%llu projections=%llu glass=%llu fallback_sprites=%llu fallback_lit=%llu fallback_vehicle=%llu\n",
           unsigned(frame),(unsigned long long)p.groupMasks,(unsigned long long)p.groupProjections,
@@ -2693,6 +2694,8 @@ static void logRejectedDraw(const DrawState& state,const char* reason,unsigned g
       state.vertexProgram.hash,state.pixelProgram.hash,flags);
 }
 
+#include "scene_water.inc"
+
 static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatch& batch) {
   const DrawState& state=device.state;
   const auto& params=device.state.materials();
@@ -2718,10 +2721,16 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
     Lit lit=Lit::None;
     Pass pass=Pass::None;
     O screen=O::None;
-    bool empty() const { return sprite==Sprite::None && lit==Lit::None && pass==Pass::None && screen==O::None; }
+    bool water=false;
+    bool empty() const { return !water && sprite==Sprite::None && lit==Lit::None && pass==Pass::None && screen==O::None; }
   };
   auto identify=[&] {
     Selection id;
+    if (state.vertexProgram.hash==0x5c031aebd2289a26ull &&
+        worldWaterBytecode(state.pixelProgram.hash,state.pixelProgram.bytes) && sceneWater(state)) {
+      id.water=true;
+      return id;
+    }
     if (routes.sprites) id.sprite=sceneSprite(state,params.clip());
     if (routes.lit) id.lit=sceneLitMaterial(state);
     if (id.empty()) id.pass=sceneVehiclePass(state,batch,d);
@@ -2756,6 +2765,8 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
       if (routes.sprites) selected.sprite=sceneSprite(state,params.clip(),
           batch.program==G::Static2x ? Sprite::Static2x : Sprite::Modulate);
       break;
+    case G::Water: selected.water=sceneWater(state); break;
+    case G::Texture: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Texture); break;
     case G::Sheared: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Sheared); break;
     case G::Diffuse: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Diffuse); break;
     case G::Specular: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Specular); break;
@@ -2766,6 +2777,7 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
     case G::Driver: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Driver); break;
     case G::Glass: vehiclePass(Pass::Glass); break;
     case G::Window: vehiclePass(Pass::Window); break;
+    case G::LitWindow: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Window); break;
     case G::DriverMask: vehiclePass(Pass::DriverMask); break;
     case G::ShadowMask: vehiclePass(Pass::ShadowMask); break;
     case G::ShadowProjection: vehiclePass(Pass::ShadowProjection); break;
@@ -2776,17 +2788,17 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
     return reject(batch.program==G::Unknown ? "unknown-program" : "program-state");
   if (!fromGroup) selected=identify();
   if (selected.empty()) return reject("unidentified");
-  const auto [sprite,lit,pass,screen]=selected;
+  const auto [sprite,lit,pass,screen,water]=selected;
   if (fromGroup && fo2scene::coverage::inventory()) {
     // Comparison mode is diagnostic only. Normal grouped draws use no bytecode IDs.
     const auto reference=identify();
-    if (reference.sprite!=sprite || reference.lit!=lit || reference.pass!=pass || reference.screen!=screen)
+    if (reference.sprite!=sprite || reference.lit!=lit || reference.pass!=pass || reference.screen!=screen || reference.water!=water)
       ++particleCounters.programMismatches;
   }
   const bool mask=pass==Pass::ShadowMask || pass==Pass::DriverMask;
   if (!d.depth && !mask && screen==O::None) return reject("depth-target");
   if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return true;
-  auto inputs=screen!=O::None ? materialInputs(screen) :
+  auto inputs=water ? fo2scene::waterInputs : screen!=O::None ? materialInputs(screen) :
               pass!=Pass::None ? materialInputs(pass) :
               lit!=fo2scene::LitMaterial::None ? materialInputs(lit) : materialInputs(sprite);
   if (!bindMaterialInputs(state,d,inputs)) {
@@ -2818,7 +2830,8 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
     }
   }
   if (!geometry.bind(d,batch,rebased)) return reject("geometry-range");
-  if (screen!=O::None) {
+  if (water) bindWater(d,params.water());
+  else if (screen!=O::None) {
     switch (screen) {
       case O::Modulate:
         d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
@@ -2859,6 +2872,7 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
   }
   if (fromGroup) {
     ++particleCounters.groupDraws;
+    if (lit==Lit::Texture) ++particleCounters.textureDraws;
     if (screen!=O::None) ++particleCounters.groupScreen;
     if (lit==Lit::Diffuse) ++particleCounters.groupDiffuse;
     if (lit==Lit::Specular) ++particleCounters.groupSpecular;
@@ -2878,7 +2892,8 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
     if (pass!=Pass::None) ++particleCounters.fallbackVehicle;
   }
   if (screen==O::Modulate && !d.textures[0]) ++particleCounters.unboundOverlays;
-  if (d.hudBoundary) ++particleCounters.hud;
+  if (water) ++particleCounters.waterDraws;
+  else if (d.hudBoundary) ++particleCounters.hud;
   else if (screen==O::Visibility || screen==O::AlphaVisibility || screen==O::Filter) ++particleCounters.visibility;
   else if (screen!=O::None) ++particleCounters.overlays;
   else if (pass==Pass::Glass || pass==Pass::Window || lit==fo2scene::LitMaterial::Window) ++particleCounters.glass;
@@ -2924,6 +2939,10 @@ static bool drawFrontend(RenderContext& device,const DrawRange& range) {
   case P::Masked:
     bindOverlay<fo2scene::Overlay::Masked>(d,params.overlay(fo2scene::Overlay::Masked));
     if (inventory) ++frontendStats.textured;
+    break;
+  case P::Glass:
+    vehiclePass::glass(d,params.vehicle(fo2render::VehicleSurface::Glass));
+    if (inventory) ++frontendStats.glass;
     break;
   case P::Paint:
     vehiclePass::fadedPaint(d,params.vehicle(fo2render::VehicleSurface::FadedPaint),params.modulation());

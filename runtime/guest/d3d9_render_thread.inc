@@ -138,8 +138,6 @@ struct PendingPass {
     uint8_t rayOnly=0;
 };
 PendingPass pendingPass;
-// Guest evaluator eligibility is independent of queued state writes.
-bool evaluatingEffect=false;
 bool materialPacketsEnabled() {
     static const bool enabled=[] {
         const auto* flag=std::getenv("FO2_EFFECT_PASSES");
@@ -147,13 +145,6 @@ bool materialPacketsEnabled() {
     }();
     return enabled;
 }
-struct EffectPassStats {
-    unsigned lists=0,shaders=0,declined=0,verified=0,mismatch=0,runs=0,entries=0;
-} effectPassStats;
-struct EvalStats {
-    unsigned native=0,original=0,verified=0,mismatch=0;
-    unsigned raster=0,sampler=0,texture=0,program=0,constants=0,nested=0;
-} evalStats;
 struct RegisterStats {
     unsigned transforms=0,vector=0,rejected=0,verified=0,mismatch=0;
 } registerStats;
@@ -176,15 +167,15 @@ struct MaterialRegisterProbe {
     }
 };
 thread_local MaterialRegisterProbe materialProbe;
-struct EvalProbe {
+struct RegisterProbe {
     // Present only for direct game-side constant producers.
-    fo2guest::EffectField expected{};
+    uint32_t device=0;
     uint64_t registers=0;
     unsigned calls=0;
     bool matched=false;
     fo2guest::EffectRegisters bank{};
 };
-thread_local EvalProbe evalProbe;
+thread_local RegisterProbe registerProbe;
 struct PassStats { unsigned packets=0,fields=0,barriers=0; };
 PassStats passStats;
 void flushMaterialWrites(bool barrier=false) {
@@ -210,7 +201,6 @@ void prepareMaterialWrites(fo2render::CommandContext* context) {
     pendingPass={new(storage) fo2render::MaterialPass{},context,uint8_t(fo2OffcameraRayOnlyDraw())};
 }
 void push(const Cmd& c,bool urgent=false) {
-    evaluatingEffect=false;
     if (pendingPass.pass) flushMaterialWrites(true);
     publish(c,urgent,uint8_t(fo2OffcameraRayOnlyDraw()));
 }
@@ -223,7 +213,6 @@ void retireQueued(uint32_t handle){
     });
 }
 void drain(){
-    evaluatingEffect=false;
     if (pendingPass.pass) flushMaterialWrites(true);
     uint32_t target=head.load(std::memory_order_relaxed);
     wake();
@@ -279,11 +268,10 @@ public:
     }
 };
 DecodePool decodePool;
-std::vector<uint8_t> instancePayload;   // nfsD3dDrawInstanced scratch (game thread)
 uint64_t statPushed=0,statSyncs=0;
 struct BindingStats { unsigned vertices=0,indices=0,elided=0; };
 BindingStats bindingStats;
-struct StateStats { unsigned scopeBegins=0,scopeEnds=0,scopeParts=0,direct=0,noTable=0,noSlot=0,tableHits=0,tableMisses=0,otherHandles=0,texture=0,constants=0,program=0,pipeline=0,legacy=0,blocks=0,directBlocks=0,cached=0,reads=0; };
+struct StateStats { unsigned direct=0,noTable=0,noSlot=0,tableHits=0,tableMisses=0,otherHandles=0,texture=0,constants=0,program=0,pipeline=0,legacy=0,blocks=0,directBlocks=0,cached=0,reads=0; };
 StateStats stateStats;
 struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; };
 ReferenceStats referenceStats;
@@ -291,12 +279,8 @@ struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,u
 ResourceStats resourceStats;
 struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0; };
 SurfaceStats surfaceStats;
-struct HudRec;void hudRecordInvalidate();extern bool hudRecording;
-extern bool capActive,capBad;
-extern int passMode;extern bool passConflict;
 void dropSurfaceShadows(uint32_t parent);
 void submitFunction(std::function<void()> fn,bool invalidate){
-    if(hudRecording)hudRecordInvalidate();
     if(!enabled){fn();return;}
     if(invalidate)forgetShadow();
     SyncSlot slot;slot.fn=std::move(fn);
@@ -307,17 +291,11 @@ void submitFunction(std::function<void()> fn,bool invalidate){
 
 void runOnRenderThread(std::function<void()> fn){submitFunction(std::move(fn),true);}
 
-UINT vertexCount(D3DPRIMITIVETYPE t,UINT n) {
-    fo2render::DrawRange range;
-    return fo2guest::drawRange(t,0,n,0,false,range) ? range.count : 0;
-}
 void finishPresent() {
     presentsDone.fetch_add(1,std::memory_order_release);
     {std::lock_guard<std::mutex> l(doneMutex);}
     doneCv.notify_all();
 }
-// OpInstancedDraw payload: the register numbers (uint16), then the per-instance data from a 16-byte boundary.
-inline size_t instanceDataOffset(uint32_t registerCount){return (size_t(registerCount)*2+15)&~size_t(15);}
 void exec(const Cmd& c){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
     switch(c.op){
@@ -385,26 +363,8 @@ void exec(const Cmd& c){
     case OpStateBlock: {
         const auto action=fo2render::BlockAction(c.detail);
         backendStateBlock(c.context,c.snapshot,action,fo2render::StateScope(c.a[0]));
-        // A grouped Capture/Apply borrows its remaining snapshots in FIFO
-        // order. Only the guest adapter knows which effect selected them.
-        for (unsigned i=0;i<c.a[1];++i) {
-            fo2render::StateSnapshot* part;
-            std::memcpy(&part,static_cast<const uint8_t*>(c.p0)+i*sizeof part,sizeof part);
-            backendStateBlock(nullptr,part,action);
-        }
         break;
     }
-    case OpInstancedDraw: {
-        auto device=c.context;
-        const auto range=c.load<fo2render::DrawRange>();
-        const uint32_t count=c.detail,instances=c.a[8];
-        const auto registers=static_cast<const uint16_t*>(c.p0);
-        const auto data=reinterpret_cast<const float*>(static_cast<const uint8_t*>(c.p0)+instanceDataOffset(count));
-        for(uint32_t i=0;i<instances;++i){  // no instanced variant: the same draws one by one
-            for(uint32_t j=0;j<count;++j)backendApplyState(device,{fo2render::StateField::VertexFloat,registers[j],0,1,nullptr,data+(size_t(i)*count+j)*4});
-            backendSubmit(device,fo2render::DrawPacket(range));
-        }
-        break;}
 #ifdef FO2_IOS
     case OpCarProbeCamera:
         fo2render::setCarProbeCamera(*static_cast<const fo2render::CarProbeCamera*>(c.p0));break;
@@ -926,20 +886,19 @@ inline bool queueParameters(bool vertex,uint32_t first,uint32_t rows,const void*
     return publishState(update,device);
 }
 
-// One encoder for lifted state setters, captured effect replay and device
+// One encoder for lifted state setters and device
 // calls. No guest address or method number crosses the queue in this command.
 inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t* args,
                        uint32_t* count,fo2render::CommandContext* device) {
     using F=fo2render::StateField;
     *count=spec.words;
     if (materialProbe.device) materialProbe.observe(method,args);
-    if (evalProbe.expected.method) {
-        ++evalProbe.calls;
-        evalProbe.matched=method==evalProbe.expected.method && spec.words<=4 &&
-            !std::memcmp(args,evalProbe.expected.args.data(),spec.words*4);
-        const auto& bank=evalProbe.bank;
-        if (evalProbe.matched && bank.count)
-            evalProbe.matched=!std::memcmp(pointer(args[2]),bank.data.data(),bank.count*16);
+    if (registerProbe.device) {
+        ++registerProbe.calls;
+        const auto& bank=registerProbe.bank;
+        registerProbe.matched=method==94 && spec.words==4 && args[0]==registerProbe.device &&
+            args[1]==bank.first && args[2]==bank.address && args[3]==bank.count &&
+            !std::memcmp(pointer(args[2]),bank.data.data(),bank.count*16);
     }
     if (spec.field==F::VertexFloat || spec.field==F::PixelFloat)
         return args[2] && queueParameters(spec.field==F::VertexFloat,args[1],args[3],pointer(args[2]),device);
@@ -1109,9 +1068,6 @@ inline bool queueDeviceCall(uint32_t method,const uint32_t* args,uint32_t* count
 }
 // Guest outputs and handle creation cannot be replayed as setters.
 void invalidateReplay(){
-    if(hudRecording)hudRecordInvalidate();
-    if(passMode==2)passConflict=true;
-    if(capActive)capBad=true;
 }
 // A recorded setter never changes the live cache. Reads during recording
 // therefore see the same state as the render thread's active device.
@@ -1207,37 +1163,6 @@ void updateBlockViewport(uint32_t handle,bool restore) {
     }
 }
 
-// Validate the whole group before changing shadows or publishing any work.
-// Declining a partial group must leave the original Begin/End free to run.
-uint32_t queueEffectScope(const fo2guest::EffectScope& input) {
-    if (!input.count || input.count>input.handles.size()) return 0;
-    std::array<fo2render::StateSnapshot*,5> parts{};
-    uint32_t last=0;
-    for (unsigned i=0;i<input.count;++i) {
-        const auto h=input.handles[i];
-        auto* block=cachedObject(h);
-        if (!block || block->kind!=Kind::StateBlock || !block->references ||
-            !block->snapshot || !block->descriptor) return 0;
-        uint32_t descriptor;
-        std::memcpy(&descriptor,pointer(h),sizeof descriptor);
-        if (block->descriptor!=descriptor) return 0;
-        parts[i]=block->snapshot;
-        last=descriptor;
-    }
-    Cmd c{};
-    c.op=OpStateBlock;
-    c.detail=uint16_t(input.restore ? fo2render::BlockAction::Apply : fo2render::BlockAction::Capture);
-    c.snapshot=parts[0];
-    c.a[1]=input.count-1;
-    if (c.a[1]) c.p0=copyData(parts.data()+1,c.a[1]*sizeof parts[0]);
-    if (input.restore) forgetShadow();
-    for (unsigned i=0;i<input.count;++i) updateBlockViewport(input.handles[i],input.restore);
-    push(c);
-    if (input.restore) ++stateStats.scopeEnds;
-    else ++stateStats.scopeBegins;
-    stateStats.scopeParts+=input.count;
-    return last;
-}
 bool queueBlock(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
     using A=fo2render::BlockAction;
     using S=fo2render::StateScope;
@@ -1311,9 +1236,6 @@ bool queueSurfaceTransfer(uint32_t method,const uint32_t* args,uint32_t* count,u
         }
     }
     if (!backendCanTransfer(transfer,a->surface,b->surface)) return false;
-    if(hudRecording)hudRecordInvalidate();
-    if(passMode==2)passConflict=true;
-    if(capActive)capBad=true;
     Cmd c{};c.op=OpTransfer;c.obj=a->surface;c.obj2=b->surface;
     c.store(transfer);
     dropSurfaceShadows(0);
@@ -1379,17 +1301,8 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 STATE] direct=%u textures=%u constants=%u programs=%u pipeline=%u legacy=%u blocks=%u directBlocks=%u cached=%u reads=%u noTable=%u noSlot=%u tableHits=%u tableMisses=%u otherHandles=%u\n",
             stateStats.direct,stateStats.texture,stateStats.constants,stateStats.program,stateStats.pipeline,stateStats.legacy,stateStats.blocks,stateStats.directBlocks,stateStats.cached,stateStats.reads,
             stateStats.noTable,stateStats.noSlot,stateStats.tableHits,stateStats.tableMisses,stateStats.otherHandles);
-        std::fprintf(stderr,"[FO2 EFFECT] begin=%u end=%u parts=%u\n",
-                     stateStats.scopeBegins,stateStats.scopeEnds,stateStats.scopeParts);
         std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u\n",
                      passStats.packets,passStats.fields,passStats.barriers);
-        std::fprintf(stderr,"[FO2 EVAL] native=%u original=%u verified=%u mismatch=%u raster=%u sampler=%u texture=%u program=%u constants=%u nested=%u\n",
-                     evalStats.native,evalStats.original,evalStats.verified,evalStats.mismatch,
-                     evalStats.raster,evalStats.sampler,evalStats.texture,evalStats.program,evalStats.constants,evalStats.nested);
-        std::fprintf(stderr,"[FO2 PASS FLOW] lists=%u shaders=%u declined=%u verified=%u mismatch=%u runs=%u entries=%u\n",
-                     effectPassStats.lists,effectPassStats.shaders,effectPassStats.declined,
-                     effectPassStats.verified,effectPassStats.mismatch,
-                     effectPassStats.runs,effectPassStats.entries);
         std::fprintf(stderr,"[FO2 REGISTERS] transforms=%u vector=%u rejected=%u verified=%u mismatch=%u\n",
                      registerStats.transforms,registerStats.vector,registerStats.rejected,
                      registerStats.verified,registerStats.mismatch);
@@ -1398,8 +1311,6 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 MATERIAL REGISTERS] vs=%u ps=%u light=%u tint=%u declined=%u verified=%u mismatch=%u\n",
                      mr.vertex,mr.pixel,mr.lighting,mr.tint,mr.declined,mr.verified,mr.mismatch);
         materialRegisterStats={};
-        effectPassStats={};
-        evalStats={};
         passStats={};
         stateStats={};
         std::fprintf(stderr,"[FO2 REFS] added=%u released=%u shortcut=%u finalRelease=%u\n",
@@ -1423,9 +1334,11 @@ void queuePresent(bool direct) {
     d3d9BridgeWaitWithoutMachine([&]{nfsEmulatePace();waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
     arenaIndex^=1;arenas[arenaIndex].used=0;
     sceneGroups[arenaIndex].clear();
-    if (postGates[arenaIndex].missed() && !postFailed) {
-        postFailed=true;
-        std::fprintf(stderr,"[FO2 POST] Native HDR did not start, restoring guest postprocessing\n");
+    const bool retainPost=postGates[arenaIndex].needsGuestPost(postFailed);
+    if (retainPost!=postFailed) {
+        postFailed=retainPost;
+        std::fputs(retainPost ? "[FO2 POST] Native HDR did not start, restoring guest postprocessing\n"
+                              : "[FO2 POST] Native HDR resumed\n",stderr);
     }
     postGates[arenaIndex]={};
 }
@@ -1526,190 +1439,12 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
     if(kind==11&&(method==4||method==5))return queueBlock(method,args,count,result);
     return false;
 }
-// ---- HUD at half rate (NFSU2_HUD_HALF, src/runtime/hud_half.c) ----
-// While driving, the game's front-end/HUD renderer (sub_005361B0: ~200 quads, ~8% of the game thread)
-// runs every other frame. On the frames it runs, every D3D9 call it makes is recorded (method, arguments
-// and the bytes they point at; the shadow is forgotten first so no state call is filtered out of the
-// recording); on the frames in between the recording is replayed instead. A recording that contains
-// anything else (synchronous calls, locks, state blocks) is not replayed, nor one whose objects were released
-// since (checked when handlesRetiredEpoch moved): the HUD then simply runs.
-bool hudRecording=false;
-struct HudCall {uint32_t kind,method,a[9],off[2],len[2],arg[2];};
-struct HudRec {std::vector<HudCall> calls;std::vector<uint8_t> blob;std::vector<std::pair<uint32_t,GraphicsObject*>> objs;bool valid=false;uint64_t epoch=0;};
-HudRec hudRec;
-uint32_t hudScratch=0,hudScratchSize=0;
-void hudRecordInvalidate(){hudRec.valid=false;}
-void hudRecordBegin(){hudRec.calls.clear();hudRec.blob.clear();hudRec.objs.clear();hudRec.valid=true;hudRec.epoch=handlesRetiredEpoch;forgetShadow();hudRecording=true;}
-void hudRecordEnd(){hudRecording=false;}
-static void hudData(HudCall& c,int slot,uint32_t argIndex,size_t bytes){
-    c.arg[slot]=argIndex;c.len[slot]=0;c.off[slot]=0;
-    if(!c.a[argIndex]||!bytes)return;
-    if(bytes>(1u<<20)){hudRec.valid=false;return;}
-    c.off[slot]=static_cast<uint32_t>(hudRec.blob.size());c.len[slot]=static_cast<uint32_t>(bytes);
-    const uint8_t* src=static_cast<const uint8_t*>(pointer(c.a[argIndex]));hudRec.blob.insert(hudRec.blob.end(),src,src+bytes);
-}
-void hudRecordCall(uint32_t kind,uint32_t method,const uint32_t* args,bool deferred){
-    if(!hudRec.valid)return;
-    if(!deferred){hudRec.valid=false;return;}
-    if(kind!=2){
-        if(method==1||method==2)return;                       // AddRef/Release pairs: no device effect
-        if((kind==5&&method==12)||((kind==3||kind==4)&&method==17))return;  // descriptions
-        hudRec.valid=false;return;
-    }
-    HudCall c{};c.kind=kind;c.method=method;for(int i=0;i<9;++i)c.a[i]=args[i];c.arg[0]=c.arg[1]=99;
-    // Objects the calls refer to: checked at replay instead of handlesRetiredEpoch (which changes whenever the
-    // world streams a texture in or out: the HUD then replayed on only ~40% of freeroam frames).
-    auto obj=[&](uint32_t h){if(!h)return;Object* o=cachedObject(h);if(!o){hudRec.valid=false;return;}hudRec.objs.push_back({h,o->native});};
-    switch(method){case 65:case 100:case 37:obj(args[2]);break;case 87:case 92:case 107:case 104:case 39:obj(args[1]);break;default:break;}
-    switch(method){
-    case 17:case 3:hudRec.valid=false;return;
-    case 43:hudData(c,0,2,size_t(args[1])*sizeof(D3DRECT));break;
-    case 44:case 46:hudData(c,0,2,sizeof(D3DMATRIX));break;
-    case 47:hudData(c,0,1,sizeof(D3DVIEWPORT9));break;
-    case 49:hudData(c,0,1,sizeof(D3DMATERIAL9));break;
-    case 51:hudData(c,0,2,sizeof(D3DLIGHT9));break;
-    case 55:hudData(c,0,2,16);break;
-    case 75:hudData(c,0,1,sizeof(RECT));break;
-    case 83:hudData(c,0,3,size_t(vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[2]))*args[4]);break;
-    case 84:hudData(c,0,5,size_t(vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[4]))*(args[6]==D3DFMT_INDEX16?2:4));
-            hudData(c,1,7,size_t(args[2]+args[3])*args[8]);break;
-    case 94:case 109:case 96:case 111:hudData(c,0,2,size_t(args[3])*16);break;
-    case 98:case 113:hudData(c,0,2,size_t(args[3])*4);break;
-    default:break;
-    }
-    hudRec.calls.push_back(c);
-}
-// ---- Generic call capture (src/runtime/world_cull.c: per-item fast path learning) ----
-// Records every D3D9 call reaching tryDefer between nfsCapBegin and nfsCapEnd, with the bytes pointer
-// arguments refer to (shader constants, matrices, user-pointer vertices). A synchronous call makes the
-// capture invalid.
-struct CapRec {uint32_t kind,method,a[9],off[2],len[2],arg[2];};
-bool capActive=false,capBad=false;
-std::vector<CapRec> capRecs;std::vector<uint8_t> capBytes;
-static void capData(CapRec& c,int slot,uint32_t argIndex,size_t bytes){
-    c.arg[slot]=argIndex;c.len[slot]=0;c.off[slot]=0;
-    if(!c.a[argIndex]||!bytes)return;
-    if(bytes>(1u<<20)){capBad=true;return;}
-    c.off[slot]=static_cast<uint32_t>(capBytes.size());c.len[slot]=static_cast<uint32_t>(bytes);
-    const uint8_t* src=static_cast<const uint8_t*>(pointer(c.a[argIndex]));capBytes.insert(capBytes.end(),src,src+bytes);
-}
-static void capRecord(uint32_t kind,uint32_t method,const uint32_t* args,bool ok){
-    if(capBad)return;
-    if(!ok){capBad=true;return;}
-    if(kind!=2){if(method==1||method==2)return;if((kind==5&&method==12)||((kind==3||kind==4)&&method==17))return;capBad=true;return;}
-    CapRec c{};c.kind=kind;c.method=method;for(int i=0;i<9;++i)c.a[i]=args[i];c.arg[0]=c.arg[1]=99;
-    switch(method){
-    case 17:case 3:capBad=true;return;
-    case 43:capData(c,0,2,size_t(args[1])*sizeof(D3DRECT));break;
-    case 44:case 46:capData(c,0,2,sizeof(D3DMATRIX));break;
-    case 47:capData(c,0,1,sizeof(D3DVIEWPORT9));break;
-    case 49:capData(c,0,1,sizeof(D3DMATERIAL9));break;
-    case 51:capData(c,0,2,sizeof(D3DLIGHT9));break;
-    case 55:capData(c,0,2,16);break;
-    case 75:capData(c,0,1,sizeof(RECT));break;
-    case 83:capData(c,0,3,size_t(vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[2]))*args[4]);break;
-    case 84:capData(c,0,5,size_t(vertexCount(static_cast<D3DPRIMITIVETYPE>(args[1]),args[4]))*(args[6]==D3DFMT_INDEX16?2:4));
-            capData(c,1,7,size_t(args[2]+args[3])*args[8]);break;
-    case 94:case 109:case 96:case 111:capData(c,0,2,size_t(args[3])*16);break;
-    case 98:case 113:capData(c,0,2,size_t(args[3])*4);break;
-    default:break;
-    }
-    capRecs.push_back(c);
-}
-// ---- Pass state watch (src/runtime/hud_half.c, lazy effect passes) ----
-// Mode 1 (during a real BeginPass): remember which device states the pass sets (a 4096-bit set of hashed
-// keys: render state, texture stage, sampler, texture stage, shader, each constant register, ...).
-// Mode 2 (while an EndPass is deferred): any call that sets one of those states, any synchronous call or
-// lock, and Present mark a conflict, so the next BeginPass is a real one. Hash collisions only cause
-// extra real BeginPasses.
-int passMode=0;bool passConflict=false;uint64_t passKeys[64];
-static inline void passMark(uint32_t m,uint32_t a,uint32_t b){
-    const uint32_t k=(m*0x9E3779B1u^a*0x85EBCA6Bu^b*0xC2B2AE35u)>>20;
-    if(passMode==1)passKeys[k>>6]|=1ull<<(k&63);
-    else if(passKeys[k>>6]&(1ull<<(k&63)))passConflict=true;
-}
-void passNote(uint32_t kind,uint32_t method,const uint32_t* args,bool ok){
-    if(kind!=2){
-        if(method==1||method==2)return;
-        if((kind==5&&method==12)||((kind==3||kind==4)&&method==17))return;
-        if(passMode==2)passConflict=true;
-        return;
-    }
-    if(!ok){if(passMode==2)passConflict=true;return;}
-    switch(method){
-    case 81:case 82:case 83:case 84:case 43:return;                 // draws, Clear
-    case 17:case 3:if(passMode==2)passConflict=true;return;          // Present
-    case 94:case 109:case 96:case 111:case 98:case 113:
-        for(uint32_t r=0;r<args[3]&&r<256;++r)passMark(method,args[1]+r,0);return;
-    case 57:case 65:case 44:case 46:passMark(method,args[1],0);return;
-    case 67:case 69:passMark(method,args[1],args[2]);return;
-    case 87:case 89:passMark(87,0,0);return;                         // declaration / FVF
-    default:passMark(method,0,0);return;
-    }
-}
 bool tryDefer(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
     const bool ok=tryDeferImpl(kind,method,args,count,result);
     if (ok) fo2guest::inventory::record(fo2guest::inventory::Route::deferred,kind,method);
-    if(passMode)passNote(kind,method,args,ok);
-    if(hudRecording)hudRecordCall(kind,method,args,ok);
-    if(capActive)capRecord(kind,method,args,ok);
     return ok;
 }
-bool hudReplay(){
-    if(!hudRec.valid||hudRec.calls.empty())return false;
-    const uint64_t curEpoch=handlesRetiredEpoch.load(std::memory_order_acquire);
-    if(hudRec.epoch!=curEpoch){
-        std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-        for(const auto& o:hudRec.objs){auto f=objects.find(o.first);if(f==objects.end()||f->second.native!=o.second)return false;}
-        hudRec.epoch=curEpoch;  // all still alive: no need to check again until the next change
-    }
-    if(hudRec.blob.size()>hudScratchSize){
-        if(hudScratch)freeGuest(hudScratch);
-        hudScratchSize=static_cast<uint32_t>(hudRec.blob.size()*2+4096);hudScratch=allocateGuest(hudScratchSize);
-        if(!hudScratch){hudScratchSize=0;return false;}
-    }
-    if(!hudRec.blob.empty())std::memcpy(pointer(hudScratch),hudRec.blob.data(),hudRec.blob.size());
-    forgetShadow();
-    for(const HudCall& c:hudRec.calls){
-        uint32_t a[12]={};for(int i=0;i<9;++i)a[i]=c.a[i];
-        for(int k=0;k<2;++k)if(c.arg[k]<9&&c.len[k])a[c.arg[k]]=hudScratch+c.off[k];
-        uint32_t count=0,result=0;
-        if (tryDeferImpl(c.kind,c.method,a,&count,&result))
-            fo2guest::inventory::record(fo2guest::inventory::Route::hud,c.kind,c.method);
-    }
-    return true;
-}
 }  // namespace rt
-// Native D3DX effect engine (src/runtime/fx_cache.c): a device method call (args[0] = the device handle),
-// queued or filtered without the guest COM dispatch layers. 0 = must take the regular (synchronous) path.
-extern "C" int nfsD3dDeviceCall(uint32_t method,const uint32_t* args,uint32_t* result){
-    if(!rt::enabled)return 0;
-    uint32_t a[12]={};std::memcpy(a,args,4*sizeof(uint32_t));uint32_t count=0;
-    return rt::tryDefer(2,method,a,&count,result)?1:0;
-}
-// Pass state watch (hud_half.c): 1 record the states a BeginPass sets, 2 watch them, 0 off.
-// 3: watch again after a pause, keeping a conflict already seen.
-extern "C" void nfsPassWatch(int mode){
-    if(mode==1){std::memset(rt::passKeys,0,sizeof rt::passKeys);}
-    if(mode==2)rt::passConflict=false;
-    if(mode==3)mode=2;
-    rt::passMode=rt::enabled?mode:0;
-}
-extern "C" int nfsPassConflict(){return rt::passConflict||!rt::enabled?1:0;}
-// Device calls queued so far (world_cull.c: commit-run verification).
-extern "C" uint64_t nfsD3dPushedCount(){return rt::statPushed;}
-extern "C" void nfsCapBegin(){rt::capRecs.clear();rt::capBytes.clear();rt::capBad=false;rt::capActive=rt::enabled;}
-extern "C" int nfsCapEnd(){rt::capActive=false;return rt::capBad||!rt::enabled?-1:static_cast<int>(rt::capRecs.size());}
-extern "C" const void* nfsCapRecs(){return rt::capRecs.data();}
-extern "C" const uint8_t* nfsCapBytes(){return rt::capBytes.data();}
-extern "C" uint32_t nfsCapBytesSize(){return static_cast<uint32_t>(rt::capBytes.size());}
-// Any deferrable call by kind/method (args[0] = the object handle); 0 = not deferrable here.
-// ---- Shortcuts for device calls from the lifted code ----
-// Every D3D9 call from the game took the generic path: the arguments copied off the guest stack, the method decoded
-// from the call address, the recording hooks checked one by one, the call dispatched by kind and method. The call-site
-// cache (arm64_guest.h) keeps one handler per method address, so guest_runtime.cpp gives each device method its own
-// handler, which passes the guest stack straight here. The recording hooks run as tryDefer runs them (pass watch, HUD
-// recording, capture, in that order, for deferred calls); a device handle not seen yet goes the generic way.
 // NFSU2_D3D_SHORTCUTS=0: generic path only.
 extern "C" int nfsD3dShortcutsEnabled(){static const bool on=[]{const char* e=std::getenv("NFSU2_D3D_SHORTCUTS");return !(e&&e[0]=='0');}();return on;}
 // AddRef/Release of textures and buffers (D3DX changes a texture's count every time an effect sets it: ~1500 calls
@@ -1718,7 +1453,7 @@ extern "C" int nfsD3dShortcutsEnabled(){static const bool on=[]{const char* e=st
 // lifted table register (high word) and the guest reference count (EAX).
 uint64_t fo2ResourceRef(uint32_t handle,bool release) {
     using namespace rt;
-    if (!enabled || passMode || hudRecording || capActive) return 0;
+    if (!enabled) return 0;
     auto* o=cachedObject(handle);
     if (!o || !o->descriptor || !o->references) return 0;
     const bool surface=o->kind==Kind::Surface;
@@ -1751,35 +1486,7 @@ extern "C" int nfsD3dReferenceShortcut(uint32_t kind,uint32_t method,const uint3
     ++referenceStats.shortcut;
     fo2guest::inventory::record(fo2guest::inventory::Route::shortcut,kind,method);
     if(method==1){*result=++object->references;}else{*result=--object->references;}
-    if(passMode)passNote(kind,method,args,true);
-    if(hudRecording)hudRecordCall(kind,method,args,true);
-    if(capActive)capRecord(kind,method,args,true);
     return 1;
-}
-// One instanced draw for consecutive replayed world items with the same mesh (src/runtime/world_cull.c replayGroup):
-// dip = the DrawIndexedPrimitive arguments after the device, registers = the vertex-shader registers that follow the
-// world matrix, data = instances x registers vec4. The filter's shadow ends with the last instance's values, as the
-// device's register file does. 0 = not queued (render thread off, or something is being recorded): draw them singly.
-extern "C" int nfsD3dDrawInstanced(const uint32_t* dip,uint32_t registerCount,const uint16_t* registers,uint32_t instances,const float* data){
-    using namespace rt;
-    // Preserve each instance's world-pointer provenance and current geometry.
-    if(fo2_rt_scene_enabled)return 0;
-    static const bool off=[]{const char* e=std::getenv("NFSU2_INSTANCING");return e&&e[0]=='0';}();
-    if(off||recordingBlock||!enabled||!shadow||!deviceNative||passMode||hudRecording||capActive||!registerCount||registerCount>16||instances<2||instances>64)return 0;
-    const size_t dataBytes=size_t(instances)*registerCount*16,payloadBytes=instanceDataOffset(registerCount)+dataBytes;
-    std::vector<uint8_t>& payload=instancePayload;payload.assign(payloadBytes,0);
-    std::memcpy(payload.data(),registers,size_t(registerCount)*2);
-    std::memcpy(payload.data()+instanceDataOffset(registerCount),data,dataBytes);
-    Cmd c{};c.op=OpInstancedDraw;c.context=commandContext;
-    fo2render::DrawRange range;
-    if (!fo2guest::drawRange(dip[0],dip[4],dip[5],int32_t(dip[1]),true,range)) return 0;
-    static_assert(sizeof range<=8*sizeof(uint32_t));
-    c.store(range);c.detail=registerCount;c.a[8]=instances;c.p0=copyData(payload.data(),payloadBytes);
-    for(uint32_t j=0;j<registerCount;++j){
-        const uint32_t reg=registers[j];if(reg>=256)continue;
-        std::memcpy(shadow->vsc[reg],data+(size_t(instances-1)*registerCount+j)*4,16);shadow->vscValid[reg]=true;
-    }
-    ++statPushed;push(c);return 1;
 }
 extern "C" int nfsD3dDeviceCallShortcut(uint32_t method,const uint32_t* args,uint32_t* count){
     using namespace rt;
@@ -1788,17 +1495,6 @@ extern "C" int nfsD3dDeviceCallShortcut(uint32_t method,const uint32_t* args,uin
     if(method==17||method==23||method==26||method==27)return 0;   // Present and the creations: generic path
     if(!queueDeviceCall(method,args,count,commandContext))return 0;
     fo2guest::inventory::record(fo2guest::inventory::Route::shortcut,2,method);
-    if(passMode)passNote(2,method,args,true);
-    if(hudRecording)hudRecordCall(2,method,args,true);
-    if(capActive)capRecord(2,method,args,true);
     return 1;
 }
-extern "C" int nfsD3dCall(uint32_t kind,uint32_t method,const uint32_t* args){
-    if(!rt::enabled)return 0;
-    uint32_t a[12]={};std::memcpy(a,args,9*sizeof(uint32_t));uint32_t count=0,result=0;
-    return rt::tryDefer(kind,method,a,&count,&result)?1:0;
-}
-extern "C" void nfsHudRecordBegin(){if(rt::enabled)rt::hudRecordBegin();}
-extern "C" void nfsHudRecordEnd(){rt::hudRecordEnd();}
-extern "C" int nfsHudReplay(){return rt::enabled&&rt::hudReplay()?1:0;}
 #endif

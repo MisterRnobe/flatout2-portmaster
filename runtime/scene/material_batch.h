@@ -8,14 +8,14 @@ namespace fo2scene {
 enum class GroupProgram : uint32_t {
     Unknown, Modulate, ShadowProjection, Static2x, Sheared, Glass, Diffuse, Specular, Lamp, Directional,
     DefaultStatic, Color, Masked, Flare, Visibility, AlphaVisibility, Filter,
-    ShadowMask, DriverMask, Window, FadedPaint, Driver, Scaled, Tinted2x
+    ShadowMask, DriverMask, Window, FadedPaint, Driver, Scaled, Tinted2x, LitWindow, Texture, Water
 };
 
 struct MaterialRoutes {
     bool sprites,lit,glass,shadows;
     bool overlays=false;
     bool accepts(unsigned stride) const {
-        return (overlays && (stride==24 || stride==28 || stride==32 || stride==40)) ||
+        return (overlays && (stride==24 || stride==28 || stride==32 || stride==36 || stride==40)) ||
                (stride==12 && shadows) || (stride==20 && lit) || (stride==24 && (sprites || shadows)) ||
                (stride==32 && (lit || glass)) || (stride==36 && (glass || lit || shadows));
     }

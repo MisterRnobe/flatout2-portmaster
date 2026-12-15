@@ -22,6 +22,8 @@ struct MaterialInputs {
                (!(square&bit) || view.width==view.height);
     }
 };
+// Two scrolling normal maps and two square environment cubes.
+inline constexpr MaterialInputs waterInputs{15,12,12,12};
 constexpr MaterialInputs materialInputs(Sprite sprite) {
     return sprite==Sprite::None ? MaterialInputs{} : MaterialInputs{1};
 }
@@ -29,7 +31,7 @@ constexpr MaterialInputs materialInputs(LitMaterial lit) {
     switch (lit) {
         case LitMaterial::Lamp: return {7,2};
         case LitMaterial::Window: return {3,2,2};
-        case LitMaterial::Texture:
+        case LitMaterial::Texture: return {1,0,1}; // Includes track video screens.
         case LitMaterial::Directional: return {1};
         case LitMaterial::Driver:
         case LitMaterial::Scaled:

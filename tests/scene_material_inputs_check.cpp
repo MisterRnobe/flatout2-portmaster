@@ -5,6 +5,14 @@ int main() {
     using namespace fo2scene;
     constexpr TextureView flat{32,16,1,false,false,false},cube{16,16,6,false,false,false};
     constexpr TextureView mask{16,16,1,true,false,false};
+    constexpr auto texture=materialInputs(LitMaterial::Texture);
+    static_assert(texture.accepts(0,mask) && texture.accepts(0,flat));
+    static_assert(!texture.accepts(0,{16,16,1,true,false,true}) && !texture.accepts(0,cube));
+    static_assert(!texture.accepts(0,{16,16,1,true,true,false}));
+    static_assert(waterInputs.accepts(0,flat) && waterInputs.accepts(1,flat));
+    static_assert(waterInputs.accepts(2,cube) && waterInputs.accepts(3,{32,32,6,true,false,false}));
+    static_assert(!waterInputs.accepts(3,flat) && !waterInputs.accepts(1,cube));
+    static_assert(!waterInputs.accepts(2,{32,32,6,true,false,true}));
     constexpr auto lit=materialInputs(LitMaterial::Lamp);
     static_assert(materialInputs(Overlay::Modulate).allowUnbound==1);
     static_assert(!materialInputs(Overlay::Modulate).accepts(0,cube));

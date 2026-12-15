@@ -5,7 +5,7 @@
 namespace fo2scene {
 // Movie frames, menu atlases and loading screens share the same 2D
 // programs. Classify by input contract, never by asset or screen size.
-enum class FrontendPass { None, Color, Modulate, Paint, Diffuse, Flare, Masked };
+enum class FrontendPass { None, Color, Modulate, Paint, Diffuse, Flare, Masked, Glass };
 
 inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip) {
     using namespace fo2render;
@@ -14,11 +14,16 @@ inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip
         !s.layout.matches(0,0,Element::Float3,VertexSemantic::Position)) return P::None;
     const auto vs=s.vertexProgram,ps=s.pixelProgram;
     const auto stride=s.strides[0];
-    // The garage uses the same programs as vehicle passes but draws
-    // opaque surfaces. Keep its actual blend and depth state.
+    // Garage draws retain their own depth and blend state. In particular
+    // the car glass uses the environment cube even outside a race.
     if (s.depthTarget && s.layout.matches(1,12,Element::Float3,VertexSemantic::Normal)) {
-        if (stride==32 && s.layout.matches(2,24,Element::Float2,VertexSemantic::TexCoord) &&
-            diffuseProgram(vs.hash,vs.bytes,ps.hash,ps.bytes)) return P::Diffuse;
+        if (stride==32 && s.layout.matches(2,24,Element::Float2,VertexSemantic::TexCoord)) {
+            if (diffuseProgram(vs.hash,vs.bytes,ps.hash,ps.bytes)) return P::Diffuse;
+            const auto& raster=s.pipeline.raster;
+            if (s.layout.size()==3 && raster.depthOn && raster.blendOn && !s.pipeline.alphaTest() &&
+                vehicleProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,stride)==VehiclePass::Glass)
+                return P::Glass;
+        }
         if (stride==36 && s.layout.matches(2,24,Element::Color,VertexSemantic::Color) &&
             s.layout.matches(3,28,Element::Float2,VertexSemantic::TexCoord) &&
             vehicleProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,stride)==VehiclePass::FadedPaint)
@@ -60,6 +65,7 @@ inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* c
 
     s.bindTargets(draw);
     const auto inputs=pass==FrontendPass::Paint ? materialInputs(VehiclePass::FadedPaint) :
+                      pass==FrontendPass::Glass ? materialInputs(VehiclePass::Glass) :
                       pass==FrontendPass::Diffuse ? materialInputs(LitMaterial::Diffuse) :
                       pass==FrontendPass::Flare ? materialInputs(Overlay::Flare) :
                       pass==FrontendPass::Masked ? materialInputs(Overlay::Masked) :

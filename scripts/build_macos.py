@@ -34,7 +34,7 @@ mojodef=['-DSUPPORT_PROFILE_'+x+'=0' for x in ['ARB1','ARB1_NV','HLSL','D3D','BY
 def inc(paths):return ['-I'+str(p) for p in paths]
 def defs(names):return ['-D'+s for s in names]
 mojodef+=['-DSUPPORT_PROFILE_METAL=1']+['-DSUPPORT_PROFILE_'+x+'=0' for x in ['GLSL','GLSL120','GLSLES','GLSLES3']]
-appdef=defs(['RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','NFS_PARALLEL_GUEST','NFS_FIXED_GUEST_BASE='+guestbase,'NFS_R36S','FO2_METAL','NFS_D3D9_BACKEND','NFS_SDL_AUDIO','RECOMP_STRICT_ICALL','RECOMP_X87_WINDOW','FO2_D3DX_LIFTED'])
+appdef=defs(['RECOMP_TLS=__thread','RECOMP_TLS_STRUCT','NFS_PARALLEL_GUEST','NFS_FIXED_GUEST_BASE='+guestbase,'NFS_R36S','FO2_METAL','NFS_D3D9_BACKEND','NFS_SDL_AUDIO','RECOMP_STRICT_ICALL','RECOMP_X87_WINDOW'])
 appinc=inc([rt/'host',rt/'guest',rt/'native',out/'include',sdk/'recomp32',sdk/'win32hle','/opt/homebrew/include','/opt/homebrew/include/SDL2',sdk,gen])
 if args.production:
     appdef+=defs(['FO2_PRODUCTION','FO2_NATIVE_ONLY'])
@@ -75,8 +75,16 @@ if reuse_guest:
 # D3DX is cold shader/compiler code; keep its x87 stack global rather than
 # applying local-window guesses across the recovered alias boundaries.
 units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'] if p.name.startswith('d3dx_') else guestflags) for p in guest_sources]
+# Only guest_runtime.cpp registers the lifted module. Compile its second
+# variant in a separate directory so parallel jobs never share outputs.
+runtime=rt/'guest/guest_runtime.cpp'
+compiler_unit=(runtime,next(flags for src,flags in units if src==runtime)+['-DFO2_D3DX_LIFTED'])
+units.append(compiler_unit)
 def compile_unit(unit):
-    src,flags=unit; unitobj=guestobj if src.parent==gen else obj;unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
+    src,flags=unit
+    unitobj=guestobj if src.parent==gen else obj
+    if unit is compiler_unit: unitobj=obj/'effects'
+    unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
     if src.parent==gen and src.name in (STATE_UNITS | REFERENCE_UNITS | SURFACE_UNITS):
         flags=flags+['-DFO2_STATE_HOOKS=1']
     if src.parent==gen and src.stem in ('recomp_0023','recomp_0024'):
@@ -114,12 +122,17 @@ if args.sanitize_address: binary=root/'work/metal/fo2-metal-asan'
 sdl=root/'work/portable-sdk/lib/libSDL2-2.0.0.dylib'
 sdlflags=[str(sdl),'-Wl,-rpath,'+str(sdl.parent)] if sdl.exists() else ['-L/opt/homebrew/lib','-lSDL2']
 libs=['-framework','Metal','-framework','MetalFX','-framework','Foundation','-framework','QuartzCore']
-subprocess.run([cxx,'-arch','arm64','-mmacosx-version-min=13.0',*(['-fsanitize=address'] if args.sanitize_address else []),*map(str,objects),*sdlflags,*libs,'-Wl,-rpath,@executable_path/lib','-Wl,-rpath,'+str(out/'lib'),'-o',str(binary)],check=True)
+def link(target, inputs):
+    subprocess.run([cxx,'-arch','arm64','-mmacosx-version-min=13.0',*(['-fsanitize=address'] if args.sanitize_address else []),*map(str,inputs),*sdlflags,*libs,'-Wl,-rpath,@executable_path/lib','-Wl,-rpath,'+str(out/'lib'),'-o',str(target)],check=True)
+    subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)
+
+compiler=binary.with_name(binary.name+'-effects')
+link(compiler, [o for o in objects if o != obj/'guest_runtime.o'])
+link(binary, [o for o in objects if o != obj/'effects/guest_runtime.o' and not o.name.startswith('d3dx_')])
 (binary.parent/'lib').mkdir(exist_ok=True)
 for name in ['libavcodec.62.dylib','libavutil.60.dylib']:
     source=out/'lib'/name
     if source.exists():shutil.copy2(source,binary.parent/'lib'/name)
-subprocess.run(['codesign','--force','--sign','-',str(binary)],check=True)
 print('Built '+str(binary))
 if args.prepare_content:
     from prepare_content import prepare_player

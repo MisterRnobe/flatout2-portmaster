@@ -8,10 +8,16 @@ id<MTLTexture> fxFullMaterial=nil,fxFullVehicle=nil,fxInput=nil;
 id<MTLTexture> sceneDepth(id<MTLTexture> z) const {
     return fxActive && z==fxFullDepth ? fxDepth : z;
 }
-id<MTLFXTemporalScaler> fxScaler=nil;
+
 id<MTLTexture> fxOutput=nil,fxLayer=nil;
 id<MTLRenderPipelineState> fxSeed=nil,fxRestore=nil,fxRestoreMasks=nil;
 id<MTLDepthStencilState> fxDepthWrite=nil;
+#if TARGET_OS_SIMULATOR
+static double fxScale() { return 0.; }
+bool seedFX(id<MTLTexture>,id<MTLTexture>) { return false; }
+void resolveFX() {}
+#else
+id<MTLFXTemporalScaler> fxScaler=nil;
 static double fxScale() {
     static const double value=[] {
         auto s=std::getenv("FO2_SCENE_METALFX");
@@ -158,3 +164,4 @@ void resolveFX() {
     std::swap(hdrLayer,fxLayer);
     fxActive=false;
 }
+#endif

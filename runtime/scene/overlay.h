@@ -9,7 +9,7 @@ enum class Overlay { None, Modulate, Color, Masked, Flare, Visibility, AlphaVisi
 inline Overlay validateOverlay(Overlay kind,unsigned stride,const float* w,bool smallTarget) {
     using O=Overlay;
     if (smallTarget) {
-        if (kind==O::Visibility && (stride==24 || stride==28 || stride==32 || stride==40)) return kind;
+        if (kind==O::Visibility && (stride==24 || stride==28 || stride==32 || stride==36 || stride==40)) return kind;
         if (kind==O::AlphaVisibility && (stride==24 || stride==32)) return kind;
         if (kind==O::Filter && stride==24) return kind;
         return O::None;
@@ -26,7 +26,7 @@ inline Overlay overlayProgram(uint64_t vs,size_t nv,uint64_t ps,size_t np,unsign
                               const float* w,bool smallTarget) {
     if (smallTarget) {
         if (ps==0x2840df38f6960ecaull && np==20 &&
-            ((vs==0x89c0c132d0ba3e6full && nv==60 && stride==24) ||
+            ((vs==0x89c0c132d0ba3e6full && nv==60 && (stride==24 || stride==36)) ||
              (vs==0xbf5b70c8aecfe9afull && nv==60 && stride==28) ||
              (vs==0x3257ea8364e9f8c9ull && nv==60 && stride==32) ||
              (vs==0x55dd272696b96819ull && nv==72 && stride==40))) return Overlay::Visibility;

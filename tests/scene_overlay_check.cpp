@@ -8,7 +8,7 @@ int main() {
     using namespace fo2scene;
     using O=Overlay;
     MaterialRoutes routes{false,false,false,false,true};
-    assert(routes.accepts(24) && routes.accepts(28) && routes.accepts(40) && routes.accepts(32) && !routes.accepts(36));
+    assert(routes.accepts(24) && routes.accepts(28) && routes.accepts(40) && routes.accepts(32) && routes.accepts(36));
     constexpr uint64_t hud=0xe539ac0c9672e9baull,mod=0x12ac2783e5b09938ull;
     float w[]={0,0,0,1};
     for (auto k:{O::Modulate,O::Color,O::Flare,O::Masked}) {
@@ -21,9 +21,13 @@ int main() {
     for (auto k:{O::Visibility,O::AlphaVisibility,O::Filter}) {
         assert(validateOverlay(k,24,nullptr,true)==k);
         assert(validateOverlay(k,24,w,false)==O::None);
-        assert(validateOverlay(k,36,w,true)==O::None);
+        assert(validateOverlay(k,36,w,true)==(k==O::Visibility ? k : O::None));
     }
     assert(validateOverlay(O::AlphaVisibility,28,w,true)==O::None);
+    assert(validateOverlay(O::Visibility,36,w,true)==O::Visibility);
+    assert(validateOverlay(O::Visibility,36,w,false)==O::None);
+    assert(overlayProgram(0x89c0c132d0ba3e6full,60,0x2840df38f6960ecaull,20,36,w,true)==O::Visibility);
+    assert(overlayProgram(0x89c0c132d0ba3e6full,60,0x2840df38f6960ecaull,20,36,w,false)==O::None);
     assert(validateOverlay(O::Visibility,40,w,true)==O::Visibility);
     assert(validateOverlay(O::Filter,32,w,true)==O::None);
     assert(fo2render::hudTextureBoundary(true,false,true));

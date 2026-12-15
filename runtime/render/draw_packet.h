@@ -46,6 +46,6 @@ struct DrawPacket {
         return r;
     }
 };
-static_assert(uint32_t(fo2scene::GroupProgram::Tinted2x)<=255);
+static_assert(uint32_t(fo2scene::GroupProgram::Water)<=255);
 static_assert(sizeof(DrawPacket)<=9*sizeof(uint32_t));
 }

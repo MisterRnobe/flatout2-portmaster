@@ -36,6 +36,7 @@ fo2scene::GroupProgram activeProgram(Read read) {
             case 17: result=P::ShadowProjection; break;
             case 33: result=P::DriverMask; break;
             case 34: case 36: result=P::Window; break;
+            case 35: result=P::LitWindow; break;
             case 10: result=P::Lamp; break;
             case 14: result=P::Directional; break;
             case 15: case 22: case 27: case 37: result=P::DefaultStatic; break; // perspective sprites or orthographic HUD
@@ -48,6 +49,8 @@ fo2scene::GroupProgram activeProgram(Read read) {
             case 43: case 47: result=P::AlphaVisibility; break;
             case 26: result=P::Driver; break;
             case 38: result=P::FadedPaint; break;
+            case 25: result=P::Water; break;
+            case 40: result=P::Texture; break;
             default: return P::Unknown;
         }
         if (previous!=P::Unknown && previous!=result) return P::Unknown;

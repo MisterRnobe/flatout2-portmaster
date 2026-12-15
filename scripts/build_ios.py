@@ -28,7 +28,7 @@ def package_ipa(app: Path, destination: Path, assets: tuple[str, ...]):
     files = {file.relative_to(app).as_posix(): file for file in app.rglob('*') if file.is_file()}
     required = {'FlatOut2', 'Info.plist', 'PkgInfo', 'licenses/Port-license.txt', 'licenses/THIRD_PARTY_NOTICES.md',
                 'licenses/SDL2-license.txt', 'licenses/MojoShader-license.txt', 'licenses/FFmpeg-license.txt',
-                '_CodeSignature/CodeResources', 'embedded.mobileprovision'}
+                '_CodeSignature/CodeResources', 'embedded.mobileprovision', 'gamedata/fo2-materials.bin'}
     required.update(path.relative_to(ROOT / 'ios/Resources').as_posix()
                     for path in (ROOT / 'ios/Resources').glob('*.lproj/Localizable.strings'))
     game_entries = {f'gamedata/{name}' for name in assets}
@@ -103,8 +103,16 @@ def main():
     build = ios / args.sdk
     build.mkdir(exist_ok=True)
     ipa_build = build / 'ipa-full' if args.ipa else None
+    bundled = [game / name for name in assets]
     icon_catalog = None
     if args.target == 'FlatOut2':
+        from prepare_effects import prepare
+        player = ROOT / 'work/production/fo2'
+        if not player.with_name('fo2-effects').is_file():
+            import sys
+            subprocess.run([sys.executable, ROOT / 'scripts/build_macos.py', '--production'], check=True)
+        prepare(player, game, output_dir=build)
+        bundled.append(build / 'fo2-materials.bin')
         refresh_guest_hooks(ROOT / 'work/gen')
         icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)
         build_video(args.sdk, args.jobs)
@@ -114,10 +122,15 @@ def main():
              '-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0', f'-DFO2_TEAM={args.team}',
              f'-DFO2_BUNDLE_ID={args.bundle_id}', f'-DFO2_APP_ICON_CATALOG={icon_catalog or ""}',
              f'-DFO2_IPA_BUILD_DIR={ipa_build or ""}',
-             f'-DFO2_BUNDLED_GAME_FILES={";".join(str(game / name) for name in assets)}',
+             f'-DFO2_BUNDLED_GAME_FILES={";".join(map(str, bundled))}',
              f'-DFO2_GUEST_BASE={hex(guest_base)}',
              f'-DFO2_EXTENDED_MEMORY={"ON" if args.extended_memory else "OFF"}'], log)
     if not args.configure_only:
+        if args.target == 'FlatOut2':
+            # Xcode leaves stale resources in custom product directories.
+            # Remove the obsolete bundle copy before building and signing.
+            product = (ipa_build or build / f'Release-{args.sdk}') / 'FlatOut2.app'
+            (product / 'gamedata/d3dx9_30.dll').unlink(missing_ok=True)
         with (build / 'build.log').open('w') as log:
             command = ['xcodebuild', '-project', build / 'FlatOut2IOS.xcodeproj',
                        '-scheme', args.target, '-configuration', 'Release',

@@ -24,6 +24,7 @@ inline void updateMaterial(fo2render::MaterialState& p,bool vertex,unsigned firs
     put(0,p.projectionMatrix);
     put(4,p.world);
     put(8,p.eye);
+    put(14,p.waterTime);
     put(15,p.lightingScale);
     put(17,p.ambient);
     put(20,p.direction);
@@ -34,6 +35,9 @@ inline void updateMaterial(fo2render::MaterialState& p,bool vertex,unsigned firs
     put(33,p.fresnel);
     put(33,p.skinProjection);
     put(37,p.bones);
+    put(64,p.waves);
+    put(66,p.waterEncoding);
+    put(80,p.waterFrustum);
     put(95,p.intensity);
 }
 }

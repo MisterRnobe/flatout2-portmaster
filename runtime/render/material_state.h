@@ -18,6 +18,19 @@ struct MaterialState {
     std::array<float,219*4> bones{};
     Row intensity{},visibility{},filterWeight{};
     LitPixelParameters light{};
+    Row waterTime{},waterEncoding{};
+    std::array<float,8> waves{};
+    std::array<float,16> waterFrustum{};
+    WaterParameters water() const {
+        WaterParameters p{};
+        copy(p.clip,projectionMatrix);
+        copy(p.eye,eye);
+        copy(p.time,waterTime);
+        copy(p.waves,waves);
+        copy(p.encoding,waterEncoding);
+        copy(p.frustum,waterFrustum);
+        return p;
+    }
 
     const float* clip(bool skin=false) const {
         return skin ? skinProjection.data() : projectionMatrix.data();

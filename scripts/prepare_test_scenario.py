@@ -45,7 +45,7 @@ def prepare(source: Path, session: Path, seed: Path) -> Path:
     target.mkdir(parents=True)
     for name in ASSETS:
         copy_asset(source / name, target / name)
-    # Optional for the Mac player, used by reference tests and iOS.
+    # Only reference tests need the original effect library.
     if (source / 'd3dx9_30.dll').is_file():
         copy_asset(source / 'd3dx9_30.dll', target / 'd3dx9_30.dll')
     shutil.copy2(source / 'filesystem', target / 'filesystem')

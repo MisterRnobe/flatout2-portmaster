@@ -11,6 +11,9 @@ int main() {
         assert(validateLighting(k,false,false,false)==Kind::None);
         assert(validateLighting(k,false,true,true)==Kind::None);
     }
+    for (unsigned flags=0;flags<8;++flags)
+        assert(validateLighting(Kind::Window,flags&1,flags&2,flags&4)==
+               (flags==7 ? Kind::Window : Kind::None));
     assert(validateLighting(Kind::Specular,true,true,false)==Kind::None);
     assert(validateLighting(Kind::Diffuse,true,true,false)==Kind::Diffuse);
     for (bool write:{true,false}) {
@@ -29,7 +32,15 @@ int main() {
     assert(litProgram(0x04cd46f44722a583ull,472,lit,104,true,true,false)==Kind::None);
     assert(litProgram(0x3812bc5f3d75c402ull,260,lit,104,false,true,true)==Kind::Scaled);
     assert(litProgram(0x5a49d70dac0475aaull,512,0xb20adcd636eb7f43ull,128,true,true,true)==Kind::Window);
+    assert(validateLighting(Kind::Texture,true,false,true)==Kind::Texture);
+    assert(validateLighting(Kind::Texture,false,true,true)==Kind::Texture);
+    assert(validateLighting(Kind::Texture,false,true,false)==Kind::None);
+    assert(validateLighting(Kind::Texture,true,true,true)==Kind::None);
     assert(litProgram(0x15b156ecb7de10aaull,60,0x72ff24ebd721eea8ull,28,true,false,false)==Kind::Texture);
+    assert(validateLighting(Kind::Texture,true,false,true)==Kind::Texture);
+    assert(validateLighting(Kind::Texture,false,true,true)==Kind::Texture);
+    assert(validateLighting(Kind::Texture,false,true,false)==Kind::None);
+    assert(validateLighting(Kind::Texture,true,true,true)==Kind::None);
     assert(litProgram(0x15b156ecb7de10aaull,60,0x72ff24ebd721eea8ull,28,true,true,false)==Kind::None);
     constexpr auto lamp=0x70ed53dd92a2bd92ull,emission=0x07aeaa6f7e326bf5ull;
     assert(litProgram(lamp,244,emission,144,false,true,false)==Kind::Lamp);

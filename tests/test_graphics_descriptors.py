@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from refresh_guest_hooks import direct_effect_scopes, descriptor_calls, discard_device_results, original_slots
+from refresh_guest_hooks import remove_legacy_effect_hooks, descriptor_calls, discard_device_results, original_slots
 
 
 class GraphicsDescriptors(unittest.TestCase):
@@ -23,14 +23,15 @@ class GraphicsDescriptors(unittest.TestCase):
             source = copy.read_text()
             refresh_unit(copy, descriptors=True)
             self.assertEqual(copy.read_text(), source)
-            self.assertEqual(source.count('uint32_t last=fo2_effect_scope('), 2)
-            self.assertEqual(source.count('int fo2_collecting_pass ='), 1)
-            self.assertEqual(source.count('uint64_t result=fo2_effect_sequence('), 1)
-            self.assertEqual(source.count('int passMode=fo2_plan_effect_pass('), 1)
-            for address in ('0x00B088FC', '0x00B08914', '0x00B0897D', '0x00AFF34A', '0x00B07DE1', '0x00B09B73',
-                            '0x00B0893C', '0x00B09663', '0x00AFF514', '0x00B08569', '0x00B08750', '0x00B09439'):
-                with self.assertRaises(ValueError):
-                    direct_effect_scopes(source.replace(address, '0xF0000000'))
+            self.assertNotIn('fo2_effect_', source)
+            self.assertNotIn('fo2_plan_effect_pass', source)
+            self.assertNotIn('fo2_start_material_pass', source)
+            for address in ('0x00B0893C', '0x00B09B73', '0x00AFF34A', '0x00B07DE1'):
+                self.assertIn(address, source)
+
+    def test_reject_partial_legacy_hooks(self):
+        with self.assertRaises(ValueError):
+            remove_legacy_effect_hooks('fo2_plan_effect_pass(edi,esi);')
 
     def test_game_register_hooks(self):
         from refresh_guest_hooks import direct_game_registers, check_matrix_helpers

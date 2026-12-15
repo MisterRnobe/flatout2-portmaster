@@ -15,6 +15,13 @@ int main() {
     assert(gate.claim(true));
     assert(!gate.claim(true));
     assert(gate.missed());
+    assert(gate.needsGuestPost(false));
+    PostGate idle;
+    assert(idle.needsGuestPost(true) && !idle.needsGuestPost(false));
+    PostGate recovered;
+    recovered.scheduled=recovered.seeded=true;
+    assert(!recovered.needsGuestPost(true));
+    assert(recovered.claim(!recovered.needsGuestPost(true)));
     gate.seeded=true;
     assert(!gate.missed());
     gate={};

@@ -2,7 +2,10 @@
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
 #import <Metal/Metal.h>
+#import <TargetConditionals.h>
+#if !TARGET_OS_SIMULATOR
 #import <MetalFX/MetalFX.h>
+#endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
 #include "ios_host.h"
@@ -102,7 +105,7 @@ NSString* const missingGameFiles = @"The app is missing its bundled game files. 
 
 std::vector<std::string> gameFileNames(const fs::path& directory) {
     std::ifstream manifest(directory / "filesystem");
-    std::vector<std::string> names{"FlatOut2.exe", "d3dx9_30.dll", "filesystem"};
+    std::vector<std::string> names{"FlatOut2.exe", "fo2-materials.bin", "filesystem"};
     std::string line;
     bool first = true;
     while (std::getline(manifest, line)) {
@@ -382,7 +385,11 @@ void showLauncher() {
 #ifdef FO2_IOS_SCENE_PREVIEW
     aaControl = [[UISegmentedControl alloc] initWithItems:@[@"SMAA", @"TAA", @"MetalFX"]];
     aaControl.accessibilityIdentifier = @"launcher-aa";
+#if TARGET_OS_SIMULATOR
+    constexpr bool supported = false;
+#else
     bool supported = [MTLFXTemporalScalerDescriptor supportsDevice:MTLCreateSystemDefaultDevice()];
+#endif
     [aaControl setEnabled:supported forSegmentAtIndex:2];
     NSInteger saved = savedOption(aaModes, aaPreference);
     aaControl.selectedSegmentIndex = saved==2 && !supported ? 0 : saved;
@@ -556,6 +563,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         setenv("FO2_STARTUP_SURFACE_CACHE_DIR", cache.c_str(), 1);
     }
     gamePath = (fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata").string();
+    setenv("FO2_MATERIAL_PACK", (fs::path(gamePath) / "fo2-materials.bin").c_str(), 1);
     resultPath = (documents / "ios-last-result.json").string();
     NSString* stamp=[NSString stringWithFormat:@"%lld-%d",(long long)NSDate.date.timeIntervalSince1970,getpid()];
     sessionPath = (documents / "logs" / stamp.UTF8String).string();

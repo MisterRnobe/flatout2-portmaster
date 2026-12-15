@@ -1,9 +1,15 @@
-// The compiler and the runtime use the same lifted d3dx9_30 image. Only
-// serialized FX bytecode may cross processes, never live device objects.
+// Only FMT1 material records cross from the offline compiler to the player.
 using EffectBytes=std::vector<uint8_t>;
-constexpr uint32_t fxMagic=0xfeff0901u;
 constexpr uint32_t fxLimit=1024u*1024u;
 
+static std::string effectKey(const StartupDigest& source) {
+    char key[65]{};
+    for (size_t i=0;i<source.size();++i) std::snprintf(key+2*i,3,"%02x",source[i]);
+    return key;
+}
+
+#ifdef FO2_D3DX_LIFTED
+constexpr uint32_t fxMagic=0xfeff0901u;
 static EffectBytes compileGameEffect(uint32_t source,uint32_t length) {
     struct Scratch {
         bool previous=GuestHeaps::zeroScratch;
@@ -42,12 +48,6 @@ static EffectBytes compileGameEffect(uint32_t source,uint32_t length) {
     return bytes;
 }
 
-static std::string effectKey(const StartupDigest& source) {
-    char key[65]{};
-    for (size_t i=0;i<source.size();++i) std::snprintf(key+2*i,3,"%02x",source[i]);
-    return key;
-}
-
 static void buildGameEffects(const std::filesystem::path& dir) {
     for (const auto& entry:std::filesystem::directory_iterator(dir)) {
         const auto& path=entry.path();
@@ -81,6 +81,8 @@ static void buildGameEffects(const std::filesystem::path& dir) {
         } else throw GuestStop("Cannot prepare known material "+key);
     }
 }
+
+#endif
 
 using EffectPack=std::map<StartupDigest,EffectBytes>;
 static EffectPack loadMaterialPack(const char* path) {

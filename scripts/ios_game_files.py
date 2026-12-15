@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 def game_files(game: Path) -> tuple[str, ...]:
-    names = ['FlatOut2.exe', 'd3dx9_30.dll', 'filesystem']
+    names = ['FlatOut2.exe', 'filesystem']
     manifest = game / 'filesystem'
     if not manifest.is_file():
         raise ValueError(f'Missing local game asset: {manifest}')

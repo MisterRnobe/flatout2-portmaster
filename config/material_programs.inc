@@ -25,3 +25,6 @@ FO2_MATERIAL("de36b77296071c2b02f9b4da5b3fde8aa2ea6af202d6c8560aacf4a559cbcaf5",
 FO2_MATERIAL("e0d5b409dc9c984aafed834350e66ab1e5101d458fd9185fd6cf409deb81aa80", Driver, "pro_skin.sha")
 FO2_MATERIAL("f13fe253c88d195f1552ba64169bd5153b0c01ed0c28692354b94b4e3008de22", AlphaVisibility, "pro_sunmap_static_tra.sha")
 FO2_MATERIAL("f4a62b2f69bfd521572c557e669f5773e630f28ce532904e8c55cd5345864b7b", Lamp, "pro_car_lights.sha")
+FO2_MATERIAL("f25a035a4145a1f7a36a7622213d4ae86fbf5898ec389502f5ee29420e209183", LitWindow, "pro_window_dynamic.sha")
+FO2_MATERIAL("2c30a35185ac2f05c13c94a8655750828d61486cbf647561b969b456d8df3f60", Texture, "pro_static_nonlit.sha")
+FO2_MATERIAL("453d6093d85e6d6f11961f5615183210aca139fe7681bc81bfee025e3edf81af", Water, "pro_water.sha")

@@ -34,7 +34,7 @@ else()
 endif()
 set(COMMON_DEFINES NFS_FIXED_GUEST_BASE=${FO2_GUEST_BASE}ULL RECOMP_TLS=__thread
     RECOMP_TLS_STRUCT RECOMP_STRICT_ICALL RECOMP_X87_WINDOW)
-file(GLOB GUEST CONFIGURE_DEPENDS "${GEN}/*recomp_*.c")
+file(GLOB GUEST CONFIGURE_DEPENDS "${GEN}/recomp_*.c")
 if(NOT GUEST)
   message(FATAL_ERROR "Private generated guest C is missing")
 endif()
@@ -51,6 +51,15 @@ foreach(UNIT recomp_0004.c recomp_0010.c recomp_0012.c recomp_0013.c recomp_0014
   list(REMOVE_ITEM GUEST "${INPUT}")
   list(APPEND GUEST "${OUTPUT}")
 endforeach()
+set(MATERIAL_SCRIPT "${ROOT}/scripts/material_calls.py")
+set(MATERIAL_INPUT "${GEN}/recomp_0024.c")
+set(MATERIAL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0024.c")
+add_custom_command(OUTPUT "${MATERIAL_OUTPUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${MATERIAL_SCRIPT}" "${MATERIAL_INPUT}" "${MATERIAL_OUTPUT}"
+  DEPENDS "${MATERIAL_SCRIPT}" "${MATERIAL_INPUT}"
+  VERBATIM)
+list(REMOVE_ITEM GUEST "${MATERIAL_INPUT}")
+list(APPEND GUEST "${MATERIAL_OUTPUT}")
 add_library(fo2_guest STATIC ${GUEST})
 target_compile_definitions(fo2_guest PRIVATE ${COMMON_DEFINES} RECOMP_LOCAL_REGS
     RECOMP_MEM_QUAL= NFS_X87_LOCAL FO2_STATE_HOOKS=1)
@@ -59,12 +68,13 @@ target_compile_options(fo2_guest PRIVATE -O2 -fno-strict-aliasing -ffp-contract=
     -fvisibility=hidden -include "${RT}/guest/arm64_guest.h")
 foreach(SOURCE IN LISTS GUEST)
   get_filename_component(NAME "${SOURCE}" NAME)
-  if(NAME STREQUAL "recomp_0010.c" OR NAME STREQUAL "recomp_0020.c")
+  if(NAME STREQUAL "recomp_0010.c" OR NAME STREQUAL "recomp_0020.c" OR NAME STREQUAL "recomp_0023.c")
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS "NFS_X87_LW;FO2_RT_SCENE_OBSERVER=1")
-  elseif(NAME MATCHES "^d3dx_")
-    set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_NATIVE_TAIL)
   else()
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_X87_LW)
+  endif()
+  if(NAME STREQUAL "recomp_0023.c" OR NAME STREQUAL "recomp_0024.c")
+    set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS FO2_SPRITE_BATCHES=1)
   endif()
 endforeach()
 target_include_directories(fo2_guest PRIVATE "${ROOT}/work/ios/include" "${SDK}/recomp32" "${GEN}")
@@ -94,7 +104,7 @@ else()
   target_link_libraries(FlatOut2 PRIVATE fo2_mojo)
 endif()
 target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES}
-    FO2_IOS FO2_PRODUCTION FO2_STATIC_VP3 FO2_METAL FO2_D3DX_LIFTED NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)
+    FO2_IOS FO2_PRODUCTION FO2_STATIC_VP3 FO2_METAL NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)
 target_compile_options(FlatOut2 PRIVATE -O2 -gline-tables-only -fno-strict-aliasing -ffp-contract=off
     -D_DARWIN_C_SOURCE -include "${RT}/host/macos_compat.h")
 # Xcode's per-language generator expressions do not reliably emit ARC for .mm
@@ -113,8 +123,11 @@ target_include_directories(FlatOut2 BEFORE PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include"
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include/SDL2")
 target_link_libraries(FlatOut2 PRIVATE fo2_guest SDL2::SDL2main SDL2::SDL2-static
-    "-framework Metal" "-framework MetalFX" "-framework Foundation" "-framework QuartzCore"
+    "-framework Metal" "-framework Foundation" "-framework QuartzCore"
     "-framework UIKit" "-framework AVFoundation" "-framework CoreGraphics" "-framework GameController" z)
+if(NOT CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+  target_link_libraries(FlatOut2 PRIVATE "-framework MetalFX")
+endif()
 set(VIDEO "${CMAKE_CURRENT_BINARY_DIR}/video/install")
 target_include_directories(FlatOut2 PRIVATE "${VIDEO}/include")
 target_link_libraries(FlatOut2 PRIVATE "${VIDEO}/lib/libavcodec.a" "${VIDEO}/lib/libavutil.a")

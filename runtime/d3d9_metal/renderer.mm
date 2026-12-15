@@ -29,7 +29,10 @@
 #include "../render/reflection_weights.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <TargetConditionals.h>
+#if !TARGET_OS_SIMULATOR
 #import <MetalFX/MetalFX.h>
+#endif
 #import <QuartzCore/CAMetalLayer.h>
 #if !__has_feature(objc_arc)
 #error "The native Metal renderer requires Objective-C ARC"

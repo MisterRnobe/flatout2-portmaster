@@ -10,7 +10,7 @@ namespace fo2render::fifo {
 // until the consumer publishes completion.
 enum Op:uint16_t {
     OpPresent,OpClear,OpTransfer,OpDraw,OpRelease,OpStateBlock,OpFunction,
-    OpBufferUpdate,OpTexUpload,OpInstancedDraw,OpSurfaceUpload,OpScene,
+    OpBufferUpdate,OpTexUpload,OpSurfaceUpload,OpScene,
     OpStateUpdate,OpTextureCopy,
 #ifdef FO2_IOS
     OpCarProbeCamera,

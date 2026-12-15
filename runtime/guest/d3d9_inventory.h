@@ -10,7 +10,7 @@
 namespace fo2guest::inventory {
 // Only count the path that consumed a call. A rejected shortcut can be
 // retried several times before it reaches synchronous dispatch.
-enum class Route { deferred, sync, shortcut, hud, factory };
+enum class Route { deferred, sync, shortcut, factory };
 inline bool enabled() {
     static const bool on=[] {
         const auto* flag=std::getenv("FO2_D3D9_INVENTORY");
@@ -31,7 +31,7 @@ struct Counts {
     }
 
     std::string finish(bool race) {
-        static constexpr const char* names[]={"deferred","sync","shortcut","hud","factory"};
+        static constexpr const char* names[]={"deferred","sync","shortcut","factory"};
         std::lock_guard<std::mutex> guard(mutex);
         std::string line="[FO2 D3D9] frame="+std::to_string(++frame)+(race ? " race" : " frontend");
         for (const auto& [key,count]:calls) {

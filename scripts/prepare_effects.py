@@ -40,8 +40,11 @@ def digest(blob):
     return hashlib.sha256(blob).digest()
 
 
-def prepare(binary, game):
-    output = binary.parent / 'fo2-materials.bin'
+def prepare(binary, game, *, output_dir=None):
+    compiler = binary.with_name(binary.name + '-effects')
+    if not compiler.is_file():
+        raise FileNotFoundError(f'Missing {compiler}. Run scripts/build_macos.py first.')
+    output = (output_dir or binary.parent) / 'fo2-materials.bin'
     effects = {}
     for name in ('data.bfs', 'zoom_platform.bfs'):
         archive = game / name
@@ -50,11 +53,11 @@ def prepare(binary, game):
                 effects[digest(source)] = source
     if not 0 < len(effects) <= 256:
         raise ValueError('Unexpected effect count')
-    with tempfile.TemporaryDirectory(dir=binary.parent) as temp:
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         folder = Path(temp)
         for key, source in effects.items():
             (folder / (key.hex()+'.fx')).write_bytes(source)
-        subprocess.run([binary, game, '--check-runtime'], check=True,
+        subprocess.run([compiler, game, '--check-runtime'], check=True,
                        env={**os.environ, 'FO2_BUILD_EFFECTS': temp})
         materials = [key for key in sorted(effects) if (folder / (key.hex()+'.fx.mat')).is_file()]
         if not materials:

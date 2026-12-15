@@ -34,13 +34,22 @@ class EffectsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(sources(self.archive))
 
+    def test_missing_compiler_never_runs_player(self):
+        self.make(True)
+        with patch('prepare_effects.subprocess.run') as run:
+            with self.assertRaisesRegex(FileNotFoundError, 'fo2-effects'):
+                prepare(self.root / 'fo2', self.root)
+            run.assert_not_called()
+
     def test_pack(self):
+        (self.root / 'fo2-effects').touch()
         self.make(True)
         (self.root / 'zoom_platform.bfs').write_bytes(self.archive.read_bytes())
 
         record = bytes(range(20))
 
         def compile_fx(command, check, env):
+            self.assertEqual(command, [self.root / 'fo2-effects', self.root, '--check-runtime'])
             for source in Path(env['FO2_BUILD_EFFECTS']).glob('*.fx'):
                 source.with_suffix('.fx.mat').write_bytes(record)
 

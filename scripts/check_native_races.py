@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Exercise the native macOS player in isolated game directories."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+from prepare_scene import prepare_scene
+from prepare_test_scenario import ROOT, prepare
+
+CASES = {
+    'rocket': ('timberlands', dict(FO2_TEST_ROCKET='1', FO2_SCENE_DRIVE='1', FO2_SCENE_RESET_CAPTURE='1')),
+    'derby': ('water-derby', dict(FO2_TEST_SCENE='derby-puddle', FO2_SCENE_DRIVE='1',
+                                 FO2_CAR_PROBE_MOTION_CAPTURE='1')),
+    'impact': ('water-derby', dict(FO2_TEST_SCENE='derby-puddle', FO2_SCENE_DRIVE='1',
+                                  FO2_CAR_PROBE_MOTION_CAPTURE='1')),
+    'stunt': ('stone-skipping', dict(FO2_TEST_SCENE='stone-skipping')),
+}
+
+
+def run_case(name, player, output):
+    level, settings = CASES[name]
+    session = output / name
+    session.mkdir()
+    status = session / 'scenario.json'
+    log = session / 'session.log'
+    # Keep only logs and captures after the child exits. Archives can be several GiB.
+    with tempfile.TemporaryDirectory(dir=session) as folder:
+        root = Path(folder)
+        game = prepare(ROOT / 'gamedata', root, ROOT / 'work/metal/scenarios/auto-race/seed')
+        if name in ('derby', 'impact'):
+            grid = 'derby-impact' if name == 'impact' else 'derby-puddle'
+            prepare_scene(ROOT / f'scripts/scenes/{grid}.json', game,
+                          source_archive=ROOT / 'gamedata/data.bfs')
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('FO2_', 'NFSU2_'))}
+        env.update(settings, FO2_METAL_SESSION_DIR=str(root), FO2_SCENARIO_STATUS=str(status),
+                   FO2_TEST_SCENARIO='auto-race', FO2_TEST_LEVEL=level, FO2_REFLECTION_MODE='standard',
+                   FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
+                   FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
+                   FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        with log.open('wb') as stream:
+            process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
+                                       stdout=stream, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 195
+            ready = False
+            try:
+                while process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.25)
+                    if not ready and status.exists():
+                        try:
+                            result = json.loads(status.read_text())
+                        except json.JSONDecodeError:
+                            continue
+                        if result.get('state') != 'ready' or result.get('test_level') != level:
+                            break
+                        ready = True
+                        deadline = time.monotonic() + 17
+                completed = ready and process.poll() is None and time.monotonic() >= deadline
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+    text = log.read_text(errors='replace')
+    windows = re.findall(r'\[FO2 STRICT\] frame=(\d+) frames=120 dropped=(\d+)', text)
+    reports = text.count('[FO2 STRICT DROP]')
+    checks = {
+        'scenario': completed and process.returncode == 0,
+        'race rendering': completed and any(int(frame) >= result['frame'] + 120 for frame, _ in windows),
+        'strict draws': not reports and all(int(n) == 0 for _, n in windows),
+        'native materials': 'host imports, module=0' in text and 'prepared=1' in text,
+        'native post': '[FO2 POST] Native HDR did not start' not in text,
+        'program comparison': not re.search(r'\[FO2 GROUPS\].*mismatches=[1-9]', text),
+        'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text,
+    }
+    if name == 'rocket':
+        checks.update(reset=re.search(r'\[FO2 RESET\].*held=1', text),
+                      fade=re.search(r'\[FO2 LIT\].*faded_paint=[1-9].*faded_driver=[1-9]', text),
+                      particles=re.search(r'\[FO2 METAL PARTICLES\].*direct_sprites=[1-9]', text))
+    elif name in ('derby', 'impact'):
+        checks.update(grid=completed and result.get('scene_layout_verified'),
+                      throttle=re.search(r'\[FO2 SCENE INPUT\].*gas=1\.', text))
+    elif name == 'stunt':
+        checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
+    failed = [label for label, ok in checks.items() if not ok]
+    print(f'{name}: windows={len(windows)} rejection reports={reports} failed={failed}', flush=True)
+    return not failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--case', choices=CASES, action='append')
+    args = parser.parse_args()
+    player = ROOT / 'work/production/fo2'
+    output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
+    print(output, flush=True)
+    results = [run_case(case, player, output) for case in dict.fromkeys(args.case or CASES)]
+    return 0 if all(results) else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

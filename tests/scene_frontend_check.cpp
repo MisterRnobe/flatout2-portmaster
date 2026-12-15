@@ -96,6 +96,25 @@ int main() {
     assert(select()==FrontendPass::None);
     s.depthTarget=std::make_shared<Image>();
     assert(select()==FrontendPass::Diffuse);
+    {
+        auto saved=s;
+        s.vertexProgram={0x87fc13fe2e2379a1ull,364};
+        s.pixelProgram={0x63b1785cf7f3ea6full,84};
+        s.pipeline.raster.depthOn=s.pipeline.raster.depthWrite=true;
+        assert(select()==FrontendPass::None);
+        s.pipeline.raster.blendOn=true;
+        s.sampled[0]={};
+        Draw glass;
+        assert(prepareFrontend(s,clip,r,glass)==FrontendPass::Glass);
+        assert(glass.depth==s.depthTarget && glass.raster.depthWrite && glass.raster.blendOn);
+        assert(!glass.textures[0] && glass.textures[1]==s.sampled[1].image);
+        s.sampled[1]=saved.sampled[0];
+        assert(select()==FrontendPass::None);
+        s.sampled[1]=saved.sampled[1];
+        s.vertexProgram.bytes--;
+        assert(select()==FrontendPass::None);
+        s=saved;
+    }
     s.strides[0]=36;
     s.layout.fields[2]={0,24,Element::Color,VertexSemantic::Color};
     s.layout.fields.push_back({0,28,Element::Float2,VertexSemantic::TexCoord});

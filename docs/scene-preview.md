@@ -248,7 +248,10 @@ On macOS the game skips its original color grading and bloom pass after
 option setup at 0x005AA3B2 when the visible race has queued lit textured
 geometry for unified HDR. Each command arena carries its own decision.
 The existing Present fence checks that the renderer opened the HDR layer.
-A missed layer restores guest postprocessing for subsequent frames.
+A missed layer retains guest postprocessing until a completed scene
+confirms a new HDR seed. Empty menu frames cannot clear the failure.
+The first scene submission publishes race visibility before queuing the
+packet, even if the host has not polled input since the physics step.
 Set `FO2_SCENE_DIRECT_POST=0` for the previous path. In that path the
 renderer recognizes redundant draws by shader IDs and texture dependencies.
 With `FO2_SCENE_STATS=1`, `[FO2 POST]` counts bypassed and retained calls
@@ -564,7 +567,9 @@ During a native race outside RT, orthographic draws with known
 programs and layouts can use the scene queue for textured HUD elements,
 vertex-color fades, dual-UV alpha masks and flares. The 16×16 visibility
 target has separate position-only, alpha-tested and clip-space filtering
-passes. Renderer slots 15, 22, 27 and 37 share the default static effect.
+passes. The position-only pass also accepts a 36-byte mesh stride.
+The alpha-tested and filter passes retain their narrower layout checks.
+Renderer slots 15, 22, 27 and 37 share the default static effect.
 Projection distinguishes its HUD use from perspective sprites. Slots 16,
 23 and 41 supply vertex color, flare and race map draws. Slots 42–47 and
 24 select visibility and filtering on the small target even when the host
@@ -622,9 +627,9 @@ the current blend, sampler, viewport and scissor settings. These 2D draws
 do not require a depth target or trigger the race HUD transition.
 
 The garage uses the vehicle paint program with damage and reflection
-textures, plus diffuse lighting for the other parts. It shares the race
-shaders but keeps the garage depth and blending settings. Both selectors
-require a depth attachment and the expected 2D and cube map bindings.
+textures, diffuse lighting for the other parts and the vehicle glass
+shader for windows. These passes keep the garage depth and blending
+settings and require a depth attachment and the expected images.
 
 Unknown programs and incompatible inputs use compatibility drawing
 outside races in developer builds. Native-only builds skip them and log
@@ -1228,105 +1233,12 @@ are gone. The original guest graphics ABI, raw state query data, indirect
 method tokens and effect recording remain in use. Removing these also
 requires changing the corresponding lifted call sites.
 
-### Effect scopes and material passes (9.1, historical)
+### Material state packets
 
-The following evaluator diagnostics describe the earlier guest FX path.
-Since 10.6 the macOS player only uses prepared material passes. The game-side
-register producers below still run independently of the FX evaluator.
-
-The hook refresher verifies two lifted regions of d3dx9_30 before inserting
-the scope calls. In Begin at `0x00B07CAF`, the original helpers have already
-initialized the optional state groups. The primary snapshot at technique
-offset `0x98` must exist. On a cold technique the original path creates it.
-The two optional pairs are selected by flag bits `0x10` and `0x20`.
-End at `0x00AFF33B` visits the same snapshots in reverse order. A missing,
-duplicated or stale handle declines the whole group before publication.
-The original effect prologue, flags, pass count and cleanup remain live.
-
-Each accepted group uses one generic state block command. The effect
-boundary exists only in the guest adapter. The backend compiles the
-selection once at block creation and refreshes saved values in place,
-including register ranges and retained resources. Applying the block skips
-unchanged raster, sampler and program values. The consumer still captures
-or applies each selected snapshot, including on a mixed cold Begin and
-warm End. This preserves separately observable state blocks. The queue
-orders retirement of the borrowed storage after both operations.
-
-At `0x00B09B73` BeginPass enables guest assignment evaluation. It does
-not reserve or publish a renderer packet. After register setup,
-the hook at `0x00B088F6` snapshots the parent effect revision, the previous
-pass revision and the current clock. In mode 4 on the live device, the
-previous pass revision becomes the dependency threshold and the clock
-becomes the new pass revision. A shader pass dispatches the existing
-shader parameter handler. A list pass walks the checked range of 32-byte
-assignments in order. Both paths use the original epilogue to restore
-the parent revision. Each recursive invocation keeps its own snapshot,
-independent of packet lifetime. Other modes and invalid ranges retain
-the original control flow.
-
-During guest evaluation,
-the loop at `0x00B08933` can submit a resolved assignment directly.
-The refresher checks the loop, evaluator and dependency walk against
-the known lift. The decoder checks the effect mode, status, selector,
-dependency versions and device. An assignment can supply a raster or
-sampler value, a bound texture or program, or a range of float registers.
-For whole-pass uploads it reconstructs the base address and range from
-the stage-specific pass metadata. A resolved texture or shader slot can
-still be used after a revision change. For a changed shader the producer
-marks the pass only after accepting the resource. Unresolved slots, dirty
-expressions and rejected resources keep the original evaluator.
-
-A type 14 assignment can point to another pass. When the base and index
-still select the active pass, the hook calls the nested pass directly,
-preserving its revision scope and parameter processing. Changing the
-active pass still needs the original stage links and retirement logic.
-At `0x00B08559` the nested pass has checked its shader revision. The
-producer can submit the current vertex or pixel program directly, then
-resume the original status check at `0x00B08577`.
-
-The producer collects consecutive program, texture, raster, sampler and
-float parameter writes in a native material packet. Collection starts
-on the first compatible write, including outside a guest effect. Guest
-evaluation ending does not force publication. The consumer applies
-them to the render context. The first incompatible command, a synchronous
-operation, a full packet or arena rollover publishes the accumulated
-prefix before normal execution continues. CommitChanges and EndPass
-retain their original bookkeeping. The guest still computes animations,
-manages effect lifetimes and can query the original register values.
-
-With `FO2_SCENE_INVENTORY=1`, read the following every 120 presents.
-
-- `[FO2 EFFECT]` reports accepted begin/end groups and total snapshot
-  operations inside them. `[FO2 STATE] blocks` counts ungrouped operations.
-- `[FO2 MATERIAL PASS]` counts packets, writes and packets terminated by
-  a barrier. The state counters still include the individual input writes.
-- `[FO2 PASS FLOW]` counts list and shader passes planned during guest
-  evaluation. `declined` counts plans that failed validation. In verification
-  mode the original walk runs and the hooks check the branch, field
-  addresses, revisions and restored parent. `verified` counts successful
-  comparisons. `mismatch` also reports invariant failures in native mode.
-  `runs` counts host sequence invocations and `entries` counts list
-  assignments visited, including the entry that caused a yield. A native
-  run submits consecutive resolved fields up to a nested pass, unsupported
-  assignment or list end. Only the interrupted entry needs guest handling.
-  The caller keeps the resume address on its own stack across recursion.
-  Verification yields at every entry so the original loop independently
-  checks the cursor. Shader preparation and child execution still use the
-  lifted routine. This does not change CommitChanges or cold compilation.
-- `[FO2 EVAL]` counts native assignments and original calls at the
-  guarded loop during guest evaluation, before redundant state filtering.
-  `FO2_EFFECT_EVAL=0` disables the shortcut. `FO2_EFFECT_EVAL=verify`
-  runs the original once and checks each prediction against the observed
-  method, argument words and return registers. For constants this checks
-  the source address and count. For a changed shader it also checks the
-  pass flags. For a nested selection it checks the original target at
-  `0x00B09434`. The counters include both the selection (`nested`) and
-  the subsequent shader binding (`program`) as separate operations.
-  They exclude processing outside the guarded sites and do not measure
-  rendered pixels or time spent in the evaluator.
-- Set `FO2_EFFECT_SCOPES=0` or `FO2_EFFECT_PASSES=0` to isolate either
-  change. Set both to zero to compare against the pre-9.1 direct paths.
-  The graphics site tracing build and `FO2_DIRECT_STATE=0` disable both.
+With `FO2_SCENE_INVENTORY=1`, `[FO2 MATERIAL PASS]` counts packets,
+writes and packets terminated by a barrier. The state counters include
+the individual input writes. `FO2_EFFECT_PASSES=0` disables batching.
+The guest register producers remain independent of batching.
 
 ### Game-side shader constants
 
@@ -1499,11 +1411,8 @@ player binds all three to host code before resolving guest modules.
 | D3DXSaveSurfaceToFileA | Metal readback and full or cropped BMP output |
 | D3DXLoadSurfaceFromMemory | Pixel copies, alpha extraction and BC conversion |
 
-The normal Mac player needs no DLL file. The app package omits it. The
-lifted module code and dispatch table are still linked. Local lifting,
-headless compilation through `--check-runtime`, and the optional packed
-pixel reference check require the original file. iOS still uses the
-lifted module. The game also retains its graphics device ABI, resource
+The normal Mac player needs no DLL file. The app package omits it.
+The game retains its graphics device ABI, resource
 handles and shader model 1.1 token streams.
 
 Full-level BGRA/BGRX copies and BGRA alpha extraction use guest surface
@@ -1520,8 +1429,89 @@ files keyed by the input digest, dimensions, format, filter and encoder
 revision. Disabling the cache or missing an entry runs the same native
 converter. `FO2_VERIFY_STARTUP_SURFACE_CACHE=1` recomputes hits and compares
 blocks exactly. `FO2_D3DX_TRACE=1` reports the module handle, conversion
-paths and cache hits. `FO2_VERIFY_PACKED_SURFACES=1` explicitly loads the
-DLL for comparison of uncompressed uploads.
+paths and cache hits.
+
+### Separate material compiler on macOS (11.1)
+
+The Mac build links two executables. Only the local `-effects` executable
+links the lifted D3DX objects and their dispatch table. The app ships
+the player and its FMT1 pack. Local lifting and the compiler still need
+the original DLL. Both preparation scripts take the player path and
+invoke the adjacent compiler automatically.
+
+Run `work/production/fo2 gamedata --check-runtime` without the DLL to
+check the player. Run `work/production/fo2-effects gamedata --check-runtime`
+with the DLL for the additional shader compiler tests. Use
+`FO2_VERIFY_PACKED_SURFACES=1 work/production/fo2-effects gamedata`
+to compare uncompressed uploads. The player rejects reference mode.
+
+### Prepared materials on iOS (11.2)
+
+The device and simulator compile the game units only. CMake applies the same
+verified direct material calls as the Mac player to a build-local copy of
+`recomp_0024.c`. Keep `FO2_SPRITE_BATCHES` enabled on both `recomp_0023.c`
+and `recomp_0024.c` for direct draw ranges, buffer bindings and the post
+gate. Without these hooks the strict renderer drops HUD draws.
+Both iOS graphics profiles use the prepared FMT1 pack in
+`gamedata` inside the signed bundle. The Mac compiler runs during asset
+preparation. Its executable and the original DLL stay outside the bundle.
+The iOS host points the shared loader at that pack before starting the game.
+The shared native BC converter handles cold cache loads and uses new
+`native-*.dxt` files in the sandbox cache.
+
+### Dynamic windows and offline D3DX hooks (11.3)
+
+Slot 35 and the source digest of `pro_window_dynamic.sha` select
+`LitWindow`. This pass uses 32-byte position, normal and UV vertices,
+depth writes, blending and alpha testing. Slots 34 and 36 use the
+36-byte static window layout with vertex color. The two programs share
+a pixel shader. Keep the vertex layout and effect slot checks separate.
+
+Both Apple players omit the guest DLL loader and legacy effect evaluator.
+Only the offline compiler links the lifted module. Game register uploads
+and packed material state snapshots remain active. To check a simulator race, set
+`SIMCTL_CHILD_FO2_VERIFY_MATERIALS=1` and `SIMCTL_CHILD_FO2_D3DX_TRACE=1`
+when running `scripts/ios_simulator.py --mode race`. Check the 120-frame
+strict race summaries separately from frontend rejections.
+
+### Frontend glass (11.4)
+
+The garage and car selector use the glass program pair with a 32-byte
+position, normal and UV stream, depth testing, blending, no alpha test
+and a cube map on slot 1. Check for positive `glass` and zero `rejected`
+in the frontend summaries before the first race. The simulator race
+script goes through the car selector.
+
+### Native race checks (11.5)
+
+Run `python3 scripts/check_native_races.py` after a production Mac build.
+Use `--case rocket`, `--case derby`, `--case impact` or `--case stunt` for one run. Each
+case uses temporary game data. Logs, scenario status and screenshots
+remain under the printed directory in `work/production`.
+
+* Timberlands selects Rocket and resets it after a turn. Require particles,
+  faded paint and a faded driver.
+* Water Derby verifies the eight-car grid and throttle input. The impact
+  case places two rows of four cars 38 metres apart on the same level.
+  Compare the start and motion captures for contact and damage.
+* Stone Skipping keeps the track visible when the tutorial suspends
+  physics with the same race manager. Input still follows physics.
+  Slot 40 uses position and UV with an ordinary texture or a separate
+  render target. Slot 25 uses the animated water patch with two wave
+  maps and two environment cubes. Check both counters in `[FO2 GROUPS]`.
+  This test covers the tutorial and pool pass, not a complete jump.
+
+Each case requires a full 120-frame strict window after readiness, no
+reported dropped draws and no program comparison mismatches.
+
+### Legacy graphics cleanup (11.6)
+
+The compiler now uses the original lifted pass code. During the first
+build from a cached lift, the refresher removes only the fingerprinted
+evaluator hooks in `d3dx_recomp_0020.c`. Fresh lifts need no patch there.
+The player retains direct register verification and state snapshots.
+The unused NFSU2 HUD replay, per-item recording, pass conflict watch and
+software draw replay have no producers in FlatOut 2 and were removed.
 
 ### Prepared materials on macOS (10.6)
 
@@ -1564,8 +1554,7 @@ individual payloads on demand. The original BFS archives are still required.
 * Material records mirror the native group program selected by source digest.
   The manifest in `config/material_programs.inc` covers the unambiguous
   effect slots observed in the PC library. The explicit current draw group
-  takes priority. Unmapped effects use the original table lookup. D3DX
-  still handles effect creation and parameter management.
+  takes priority. Unmapped effects use the original table lookup.
 * Sampled DDS levels with a longest side of 64 or 128 texels use RGBA8
   generated by the same decoder as the live path. Keys include the DXT
   mode, dimensions and actual block digest so modified uploads remain
@@ -1599,9 +1588,9 @@ with four sampler expressions and an inline pixel shader.
 
 ### Direct game material submission on macOS (10.7)
 
-The Mac build applies `scripts/material_calls.py` to a private compilation
+Each Apple build applies `scripts/material_calls.py` to a private compilation
 copy of recomp_0024.c. Six complete instruction ranges are checked by
-SHA-256 before replacement. The shared lift used by iOS stays unchanged.
+SHA-256 before replacement. The shared lift stays unchanged.
 The loader table retains metadata, device reset and release methods only.
 
 The texture producer at 005AD305 sends four resolved handles in one call.

@@ -25,6 +25,19 @@ def platform(path):
     raise ValueError(f'Missing platform load command: {path}')
 
 
+def check_materials(app: Path, generated: Path):
+    data = app / 'gamedata'
+    if any(path.name.lower() == 'd3dx9_30.dll' for path in data.iterdir()):
+        raise ValueError(f'Legacy D3DX DLL in {data}')
+    pack = (data / 'fo2-materials.bin').read_bytes()
+    if len(pack) < 40 or pack[:4] != b'FMT1' or pack != generated.read_bytes():
+        raise ValueError('Missing, invalid or stale material pack')
+    count, = struct.unpack_from('<I', pack, 4)
+    if not 0 < count <= 256:
+        raise ValueError('Unexpected material count')
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', choices=('iphoneos', 'iphonesimulator'), default='iphoneos')
@@ -32,6 +45,12 @@ def main():
     build = ROOT / 'work/ios' / args.sdk
     expected = 2 if args.sdk == 'iphoneos' else 7
     binary = build / f'Release-{args.sdk}/FlatOut2.app/FlatOut2'
+    materials = check_materials(binary.parent, build / 'fo2-materials.bin')
+    symbols = subprocess.check_output(['nm', str(binary)], text=True)
+    for symbol in ('d3dx_recomp_dispatch_table', 'fo2_plan_effect_pass', 'fo2_effect_sequence',
+                   'fo2_effect_scope', 'fo2_effect_program', 'fo2_start_material_pass'):
+        if symbol in symbols:
+            raise SystemExit(f'Legacy D3DX symbol in iOS executable: {symbol}')
     paths = [binary, *sorted((build / 'build').rglob('*.o')),
              *sorted((build / 'video').rglob('*.o'))]
     if len(paths) < 90:
@@ -44,10 +63,10 @@ def main():
     for dependency in dependencies:
         if not dependency.startswith(('/System/Library/', '/usr/lib/')) or 'AppKit' in dependency:
             raise SystemExit(f'Unexpected non-iOS dependency: {dependency}')
-    report = dict(sdk=args.sdk, platform=expected, arm64_files_checked=len(paths),
+    report = dict(sdk=args.sdk, materials=materials, platform=expected, arm64_files_checked=len(paths),
                   dependencies=dependencies, physical_runtime_verified=False)
     (build / 'platform-audit.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'PASS: {len(paths)} ARM64 files have platform {expected}; system-only dependencies. '
+    print(f'PASS: {materials} prepared materials, {len(paths)} ARM64 files have platform {expected}; system-only dependencies. '
           'This does not establish on-device execution.')
 
 

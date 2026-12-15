@@ -53,7 +53,7 @@ int main() {
         effect(34,P::Window);
         table[36]=active; assert(sample()==P::Window);
         table[35]=active; assert(sample()==P::Unknown);
-        table[35]=0;
+        effect(35,P::LitWindow);
         effect(15,P::DefaultStatic);
         table[22]=table[27]=table[37]=table[15];
         assert(sample()==P::DefaultStatic);
@@ -65,7 +65,9 @@ int main() {
         effect(41,P::Masked);
         for (unsigned i=42;i<=47;++i)
             effect(i,i==43 || i==47 ? P::AlphaVisibility : P::Visibility);
-        effect(40,P::Unknown);
+        effect(25,P::Water);
+        effect(40,P::Texture);
+        effect(39,P::Unknown);
         active=20;
         table[10]=20; assert(sample()==P::Unknown);
         renderer=sizeof mem; assert(sample()==P::Unknown);

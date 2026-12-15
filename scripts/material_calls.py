@@ -1,4 +1,4 @@
-"""Replace the Zoom player's single-pass FX calls in the Mac compilation unit."""
+"""Replace the Zoom player's single-pass FX calls in the Apple compilation unit."""
 import hashlib
 
 
@@ -61,3 +61,11 @@ def direct_material_calls(source):
             raise ValueError(f'Changed material instructions at {start}')
         source = source[:first] + body + source[last:]
     return source
+
+
+if __name__ == '__main__':
+    import sys
+    from pathlib import Path
+    source, output = map(Path, sys.argv[1:])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(direct_material_calls(source.read_text()))

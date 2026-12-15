@@ -1,6 +1,4 @@
 #include "content_texture.h"
-#include "effect_scope.h"
-#include "effect_field.h"
 #include "effect_registers.h"
 #include "material_registers.h"
 #include "d3d9_bridge.h"
@@ -82,13 +80,7 @@ std::unordered_map<uint32_t,Object> objects;
 // redundant-call filter, HUD recording) name something else. Creating objects does not invalidate anything (the
 // game creates and releases dynamic buffers every frame; each bump used to empty every cache).
 std::atomic<uint64_t> handlesRetiredEpoch{0};
-// Learned draw records (src/runtime/world_cull.c) remember which texture object each recorded SetTexture bound.
-// After a world section loads, the game recreates its textures, often at reused guest handles: the records
-// compare serials (nfsD3dObjectSerial) whenever textureChurn moved, so a stale record is relearned instead of
-// replaying a handle that now names another texture, or a vertex buffer.
-std::atomic<uint32_t> textureChurn{0};  // texture objects created or retired so far
 uint32_t nextObjectSerial=1;            // under objectsMutex
-bool isTextureKind(Kind kind){return kind==Kind::Texture||kind==Kind::Cube||kind==Kind::VolumeTexture;}
 std::map<GraphicsObject*,uint32_t> addresses;
 void* guestBase;
 uint32_t (*allocateGuest)(uint32_t);
@@ -134,7 +126,6 @@ uint32_t wrap(GraphicsObject* native,Kind kind){
 #endif
     if (fo2scene::tracking() && (kind==Kind::VertexBuffer || kind==Kind::IndexBuffer))
         fo2scene::resources.retire(guestObject);
-    if(isTextureKind(kind))textureChurn.fetch_add(1,std::memory_order_release);
     addresses.emplace(native,guestObject);return guestObject;
 }
 // Validate the handle kind before downcasting its host object.
@@ -182,7 +173,6 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
 #endif
     if (fo2scene::tracking() && (found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer))
         fo2scene::resources.retire(address);
-    if(isTextureKind(found->second.kind))textureChurn.fetch_add(1,std::memory_order_release);
     if(found->second.staging.guest)freeGuest(found->second.staging.guest);
     freeGuest(address);addresses.erase(found->second.native);objects.erase(found);handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
     bool lastChild=false;
@@ -194,14 +184,6 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
     release(native);
     if(lastChild)retireGuestObject(parent,release);
 }
-}  // namespace
-extern "C" uint32_t nfsD3dTextureChurn(){return textureChurn.load(std::memory_order_acquire);}
-// 0 = no such guest object
-extern "C" uint32_t nfsD3dObjectSerial(uint32_t handle){
-    std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-    auto found=objects.find(handle);return found==objects.end()?0u:found->second.serial;
-}
-namespace {
 void attachTextureSurface(uint32_t texture,uint32_t surface){
     if(!surface)return;
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
@@ -651,37 +633,6 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
     if(call(2,58,handle,D3DRS_CULLMODE,out) || guest[out/4]!=D3DCULL_CW ||
        objects.size()!=1 || !rt::blockViewports.empty())
         throw std::runtime_error("State snapshot ordering or retirement failed");
-    {
-        fo2guest::EffectScope scope{};
-        scope.count=3;
-        for (unsigned i=0;i<scope.count;++i) {
-            call(2,59,handle,D3DSBT_ALL,out);
-            scope.handles[i]=guest[out/4];
-        }
-        auto bad=scope;
-        bad.handles[2]=handle; // Fail on the last part, without emitting a prefix.
-        const auto before=rt::head.load();
-        if (rt::queueEffectScope(bad) || rt::head!=before)
-            throw std::runtime_error("Partial effect capture escaped validation");
-        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_NONE);
-        const auto start=rt::head.load();
-        if (rt::queueEffectScope(scope)!=objects.at(scope.handles[2]).descriptor || rt::head!=start+2 ||
-            rt::queue[start].op!=rt::OpMaterialPass || rt::queue[start+1].op!=rt::OpStateBlock)
-            throw std::runtime_error("Effect capture was not atomic");
-        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_CW);
-        scope.restore=true;
-        std::swap(scope.handles[0],scope.handles[2]);
-        if (rt::queueEffectScope(scope)!=objects.at(scope.handles[2]).descriptor)
-            throw std::runtime_error("Effect restore lost its final descriptor");
-        for (unsigned i=0;i<scope.count;++i) call(11,2,scope.handles[i]);
-        consume();
-        if (call(2,58,handle,D3DRS_CULLMODE,out) || guest[out/4]!=D3DCULL_NONE ||
-            objects.size()!=1 || !rt::blockViewports.empty())
-            throw std::runtime_error("Effect scope failed after ordered retirement");
-        call(2,57,handle,D3DRS_CULLMODE,D3DCULL_CW);
-        consume();
-        std::puts("[Metal check] Warm effect scope, atomic decline and ordered retirement passed");
-    }
     {
         const auto start=rt::head.load();
         const auto data=allocateGuest(16);
@@ -1221,7 +1172,7 @@ bool tryQueueGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* argumen
 #if defined(FO2_METAL) && defined(NFS_R36S)
 static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
     if (!rt::enabled || !rt::deviceNative || handle!=rt::deviceHandle || !rt::shadow ||
-        rt::hudRecording || rt::capActive || (!allowRecording && rt::recordingBlock) || fo2scene::unavailable.load()) return false;
+        (!allowRecording && rt::recordingBlock) || fo2scene::unavailable.load()) return false;
     if (rt::deviceHandleEpoch==handlesRetiredEpoch.load(std::memory_order_acquire)) return true;
     auto device=rt::cachedObject(handle);
     return device && device->kind==Kind::Device && device->native==rt::deviceNative && device->serial==rt::deviceSerial;
@@ -1231,18 +1182,18 @@ static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
 // queueDeviceCall. Metal pass boundaries follow render targets and clears.
 // Preserve the lifted table register and leave capture paths untouched.
 uint32_t fo2SceneBoundary(uint32_t device) {
-    return !rt::passMode && sceneDeviceCurrent(device) ? rt::deviceDescriptor : 0;
+    return sceneDeviceCurrent(device) ? rt::deviceDescriptor : 0;
 }
 
 uint32_t fo2ClearFrame(uint32_t device,uint32_t flags,uint32_t color,uint32_t depthBits) {
-    if (rt::passMode || !rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
     fo2render::ClearRegion region{0,flags,color,0,0};
     std::memcpy(&region.depth,&depthBits,sizeof region.depth);
     return rt::queueClear(rt::commandContext,region,0,true) ? rt::deviceDescriptor : 0;
 }
 
 uint32_t fo2PresentFrame(uint32_t device,void (*begin)()) {
-    if (rt::passMode || !rt::deviceDescriptor || !sceneDeviceCurrent(device) ||
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(device) ||
         deviceResetPending || !hostWindow.load()) return 0;
     const auto table=rt::deviceDescriptor;
     begin();
@@ -1303,7 +1254,7 @@ uint32_t guestSurfaceBitmap(uint32_t handle,const fo2guest::BitmapRect* crop,std
 }
 
 uint32_t fo2SetupWords(uint32_t handle,uint32_t table,uint32_t method) {
-    if (!rt::enabled || !table || rt::passMode || rt::hudRecording || rt::capActive ||
+    if (!rt::enabled || !table ||
         (rt::recordingBlock && method!=60) || fo2scene::unavailable.load()) return 0;
     auto* obj=rt::cachedObject(handle);
     if (!obj || !obj->references || obj->descriptor!=table) return 0;
@@ -1358,7 +1309,7 @@ uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
 }
 
 uint32_t fo2SurfaceWords(uint32_t handle,uint32_t table,uint32_t method) {
-    if (!rt::enabled || !table || rt::passMode || rt::hudRecording || rt::capActive ||
+    if (!rt::enabled || !table ||
         rt::recordingBlock || fo2scene::unavailable.load()) return 0;
     auto* obj=rt::cachedObject(handle);
     if (!obj || obj->descriptor!=table) return 0;
@@ -1436,7 +1387,7 @@ uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args) {
 // The high word restores EBP for register calls or advances ESP for
 // split calls. Zero declines before touching any lock or upload state.
 uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,bool direct) {
-    if (!rt::enabled || rt::passMode || rt::hudRecording || rt::capActive || rt::recordingBlock ||
+    if (!rt::enabled || rt::recordingBlock ||
         fo2scene::unavailable.load()) return 0;
     auto* obj=rt::cachedObject(args[0]);
     if (!obj || !obj->descriptor || (!direct && table!=obj->descriptor)) return 0;
@@ -1494,9 +1445,6 @@ uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words
     auto* obj=rt::cachedObject(args[0]);
     if (!obj || uint32_t(obj->kind)!=kind) throw std::runtime_error("Invalid graphics receiver");
     fo2guest::inventory::record(fo2guest::inventory::Route::sync,kind,method);
-    if (rt::hudRecording) rt::hudRecordInvalidate();
-    if (rt::passMode==2) rt::passConflict=true;
-    if (rt::capActive) rt::capBad=true;
     if (method==2) {
         *words=1;
         if (kind==5) rt::plainSurfaces.erase(args[0]);
@@ -1588,33 +1536,10 @@ bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor) {
     return obj && obj->references && obj->descriptor==descriptor;
 }
 
-bool fo2EvaluatingPass() {
-    return rt::evaluatingEffect && !rt::passMode && !rt::recordingBlock && !rt::evalProbe.expected.method;
-}
-
-bool fo2AcceptEffectPass(uint32_t device) {
-    if (device && sceneDeviceCurrent(device)) return true;
-    ++rt::effectPassStats.declined;
-    return false;
-}
-
-void fo2CountEffectSequence(uint32_t count) {
-    ++rt::effectPassStats.runs;
-    rt::effectPassStats.entries+=count;
-}
-
-extern "C" void fo2_finish_effect_pass(int shader,int verify,int matched) {
-    auto& stats=rt::effectPassStats;
-    if (shader) ++stats.shaders;
-    else ++stats.lists;
-    if (!matched) ++stats.mismatch;
-    else if (verify) ++stats.verified;
-}
-
 uint32_t fo2SubmitMaterialRegisters(uint32_t device,const fo2guest::MaterialRegisters& bank,bool verify) {
     auto& stats=rt::materialRegisterStats;
-    if (rt::passMode || !sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 ||
-        rt::materialProbe.device || rt::evalProbe.expected.method) {
+    if (!sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 ||
+        rt::materialProbe.device || rt::registerProbe.device) {
         ++stats.declined;
         return 0;
     }
@@ -1652,15 +1577,14 @@ extern "C" void fo2_verify_material_registers(uint32_t cx,uint32_t dx,uint32_t a
 
 uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& bank,bool verify) {
     auto& stats=rt::registerStats;
-    if (rt::passMode || !sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 || rt::evalProbe.expected.method) {
+    if (!sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 || rt::registerProbe.device) {
         ++stats.rejected;
         return 0;
     }
     const auto descriptor=rt::deviceDescriptor;
-    fo2guest::EffectField field{94,{device,bank.first,bank.address,bank.count}};
     if (verify) {
-        rt::evalProbe={field,(uint64_t(bank.dx)<<32)|descriptor};
-        rt::evalProbe.bank=bank;
+        rt::registerProbe={device,(uint64_t(bank.dx)<<32)|descriptor};
+        rt::registerProbe.bank=bank;
     } else {
         // The guest can still observe its scratch block after the call.
         std::memcpy(pointer(bank.address),bank.data.data(),bank.count*16);
@@ -1672,78 +1596,11 @@ uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& ban
 }
 
 extern "C" void fo2_verify_effect_registers(uint32_t cx,uint32_t dx,uint32_t ax,uint32_t stack) {
-    auto& probe=rt::evalProbe;
+    auto& probe=rt::registerProbe;
     if (probe.calls==1 && probe.matched && !ax && probe.registers==((uint64_t(dx)<<32)|cx) &&
         (probe.bank.first || stack==probe.bank.address)) ++rt::registerStats.verified;
     else ++rt::registerStats.mismatch;
     probe={};
-}
-
-static thread_local uint32_t expectedNestedPass=0;
-extern "C" void fo2_verify_nested_pass(uint32_t target) {
-    if (!expectedNestedPass) return;
-    if (expectedNestedPass==target) ++rt::evalStats.verified;
-    else ++rt::evalStats.mismatch;
-    expectedNestedPass=0;
-}
-
-uint64_t fo2SubmitEffectField(const fo2guest::EffectField& field,bool verify,const float* literal) {
-    auto& stats=rt::evalStats;
-    if (field.nestedPass && !expectedNestedPass && sceneDeviceCurrent(field.args[0])) {
-        ++stats.nested;
-        if (verify) {
-            expectedNestedPass=field.nestedPass;
-            return 2;
-        }
-        ++stats.native;
-        // A zero low word distinguishes a pass address from setter registers.
-        return uint64_t(field.nestedPass)<<32;
-    }
-    if (!field.method || !rt::deviceDescriptor || !sceneDeviceCurrent(field.args[0])) {
-        ++stats.original;
-        return 0;
-    }
-    const auto registers=field.registers(rt::deviceDescriptor);
-    if (verify) {
-        rt::evalProbe={field,registers};
-        if (literal) {
-            rt::evalProbe.bank.count=1;
-            std::memcpy(rt::evalProbe.bank.data.data(),literal,16);
-        }
-    } else if (literal) {
-        rt::queueParameters(field.method==94,field.args[1],1,literal,rt::commandContext);
-        ++stats.native;
-    } else {
-        uint32_t count=0;
-        if (!rt::queueState(fo2guest::stateMethod(field.method),field.method,field.args.data(),
-                            &count,rt::commandContext)) {
-            ++stats.original;
-            return 0;
-        }
-        if (field.passAddress) write(field.passAddress,field.passFlags);
-        ++stats.native;
-    }
-    switch (field.method) {
-    case 57: ++stats.raster; break;
-    case 69: ++stats.sampler; break;
-    case 65: ++stats.texture; break;
-    case 92: case 107: ++stats.program; break;
-    case 94: case 109: ++stats.constants; break;
-    }
-    return verify ? 1 : registers;
-}
-
-extern "C" void fo2_verify_effect_field(uint32_t cx,uint32_t dx,uint32_t ax) {
-    auto& p=rt::evalProbe;
-    uint32_t passFlags=0;
-    if (p.expected.passAddress) std::memcpy(&passFlags,pointer(p.expected.passAddress),4);
-    if (passFlags==p.expected.passFlags && p.calls==1 && p.matched && !ax && p.registers==((uint64_t(dx)<<32)|cx)) {
-        ++rt::evalStats.verified;
-    } else if (++rt::evalStats.mismatch<=4) {
-        std::fprintf(stderr,"[FO2 EVAL mismatch] method=%u calls=%u match=%u ax=%x dx:cx=%x:%x expected=%x:%x\n",
-                     p.expected.method,p.calls,unsigned(p.matched),ax,dx,cx,uint32_t(p.registers>>32),uint32_t(p.registers));
-    }
-    p={};
 }
 
 bool fo2ComparePackedShader(uint32_t handle,bool vertex,const std::vector<uint32_t>& code) {
@@ -1765,22 +1622,10 @@ uint32_t fo2CreatePackedShader(bool vertex,const std::vector<uint32_t>& code) {
     return backendCreatePixelShader(code.data(),&shader) ? 0 : wrap(shader,Kind::PixelShader);
 }
 
-bool fo2StartMaterialPass() {
-    if (!rt::materialPacketsEnabled() || rt::passMode || !sceneDeviceCurrent(rt::deviceHandle) || !rt::commandContext) return false;
-    rt::evaluatingEffect=true;
-    return true;
-}
-extern "C" void fo2_finish_material_pass() { rt::evaluatingEffect=false; }
-
-uint32_t fo2QueueEffectScope(const fo2guest::EffectScope& scope) {
-    if (rt::passMode || !sceneDeviceCurrent(rt::deviceHandle)) return 0;
-    return rt::queueEffectScope(scope);
-}
-
 bool fo2QueueBlock(uint32_t method,const uint32_t* args) {
     // Capture/Apply validate the block handle in queueBlock. Finish must
     // be allowed to close an active recording on the current device.
-    if (rt::passMode || !sceneDeviceCurrent(method<=5 ? rt::deviceHandle : args[0],method==61)) return false;
+    if (!sceneDeviceCurrent(method<=5 ? rt::deviceHandle : args[0],method==61)) return false;
     uint32_t count=0;
     if (!rt::queueBlock(method,args,&count,nullptr)) return false;
     ++rt::stateStats.directBlocks;
@@ -1792,7 +1637,7 @@ bool fo2QueueState(uint32_t method,const uint32_t* args) {
     // them against live state. Restrict this to fields without live mirrors.
     const bool recordable=method==57 || method==65 || method==69 || method==87 ||
                           method==92 || method==94 || method==107 || method==109;
-    if (rt::passMode || !sceneDeviceCurrent(args[0],recordable)) return false;
+    if (!sceneDeviceCurrent(args[0],recordable)) return false;
     uint32_t count=0;
     if (!rt::queueState(fo2guest::stateMethod(method),method,args,&count,rt::commandContext)) return false;
     ++rt::stateStats.direct;
@@ -1824,7 +1669,7 @@ uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,int direct) {
 }
 
 uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint32_t stride) {
-    if (rt::passMode || !rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
     auto* buffer=rt::cachedObject(handle);
     if (handle && (!buffer || !buffer->geometry ||
         buffer->kind!=(indices ? Kind::IndexBuffer : Kind::VertexBuffer))) return 0;
@@ -1858,7 +1703,9 @@ uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint
 
 uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& batch) {
     const auto stride=rt::streamBind[0][2];
-    if (!fo2scene::materialRoutes().accepts(stride)) return 0;
+    if (batch.program==fo2scene::GroupProgram::Water) {
+        if (stride!=16) return 0;
+    } else if (!fo2scene::materialRoutes().accepts(stride)) return 0;
     if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
     // Silhouettes and overlays may be orthographic. The render thread
     // verifies program IDs, declaration and bound targets in queue order.
@@ -1881,11 +1728,12 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
 }
 
 extern bool fo2MetalRaceActive();
+extern void fo2MetalSetRaceActive(bool);
 extern "C" int fo2_skip_guest_post() {
     static const bool enabled=fo2scene::postEnabled(std::getenv("FO2_SCENE_DIRECT_POST"),
         std::getenv("FO2_SCENE_HDR"),std::getenv("FO2_SCENE_UNIFIED"),std::getenv("FO2_SCENE_SHADOWS"));
     if (!enabled || !rt::enabled || !fo2scene::live() || fo2_rt_scene_enabled ||
-        rt::hudRecording || rt::recordingBlock || rt::capActive || fo2scene::unavailable.load()) return 0;
+        rt::recordingBlock || fo2scene::unavailable.load()) return 0;
     const bool bypass=rt::postGates[rt::arenaIndex].claim(!rt::postFailed && fo2MetalRaceActive() &&
         fo2RaceSceneVisible() && !fo2render::reflectionRTEnabled());
     if (fo2scene::coverage::enabled()) {
@@ -1900,7 +1748,7 @@ extern "C" int fo2_skip_guest_post() {
 }
 
 bool fo2QueueScene(fo2scene::Packet&& packet) {
-    if (!rt::enabled || rt::hudRecording || rt::capActive || !rt::deviceNative ||
+    if (!rt::enabled || !rt::deviceNative ||
         fo2scene::unavailable.load() || packet.items.empty()) return false;
     if (rt::deviceHandleEpoch!=handlesRetiredEpoch.load(std::memory_order_acquire)) {
         auto device=rt::cachedObject(rt::deviceHandle);
@@ -1941,6 +1789,11 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
             if (obj && obj->kind==Kind::Texture) images.leaves[i]=obj->sceneImage;
         }
     }
+    // Race capture can submit the entire first frame between two host
+    // input polls. Publish visibility before the first scene packet so
+    // the producer and consumer agree on the native post pass.
+    if (groups.empty() && !fo2MetalRaceActive() && fo2RaceSceneVisible())
+        fo2MetalSetRaceActive(true);
     auto& gate=rt::postGates[rt::arenaIndex];
     if (packet.material.baseColor && packet.lighting.valid) gate.scheduled=true;
     groups.push_back({std::move(packet),std::move(images),&gate});

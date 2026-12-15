@@ -8,6 +8,8 @@ enum class LitMaterial { None, Texture, Window, Diffuse, Specular, Lamp, Driver,
 inline LitMaterial validateLighting(LitMaterial kind,bool write,bool blend,bool test) {
     using K=LitMaterial;
     switch (kind) {
+        case K::Texture: return write!=blend && (write || test) ? kind : K::None;
+        case K::Window: return write && blend && test ? kind : K::None;
         case K::Driver:
         case K::Lamp:
         case K::Directional: return !write && blend && !test ? kind : K::None;
@@ -27,8 +29,8 @@ inline bool diffuseProgram(uint64_t vs,size_t vsBytes,uint64_t ps,size_t psBytes
 // UV. Directional uses vertex lighting only. The lamp adds an emissive texture.
 inline LitMaterial litProgram(uint64_t vs,size_t vsBytes,uint64_t ps,size_t psBytes,
                               bool write,bool blend,bool test) {
-    if (write && !blend && !test && vs==0x15b156ecb7de10aaull && vsBytes==60 &&
-        ps==0x72ff24ebd721eea8ull && psBytes==28) return LitMaterial::Texture;
+    if (vs==0x15b156ecb7de10aaull && vsBytes==60 &&
+        ps==0x72ff24ebd721eea8ull && psBytes==28) return validateLighting(LitMaterial::Texture,write,blend,test);
     if (write && blend && test && vs==0x5a49d70dac0475aaull && vsBytes==512 &&
         ps==0xb20adcd636eb7f43ull && psBytes==128) return LitMaterial::Window;
     if (vs==0x70ed53dd92a2bd92ull && vsBytes==244 && ps==0x07aeaa6f7e326bf5ull && psBytes==144)

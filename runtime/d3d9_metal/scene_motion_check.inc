@@ -91,6 +91,7 @@ void Renderer::checkSceneMotion() {
     sample(true,false,1);
     if (sample(false,false,1)!=0) throw error("TAA camera cut");
     std::puts("[Metal check] TAA: reprojection, depth rejection, camera cuts and alpha passed");
+#if !TARGET_OS_SIMULATOR
     if ([MTLFXTemporalScalerDescriptor supportsDevice:impl->device]) {
         // Use the real scaler and a private output, then transfer to the
         // guest backbuffer. A reset must discard the previous solid color.
@@ -130,5 +131,6 @@ void Renderer::checkSceneMotion() {
         }
         std::puts("[Metal check] MetalFX: upscale, reset, resize and backbuffer transfer passed");
     }
+#endif
   }
 }

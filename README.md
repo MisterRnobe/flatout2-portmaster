@@ -74,9 +74,9 @@ work/venv/bin/python scripts/check_ios_build.py
 work/venv/bin/python scripts/ios_device.py checks --device YOUR_IPHONE_UDID
 ```
 
-The Mac player and packaged app run without a DLL file. Keep the original `d3dx9_30.dll` in the build input for lifting, material preparation and `--check-runtime`. iOS still needs the file.
+The macOS and iOS players omit the lifted D3DX code and run without a DLL file, including `--check-runtime`. Keep the original `d3dx9_30.dll` for lifting and material preparation on the Mac. The build creates a separate local compiler beside the player. Run `./work/metal/fo2-metal-effects gamedata --check-runtime` for the additional D3DX compiler tests.
 
-The runtime and Metal checks exercise guest memory, lifted D3DX, GPU rendering and SSR. The iOS build audit checks the platform and architecture of the executable and objects. The iOS guide includes separate tests for the launcher, an isolated race and physical-device acceptance.
+The runtime and Metal checks exercise guest memory, GPU rendering and SSR. The iOS build audit checks the platform and architecture of the executable and objects. The iOS guide includes separate tests for the launcher, an isolated race and physical-device acceptance.
 
 Keep game files, saves, generated source and build outputs out of Git.
 

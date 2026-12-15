@@ -35,6 +35,11 @@ struct OverlayParameters {
   std::array<float,4> visibility{}, filterWeight{};
 };
 
+struct alignas(16) WaterParameters {
+  float clip[4][4], eye[4], time[4], waves[2][4], encoding[4], frustum[4][4];
+};
+static_assert(sizeof(WaterParameters)==13*16);
+
 struct alignas(16) SpriteParameters {
   float clip[4][4];
   float tint[4]={1,1,1,1};

@@ -22,6 +22,13 @@ int main() {
             same(old.overlay(Overlay(i)),material.overlay(Overlay(i)));
         for (unsigned i=1;i<=unsigned(Sprite::Modulate);++i)
             same(old.sprite(Sprite(i)),material.sprite(Sprite(i)));
+        auto water=material.water();
+        assert(!std::memcmp(water.clip,vs.data(),sizeof water.clip));
+        assert(!std::memcmp(water.eye,vs.data()+8*4,sizeof water.eye));
+        assert(!std::memcmp(water.time,vs.data()+14*4,sizeof water.time));
+        assert(!std::memcmp(water.waves,vs.data()+64*4,sizeof water.waves));
+        assert(!std::memcmp(water.encoding,vs.data()+66*4,sizeof water.encoding));
+        assert(!std::memcmp(water.frustum,vs.data()+80*4,sizeof water.frustum));
         same(old.driver(),material.driver());
         same(old.mask(),material.mask());
         same(old.driverIntensity(),material.driverIntensity());
