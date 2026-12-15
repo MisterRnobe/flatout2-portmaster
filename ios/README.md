@@ -57,10 +57,12 @@ Choose a bundle ID available to your team. Reuse the installed app's bundle ID
 and signing team to keep its saves when updating.
 
 `work/ios/dist/FlatOut2-full.ipa` is a development-signed package for registered
-devices. It contains the EXE, prepared material pack, manifest, listed BFS archives and game icon.
+devices. It contains the EXE, prepared material and content packs, manifest, listed BFS archives and game icon.
 The build runs the local Mac compiler in `work/production/fo2-effects`,
 building it first if missing. The original DLL stays on the Mac. Each SDK
-gets its own `fo2-materials.bin` under `work/ios/<sdk>`. Rebuild the compiler
+gets its own `fo2-materials.bin` and `fo2-content.bin` under `work/ios/<sdk>`.
+See [portable content](../docs/scene-preview.md#portable-content-pack-121)
+for texture profiles and the renderer interface. Rebuild the compiler
 with `python3 scripts/build_macos.py --production` after changing the offline
 material format or converter.
 The game reads those files directly from the signed app bundle. The normal

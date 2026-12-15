@@ -65,6 +65,7 @@ def package(output):
         folder.mkdir(parents=True, exist_ok=True)
     engine = macos/'fo2'
     copy(ROOT/'work/production/fo2', engine)
+    copy(ROOT/'work/production/fo2-content.bin', resources/'fo2-content.bin')
     copy(ROOT/'work/production/fo2-materials.bin', resources/'fo2-materials.bin')
     for source, name in [(ROOT/'work/portable-sdk/lib/libSDL2-2.0.0.dylib', 'libSDL2-2.0.0.dylib'),
                          (ROOT/'work/portable-sdk/lib/libSDL3.0.dylib', 'libSDL3.dylib'),

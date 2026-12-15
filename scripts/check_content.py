@@ -40,22 +40,27 @@ def check(path):
             data = read(key)
             if kind == MESH:
                 n, draws, materials = struct.unpack_from('<3I', data)
-                require(len(data) == 12+48*n+32*draws, 'mesh size')
+                require(0 < n <= 256 and 0 < draws <= 4096 and 0 < materials <= 1024 and
+                        len(data) == 12+48*n+32*draws, 'mesh size')
                 refs = list(struct.iter_unpack('<4I32s', data[12:12+48*n]))
-                require(all(ref in entries for ref in refs), 'mesh references')
+                require(all(ref in entries and ref[0] in (VERTICES, INDICES) for ref in refs),
+                        'mesh references')
+                require(sum(entries[ref][1] for ref in refs) <= 32 << 20, 'mesh stream budget')
                 indices = {i: memoryview(read(ref)).cast('H') for i, ref in enumerate(refs)
                            if ref[0] == INDICES}
                 for mat, vb, first, nv, ib, start, ni, strip in struct.iter_unpack('<8I', data[12+48*n:]):
                     require(mat < materials and vb < n and refs[vb][0] == VERTICES and
-                            first+nv <= refs[vb][3] and ib in indices and ni >= 3 and
+                            nv and first+nv <= refs[vb][3] and ib in indices and ni >= 3 and
+                            (strip or ni % 3 == 0) and
                             start+ni <= len(indices[ib]) and strip in (0, 1), 'draw')
                     selected = indices[ib][start:start+ni]
                     require(first <= min(selected) and max(selected) < first+nv, 'vertex range')
                     surfaces += 1
             elif kind in (VERTICES, INDICES):
-                require(len(data) == a*c and digest(data) == source, 'stream')
+                layouts = ((2, 0),) if kind == INDICES else ((12, 2), (32, 0x112), (36, 0x152))
+                require((a, b) in layouts and len(data) == a*c and digest(data) == source, 'stream')
             elif kind == RGBA:
-                require(a in (1, 3, 5) and len(data) == b*c*4, 'pixels')
+                require(a in (1, 3, 5) and 0 < b <= 2048 and 0 < c <= 2048 and len(data) == b*c*4, 'pixels')
             else:
                 require(kind == MATERIAL and programs.get(source) == data, 'program')
     return count, surfaces

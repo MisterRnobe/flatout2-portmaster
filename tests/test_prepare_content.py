@@ -1,13 +1,24 @@
+import json
 import struct
+import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import levels, model, MESH, VERTICES, INDICES
+from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER
+from check_content import check
 
 
 class AssetsTest(unittest.TestCase):
+    def test_portable_model_reader(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work)/'check_model'
+            subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
+                            '-o', exe], check=True)
+            subprocess.run([exe, work], check=True)
+
     def test_dds_mips(self):
         header = bytearray(128)
         struct.pack_into('<4sI', header, 0, b'DDS ', 124)
@@ -18,11 +29,44 @@ class AssetsTest(unittest.TestCase):
         self.assertFalse(list(levels(data[:129])))
         self.assertFalse(list(levels(b'invalid')))
 
+    def test_face_order_and_texture_profiles(self):
+        header = bytearray(128)
+        struct.pack_into('<4sI', header, 0, b'DDS ', 124)
+        struct.pack_into('<5I', header, 12, 4, 4, 0, 0, 3)
+        header[84:88] = b'DXT5'
+        struct.pack_into('<I', header, 112, 0x200 | 0x400 | 0x800)
+        data = bytes(header) + b''.join(bytes([i])*16 for i in range(6))
+        self.assertEqual([(w, h, b[0]) for _, w, h, b in levels(data, 2)],
+                         [(2, 2, 1), (1, 1, 2), (2, 2, 4), (1, 1, 5)])
+        self.assertFalse(list(levels(data, 0)))
+        self.assertFalse(list(levels(data[:-1])))
+        self.assertEqual(len(list(levels(data))), 6)
+
     def geometry(self, last=3, material=0, offset=32):
         return (struct.pack('<2I', 0x20000, 1) + b'MATCbody\0' + bytes(119) +
                 struct.pack('<6I', 2, 1, 0, 4, 32, 0x112) + bytes(128) +
                 struct.pack('<3I3H', 2, 0, 3, 1, 2, last) +
                 struct.pack('<13I', 1, 0, material, 3, 0x112, 1, 4, 3, 2, 0, offset, 1, 0))
+
+    def test_position_only_and_catalog(self):
+        blob = (struct.pack('<2I', 0x20000, 1) + b'MATCpanel\0' + bytes(116) + b'skin1.tga\0\0\0' +
+                struct.pack('<6I', 2, 1, 0, 3, 12, 2) + bytes(36) +
+                struct.pack('<3I3H', 2, 0, 3, 0, 1, 2) +
+                struct.pack('<13I', 1, 0, 0, 3, 2, 1, 4, 3, 2, 0, 0, 1, 0))
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            pack, catalog = folder/'a.bin', folder/'a.json'
+            archive = (struct.pack('<6I', 0x31736662, 0, 48, 1, 0, 24) +
+                       struct.pack('<6I', 0, 48, len(blob), len(blob), 0, 15) + blob)
+            (folder/'data.bfs').write_bytes(archive)
+            build(folder, pack, 0, catalog)
+            self.assertEqual(check(pack), (3, 1))
+            meta = json.loads(catalog.read_text())
+            self.assertEqual(meta['directory_sha256'], HEADER.unpack_from(pack.read_bytes())[2].hex())
+            self.assertEqual(meta['models'], [dict(archive='data.bfs', key='0000000f',
+                             source=digest(blob).hex(), slots=[dict(name='panel', textures=['skin1.tga', '', ''])])])
+            with self.assertRaises(ValueError):
+                build(folder, pack, 0, pack)
 
     def test_surface_ranges(self):
         records = model(self.geometry())

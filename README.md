@@ -74,6 +74,11 @@ work/venv/bin/python scripts/check_ios_build.py
 work/venv/bin/python scripts/ios_device.py checks --device YOUR_IPHONE_UDID
 ```
 
+Both Apple builds generate `fo2-content.bin` from local archives. The
+[portable FAC1 reader and model catalog](docs/scene-preview.md#portable-content-pack-121)
+are also usable from a separate C++17 renderer. Use `--content-max-side 0`
+to omit predecoded texture levels on storage-constrained targets.
+
 The macOS and iOS players omit the lifted D3DX code and run without a DLL file, including `--check-runtime`. Keep the original `d3dx9_30.dll` for lifting and material preparation on the Mac. The build creates a separate local compiler beside the player. Run `./work/metal/fo2-metal-effects gamedata --check-runtime` for the additional D3DX compiler tests.
 
 The runtime and Metal checks exercise guest memory, GPU rendering and SSR. The iOS build audit checks the platform and architecture of the executable and objects. The iOS guide includes separate tests for the launcher, an isolated race and physical-device acceptance.

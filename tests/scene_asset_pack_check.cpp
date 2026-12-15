@@ -32,6 +32,13 @@ int main() {
         Pack pack(path.c_str(),checksum);
         assert(!pack.empty());
         assert((pack.read(key,4)==Bytes{42,0,0,0}));
+        uint8_t blocks[16]{};
+        blocks[8]=33; // Padding after a complete DXT1 block isn't part of the key.
+        assert((pack.texture(1,1,1,blocks,sizeof blocks)==Bytes{42,0,0,0}));
+        assert(pack.texture(1,1,1,blocks,7).empty());
+        assert(pack.texture(1,2,1,blocks,8).empty());
+        blocks[0]=1;
+        assert(pack.texture(1,1,1,blocks,8).empty());
         assert(pack.read(key,3).empty());
         assert(pack.read({RGBA,3,1,1,{}},4).empty());
     }

@@ -22,7 +22,7 @@ CASES = {
 }
 
 
-def run_case(name, player, output):
+def run_case(name, player, output, verify_content=False):
     level, settings = CASES[name]
     session = output / name
     session.mkdir()
@@ -42,6 +42,8 @@ def run_case(name, player, output):
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if verify_content:
+            env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -80,6 +82,10 @@ def run_case(name, player, output):
         'program comparison': not re.search(r'\[FO2 GROUPS\].*mismatches=[1-9]', text),
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text,
     }
+    if verify_content:
+        hits = text.count('[FO2 CONTENT] rgba ')
+        checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
+        print(f'{name}: {hits} verified RGBA uploads', flush=True)
     if name == 'rocket':
         checks.update(reset=re.search(r'\[FO2 RESET\].*held=1', text),
                       fade=re.search(r'\[FO2 LIT\].*faded_paint=[1-9].*faded_driver=[1-9]', text),
@@ -97,11 +103,12 @@ def run_case(name, player, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES, action='append')
+    parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixel hits')
     args = parser.parse_args()
     player = ROOT / 'work/production/fo2'
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output) for case in dict.fromkeys(args.case or CASES)]
+    results = [run_case(case, player, output, args.verify_content) for case in dict.fromkeys(args.case or CASES)]
     return 0 if all(results) else 1
 
 

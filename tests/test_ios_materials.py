@@ -25,6 +25,7 @@ class IOSMaterials(unittest.TestCase):
             (self.game / name).touch()
         self.assets = game_files(self.game)
         self.original = self.root / 'fo2-materials.bin'
+        (self.game / 'fo2-content.bin').write_bytes(b'FAC1')
         self.pack = self.game / self.original.name
         self.original.write_bytes(struct.pack('<4sI32s', b'FMT1', 1, bytes(32)) + b'record')
         self.pack.write_bytes(self.original.read_bytes())
@@ -54,6 +55,12 @@ class IOSMaterials(unittest.TestCase):
         with ZipFile(ipa) as archive:
             self.assertEqual(archive.read('Payload/FlatOut2.app/gamedata/fo2-materials.bin'),
                              self.original.read_bytes())
+            self.assertEqual(archive.read('Payload/FlatOut2.app/gamedata/fo2-content.bin'), b'FAC1')
+        content = self.game / 'fo2-content.bin'
+        content.unlink()
+        with self.assertRaisesRegex(SystemExit, 'Missing files'):
+            package_ipa(self.app, ipa, self.assets)
+        content.write_bytes(b'FAC1')
         self.pack.unlink()
         with self.assertRaisesRegex(SystemExit, 'Missing files'):
             package_ipa(self.app, ipa, self.assets)

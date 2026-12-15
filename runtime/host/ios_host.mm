@@ -563,6 +563,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         setenv("FO2_STARTUP_SURFACE_CACHE_DIR", cache.c_str(), 1);
     }
     gamePath = (fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata").string();
+    setenv("FO2_CONTENT_PACK", (fs::path(gamePath) / "fo2-content.bin").c_str(), 0);
     setenv("FO2_MATERIAL_PACK", (fs::path(gamePath) / "fo2-materials.bin").c_str(), 1);
     resultPath = (documents / "ios-last-result.json").string();
     NSString* stamp=[NSString stringWithFormat:@"%lld-%d",(long long)NSDate.date.timeIntervalSince1970,getpid()];

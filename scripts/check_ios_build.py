@@ -46,6 +46,13 @@ def main():
     expected = 2 if args.sdk == 'iphoneos' else 7
     binary = build / f'Release-{args.sdk}/FlatOut2.app/FlatOut2'
     materials = check_materials(binary.parent, build / 'fo2-materials.bin')
+    from check_content import check
+    import filecmp
+    content = binary.parent / 'gamedata/fo2-content.bin'
+    if not filecmp.cmp(content, build / 'fo2-content.bin', shallow=False):
+        raise ValueError('Stale iOS content pack')
+    entries, draws = check(content)
+    print(f'FAC1: {entries} records, {draws} surface ranges')
     symbols = subprocess.check_output(['nm', str(binary)], text=True)
     for symbol in ('d3dx_recomp_dispatch_table', 'fo2_plan_effect_pass', 'fo2_effect_sequence',
                    'fo2_effect_scope', 'fo2_effect_program', 'fo2_start_material_pass'):

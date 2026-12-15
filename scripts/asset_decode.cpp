@@ -4,7 +4,7 @@
 int main() {
     uint32_t h[4];
     while (std::fread(h,1,sizeof h,stdin)==sizeof h) {
-        if (!h[3] || h[3]>65536 || h[1]>128 || h[2]>128) return 1;
+        if (!h[3] || h[3]>(4u<<20) || h[1]>2048 || h[2]>2048) return 1;
         std::vector<uint8_t> blocks(h[3]);
         if (std::fread(blocks.data(),1,h[3],stdin)!=h[3]) return 1;
         auto rgba=decodeDXT(h[0],h[1],h[2],blocks.data(),blocks.size());

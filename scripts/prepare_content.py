@@ -1,6 +1,7 @@
 """Cook selected assets into a local content-addressed, backend-independent pack."""
 import argparse
 import hashlib
+import json
 import re
 from pathlib import Path
 import struct
@@ -18,7 +19,7 @@ def digest(data):
     return hashlib.sha256(data).digest()
 
 
-def records(path):
+def archive_entries(path):
     size = path.stat().st_size
     with path.open('rb') as f:
         magic, _, data, count, _, table = struct.unpack('<6I', f.read(24))
@@ -27,7 +28,7 @@ def records(path):
             raise ValueError(f'Bad BFS index in {path}')
         f.seek(table)
         entries = f.read(count*24)
-        for flags, offset, raw, packed, _, _ in struct.iter_unpack('<6I', entries):
+        for flags, offset, raw, packed, _, key in struct.iter_unpack('<6I', entries):
             if raw < 12 or raw > 32 << 20 or not packed or packed > 32 << 20:
                 continue
             if offset < data or offset+packed > size:
@@ -47,28 +48,43 @@ def records(path):
                     raise ValueError('Bad compressed asset')
             if len(blob) != raw:
                 raise ValueError('Bad asset size')
-            yield blob
+            yield key, blob
 
 
-def levels(blob):
+def records(path):
+    for _, blob in archive_entries(path):
+        yield blob
+
+
+def levels(blob, max_side=128):
     if len(blob) < 128 or blob[:4] != b'DDS ' or blob[4:8] != struct.pack('<I', 124):
         return
     mode = {b'DXT1': 1, b'DXT3': 3, b'DXT5': 5}.get(blob[84:88])
     h, w, _, _, mips = struct.unpack_from('<5I', blob, 12)
     if not mode or not w or not h or max(w, h) > 16384 or mips > max(w, h).bit_length():
         return
+    # DDS cubemaps store one complete mip chain per declared face.
+    caps, = struct.unpack_from('<I', blob, 112)
+    if caps & 0x200000:  # volume
+        return
+    faces = bin(caps & 0xfc00).count('1') if caps & 0x200 else 1
     pos = 128
-    for _ in range(mips or 1):
-        size = ((w+3)//4)*((h+3)//4)*(8 if mode == 1 else 16)
-        if pos+size > len(blob):
-            return
-        if max(w, h) in (64, 128):
-            yield mode, w, h, blob[pos:pos+size]
-        pos += size
-        w, h = max(1, w//2), max(1, h//2)
+    selected = []
+    for _ in range(faces):
+        width, height = w, h
+        for _ in range(mips or 1):
+            size = ((width+3)//4)*((height+3)//4)*(8 if mode == 1 else 16)
+            if pos+size > len(blob):
+                return
+            if max(width, height) <= max_side:
+                selected.append((mode, width, height, pos, size))
+            pos += size
+            width, height = max(1, width//2), max(1, height//2)
+    for mode, width, height, offset, size in selected:
+        yield mode, width, height, blob[offset:offset+size]
 
 
-def model(blob):
+def model(blob, slots=None):
     # FlatOut 2 v2 MATC tables precede the shared model vertex/index streams.
     version, materials = struct.unpack_from('<II', blob)
     if version != 0x20000 or not 0 < materials <= 1024:
@@ -77,9 +93,16 @@ def model(blob):
     for _ in range(materials):
         if blob[pos:pos+4] != b'MATC':
             return []
-        pos = blob.index(0, pos+4)+1+116
+        end = blob.index(0, pos+4)
+        name = blob[pos+4:end]
+        pos = end+1+116
+        textures = []
         for _ in range(3):
-            pos = blob.index(0, pos)+1
+            end = blob.index(0, pos)
+            textures.append(blob[pos:end].decode('latin1'))
+            pos = end+1
+        if slots is not None:
+            slots.append(dict(name=name.decode('latin1'), textures=textures))
     count, = struct.unpack_from('<I', blob, pos)
     pos += 4
     if not 0 < count <= 256:
@@ -93,7 +116,7 @@ def model(blob):
         if kind == 1:
             stride, layout = struct.unpack_from('<II', blob, pos)
             pos += 8
-            if (stride, layout) not in ((32, 0x112), (36, 0x152)):
+            if (stride, layout) not in ((12, 2), (32, 0x112), (36, 0x152)):
                 return []
         else:
             stride, layout = 2, 0
@@ -143,7 +166,15 @@ def material_programs():
     return programs
 
 
-def build(game, output):
+def build(game, output, max_side=128, catalog=None):
+    if not 0 <= max_side <= 2048:
+        raise ValueError('Texture bound must be in 0..2048')
+    if not (game/'data.bfs').is_file():
+        raise FileNotFoundError(game/'data.bfs')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if catalog and catalog.resolve() == output.resolve():
+        raise ValueError('Catalog and pack need different paths')
+    models = []
     programs = material_programs()
     index = {}
     counts = [0]*6
@@ -167,13 +198,13 @@ def build(game, output):
             for name in ('data.bfs', 'zoom_platform.bfs'):
                 if not (game/name).exists():
                     continue
-                for blob in records(game/name):
+                for archive_key, blob in archive_entries(game/name):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
                         if sha in programs:
                             add((MATERIAL, 0, 0, 0, sha), programs[sha])
                     elif blob.startswith(b'DDS '):
-                        for mode, w, h, blocks in levels(blob):
+                        for mode, w, h, blocks in levels(blob, max_side):
                             key = (RGBA, mode, w, h, digest(blocks))
                             if key in index:
                                 continue
@@ -185,32 +216,50 @@ def build(game, output):
                             add(key, pixels)
                     else:
                         try:
-                            mesh = model(blob)
+                            slots = []
+                            mesh = model(blob, slots)
                         except (ValueError, struct.error):
                             continue
+                        if mesh and catalog:
+                            models.append(dict(archive=name, key=f'{archive_key:08x}',
+                                               source=mesh[-1][0][-1].hex(), slots=slots))
                         for key, payload in mesh:
                             add(key, payload)
             decoder.stdin.close()
-            if decoder.wait() or not index:
+            if decoder.wait() or not 0 < len(index) <= 100000:
                 raise ValueError('Content build failed')
             directory = b''.join(index[k] for k in sorted(index))
             out.write(directory)
             out.seek(0)
             out.write(HEADER.pack(b'FAC1', len(index), digest(directory)))
         path.replace(output)
+        if catalog:
+            catalog.parent.mkdir(parents=True, exist_ok=True)
+            catalog.write_text(json.dumps(dict(directory_sha256=digest(directory).hex(),
+                                               models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {output.stat().st_size} bytes')
 
 
-def prepare_player(binary, game):
+def prepare_player(binary, game, max_side=128):
     from prepare_effects import prepare
     prepare(binary, game)
-    build(game, binary.parent / 'fo2-content.bin')
+    build(game, binary.parent / 'fo2-content.bin', max_side)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
-    parser.add_argument('player', type=Path)
+    parser.add_argument('player', type=Path, nargs='?')
+    parser.add_argument('--output', type=Path, help='Build only FAC1 without the game or effect compiler')
+    parser.add_argument('--catalog', type=Path, help='Write model keys and texture slots to JSON with --output')
+    parser.add_argument('--max-side', type=int, default=128, help='Largest decoded mip side, 0 to omit pixels')
     args = parser.parse_args()
-    prepare_player(args.player.resolve(), args.game.resolve())
+    if bool(args.output) == bool(args.player):
+        parser.error('Choose either a player path or --output')
+    if args.output:
+        build(args.game.resolve(), args.output.resolve(), args.max_side, args.catalog)
+    else:
+        if args.catalog:
+            parser.error('--catalog requires --output')
+        prepare_player(args.player.resolve(), args.game.resolve(), args.max_side)

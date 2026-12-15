@@ -28,7 +28,8 @@ def package_ipa(app: Path, destination: Path, assets: tuple[str, ...]):
     files = {file.relative_to(app).as_posix(): file for file in app.rglob('*') if file.is_file()}
     required = {'FlatOut2', 'Info.plist', 'PkgInfo', 'licenses/Port-license.txt', 'licenses/THIRD_PARTY_NOTICES.md',
                 'licenses/SDL2-license.txt', 'licenses/MojoShader-license.txt', 'licenses/FFmpeg-license.txt',
-                '_CodeSignature/CodeResources', 'embedded.mobileprovision', 'gamedata/fo2-materials.bin'}
+                '_CodeSignature/CodeResources', 'embedded.mobileprovision', 'gamedata/fo2-materials.bin',
+                'gamedata/fo2-content.bin'}
     required.update(path.relative_to(ROOT / 'ios/Resources').as_posix()
                     for path in (ROOT / 'ios/Resources').glob('*.lproj/Localizable.strings'))
     game_entries = {f'gamedata/{name}' for name in assets}
@@ -62,6 +63,7 @@ def main():
     parser.add_argument('--team', default='')
     parser.add_argument('--bundle-id', default='com.misterrnobe.flatout2.ios')
     parser.add_argument('--sign', action='store_true')
+    parser.add_argument('--content-max-side', type=int, default=128, help='Largest prepared RGBA mip side, 0 to omit pixels')
     parser.add_argument('--jobs', type=int, default=6)
     parser.add_argument('--target', choices=('FlatOut2', 'FlatOut2MemoryProbe'), default='FlatOut2')
     parser.add_argument('--guest-base', default='0x7000000000')
@@ -112,7 +114,9 @@ def main():
             import sys
             subprocess.run([sys.executable, ROOT / 'scripts/build_macos.py', '--production'], check=True)
         prepare(player, game, output_dir=build)
-        bundled.append(build / 'fo2-materials.bin')
+        from prepare_content import build as build_content
+        build_content(game, build / 'fo2-content.bin', args.content_max_side)
+        bundled.extend([build / 'fo2-materials.bin', build / 'fo2-content.bin'])
         refresh_guest_hooks(ROOT / 'work/gen')
         icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)
         build_video(args.sdk, args.jobs)

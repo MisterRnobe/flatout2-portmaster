@@ -55,6 +55,21 @@ public:
         entries.swap(parsed);
     }
     bool empty() const { return entries.empty(); }
+    // Dimension lookup avoids hashing large uploads outside the cooked profile.
+    Bytes texture(uint32_t mode,uint32_t width,uint32_t height,const void* blocks,size_t size) {
+        if (empty() || !blocks || (mode!=1 && mode!=3 && mode!=5) ||
+            !width || !height || width>2048 || height>2048) return {};
+        const auto n=((width+3)/4)*((height+3)/4)*(mode==1 ? 8u : 16u);
+        if (size<n) return {};
+        auto it=entries.lower_bound({RGBA,mode,width,height,{}});
+        if (it==entries.end()) return {};
+        const auto& [kind,m,w,h,id]=it->first;
+        if (kind!=RGBA || m!=mode || w!=width || h!=height) return {};
+        const size_t expected=size_t(width)*height*4;
+        auto pixels=read({RGBA,mode,width,height,hash(blocks,n)},expected);
+        if (pixels.size()!=expected) return {};
+        return pixels;
+    }
     Bytes read(const Key& key,size_t limit) {
         auto it=entries.find(key);
         if (it==entries.end() || it->second.size>limit) return {};

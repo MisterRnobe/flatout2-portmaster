@@ -450,7 +450,10 @@ int fo2HostMain(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
     if (argc && !std::getenv("FO2_CONTENT_PACK")) {
-        const auto path=std::filesystem::absolute(argv[0]).parent_path()/"fo2-content.bin";
+        const auto dir=std::filesystem::absolute(argv[0]).parent_path();
+        auto path=dir/"fo2-content.bin";
+        if (!std::filesystem::is_regular_file(path) && dir.filename()=="MacOS")
+            path=dir.parent_path()/"Resources"/"fo2-content.bin";
         if (std::filesystem::is_regular_file(path)) setenv("FO2_CONTENT_PACK",path.c_str(),0);
     }
     if (argc && !std::getenv("FO2_MATERIAL_PACK")) {
