@@ -20,6 +20,7 @@ fo2guest::gfx::GraphicsObject* backendCreateGeometry(bool index,fo2guest::gfx::U
 BackendTexture* backendTexture(fo2guest::gfx::GraphicsObject*);
 BackendSurface* backendSurface(fo2guest::gfx::GraphicsObject*);
 fo2render::PixelTarget backendPixelTarget(fo2guest::gfx::GraphicsObject*);
+bool backendSupportsBC(fo2guest::gfx::DeviceHandle*);
 fo2guest::gfx::HRESULT backendCreateTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::ImageHandle**);
 fo2guest::gfx::HRESULT backendCreateCubeTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::CubeHandle**);
 fo2guest::gfx::HRESULT backendVertexConstantsF(fo2guest::gfx::DeviceHandle* device,fo2guest::gfx::UINT first,const float* data,fo2guest::gfx::UINT count);

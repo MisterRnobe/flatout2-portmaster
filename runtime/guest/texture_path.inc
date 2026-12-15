@@ -6,8 +6,11 @@ extern "C" void* fo2_texture_open(uint32_t name,uint32_t desc) {
     const auto length=strnlen(path,260);
     if (!length || length==260) return nullptr;
     auto chain=fo2content::readTexturePath(fo2content::assets(),std::string(path,length));
+    if (!chain && rt::deviceHandle && rt::rememberDevice(rt::deviceHandle) &&
+        backendSupportsBC(static_cast<DeviceHandle*>(rt::deviceNative)))
+        chain=fo2content::readBlockPath(fo2content::assets(),std::string(path,length),std::getenv("FO2_ASSET_ROOT"));
     if (!chain) return nullptr;
-    if (fo2content::verify()) {
+    if (fo2content::verify() && !chain->levels.front().pixels.empty()) {
         auto w=chain->width,h=chain->height;
         for (const auto& level:chain->levels) {
             if (decodeDXT(chain->mode,w,h,level.blocks.data(),level.blocks.size())!=level.pixels)
@@ -41,6 +44,26 @@ extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
            std::max(1u,chain->height>>base)!=shadow->height)) ++base;
     if (base+shadow->levels>chain->levels.size())
         throw std::runtime_error("Unexpected FAC1 texture extent");
+    if (chain->levels.front().pixels.empty()) {
+        auto upload=std::make_unique<rt::BlockUpload>();
+        upload->target=obj->pixels.storage;
+        upload->shadow=shadow;
+        for (unsigned i=0;i<shadow->levels;++i) {
+            auto& blocks=chain->levels[base+i].blocks;
+            if (blocks.size()!=size_t(shadow->pitch(i))*((shadow->mipHeight(i)+3)/4))
+                throw std::runtime_error("Invalid BC mip extent");
+            upload->levels.push_back(std::move(blocks));
+            rt::texTouched.insert((uint64_t(handle)<<32)|i);
+        }
+        rt::Cmd cmd{};
+        cmd.op=rt::OpBlockChain;
+        cmd.obj=upload.release();
+        rt::push(cmd);
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 BC] %ux%u mode=%u levels=%u path=FTX2\n",
+                         shadow->width,shadow->height,shadow->mode(),shadow->levels);
+        return;
+    }
     for (unsigned i=0;i<shadow->levels;++i) {
         auto& level=chain->levels[base+i];
         rt::Cmd cmd{};

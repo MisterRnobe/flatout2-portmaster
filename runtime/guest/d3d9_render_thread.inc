@@ -297,6 +297,11 @@ void finishPresent() {
     {std::lock_guard<std::mutex> l(doneMutex);}
     doneCv.notify_all();
 }
+struct BlockUpload {
+    std::shared_ptr<fo2render::PixelStorage> target;
+    std::shared_ptr<CompressedTexture> shadow;
+    std::vector<std::vector<uint8_t>> levels;
+};
 void exec(const Cmd& c){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
     switch(c.op){
@@ -337,6 +342,19 @@ void exec(const Cmd& c){
         auto* geometry=static_cast<BackendGeometry*>(c.obj);
         if (!geometry->upload(c.a[0],c.p0,c.a[1],c.detail!=0))
             throw std::runtime_error("Invalid queued geometry upload");
+        break;
+    }
+    case OpBlockChain: {
+        std::unique_ptr<BlockUpload> upload(static_cast<BlockUpload*>(c.obj));
+        // Preserve the level allocations visible to concurrent size queries.
+        for (size_t i=0;i<upload->levels.size();++i) {
+            const auto& src=upload->levels[i];
+            auto& dst=upload->shadow->data.at(i);
+            if (src.size()!=dst.size()) throw std::runtime_error("Invalid BC level");
+            std::memcpy(dst.data(),src.data(),src.size());
+        }
+        if (!upload->target->uploadBlocks())
+            throw std::runtime_error("Invalid BC chain upload");
         break;
     }
     case OpTexUpload:

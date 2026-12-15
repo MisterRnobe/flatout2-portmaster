@@ -25,6 +25,10 @@ struct Image {
   bool depth = false, stencil = false;
   uint64_t version = 1;
   std::vector<Bytes> rgba;
+  // BC1/2/3 are read-only sampled images. Keep the underlying blocks
+  // alive even when only a scene image remains.
+  enum class Blocks { BC1, BC2, BC3 } blockFormat=Blocks::BC1;
+  std::shared_ptr<const std::vector<Bytes>> blocks;
   std::shared_ptr<void> gpu;
 };
 enum class Element {
@@ -185,6 +189,7 @@ public:
   Renderer();
   ~Renderer();
   Renderer(const Renderer &) = delete;
+  bool supportsBC() const;
   void attach(void *sdlWindow);
   void resize(uint32_t, uint32_t);
   void overlay(const std::shared_ptr<Image> &, const char *);

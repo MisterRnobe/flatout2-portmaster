@@ -134,7 +134,7 @@ if args.graphics_sites: binary=root/'work/graphics-sites/fo2'
 if args.sanitize_address: binary=root/'work/metal/fo2-metal-asan'
 sdl=root/'work/portable-sdk/lib/libSDL2-2.0.0.dylib'
 sdlflags=[str(sdl),'-Wl,-rpath,'+str(sdl.parent)] if sdl.exists() else ['-L/opt/homebrew/lib','-lSDL2']
-libs=['-framework','Metal','-framework','MetalFX','-framework','Foundation','-framework','QuartzCore']
+libs=['-lz','-framework','Metal','-framework','MetalFX','-framework','Foundation','-framework','QuartzCore']
 def link(target, inputs):
     subprocess.run([cxx,'-arch','arm64','-mmacosx-version-min=13.0',*(['-fsanitize=address'] if args.sanitize_address else []),*map(str,inputs),*sdlflags,*libs,'-Wl,-rpath,@executable_path/lib','-Wl,-rpath,'+str(out/'lib'),'-o',str(target)],check=True)
     subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)

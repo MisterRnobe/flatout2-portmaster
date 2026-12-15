@@ -702,6 +702,14 @@ struct Renderer::Impl {
     }
     return p->value;
   }
+  static MTLPixelFormat blockPixelFormat(Image::Blocks type,bool srgb) {
+    switch (type) {
+      case Image::Blocks::BC1: return srgb ? MTLPixelFormatBC1_RGBA_sRGB : MTLPixelFormatBC1_RGBA;
+      case Image::Blocks::BC2: return srgb ? MTLPixelFormatBC2_RGBA_sRGB : MTLPixelFormatBC2_RGBA;
+      case Image::Blocks::BC3: return srgb ? MTLPixelFormatBC3_RGBA_sRGB : MTLPixelFormatBC3_RGBA;
+    }
+    throw error("Invalid BC format");
+  }
   id<MTLTexture> image(const std::shared_ptr<Image> &image) {
     if (!image)
       return nil;
@@ -737,6 +745,10 @@ struct Renderer::Impl {
                        : MTLPixelFormatRGBA8Unorm;
       d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
                 MTLTextureUsagePixelFormatView;
+      if (image->blocks) {
+        d.pixelFormat=blockPixelFormat(image->blockFormat,false);
+        d.usage=MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+      }
       d.storageMode =
           image->depth ? MTLStorageModePrivate : MTLStorageModeShared;
       p->value = [device newTextureWithDescriptor:d];
@@ -748,7 +760,16 @@ struct Renderer::Impl {
             size_t i = face * image->levels + mip;
             uint32_t w = std::max(1u, image->width >> mip),
                      h = std::max(1u, image->height >> mip);
-            if (i < image->rgba.size() &&
+            if (image->blocks) {
+              const auto& blocks=image->blocks->at(i);
+              const size_t pitch=((w+3)/4)*(image->blockFormat==Image::Blocks::BC1 ? 8 : 16);
+              if (blocks.size()!=pitch*((h+3)/4)) throw error("Bad BC mip size");
+              [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip
+                            withBytes:blocks.data() bytesPerRow:pitch];
+              if (std::getenv("FO2_CONTENT_TRACE"))
+                std::fprintf(stderr,"[FO2 METAL BC] format=%u mip=%u bytes=%zu\n",
+                             unsigned(d.pixelFormat),mip,blocks.size());
+            } else if (i < image->rgba.size() &&
                 image->rgba[i].size() >= size_t(w) * h * 4)
               [p->value replaceRegion:MTLRegionMake2D(0, 0, w, h)
                           mipmapLevel:mip
@@ -767,9 +788,12 @@ struct Renderer::Impl {
     if (!base || !srgb || value->depth)
       return base;
     auto p = std::static_pointer_cast<GPUImage>(value->gpu);
-    if (!p->srgb)
-      p->srgb =
-          [base newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
+    if (!p->srgb) {
+      const auto& source=value->parent ? value->parent : value;
+      const auto format=source->blocks ? blockPixelFormat(source->blockFormat,true)
+                                       : MTLPixelFormatRGBA8Unorm_sRGB;
+      p->srgb=[base newTextureViewWithPixelFormat:format];
+    }
     if (!p->srgb)
       throw error("Metal sRGB view creation");
     return p->srgb;
@@ -1047,9 +1071,17 @@ std::shared_ptr<Renderer> Renderer::open(void *window) {
   return renderer;
 }
 
+bool Renderer::supportsBC() const {
+  static const bool disabled=std::getenv("FO2_DISABLE_BC")!=nullptr;
+  return !disabled && impl->device.supportsBCTextureCompression;
+}
+
 Renderer::Renderer() {
   FO2_GPU_ACTIVITY;
   impl=std::make_unique<Impl>();
+  if (std::getenv("FO2_CONTENT_TRACE"))
+    std::fprintf(stderr,"[FO2 METAL] BC supported=%d enabled=%d\n",
+                 int(impl->device.supportsBCTextureCompression),int(supportsBC()));
 #ifdef FO2_IOS
   appRenderers.insert(this);
 #endif
@@ -1723,6 +1755,14 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
   FO2_GPU_ACTIVITY;
   @autoreleasepool {
     auto texture = impl->image(image);
+    const auto& source=image->parent ? image->parent : image;
+    if (source->blocks) {
+      auto target=std::make_shared<Image>();
+      target->width=image->width;
+      target->height=image->height;
+      texture=impl->image(target);
+      impl->blit(impl->image(image),texture,nullptr,nullptr,false);
+    }
     wait();
     if (image->depth)
       throw error("Depth CPU readback unavailable");

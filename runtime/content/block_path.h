@@ -1,0 +1,52 @@
+#pragma once
+#include "texture_path.h"
+#include <zlib.h>
+
+namespace fo2content {
+// FTX2 is a validated slice of an existing archive. Only the cooker
+// interprets the archive index and DDS layout.
+inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,const char* root) {
+    if (!root || !*root || !normalizeTexturePath(path)) return {};
+    const auto id=pack.fingerprint(path.data(),path.size());
+    const auto data=pack.read({BlockPath,0,0,0,id},76+1023+255);
+    if (data.size()<76 || std::memcmp(data.data(),"FTX2",4)) return {};
+    uint32_t header[10];
+    std::memcpy(header,data.data()+4,sizeof header);
+    auto [mode,w,h,count,length,n,flags,offset,stored,raw]=header;
+    if (length!=path.size() || !n || n>255 || data.size()!=76+length+n ||
+        std::memcmp(data.data()+76,path.data(),length) || flags>1 || offset<24 ||
+        !stored || stored>(32u<<20) || raw>(32u<<20) || (!flags && stored!=raw) ||
+        (mode!=1 && mode!=3 && mode!=5) || std::min(w,h)<4 || std::max(w,h)<=128 ||
+        std::max(w,h)>4096 || (w&(w-1)) || (h&(h-1))) return {};
+    std::string name(reinterpret_cast<const char*>(data.data()+76+length),n);
+    auto lower=name;
+    if (name.find_first_of("/\\:")!=std::string::npos || !normalizeTexturePath(lower) ||
+        n<4 || lower.compare(n-4,4,".bfs")) return {};
+    unsigned full=1;
+    for (auto side=std::max(w,h);side>1;side>>=1) ++full;
+    if (count!=1 && count!=full) return {};
+    size_t expected=128;
+    for (unsigned i=0;i<count;++i)
+        expected+=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);
+    if (expected!=raw) return {};
+    std::ifstream file(std::string(root)+"/"+name,std::ios::binary);
+    Bytes bytes(stored);
+    if (!file.seekg(offset).read(reinterpret_cast<char*>(bytes.data()),stored)) return {};
+    if (flags) {
+        Bytes decoded(raw);
+        uLongf dst=raw,src=stored;
+        if (uncompress2(decoded.data(),&dst,bytes.data(),&src)!=Z_OK || dst!=raw || src!=stored) return {};
+        bytes.swap(decoded);
+    }
+    const auto sha=pack.fingerprint(bytes.data(),bytes.size());
+    if (std::memcmp(data.data()+44,sha.data(),sha.size())) return {};
+    TextureChain result{mode,w,h,{}};
+    size_t pos=128;
+    for (unsigned i=0;i<count;++i) {
+        size_t size=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);
+        result.levels.push_back({Bytes(bytes.begin()+pos,bytes.begin()+pos+size),{}});
+        pos+=size;
+    }
+    return result;
+}
+}

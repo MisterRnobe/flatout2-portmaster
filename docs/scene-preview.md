@@ -2125,6 +2125,36 @@ This requires direct uploads and compares the prepared pixels with the
 CPU decoder. `tests/content_texture_check.cpp` accepts a pack and paths
 for a standalone comparison with the block-based lookup on Apple hosts.
 
+### Device-selected block textures (12.23)
+
+FAC1 type 12 (`FTX2`) indexes large 2D textures whose complete DXT1,
+DXT3 or DXT5 chain is already suitable for BC1, BC2 or BC3 sampling.
+The cooker selects power-of-two dimensions from 4 to 4096 with a longest
+side above 128, one level or a complete chain, and no cube or volume flags.
+A full `FTX1` entry takes precedence when using a larger RGBA profile.
+Setting the profile to zero disables both texture path types.
+
+The path key and override order match type 11. After the magic, ten
+little-endian uint32 fields describe the DXT mode, width, height, level
+count, path length, archive name length, compression flag, offset, stored
+size and uncompressed size. The next 32 bytes are SHA-256 of the entire
+uncompressed DDS, followed by the path and archive name. The archive
+remains required. The loader reads that range, inflates it when needed,
+checks the extent and digest, and queues the selected mips together.
+It does not parse the archive directory or convert texels to RGBA.
+
+Metal selects this path only with BC support and without CPU ray tracing
+material access. The regular file path remains available on other devices,
+for missing or changed archive data, and with `FO2_DISABLE_BC=1`.
+The sampled image shares the compressed shadow. A CPU lock, copy or mip
+generation restores writable RGBA storage. Render targets stay uncompressed.
+With `FO2_CONTENT_TRACE=1`, look for `[FO2 METAL] BC supported=` at startup,
+`[FO2 BC]` per queued chain and `[FO2 METAL BC]` for actual Metal uploads.
+
+Run `--metal-check` for sampling, alpha and CPU readback. The standalone
+`tests/content_block_check.cpp` uses zlib (`-lz`) and accepts a pack,
+game directory and list of paths to check archive payloads independently.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

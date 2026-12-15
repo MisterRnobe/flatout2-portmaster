@@ -510,6 +510,7 @@ int main(int argc, char** argv) {
     std::printf("[FO2 HOST] pid=%d; startup timing trace=%s\n",int(getpid()),std::getenv("FO2_STARTUP_TRACE")?std::getenv("FO2_STARTUP_TRACE"):"0");
     R36SHostConfig config;
     config.gameDir = findGamePath(argc, argv);
+    setenv("FO2_ASSET_ROOT",config.gameDir.c_str(),1);
     if (const char* envLang = std::getenv("NFSU2_LANG")) {
         if (envLang[0]) config.language = envLang;
     }

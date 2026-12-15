@@ -11,12 +11,17 @@ struct TextureChain {
     std::vector<TextureLevel> levels;
 };
 
-inline std::optional<TextureChain> readTexturePath(Pack& pack,std::string path) {
+inline bool normalizeTexturePath(std::string& path) {
     if (path.empty() || path.size()>1023 || path.find('\0')!=std::string::npos) return {};
     for (char& ch:path) {
         if (ch=='\\') ch='/';
         else if (ch>='A' && ch<='Z') ch+='a'-'A';
     }
+    return true;
+}
+
+inline std::optional<TextureChain> readTexturePath(Pack& pack,std::string path) {
+    if (!normalizeTexturePath(path)) return {};
     const auto id=pack.fingerprint(path.data(),path.size());
     const auto data=pack.read({TexturePath,0,0,0,id},6u<<20);
     if (data.size()<24+path.size() || std::memcmp(data.data(),"FTX1",4)) return {};

@@ -1,5 +1,5 @@
 #include "content_texture.h"
-#include "../content/texture_path.h"
+#include "../content/block_path.h"
 #include "effect_registers.h"
 #include "material_registers.h"
 #include "d3d9_bridge.h"

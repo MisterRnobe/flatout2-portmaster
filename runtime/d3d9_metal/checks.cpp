@@ -1355,6 +1355,22 @@ int checkMetalRenderer() {
   cpuChecks();
 #endif
   Renderer renderer;
+  if (renderer.supportsBC()) {
+    for (auto type:{Image::Blocks::BC1,Image::Blocks::BC2,Image::Blocks::BC3}) {
+      auto source=image(4,4);
+      source->levels=3;
+      source->blockFormat=type;
+      Bytes block(type==Image::Blocks::BC1 ? 8 : 16,0);
+      block[block.size()-7]=0xf8; // RGB565 red, all indices zero
+      if (type==Image::Blocks::BC2) std::fill_n(block.begin(),8,0x88);
+      if (type==Image::Blocks::BC3) block[0]=85;
+      source->blocks=std::make_shared<std::vector<Bytes>>(3,block);
+      auto pixels=renderer.read(source);
+      const int alpha=type==Image::Blocks::BC1 ? 255 : type==Image::Blocks::BC2 ? 136 : 85;
+      nearPixel(pixels,0,0,{255,0,0,alpha},"BC sampling");
+    }
+    std::puts("[Metal check] BC1/2/3 sampling and alpha passed");
+  }
   checkSceneAA(renderer);
   checkBlendedVehicles(renderer);
   checkVehiclePasses(renderer);

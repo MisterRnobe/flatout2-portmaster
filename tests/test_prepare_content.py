@@ -70,6 +70,34 @@ class AssetsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(folder, pack, 0, pack)
 
+    def test_block_path(self):
+        names = struct.pack('<5I2I2H3H2B', 40, 20, 28, 32, 38, 0, 1, 1, 1,
+                            2, 0x8042, 0x8041, 0, 1)
+        header = bytearray(128)
+        struct.pack_into('<4sI', header, 0, b'DDS ', 124)
+        struct.pack_into('<5I', header, 12, 4, 256, 0, 0, 1)
+        header[84:88] = b'DXT3'
+        dds = header + bytes(1024)
+        with tempfile.TemporaryDirectory() as work:
+            folder, pack = Path(work), Path(work)/'pack'
+            exe = folder/'bc'
+            if sys.platform == 'darwin':
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_block_check.cpp'),
+                                '-lz', '-o', exe], check=True)
+            for flag, payload in enumerate((dds, zlib.compress(dds))):
+                archive = folder/'data.bfs'
+                data = (struct.pack('<7I', 0x31736662, 0, 92, 1, 1, 68, 0) + names +
+                        struct.pack('<6I', flag, 92, len(dds), len(payload), 0, 1 << 16) + payload)
+                archive.write_bytes(data)
+                build(folder, pack)
+                self.assertEqual(check(pack), (1, 0))
+                if exe.exists():
+                    subprocess.run([exe, pack, folder, 'A\\B'], check=True)
+                    archive.write_bytes(data[:-1]+b'X')
+                    subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
+                    archive.unlink()
+                    subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
+
     def test_texture_path_lookup(self):
         def archive(blob):
             names = struct.pack('<5I2I2H3H2B', 40, 20, 28, 32, 38, 0, 1, 1, 1,

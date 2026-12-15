@@ -196,7 +196,12 @@ def run_case(name, player, output, verify_content=False):
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
         paths = text.count('[FO2 TEXTURE PATH] ')
         direct = text.count(' path=FTX1')
-        checks['texture paths'] = 0 < paths <= direct <= hits
+        bc = text.count(' path=FTX2')
+        sampled = text.count('[FO2 METAL BC] ')
+        checks['texture paths'] = 0 < paths <= direct + bc and direct <= hits
+        bc_enabled = '[FO2 METAL] BC supported=1 enabled=1' in text
+        checks['block uploads'] = (bc > 0 and sampled > 0) if bc_enabled else (bc == sampled == 0)
+        print(f'{name}: {bc} BC chains, {sampled} Metal BC levels', flush=True)
         print(f'{name}: {paths} direct texture requests, {direct} FTX1 uploads', flush=True)
         geometry = re.findall(r'\[FO2 MODELS\] frame=\d+ pairs=(\d+) indices_only=(\d+) layered=(\d+)', text)
         pairs, indices, bodies = (sum(int(row[i]) for row in geometry) for i in range(3))

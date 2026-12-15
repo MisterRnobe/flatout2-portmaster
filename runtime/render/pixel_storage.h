@@ -7,6 +7,7 @@ namespace fo2render {
 // single face and mip. No device, guest handle or wrapper is needed to write.
 struct PixelStorage {
     virtual ~PixelStorage() = default;
+    virtual bool uploadBlocks() { return false; }
     virtual bool uploadLevel(uint32_t face,uint32_t level,const PixelUpload& payload)=0;
     virtual bool uploadRGBA(uint32_t level,uint32_t width,uint32_t height,
                             const uint8_t* pixels,size_t bytes)=0;

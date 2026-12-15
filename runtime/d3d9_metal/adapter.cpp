@@ -167,7 +167,7 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
   D3DFORMAT format;
   DWORD usage;
   D3DPOOL pool;
-  std::vector<Bytes> raw;
+  mutable std::vector<Bytes> raw;
 
   // Surface cache lookup/AddRef and final Release/erasure form one operation.
   // The game thread may query while the render thread unbinds a surface.
@@ -239,13 +239,41 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
            !(usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)) &&
            !mappings[face*image->levels+level];
   }
+  bool uploadBlocks() override {
+    if (!renderer || !renderer->supportsBC() || !guestDXT || guestDXT->faces!=1 ||
+        image->faces!=1 || guestDXT->levels!=image->levels || guestDXT->width!=image->width ||
+        guestDXT->height!=image->height || format!=D3DFMT_A8B8G8R8) return false;
+    for (unsigned i=0;i<image->levels;++i)
+      if (!accessible(0,i)) return false;
+    image->blockFormat=guestDXT->mode()==1 ? Image::Blocks::BC1 :
+                       guestDXT->mode()==3 ? Image::Blocks::BC2 : Image::Blocks::BC3;
+    image->blocks=std::shared_ptr<const std::vector<Bytes>>(guestDXT,&guestDXT->data);
+    for (auto& bytes:raw) Bytes().swap(bytes);
+    for (auto& bytes:image->rgba) Bytes().swap(bytes);
+    ++image->version;
+    return true;
+  }
+  // An uncommon CPU access converts the entire image back to the
+  // writable storage used by locks, partial updates and mip generation.
+  void materialize() const {
+    if (!image->blocks) return;
+    for (unsigned i=0;i<image->levels;++i) {
+      const auto& blocks=image->blocks->at(i);
+      raw[i]=decodeDXT(guestDXT->mode(),width(i),height(i),blocks.data(),blocks.size());
+      image->rgba[i]=raw[i];
+    }
+    image->blocks.reset();
+    ++image->version;
+  }
   bool readLevel(uint32_t face,uint32_t level,void* dst,size_t bytes,uint32_t stride) override {
     if (!accessible(face,level)) return false;
+    materialize();
     const auto& src=raw.at(face*image->levels+level);
     copyUploadRows(dst,bytes,stride,src.data(),src.size(),pitch(level),pitch(level),rows(level));
     return true;
   }
   bool uploadRGBA(uint32_t level,uint32_t w,uint32_t h,const uint8_t* pixels,size_t size) override {
+    materialize();
     if (image->faces!=1 || !accessible(0,level) || !pixels || width(level)!=w ||
         height(level)!=h || size!=image->rgba[level].size()) return false;
     auto& bytes=image->rgba[level];
@@ -256,6 +284,7 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
   }
   bool uploadLevel(uint32_t face,uint32_t level,const PixelUpload& payload) override {
     if (!accessible(face,level)) return false;
+    materialize();
     auto& bytes=raw.at(face*image->levels+level);
     payload.copyTo(bytes.data(),bytes.size(),pitch(level),rows(level));
     upload(face,level);
@@ -278,6 +307,7 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
     identifyTrackSurface(level,rgba);
   }
   void download(uint32_t face, uint32_t level) {
+    materialize();
     if (usage & D3DUSAGE_RENDERTARGET)
       storeRGBA(face, level, renderer->read(imageView(image, face, level)));
   }
@@ -3146,6 +3176,7 @@ bool backendCopyTexture(const BackendTexture* source,BackendTexture* destination
   auto& b=*static_cast<fo2metal::TextureData*>(destination);
   for (size_t i=0;i<a.mappings.size();++i)
     if (a.mappings[i] || b.mappings[i]) return false;
+  a.materialize();
   if (b.guestDXT && a.guestDXT!=b.guestDXT) {
     if (a.guestDXT->data.size()!=a.raw.size() || b.guestDXT->data.size()!=a.raw.size())
       return false;
@@ -3157,6 +3188,7 @@ bool backendCopyTexture(const BackendTexture* source,BackendTexture* destination
       std::copy(blocks.begin(),blocks.end(),dst.begin());
     }
   }
+  b.image->blocks.reset();
   b.raw=a.raw;
   b.image->rgba=a.image->rgba;
   b.image->trackMaterial=a.image->trackMaterial;
@@ -3623,6 +3655,10 @@ void backendApplyState(fo2render::CommandContext* device,const fo2render::StateU
   }
 }
 
+bool backendSupportsBC(DeviceHandle* device) {
+  auto& r=static_cast<fo2metal::Device*>(device)->renderer;
+  return r && r->supportsBC() && !fo2render::reflectionRTEnabled();
+}
 HRESULT backendCreateTexture(DeviceHandle* device,UINT w,UINT h,UINT l,DWORD u,
                              D3DFORMAT f,D3DPOOL p,ImageHandle** out) {
   if (!out) return E_POINTER;
@@ -3960,6 +3996,19 @@ int fo2CheckMetalAdapter() {
   raw=backendWrapDevice(adapter.get(),p,Renderer::open(hostWindow));
   if (!raw) throw std::runtime_error("Metal device setup failed");
   auto device = adopt(static_cast<Device*>(raw));
+  if (device->renderer->supportsBC()) {
+    auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer);
+    t->guestDXT=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,3,1);
+    t->guestDXT->bytes(0,0)[1]=0xf8;
+    t->guestDXT->bytes(0,2)[0]=31;
+    if (!t->uploadBlocks() || !t->image->blocks || !t->raw[0].empty())
+      throw std::runtime_error("BC storage retained unpacked pixels");
+    uint8_t pixel[4]{};
+    if (!t->readLevel(0,2,pixel,sizeof pixel,4) || t->image->blocks || pixel[2]!=255 ||
+        t->raw[0][0]!=255 || t->raw[0]!=t->image->rgba[0])
+      throw std::runtime_error("BC readback failed to restore writable mip storage");
+    std::puts("[Metal check] BC storage and CPU readback passed");
+  }
   fo2CheckMetalBridgeState(raw);
   {
     auto* native=static_cast<Device*>(raw);

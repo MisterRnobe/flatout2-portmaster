@@ -15,7 +15,7 @@ from bfs_names import archive_paths
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH = range(1, 12)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH = range(1, 13)
 
 
 def digest(data):
@@ -54,7 +54,7 @@ def archive_entries(path, *, stored=False):
                     raise ValueError('Bad compressed asset')
             if len(blob) != raw:
                 raise ValueError('Bad asset size')
-            yield (key, blob, stored_model) if stored else (key, blob)
+            yield (key, blob, stored_model, (flags, offset, packed)) if stored else (key, blob)
 
 
 def records(path):
@@ -104,6 +104,27 @@ def texture_path(blob, path, chain):
         data.extend(digest(blocks))
         data.extend(blocks)
     return data
+
+
+def block_path(blob, path, archive, extent):
+    """Reuse the verified archive payload instead of duplicating large BC chains."""
+    flags, offset, stored = extent
+    if not path or flags not in (0, 1) or len(blob) < 128:
+        return None
+    h, w, _, _, count = struct.unpack_from('<5I', blob, 12)
+    count = count or 1
+    caps, = struct.unpack_from('<I', blob, 112)
+    if (caps & 0x20fe00 or not 128 < max(w, h) <= 4096 or min(w, h) < 4 or
+            w & (w-1) or h & (h-1) or count not in (1, max(w, h).bit_length())):
+        return None
+    chain = list(levels(blob, 4096))
+    if len(chain) != count or 128 + sum(len(row[3]) for row in chain) != len(blob):
+        return None
+    name = archive.encode('utf8')
+    if not 0 < len(name) <= 255:
+        return None
+    return (struct.pack('<4s10I32s', b'FTX2', chain[0][0], w, h, count, len(path), len(name),
+                        flags, offset, stored, len(blob), digest(blob)) + path + name)
 
 
 def object_table(tail, surfaces, native=None):
@@ -303,7 +324,7 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*12
+    counts = [0]*13
     textures = {}
     paths = {}
     manifest = game/'filesystem'
@@ -342,18 +363,22 @@ def build(game, output, max_side=128, catalog=None):
                 for path in names.values():
                     paths.pop(path, None)
                     textures.pop(path, None)
-                for archive_key, blob, packed in archive_entries(game/name, stored=True):
+                for archive_key, blob, packed, extent in archive_entries(game/name, stored=True):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
                         if sha in programs:
                             add((MATERIAL, 0, 0, 0, sha), programs[sha])
                     elif blob.startswith(b'DDS '):
                         chain = list(levels(blob, max_side))
-                        if archive_key in names and chain:
+                        if archive_key in names and max_side:
                             path = names[archive_key]
-                            texture = texture_path(blob, path, chain)
+                            texture = texture_path(blob, path, chain) if chain else None
                             if texture:
-                                textures.setdefault(path, texture)
+                                textures.setdefault(path, (TEXTURE_PATH, texture))
+                            else:
+                                blocks = block_path(blob, path, name, extent)
+                                if blocks:
+                                    textures.setdefault(path, (BLOCK_PATH, blocks))
                         for mode, w, h, blocks in chain:
                             key = (RGBA, mode, w, h, digest(blocks))
                             if key in index:
@@ -380,8 +405,8 @@ def build(game, output, max_side=128, catalog=None):
                                 paths.setdefault(path, struct.pack('<II32s', key[1], key[2], key[4]))
             for path, target in sorted(paths.items()):
                 add((MODEL_PATH, 0, 0, 0, digest(path)), target + path)
-            for path, target in sorted(textures.items()):
-                add((TEXTURE_PATH, 0, 0, 0, digest(path)), target)
+            for path, (kind, target) in sorted(textures.items()):
+                add((kind, 0, 0, 0, digest(path)), target)
             decoder.stdin.close()
             if decoder.wait() or not 0 < len(index) <= 100000:
                 raise ValueError('Content build failed')
@@ -396,7 +421,7 @@ def build(game, output, max_side=128, catalog=None):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

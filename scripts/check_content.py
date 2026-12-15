@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, model, object_table, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -127,6 +127,23 @@ def check(path):
             elif kind in (VERTICES, INDICES):
                 layouts = ((2, 0),) if kind == INDICES else ((12, 2), (32, 0x112), (36, 0x152))
                 require((a, b) in layouts and len(data) == a*c and digest(data) == source, 'stream')
+            elif kind == BLOCK_PATH:
+                require(a == b == c == 0 and len(data) >= 76, 'BC path')
+                tag, mode, w, h, n, length, size, flags, offset, stored, raw, _ = struct.unpack_from(
+                    '<4s10I32s', data)
+                require(tag == b'FTX2' and mode in (1, 3, 5) and 128 < max(w, h) <= 4096
+                        and min(w, h) >= 4 and not (w & (w-1) or h & (h-1)) and
+                        n in (1, max(w, h).bit_length()), 'BC layout')
+                path_bytes, archive = data[76:76+length], data[76+length:]
+                require(0 < length <= 1023 and len(path_bytes) == length and
+                        digest(path_bytes) == source and path_bytes == path_bytes.lower() and
+                        not any(c in path_bytes for c in (0, 92)) and len(archive) == size and
+                        0 < size <= 255 and archive.lower().endswith(b'.bfs') and
+                        not any(c in archive for c in (0, 47, 58, 92)), 'BC names')
+                expected = 128 + sum(max(1, w >> (i+2))*max(1, h >> (i+2))*
+                                     (8 if mode == 1 else 16) for i in range(n))
+                require(flags in (0, 1) and offset >= 24 and 0 < stored <= 32 << 20 and
+                        (flags or stored == raw) and raw == expected <= 32 << 20, 'BC extent')
             elif kind == TEXTURE_PATH:
                 require(a == b == c == 0 and len(data) >= 24, 'texture path')
                 tag, mode, w, h, levels, length = struct.unpack_from('<4s5I', data)
