@@ -29,7 +29,8 @@ extern "C" void fo2_model_build_materials(uint32_t stack,uint32_t root) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     ModelCalls calls;
-    const auto count=read32(stack+0xa0);
+    const auto& materials=nativeModel(stack).materials;
+    const auto count=materials.size();
     if (g_esp!=stack || !count || count>512 || !memory->writable(stack+0x250,4*count))
         fo2_model_failure(0x58d2a1);
     // D237..D284 initialized four 28-byte short strings with 12 bytes
@@ -41,17 +42,32 @@ extern "C" void fo2_model_build_materials(uint32_t stack,uint32_t root) {
         *static_cast<uint8_t*>(ptr(name+4,1))=0;
     }
     for (uint32_t slot=0;slot<count;++slot) {
-        write32(stack+0x14,slot);
-        uint32_t lengths[4];
-        auto cursor=fo2_model_material(stack,lengths);
-        if (!cursor) fo2_model_failure(0x58d2a1);
+        const auto& materialRow=materials[slot];
+        const auto scratch=read32(stack+0x4c);
+        std::memcpy(ptr(stack+0x1a0,24),materialRow.parameters.data(),24);
+        std::memcpy(ptr(stack+0x1c0,68),materialRow.parameters.data()+24,68);
         for (unsigned i=0;i<4;++i) {
-            g_eax=cursor;
+            const auto& name=materialRow.names[i];
+            if (name.size()>=0x4000) fo2_model_failure(0x58d2a1);
+            std::memcpy(ptr(scratch,name.size()+1),name.c_str(),name.size()+1);
+            g_eax=scratch;
             g_ecx=stack+0x130+28*i;
-            callGuest(0x402030,{lengths[i]});
-            cursor+=lengths[i]+1;
+            callGuest(0x402030,{uint32_t(name.size())});
         }
-        fo2_model_material(stack,nullptr);
+        if (fo2content::verify()) {
+            if (std::memcmp(ptr(stack+0x1a0,24),materialRow.parameters.data(),24) ||
+                std::memcmp(ptr(stack+0x1c0,68),materialRow.parameters.data()+24,68))
+                throw GuestStop("FAC1 material parameter mismatch");
+            for (unsigned i=0;i<4;++i) {
+                const auto& name=materialRow.names[i];
+                const auto str=stack+0x130+28*i;
+                const auto data=read32(str+24)<16 ? str+4 : read32(str+4);
+                if (read32(str+20)!=name.size() || std::memcmp(ptr(data,name.size()+1),name.c_str(),name.size()+1))
+                    throw GuestStop("FAC1 material string mismatch");
+            }
+        }
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL MATERIAL] mode=direct slot=%u\n",slot);
         write32(stack+0x9c,15);
         // The per-model factory is a cdecl callback with a context argument.
         const auto factory=read32(root+0x24);
@@ -63,9 +79,8 @@ extern "C" void fo2_model_build_materials(uint32_t stack,uint32_t root) {
         if (!material) fo2_model_failure(0x58d544);
         write32(stack+0x250+4*slot,material);
     }
-    write32(stack+0x14,count);
     if (std::getenv("FO2_CONTENT_TRACE"))
-        std::fprintf(stderr,"[FO2 MODEL BUILD] materials=%u\n",count);
+        std::fprintf(stderr,"[FO2 MODEL BUILD] materials=%zu\n",count);
 #else
     fo2_model_failure(0x58d2a1);
 #endif
@@ -76,7 +91,11 @@ extern "C" void fo2_model_build_streams(uint32_t stack,uint32_t root,uint32_t ro
     std::lock_guard<MachineMutex> guard(machine);
     ModelCalls calls;
     constexpr uint32_t step=sizeof(fo2guest::ModelStream);
-    uint32_t remaining=read32(stack+(row ? 0x1c : 0xd0));
+    const auto& streams=nativeModel(stack).streams;
+    uint32_t remaining=row ? read32(stack+0x1c) : uint32_t(streams.size());
+    if (remaining>streams.size() ||
+        (row && row!=read32(stack+0x24)+(streams.size()-remaining)*step))
+        fo2_model_failure(0x58d5e0);
     if (g_esp!=stack || !remaining || remaining>256) fo2_model_failure(0x58d582);
     if (!row) {
         // Match the count prefix used by Zoom's array destructor.
@@ -92,9 +111,10 @@ extern "C" void fo2_model_build_streams(uint32_t stack,uint32_t root,uint32_t ro
     const auto count=remaining;
     for (;remaining;--remaining,row+=step) {
         write32(stack+0x1c,remaining);
-        fo2guest::ModelStream stream{};
-        if (!memory->writable(row,step) || !modelStreamIO(stack,row,0,0,0,0,&stream))
-            fo2_model_failure(0x58d5e0);
+        if (!memory->writable(row,step)) fo2_model_failure(0x58d5e0);
+        const auto& source=streams[streams.size()-remaining];
+        fo2guest::ModelStream stream{source.type==fo2content::Vertices ? 1u : 2u,
+                                     source.count,source.stride,source.layout,0};
         const auto device=read32(0x8da718);
         const bool vertices=stream.type==1;
         stream.handle=vertices
@@ -104,9 +124,12 @@ extern "C" void fo2_model_build_streams(uint32_t stack,uint32_t root,uint32_t ro
         const auto dest=calls.method(stream.handle,vertices ? 12 : 8,{0,0,0});
         if (!dest) fo2_model_failure(vertices ? 0x58d669 : 0x58d719);
         const auto length=stream.count*stream.stride;
-        const bool filled=fo2_model_stream(stack,row,stream.type,dest,length,1);
+        const bool filled=length==source.bytes.size() && memory->writable(dest,length);
+        if (filled) std::memcpy(ptr(dest,length),source.bytes.data(),length);
         calls.method(stream.handle,vertices ? 16 : 12,{});
         if (!filled) fo2_model_failure(vertices ? 0x58d695 : 0x58d72e);
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL STREAM] mode=direct kind=%u bytes=%u\n",stream.type,length);
         std::memcpy(ptr(row,step),&stream,step);
     }
     write32(stack+0x1c,0);

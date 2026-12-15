@@ -1989,7 +1989,7 @@ sections still consume one count word. The first lookup still reads
 the archive entry for fingerprinting through 12.18. Section 12.19
 describes the production lookup by path.
 
-With `FO2_CONTENT_TRACE=1`, each production model must close with
+Through 12.19, with `FO2_CONTENT_TRACE=1`, each production model closed with
 `window=0 words=7 native=7`. The native count excludes values delivered
 by the compatibility reader. The Impact comparison in
 `scripts/check_native_races.py --verify-content` expects the full logical
@@ -2035,7 +2035,7 @@ Multiple paths may point at one type 6 model record. The reader checks
 the path and target and verifies the reconstructed model digest.
 Bad or absent entries stop loading and report the requested path.
 
-The production constructor owns its logical cursor and a temporary
+In 12.19 the production constructor owned its logical cursor and a temporary
 16 KiB guest string buffer. It no longer opens a Zoom file or reads
 the original model bytes. The buffer and FAC1 registration are released
 when the session ends. The comparison executable still uses the BFS
@@ -2045,6 +2045,30 @@ reader. Both applications still need archives for other assets.
 model and rejects those markers on the reference path. The path test
 in `tests/test_prepare_content.py` also loads a model after removing its
 temporary input archives and checks the opposite mount order.
+
+### Direct access to model tables (12.20)
+
+After FAC1 lookup and integrity checks, `takeModelTables` in
+`runtime/content/model_tables.h` converts the verified model into owned
+material names and parameters, streams, surfaces and three node arrays.
+Each named node contains its transform. Links are indices within the
+surface or group array. Stream payloads, surface storage and link vectors
+move into the tables. The temporary prefix and tail can then be released.
+
+The production constructor gets counts from those arrays. It resumes
+partially constructed resources by row index and still drains outstanding
+game I/O at section boundaries. It uses guest scratch space for one name
+at a time. Buffer uploads still copy the payload to locked device memory.
+The pack format is unchanged. Decoding and verifying the existing FAC1
+records still requires knowledge of the original layout.
+
+With `--verify-content`, direct runs require a `[FO2 MODEL TABLES]` marker
+per model and reject file read, version read and stream header events.
+The Impact reference run retains the original byte cursor and must read
+the entire logical file through the window. The `--tables` mode of
+`tests/content_model_check.cpp` accepts a pack followed by `--tables` and
+one or more model paths. It releases the temporary input before comparing
+names, transforms, links, material parameters and geometry allocations.
 
 ### Native material passes on macOS
 

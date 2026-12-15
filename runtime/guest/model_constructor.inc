@@ -8,11 +8,9 @@ struct ModelConstructor {
     void build() const {
         // Preserve the material factory and context at +0x24 and +0x28.
         std::memset(ptr(root,0x24),0,0x24);
-        fo2_model_word(stack,0,0x58d21e);
-        fo2_model_version(stack);
-        fo2_model_word(stack,1,0x58d28b);
+        drainModelIO();
         fo2_model_build_materials(stack,root);
-        fo2_model_word(stack,2,0x58d57d);
+        drainModelIO();
         fo2_model_build_streams(stack,root,0);
     }
 
@@ -20,7 +18,7 @@ struct ModelConstructor {
         write32(stack+(section==0 || section==2 ? 0x18 : 0x10),0);
         if (!read32(root+4*section)) return;
         if (!section) {
-            if (!fo2_model_surfaces(stack,read32(root+0x10),0)) fo2_model_failure(0x58d888);
+            if (!writeModelSurfaces(stack,read32(root+0x10),false,nativeModel(stack))) fo2_model_failure(0x58d888);
         } else {
             write32(stack+0x14,0);
             fo2_model_build_nodes(stack,root,section-1);
@@ -28,11 +26,9 @@ struct ModelConstructor {
     }
 
     void sections(unsigned first) const {
-        constexpr uint32_t sites[]={0x58d7f2,0x58da12,0x58dcae,0x58e001};
-        constexpr uint32_t offsets[]={0x5c,0x58,0x64,0x60};
         for (unsigned section=first;section<4;++section) {
-            fo2_model_word(stack,3+section,sites[section]);
-            const auto count=read32(stack+offsets[section]);
+            drainModelIO();
+            const auto count=nativeModel(stack).sectionSize(section);
             write32(root+4*section,count);
             if (count) write32(root+0x10+4*section,fo2_model_array(stack,section,count,0));
             fill(section);
@@ -53,7 +49,7 @@ struct ModelConstructor {
         }
         case 0x58d86d:
             write32(root+0x10,g_eax);
-            write32(root,read32(stack+0x5c));
+            write32(root,nativeModel(stack).sectionSize(0));
             fill(0);
             return sections(1);
         case 0x58da50:
@@ -62,7 +58,7 @@ struct ModelConstructor {
             [[fallthrough]];
         case 0x58da74:
             write32(root+0x14,g_eax);
-            write32(root+4,read32(stack+0x58));
+            write32(root+4,nativeModel(stack).sectionSize(1));
             fill(1);
             return sections(2);
         case 0x58da94: case 0x58dbb0: case 0x58dbf5: case 0x58dc45:

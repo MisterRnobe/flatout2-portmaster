@@ -25,17 +25,18 @@ CASES = {
 def check_model_parser(text, files, reference):
     closed = text.count('[FO2 MODEL CONSTRUCTOR]')
     paths = text.count(' storage=fac1 path=')
-    if reference:
-        if closed or paths:
-            return False
-    elif paths != files or closed != files or text.count('[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1') != files:
+    if not files:
+        return False
+    if not reference:
+        return (paths == closed == files and
+                text.count('[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1') == files and
+                '[FO2 MODEL VERSION]' not in text and '[FO2 MODEL FALLBACK]' not in text)
+    if closed or paths:
         return False
     versions = re.findall(r'\[FO2 MODEL VERSION\] file=([0-9a-f]+) version=00020000 direct=([01])', text)
     fallbacks = re.findall(r'\[FO2 MODEL FALLBACK\] file=([0-9a-f]+) section=(\w+) position=(\d+) strict=([01])', text)
-    if not files or len(versions) != files or any(direct != ('0' if reference else '1') for _, direct in versions):
+    if len(versions) != files or any(direct != '0' for _, direct in versions):
         return False
-    if not reference:
-        return '[FO2 MODEL FALLBACK]' not in text
     # The reference pass deliberately reads each header via the window.
     # An unprepared file would escape the existing per-FAC1 counters.
     headers = [file for file, section, pos, _ in fallbacks if section == 'header' and pos == '0']
@@ -43,15 +44,16 @@ def check_model_parser(text, files, reference):
             all(section != 'unprepared' and strict == '0' for _, section, _, strict in fallbacks))
 
 
-def check_model_words(text, files, reference):
-    reads = re.findall(r'\[FO2 MODEL READ\] raw=(\d+) window=(\d+) words=(\d+) native=(\d+)', text)
-    if not files or len(reads) != files or text.count('[FO2 MODEL READ]') != files:
+def check_model_access(text, files, reference):
+    tables = text.count('[FO2 MODEL TABLES]')
+    reads = text.count('[FO2 MODEL READ]')
+    if not files:
         return False
-    if reference:
-        return all(int(raw) and window == raw and words == native == '0'
-                   for raw, window, words, native in reads)
-    return all(int(raw) and window == '0' and words == native == '7'
-               for raw, window, words, native in reads)
+    if not reference:
+        return tables == files and reads == 0 and '[FO2 MODEL HEADER]' not in text
+    rows = re.findall(r'\[FO2 MODEL READ\] raw=(\d+) window=(\d+) words=(\d+)', text)
+    return (not tables and len(rows) == reads == files and
+            all(int(raw) and window == raw and words == '0' for raw, window, words in rows))
 
 
 def check_model_builds(text, reference):
@@ -159,10 +161,10 @@ def run_case(name, player, output, verify_content=False):
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
         checks['model parser'] = check_model_parser(text, files, name == 'impact')
-        checks['model words'] = check_model_words(text, files, name == 'impact')
+        checks['model access'] = check_model_access(text, files, name == 'impact')
         checks['model arrays'] = check_model_arrays(text, name == 'impact')
         checks['model resources'] = check_model_builds(text, name == 'impact')
-        print(f"{name}: {text.count('[FO2 MODEL VERSION]')} constructors, "
+        print(f"{name}: {files} constructors, "
               f"{text.count('[FO2 MODEL FALLBACK]')} compatibility reads", flush=True)
         if name in ('impact', 'rocket'):
             checks['prepared model files'] = files > 0
@@ -173,11 +175,6 @@ def run_case(name, player, output, verify_content=False):
             checks['model hierarchy'] = (len(nodes) == files and all(int(row[0]) for row in nodes)
                                          and actual == expected_nodes)
             print(f'{name}: {len(actual)} hierarchy records ({mode})', flush=True)
-            reads = re.findall(r'\[FO2 MODEL READ\] raw=(\d+) window=(\d+) words=(\d+)', text)
-            raw = sum(int(size) for size, _, _ in reads)
-            window = sum(int(size) for _, size, _ in reads)
-            words = sum(int(n) for _, _, n in reads)
-            print(f'{name}: {words} direct words, {window}/{raw} logical bytes via guest reader', flush=True)
             tables = re.findall(r'\[FO2 MODEL FILE\].* materials=(\d+)', text)
             slots = re.findall(rf'\[FO2 MODEL MATERIAL\] mode={mode} slot=(\d+)', text)
             checks['model materials'] = (len(tables) == files and bool(slots) and
@@ -189,9 +186,6 @@ def run_case(name, player, output, verify_content=False):
             checks['model streams'] = (len(expected) == files and len(streams) == sum(map(int, expected))
                                        and {k for k, _ in streams} == {'1', '2'}
                                        and 'FAC1 stream payload mismatch' not in text)
-            if mode == 'direct':
-                headers = re.findall(r'\[FO2 MODEL HEADER\] kind=([12]) bytes=(\d+)', text)
-                checks['model stream headers'] = headers == streams
             print(f'{name}: {len(streams)} streams, {sum(int(b) for _, b in streams)} bytes ({mode})', flush=True)
             counts = re.findall(rf'\[FO2 MODEL SURFACES\] mode={mode} count=(\d+)', text)
             checks['prepared surface objects'] = (len(counts) == files and all(map(int, counts)) and

@@ -41,8 +41,11 @@ uint32_t callGuest(uint32_t target,std::vector<uint32_t> args) {
     events+='T';
     return 0;
 }
-void fo2_model_word(uint32_t,unsigned slot,uint32_t) { events+=char('0'+slot); }
-void fo2_model_version(uint32_t) {}
+struct Tables {
+    uint32_t sectionSize(unsigned section) const { assert(section<4); return 1; }
+};
+Tables nativeModel(uint32_t base) { assert(base==stack); return {}; }
+void drainModelIO() {}
 void fo2_model_build_materials(uint32_t,uint32_t) { events+='M'; }
 void fo2_model_build_streams(uint32_t,uint32_t,uint32_t row) {
     assert(!row || row==g_edi || row==g_edi+20); events+='S';
@@ -50,7 +53,7 @@ void fo2_model_build_streams(uint32_t,uint32_t,uint32_t row) {
 uint32_t fo2_model_array(uint32_t,unsigned k,uint32_t count,uint32_t resume) {
     assert(count==1); events+=resume ? 'R' : 'A'; return 800+k;
 }
-bool fo2_model_surfaces(uint32_t,uint32_t dest,int) { events+='F'; return dest==800; }
+bool writeModelSurfaces(uint32_t,uint32_t dest,bool,Tables) { events+='F'; return dest==800; }
 void fo2_model_build_nodes(uint32_t,uint32_t,unsigned k) { events+=char('a'+k); }
 
 #include "../runtime/guest/model_constructor.inc"
@@ -59,7 +62,6 @@ void check(uint32_t entry,const char* expected,uint32_t left=1) {
     events.clear();
     std::memset(ram,0,sizeof ram);
     write32(frame+8,root); write32(frame+12,42); write32(root+0x24,77);
-    for (unsigned offset:{0x5c,0x58,0x64,0x60}) write32(stack+offset,1);
     g_edi=801; g_esi=22; g_ebx=33; g_ebp=44; g_esp=frame+4;
     if (entry!=0x58d1d0) {
         write32(frame,g_ebp); write32(stack,g_edi); write32(stack+4,g_esi); write32(stack+8,g_ebx);
@@ -73,14 +75,14 @@ void check(uint32_t entry,const char* expected,uint32_t left=1) {
 }
 
 int main() {
-    check(0x58d1d0,"O01M2S3AF4Aa5Ab6Ac");
-    check(0x58d5e0,"S3AF4Aa5Ab6Ac");
-    check(0x58d7d1,"3AF4Aa5Ab6Ac");
-    check(0x58d7d1,"S3AF4Aa5Ab6Ac",2);
-    check(0x58d86d,"F4Aa5Ab6Ac");
-    check(0x58da50,"Ra5Ab6Ac");
-    for (unsigned entry:{0x58da74,0x58da94,0x58dbb0,0x58dbf5,0x58dc45}) check(entry,"a5Ab6Ac");
-    for (unsigned entry:{0x58dd40,0x58dd4a}) check(entry,"b6Ac");
+    check(0x58d1d0,"OMSAFAaAbAc");
+    check(0x58d5e0,"SAFAaAbAc");
+    check(0x58d7d1,"AFAaAbAc");
+    check(0x58d7d1,"SAFAaAbAc",2);
+    check(0x58d86d,"FAaAbAc");
+    check(0x58da50,"RaAbAc");
+    for (unsigned entry:{0x58da74,0x58da94,0x58dbb0,0x58dbf5,0x58dc45}) check(entry,"aAbAc");
+    for (unsigned entry:{0x58dd40,0x58dd4a}) check(entry,"bAc");
     check(0x58e058,"c");
     for (unsigned entry:{0x58d890,0x58d940,0x58d9af,0x58d9ee}) {
         try { fo2_construct_model(entry); assert(false); }

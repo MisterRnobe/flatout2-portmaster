@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_native_races import check_model_parser, check_model_builds, check_model_arrays, check_model_words
+from check_native_races import check_model_parser, check_model_builds, check_model_arrays, check_model_access
 from refresh_guest_hooks import model_objects
 from model_calls import direct_model_calls
 
@@ -14,7 +14,7 @@ from model_calls import direct_model_calls
 class ModelParserTest(unittest.TestCase):
     version = '[FO2 MODEL VERSION] file=000000aa version=00020000 direct=1\n'
     closed = '[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1\n'
-    direct = '[FO2 MODEL FILE] raw=128 storage=fac1 path=data/car.bgm\n' + version + closed
+    direct = '[FO2 MODEL FILE] raw=128 storage=fac1 path=data/car.bgm\n' + closed
     header = '[FO2 MODEL FALLBACK] file=000000aa section=header position=0 strict=0\n'
 
     def test_strict_trace(self):
@@ -26,20 +26,21 @@ class ModelParserTest(unittest.TestCase):
         self.assertFalse(check_model_parser(self.direct+self.closed, 1, False))
         self.assertFalse(check_model_parser(self.direct.replace('closed=1', 'closed=0'), 1, False))
         self.assertFalse(check_model_parser(self.direct, 2, False))
-        self.assertFalse(check_model_parser(self.direct.replace('direct=1', 'direct=0'), 1, False))
+        self.assertFalse(check_model_parser(self.direct + self.version, 1, False))
         for section in ('unprepared', 'materials', 'streams', 'surfaces', 'objects'):
             self.assertFalse(check_model_parser(self.direct + self.header.replace('header', section), 1, False))
 
-    def test_word_sources(self):
-        direct = '[FO2 MODEL READ] raw=128 window=0 words=7 native=7\n'
-        reference = '[FO2 MODEL READ] raw=128 window=128 words=0 native=0\n'
-        self.assertTrue(check_model_words(direct*2, 2, False))
-        self.assertTrue(check_model_words(reference, 1, True))
-        self.assertFalse(check_model_words(reference, 1, False))
-        self.assertFalse(check_model_words(direct, 1, True))
-        self.assertFalse(check_model_words(direct, 2, False))
-        for bad in ('native=6', 'native=0', ''):
-            self.assertFalse(check_model_words(direct.replace('native=7', bad), 1, False))
+    def test_table_access(self):
+        direct = '[FO2 MODEL TABLES] id=000000aa\n'
+        reference = '[FO2 MODEL READ] raw=128 window=128 words=0\n'
+        self.assertTrue(check_model_access(direct*2, 2, False))
+        self.assertTrue(check_model_access(reference, 1, True))
+        self.assertFalse(check_model_access(reference, 1, False))
+        self.assertFalse(check_model_access(direct, 1, True))
+        self.assertFalse(check_model_access(direct, 2, False))
+        for bad in (reference, '[FO2 MODEL HEADER]', '[FO2 MODEL READ] raw=128 window=0 words=7 native=7'):
+            self.assertFalse(check_model_access(direct+bad, 1, False))
+        self.assertFalse(check_model_access(reference.replace('window=128','window=4'), 1, True))
 
     def test_reference_trace(self):
         version = self.version.replace('direct=1', 'direct=0')

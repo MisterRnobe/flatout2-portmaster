@@ -2,10 +2,9 @@
 // prefixes, strings, surface pointer vectors and their destructors.
 #if defined(FO2_METAL) && defined(__APPLE__)
 namespace {
-void buildModelGroup(uint32_t dest,uint32_t surfaces,const fo2content::ObjectRow& row) {
+void buildModelGroup(uint32_t dest,uint32_t surfaces,const fo2content::NodeRow& row) {
     std::memcpy(ptr(dest+8,40),row.bounds.data(),40);
-    // Resolve every ordinal before entering guest code. callGuest can
-    // release the machine lock, so no FAC1 pointer may survive that call.
+    // Resolve ordinals into guest addresses before resizing the vector.
     std::vector<uint32_t> links;
     links.reserve(row.refs.size());
     for (auto id:row.refs) links.push_back(surfaces+sizeof(fo2guest::ModelSurface)*id);
@@ -28,7 +27,7 @@ void buildModelGroup(uint32_t dest,uint32_t surfaces,const fo2content::ObjectRow
     write32(dest+0x38,limit);
 }
 
-void buildModelMesh(uint32_t dest,uint32_t groups,const fo2content::ObjectRow& row) {
+void buildModelMesh(uint32_t dest,uint32_t groups,const fo2content::NodeRow& row) {
     // MESH has three inline (group, distance) pairs. The first group
     // supplies the bounds used by the game for the whole mesh.
     if (row.refs.size()>3 || (!groups && !row.refs.empty())) fo2_model_failure(0x58df06);
@@ -61,38 +60,29 @@ extern "C" void fo2_model_build_nodes(uint32_t stack,uint32_t root,unsigned kind
     if (!base || first>=count || count>4096 || !memory->writable(base,count*strides[kind]))
         fo2_model_failure(0x58da94);
     for (uint32_t i=first;i<count;++i) {
-        const auto it=preparedFiles.find(file);
-        if (it==preparedFiles.end() || pendingModelIO()) fo2_model_failure(0x58da94);
-        const auto& model=it->second.model;
-        const auto& table=model.objects[kind];
+        const auto& table=nativeModel(stack).objects[kind];
         if (table.size()!=count) fo2_model_failure(0x58da94);
+        // Resume by ordinal, rebuilding any partially populated group.
         const auto& row=table[i];
-        const auto pos=modelPosition(file)-model.tailOffset;
-        // A secondary entry can resume midway through the current group's
-        // links. Rebuild that vector from the start using its allocation.
-        const bool resume=!kind && i==first && pos>=row.links && pos<=row.end && (pos-row.links)%4==0;
-        if (pos!=row.begin && !resume) fo2_model_failure(0x58da9e);
         const auto dest=base+strides[kind]*i;
-        const auto end=model.tailOffset+row.end;
         const auto links=unsigned(row.refs.size());
         write32(indexSlot,i);
         write32(stack+0x14,strides[kind]*i);
         if (!kind) {
             buildModelGroup(dest,read32(root+0x10),row);
         } else {
-            if (row.length>=0x4000) fo2_model_failure(0x58dde0);
-            const auto matrix=model.tail.data()+row.data+(kind==1 ? 8 : 4);
+            if (row.name.size()>=0x4000) fo2_model_failure(0x58dde0);
+            const auto matrix=row.transform.data();
             std::memcpy(ptr(dest+0x40,64),matrix,64);
             std::memcpy(ptr(dest+0x80,64),matrix,64);
             if (kind==1) buildModelMesh(dest,read32(root+0x14),row);
-            std::memcpy(ptr(file+4,row.length+1),model.tail.data()+row.name,row.length+1);
-            g_eax=file+4;
+            std::memcpy(ptr(file,row.name.size()+1),row.name.c_str(),row.name.size()+1);
+            g_eax=file;
             g_ecx=dest+0xcc;
-            callGuest(0x402030,{row.length});
+            callGuest(0x402030,{uint32_t(row.name.size())});
         }
-        advanceModelFile(file,end);
-        if (fo2content::verify() && !fo2_model_node(stack,root,kind,2,nullptr))
-            fo2_model_failure(0x58df93);
+        if (fo2content::verify())
+            verifyModelNode(root,kind,dest,row,row.name.c_str(),row.name.size(),row.transform.data());
         if (std::getenv("FO2_CONTENT_TRACE"))
             std::fprintf(stderr,"[FO2 MODEL NODE] mode=direct kind=%u slot=%u links=%u\n",kind,i,links);
     }

@@ -1,5 +1,5 @@
 #include "../runtime/guest/model_surfaces.h"
-#include "../runtime/content/model_file.h"
+#include "../runtime/content/model_tables.h"
 #include "../runtime/scene/model_upload.h"
 #include "../runtime/scene/model_bindings.h"
 #include <cassert>
@@ -165,10 +165,59 @@ static void surfaceObjects() {
     assert(!makeSurface(s,v,i,100,0,0));
 }
 
+// Discard the verified file view before examining the native rows. The
+// geometry payloads must retain their allocations after the transfer.
+static void checkTables(const PreparedModel& original) {
+    auto input=original;
+    std::vector<const uint8_t*> buffers;
+    for (const auto& stream:input.streams) buffers.push_back(stream.bytes.data());
+    const auto* surfaces=input.surfaces.data();
+    auto tables=takeModelTables(std::move(input));
+    input={};
+    if (original.objects[0].empty() || original.materialRows.empty()) {
+        assert(!tables);
+        return;
+    }
+    assert(tables && tables->streams.size()==buffers.size());
+    assert(tables->sectionSize(0)==original.surfaces.size() && tables->surfaces.data()==surfaces);
+    for (size_t i=0;i<buffers.size();++i)
+        assert(tables->streams[i].bytes.data()==buffers[i] && tables->streams[i].bytes==original.streams[i].bytes);
+    assert(tables->materials.size()==original.materials);
+    for (size_t i=0;i<tables->materials.size();++i) {
+        const auto& src=original.materialRows[i];
+        const auto& dst=tables->materials[i];
+        assert(dst.parameters==src.parameters);
+        for (unsigned j=0;j<4;++j)
+            assert(dst.names[j]==reinterpret_cast<const char*>(original.prefix.data()+src.offsets[j]));
+    }
+    for (unsigned k=0;k<3;++k) {
+        assert(tables->sectionSize(k+1)==original.objects[k].size());
+        for (size_t i=0;i<original.objects[k].size();++i) {
+            const auto& src=original.objects[k][i];
+            const auto& dst=tables->objects[k][i];
+            assert(src.refs==dst.refs && src.bounds==dst.bounds);
+            if (k) {
+                assert(dst.name==reinterpret_cast<const char*>(original.tail.data()+src.name));
+                assert(!std::memcmp(dst.transform.data(),original.tail.data()+src.data+(k==1 ? 8 : 4),64));
+            }
+        }
+    }
+}
+
 int main(int argc,char** argv) {
     surfaceObjects();
     if (argc<2) return 1;
 #ifdef __APPLE__
+    if (argc>3 && std::string(argv[2])=="--tables") {
+        Pack pack(argv[1],sha);
+        for (int i=3;i<argc;++i) {
+            auto model=openModelPath<AppleSHA256>(pack,argv[i]);
+            assert(model && !model->objects[0].empty() && !model->materialRows.empty());
+            checkTables(*model);
+        }
+        std::printf("Checked %d native models\n",argc-3);
+        return 0;
+    }
     if (argc==4 && std::string(argv[2])=="--path") {
         Pack pack(argv[1],sha);
         auto model=openModelPath<AppleSHA256>(pack,"A\\B");
@@ -195,6 +244,7 @@ int main(int argc,char** argv) {
         assert(opened);
         auto table=std::move(*opened);
         assert(table.size()==original.size());
+        checkTables(table);
         auto checkWord=[&](size_t pos) {
             uint32_t expected;
             assert(pos+4<=original.size());

@@ -4,8 +4,7 @@
 namespace {
 struct PreparedModelFile {
     fo2content::PreparedModel model;
-    size_t windowBytes=0,scalarWords=0,nativeWords=0;
-    std::optional<uint32_t> cursor; // present only for a native path lookup
+    size_t windowBytes=0,scalarWords=0;
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
 
@@ -25,17 +24,7 @@ bool pendingModelIO() {
     const auto manager=read32(0x8da72c);
     return manager && read32(manager+0x58)!=read32(manager+0x5c);
 }
-uint32_t modelPosition(uint32_t file) {
-    auto it=preparedFiles.find(file);
-    if (it!=preparedFiles.end() && it->second.cursor) return *it->second.cursor;
-    return read32(file+0x4008);
-}
 void advanceModelFile(uint32_t file,uint32_t end) {
-    auto& cursor=preparedFiles.at(file).cursor;
-    if (cursor) {
-        cursor=end;
-        return;
-    }
     write32(file+0x4008,end);
     write32(file+0x402c,0);
     write32(file+0x4030,0);
@@ -60,7 +49,7 @@ extern "C" void fo2_model_version(uint32_t stack) {
         std::fprintf(stderr,"[FO2 MODEL VERSION] file=%08x version=%08x direct=%d\n",
                      file,read32(stack+0xc4),int(state.scalarWords==1 && !state.windowBytes));
     if (strictModels() && (state.scalarWords!=1 || state.windowBytes ||
-                           read32(stack+0xc4)!=0x20000 || modelPosition(file)!=4))
+                           read32(stack+0xc4)!=0x20000 || read32(file+0x4008)!=4))
         modelFallback(file,"version",0);
 #endif
 }
@@ -71,22 +60,20 @@ extern "C" [[noreturn]] void fo2_model_failure(uint32_t address) {
     throw GuestStop("FAC1 model constructor cannot continue");
 }
 
-static int modelFileIO(uint32_t file,int closing,uint32_t dest,int slot=-1) {
+static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     if (closing) {
         auto it=preparedFiles.find(file);
         if (it!=preparedFiles.end() && std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu words=%zu native=%zu\n",
-                         it->second.model.size(),it->second.windowBytes,it->second.scalarWords,it->second.nativeWords);
+            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu words=%zu\n",
+                         it->second.model.size(),it->second.windowBytes,it->second.scalarWords);
         preparedFiles.erase(file);
         return 0;
     }
     auto it=preparedFiles.find(file);
-    const bool native=it!=preparedFiles.end() && it->second.cursor.has_value();
-    if (native!=(slot>=0)) return 0;
-    const auto position=modelPosition(file);
-    if (!native && !position) {
+    const auto position=read32(file+0x4008);
+    if (!position) {
         if (it!=preparedFiles.end()) preparedFiles.erase(it);
         // The archive stores both sizes for raw entries too. Use the same
         // fingerprint lookup for both modes before touching the BFS cursor.
@@ -113,28 +100,11 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest,int slot=-1) {
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.model;
     if (dest) {
-        if (slot>=0) {
-            if (it->second.windowBytes || it->second.nativeWords!=size_t(slot) ||
-                it->second.scalarWords!=size_t(slot)) return 0;
-            size_t expected=0;
-            if (slot==1) expected=4;
-            if (slot==2) expected=data.prefix.size();
-            if (slot==3) expected=data.offset-4;
-            if (slot>=4) {
-                expected=data.tailOffset;
-                for (int i=0;i<slot-4;++i) {
-                    const auto& rows=data.objects[i];
-                    expected=rows.empty() ? expected+4 : data.tailOffset+rows.back().end;
-                }
-            }
-            if (position!=expected) return 0;
-        }
         const auto value=data.scalar(position);
         if (!value || pendingModelIO() || !memory->writable(dest,4)) return 0;
         write32(dest,*value);
         advanceModelFile(file,position+4);
         ++it->second.scalarWords;
-        if (slot>=0) ++it->second.nativeWords;
         return 1;
     }
     const auto count=data.windowSize(position);
@@ -181,7 +151,7 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
     const auto index=read32(stack+0x14);
     if (index>=rows.size() || read32(stack+0xa0)!=rows.size() || read32(stack+0xc4)!=0x20000) return 0;
     const auto& row=rows[index];
-    const auto position=modelPosition(file);
+    const auto position=read32(file+0x4008);
     if (lengths) {
         if (position!=row.begin || pendingModelIO() || row.end-row.begin>0x4000) return 0;
         uint32_t cursor=file+4;
@@ -236,7 +206,7 @@ static int modelStreamIO(uint32_t stack,uint32_t row,uint32_t kind,
     if (index>=specs.size() || read32(stack+0x1c)!=specs.size()-index) return 0;
     const auto& spec=specs[index];
     const uint32_t type=spec.type==fo2content::Vertices ? 1 : 2;
-    const auto position=modelPosition(file);
+    const auto position=read32(file+0x4008);
     if (!phase) {
         if (position!=spec.offset-spec.headerSize()) return 0;
         if (output) {
@@ -282,49 +252,36 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
 #endif
 }
 
+#if defined(FO2_METAL) && defined(__APPLE__)
+namespace {
+std::map<uint32_t,fo2content::ModelTables> nativeModels;
+const fo2content::ModelTables& nativeModel(uint32_t stack) {
+    const auto it=nativeModels.find(read32(stack+0x4c));
+    if (it==nativeModels.end()) fo2_model_failure(0x58d20a);
+    return it->second;
+}
+
+// Independent of file reads, the original manager can have outstanding
+// operations when entering a new section. Keep that synchronization.
+void drainModelIO() {
+    while (pendingModelIO()) {
+        const auto saved=g_eax;
+        g_eax=read32(0x8da72c);
+        callGuest(0x559d50,{});
+        g_eax=saved;
+    }
+}
+}
+#endif
 #include "model_resources.inc"
 #include "model_arrays.inc"
 
-extern "C" void fo2_model_word(uint32_t stack,unsigned slot,uint32_t site) {
 #if defined(FO2_METAL) && defined(__APPLE__)
-    std::lock_guard<MachineMutex> guard(machine);
-    ModelCalls calls;
-    // Version, materials, streams, surfaces, groups, meshes, named objects.
-    constexpr uint32_t offsets[]={0xc4,0xa0,0xd0,0x5c,0x58,0x64,0x60};
-    if (slot>=7 || stack!=g_esp) fo2_model_failure(site);
-    // Keep the queue drain from 0x54c5a0. A callback can change the
-    // manager or the open file, so resolve both again after it returns.
-    while (pendingModelIO()) {
-        g_eax=read32(0x8da72c);
-        callGuest(0x559d50,{});
-    }
-    const auto file=read32(stack+0x4c);
-    if (!file || !modelFileIO(file,0,stack+offsets[slot],slot)) fo2_model_failure(site);
-#else
-    fo2_model_failure(site);
-#endif
-}
-
-// At 0x58D888 the guest has allocated the entire array and resolved its
-// material and stream tables. Commit all surfaces or leave the cursor and
-// allocation untouched for the original loop. In comparison mode the hook
-// runs after the original loop with EDI pointing just beyond the array.
-extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
-#if defined(FO2_METAL) && defined(__APPLE__)
-    static const bool compare=std::getenv("FO2_COMPARE_MODEL_SURFACES")!=nullptr;
-    if (compare!=bool(after)) return 0;
-    std::lock_guard<MachineMutex> guard(machine);
-    const auto file=read32(stack+0x4c);
-    auto it=preparedFiles.find(file);
-    if (it==preparedFiles.end()) return 0;
-    const auto& table=it->second.model;
-    const auto count=read32(stack+0x5c);
+template<class Tables>
+static int writeModelSurfaces(uint32_t stack,uint32_t dest,bool after,const Tables& table) {
+    const auto count=uint32_t(table.surfaces.size());
     const auto streams=read32(stack+0x24);
-    if (count!=table.surfaces.size() || !count || table.materials>512 ||
-        table.materials!=read32(stack+0xa0) || read32(stack+0xc4)!=0x20000 ||
-        !streams || !memory->readable(streams,20*table.streams.size())) return 0;
-    const uint32_t end=table.offset+48*count;
-    if (modelPosition(file)!=(after ? end : table.offset)) return 0;
+    if (!streams || !count || !memory->readable(streams,20*table.streams.size())) return 0;
     const uint32_t size=count*sizeof(fo2guest::ModelSurface);
     if (after) dest-=size;
     if (!dest || !memory->writable(dest,size)) return 0;
@@ -352,9 +309,6 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
             throw GuestStop("FAC1 surface object mismatch");
     } else {
         std::memcpy(ptr(dest,size),rows.data(),size);
-        // Discard any remaining bytes from the old window. The next refill
-        // starts at the object table, even when surfaces span several blocks.
-        advanceModelFile(file,end);
         write32(stack+0x18,count);
         write32(stack+0x1c,0);
         write32(stack+0x20,rows.back().topology);
@@ -363,10 +317,72 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
     if (std::getenv("FO2_CONTENT_TRACE"))
         std::fprintf(stderr,"[FO2 MODEL SURFACES] mode=%s count=%u\n",after ? "compare" : "direct",count);
     return !after;
+}
+#endif
+
+// At 0x58D888 the guest has allocated the entire array and resolved its
+// material and stream tables. Commit all surfaces or leave the cursor and
+// allocation untouched for the original loop. In comparison mode the hook
+// runs after the original loop with EDI pointing just beyond the array.
+extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    static const bool compare=std::getenv("FO2_COMPARE_MODEL_SURFACES")!=nullptr;
+    if (compare!=bool(after)) return 0;
+    std::lock_guard<MachineMutex> guard(machine);
+    const auto file=read32(stack+0x4c);
+    auto it=preparedFiles.find(file);
+    if (it==preparedFiles.end()) return 0;
+    const auto& table=it->second.model;
+    const auto count=read32(stack+0x5c);
+    const auto streams=read32(stack+0x24);
+    if (count!=table.surfaces.size() || !count || table.materials>512 ||
+        table.materials!=read32(stack+0xa0) || read32(stack+0xc4)!=0x20000 ||
+        !streams || !memory->readable(streams,20*table.streams.size())) return 0;
+    const uint32_t end=table.offset+48*count;
+    if (read32(file+0x4008)!=(after ? end : table.offset)) return 0;
+    const auto result=writeModelSurfaces(stack,dest,after,table);
+    if (result) advanceModelFile(file,end);
+    return result;
 #else
     return 0;
 #endif
 }
+
+#if defined(FO2_METAL) && defined(__APPLE__)
+template<class Row>
+static void verifyModelNode(uint32_t root,unsigned kind,uint32_t dest,const Row& row,
+                            const void* name,size_t length,const void* matrix) {
+    if (!kind) {
+        const auto links=read32(dest+0x30);
+        if (std::memcmp(ptr(dest+8,40),row.bounds.data(),40) ||
+            read32(dest+0x34)-links!=4*row.refs.size())
+            throw GuestStop("FAC1 group bounds or size mismatch");
+        for (size_t j=0;j<row.refs.size();++j)
+            if (read32(links+4*j)!=read32(root+0x10)+52*row.refs[j])
+                throw GuestStop("FAC1 surface link mismatch");
+    } else {
+        const auto str=dest+0xcc;
+        const auto text=read32(str+24)<16 ? str+4 : read32(str+4);
+        if (read32(str+20)!=length || std::memcmp(ptr(text,length+1),name,length+1) ||
+            std::memcmp(ptr(dest+0x40,64),matrix,64) || std::memcmp(ptr(dest+0x80,64),matrix,64))
+            throw GuestStop("FAC1 node name or transform mismatch");
+        if (kind==1) {
+            if (read32(dest+0x108)!=row.refs.size()) throw GuestStop("FAC1 mesh size mismatch");
+            float step;
+            std::memcpy(&step,ptr(0x67dbe8,4),4);
+            for (uint32_t j=0;j<row.refs.size();++j) {
+                const auto group=read32(root+0x14)+60*row.refs[j];
+                const float distance=float(double(j)*step);
+                if (read32(dest+0xf0+8*j)!=group ||
+                    std::memcmp(ptr(dest+0xf4+8*j,4),&distance,4))
+                    throw GuestStop("FAC1 mesh link or distance mismatch");
+                if (!j && std::memcmp(ptr(dest+0x14,40),ptr(group+8,40),40))
+                    throw GuestStop("FAC1 mesh bounds mismatch");
+            }
+        }
+    }
+}
+#endif
 
 // Zoom model hierarchy. Phase 0 prepares the row, phase 1 supplies a link
 // to the game's container code, phase 2 checks the resulting live object.
@@ -384,7 +400,7 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
     const auto index=read32(stack+(kind==1 ? 0x18 : 0x10));
     if (index>=table.size() || read32(root+4+4*kind)!=table.size()) return 0;
     const auto& row=table[index];
-    const auto position=modelPosition(file);
+    const auto position=read32(file+0x4008);
     if (position<model.tailOffset) return 0;
     const auto pos=position-model.tailOffset;
     constexpr uint32_t strides[]={60,288,240};
@@ -421,35 +437,7 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
         advanceModelFile(file,model.tailOffset+row.links-(kind==1 ? 4 : 0));
     } else {
         if (pos!=row.end) throw GuestStop("FAC1 object cursor mismatch");
-        if (!kind) {
-            const auto links=read32(dest+0x30);
-            if (std::memcmp(ptr(dest+8,40),row.bounds.data(),40) ||
-                read32(dest+0x34)-links!=4*row.refs.size())
-                throw GuestStop("FAC1 group bounds or size mismatch");
-            for (size_t j=0;j<row.refs.size();++j)
-                if (read32(links+4*j)!=read32(root+0x10)+52*row.refs[j])
-                    throw GuestStop("FAC1 surface link mismatch");
-        } else {
-            const auto str=dest+0xcc;
-            const auto text=read32(str+24)<16 ? str+4 : read32(str+4);
-            if (read32(str+20)!=row.length || std::memcmp(ptr(text,row.length+1),name,row.length+1) ||
-                std::memcmp(ptr(dest+0x40,64),matrix,64) || std::memcmp(ptr(dest+0x80,64),matrix,64))
-                throw GuestStop("FAC1 node name or transform mismatch");
-            if (kind==1) {
-                if (read32(dest+0x108)!=row.refs.size()) throw GuestStop("FAC1 mesh size mismatch");
-                float step;
-                std::memcpy(&step,ptr(0x67dbe8,4),4);
-                for (uint32_t j=0;j<row.refs.size();++j) {
-                    const auto group=read32(root+0x14)+60*row.refs[j];
-                    const float distance=float(double(j)*step);
-                    if (read32(dest+0xf0+8*j)!=group ||
-                        std::memcmp(ptr(dest+0xf4+8*j,4),&distance,4))
-                        throw GuestStop("FAC1 mesh link or distance mismatch");
-                    if (!j && std::memcmp(ptr(dest+0x14,40),ptr(group+8,40),40))
-                        throw GuestStop("FAC1 mesh bounds mismatch");
-                }
-            }
-        }
+        verifyModelNode(root,kind,dest,row,name,row.length,matrix);
     }
     if (compare==(phase==2) && std::getenv("FO2_CONTENT_TRACE"))
         std::fprintf(stderr,"[FO2 MODEL NODE] mode=%s kind=%u slot=%u links=%zu\n",
@@ -463,8 +451,8 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
 #include "model_nodes.inc"
 #if defined(FO2_METAL) && defined(__APPLE__)
 namespace {
-// Only the temporary name buffer is visible to guest string callbacks.
-// The logical cursor and all model data stay in the native registration.
+// The session owns a stable table entry across guest callbacks. Only
+// the temporary string storage is visible to the guest.
 struct ModelPathSession {
     const uint32_t stack;
     uint32_t scratch=0;
@@ -480,23 +468,23 @@ struct ModelPathSession {
             std::fprintf(stderr,"[FO2 MODEL FILE] raw=%zu streams=%zu materials=%u nodes=%zu,%zu,%zu storage=fac1 path=%s\n",
                          model->size(),model->streams.size(),model->materials,model->objects[0].size(),
                          model->objects[1].size(),model->objects[2].size(),name.c_str());
-        scratch=allocate(0x4004);
-        PreparedModelFile state{std::move(*model)};
-        state.cursor=0;
-        preparedFiles.emplace(scratch,std::move(state));
+        auto tables=fo2content::takeModelTables(std::move(*model));
+        if (!tables) fo2_model_failure(0x58d20a);
+        scratch=allocate(0x4000);
+        nativeModels.emplace(scratch,std::move(*tables));
         write32(stack+0x4c,scratch);
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL TABLES] id=%08x\n",scratch);
     }
 
     void resume() {
-        const auto file=read32(stack+0x4c);
-        auto it=preparedFiles.find(file);
-        if (it==preparedFiles.end() || !it->second.cursor) fo2_model_failure(0x58d5e0);
-        scratch=file;
+        nativeModel(stack);
+        scratch=read32(stack+0x4c);
     }
 
     void close() {
         if (!scratch) return;
-        modelFileIO(scratch,1,0);
+        nativeModels.erase(scratch);
         write32(stack+0x4c,0);
         heaps->free(GuestHeaps::process,scratch);
         scratch=0;
