@@ -4,7 +4,7 @@
 namespace {
 struct PreparedModelFile {
     fo2content::PreparedModel model;
-    size_t windowBytes=0;
+    size_t windowBytes=0,scalarWords=0;
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
 
@@ -19,14 +19,14 @@ void advanceModelFile(uint32_t file,uint32_t end) {
 }
 }
 #endif
-extern "C" int fo2_model_window(uint32_t file,int closing) {
+static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     if (closing) {
         auto it=preparedFiles.find(file);
         if (it!=preparedFiles.end() && std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu\n",
-                         it->second.model.size(),it->second.windowBytes);
+            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu words=%zu\n",
+                         it->second.model.size(),it->second.windowBytes,it->second.scalarWords);
         preparedFiles.erase(file);
         return 0;
     }
@@ -55,6 +55,14 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
     }
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.model;
+    if (dest) {
+        const auto value=data.scalar(position);
+        if (!value || pendingModelIO() || !memory->writable(dest,4)) return 0;
+        write32(dest,*value);
+        advanceModelFile(file,position+4);
+        ++it->second.scalarWords;
+        return 1;
+    }
     const auto count=data.windowSize(position);
     if (!count) return 0;
     if (!data.read(position,ptr(file+4,count),count))
@@ -66,6 +74,14 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
 #else
     return 0;
 #endif
+}
+
+extern "C" int fo2_model_window(uint32_t file,int closing) {
+    return modelFileIO(file,closing,0);
+}
+extern "C" int fo2_model_scalar(uint32_t file,uint32_t dest) {
+    static const bool compare=std::getenv("FO2_COMPARE_MODEL_SCALARS")!=nullptr;
+    return dest && !compare && modelFileIO(file,0,dest);
 }
 
 // Feed four length-delimited strings to Zoom's own string assignment routine.

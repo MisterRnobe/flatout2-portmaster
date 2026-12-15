@@ -837,6 +837,19 @@ def model_windows(source):
         if source.count(anchor) != 1:
             raise ValueError('Missing or ambiguous BFS model hook: ' + instruction)
         source = source.replace(block + anchor, anchor).replace(anchor, block + anchor)
+    # On a four-byte read with an empty window, ebp is the destination.
+    # Preserve the read epilogue, which returns the destination delta.
+    anchor = '    RECOMP_CALL(sub_00560720); /* 0x005605EE: call 0x560720 */'
+    block = """#ifdef __APPLE__
+    { extern int fo2_model_scalar(uint32_t, uint32_t);
+      if (ebx == 4 && MEM8(edi + 0x4070) && fo2_model_scalar(edi, ebp)) {
+          ebp += 4; goto L_00560647;
+      } }
+#endif
+"""
+    if source.count(anchor) != 1 or source.count('\nL_00560647:\n') != 1:
+        raise ValueError('Missing or ambiguous BFS scalar read or epilogue')
+    source = source.replace(block + anchor, anchor).replace(anchor, block + anchor)
     return source
 
 

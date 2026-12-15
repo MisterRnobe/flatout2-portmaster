@@ -185,6 +185,20 @@ int main(int argc,char** argv) {
         assert(opened);
         auto table=std::move(*opened);
         assert(table.size()==original.size());
+        auto checkWord=[&](size_t pos) {
+            uint32_t expected;
+            assert(pos+4<=original.size());
+            std::memcpy(&expected,original.data()+pos,4);
+            assert(table.scalar(pos)==expected);
+            assert(!table.scalar(pos+1));
+        };
+        if (!table.materialRows.empty()) {
+            checkWord(0);
+            checkWord(4);
+        }
+        checkWord(table.prefix.size());
+        checkWord(table.offset-4);
+        assert(!table.scalar(table.offset) && !table.scalar(SIZE_MAX));
         Bytes window(0x4000);
         for (size_t cursor=0;cursor<original.size();) {
             const auto n=table.windowSize(cursor);
@@ -263,6 +277,7 @@ int main(int argc,char** argv) {
         assert(pos==table.tailOffset);
         if (pos+8<=original.size() && !std::memcmp(original.data()+pos+4,"BMOD",4)) {
             for (unsigned kind=0;kind<3;++kind) {
+                checkWord(pos);
                 const auto& rows=table.objects[kind];
                 uint32_t count;
                 assert(pos+4<=original.size());
@@ -288,6 +303,7 @@ int main(int argc,char** argv) {
                         uint32_t refs;
                         std::memcpy(&refs,original.data()+table.tailOffset+row.links-4,4);
                         assert(refs==row.refs.size());
+                        if (kind==1) checkWord(table.tailOffset+row.links-4);
                     }
                     assert(row.links+4*row.refs.size()==row.end);
                     for (auto id:row.refs) assert(id<(kind ? table.objects[0].size() : table.surfaces.size()));

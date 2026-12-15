@@ -71,21 +71,34 @@ struct PreparedModel {
         });
     }
 
-    // The guest still consumes the version and section counts. Avoid
-    // prefetching 16 KiB just to invalidate it on the next direct call.
+    // Only expose words whose positions and values are known from the
+    // verified tables. A missing optional index leaves ordinary reads intact.
+    std::optional<uint32_t> scalar(size_t pos) const {
+        if (pos>=size()) return {};
+        if (pos==0 || pos==4) {
+            if (materialRows.empty()) return {};
+            return pos ? materials : 0x20000u;
+        }
+        if (pos==prefix.size()) return streams.size();
+        if (pos==offset-4) return surfaces.size();
+        if (pos<tailOffset || objects[0].empty()) return {};
+        const size_t local=pos-tailOffset;
+        size_t begin=0;
+        for (const auto& rows:objects) {
+            if (local==begin) return rows.size();
+            begin=rows.empty() ? begin+4 : rows.back().end;
+        }
+        const auto& meshes=objects[1];
+        auto it=std::lower_bound(meshes.begin(),meshes.end(),local+4,
+            [](const ObjectRow& row,size_t target) { return row.links<target; });
+        if (it!=meshes.end() && it->links==local+4) return it->refs.size();
+        return {};
+    }
+
     size_t windowSize(size_t pos) const {
         if (pos>=size()) return 0;
         if (!pos) return 8;
-        if (pos==prefix.size() || pos==offset-4) return 4;
-        if (pos>=tailOffset && !objects[0].empty()) {
-            const size_t local=pos-tailOffset;
-            for (const auto& rows:objects)
-                if (!rows.empty() && local+4==rows.front().begin) return 4;
-            const auto& meshes=objects[1];
-            auto it=std::lower_bound(meshes.begin(),meshes.end(),local+4,
-                [](const ObjectRow& row,size_t target) { return row.links<target; });
-            if (it!=meshes.end() && it->links==local+4) return 4;
-        }
+        if (scalar(pos)) return 4;
         return std::min<size_t>(0x4000,size()-pos);
     }
 };

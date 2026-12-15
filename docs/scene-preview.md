@@ -1767,8 +1767,7 @@ In `--verify-content` races, impact uses `FO2_COMPARE_MODEL_OBJECTS=1`
 to compare the original output against the table. Rocket checks the
 direct path. Both check group bounds and surface pointers, mesh links,
 node names and both copies of each transform. `[FO2 MODEL NODE]` logs
-kind, slot and link count per row. The original guest still reads the
-three section counts and handles files without an index.
+kind, slot and link count per row. The original guest handles files without an index.
 
 ### Unified model loader (12.9)
 
@@ -1788,12 +1787,27 @@ on the stack. Its callback must consume each span before returning.
 `read` copies a requested range, including ranges across section
 boundaries, without allocating a contiguous model image.
 
-The guest reader requests small windows for the version and counts,
-and up to 16 KiB for compatibility reads. With `FO2_CONTENT_TRACE=1`,
-`[FO2 MODEL READ]` reports logical size and bytes copied into the guest
-file window at close. The direct race check expects 28 bytes per model
-plus four per mesh for the group count. These counters exclude archive
-I/O, verification, string assignment and uploads to render buffers.
+Compatibility reads use windows of up to 16 KiB. With
+`FO2_CONTENT_TRACE=1`, `[FO2 MODEL READ]` reports logical size, bytes
+copied into the guest file window and direct 32-bit words at close.
+These counters exclude archive I/O, verification, string assignment
+and uploads to render buffers.
+
+### Direct model version and counts (12.10)
+
+At the empty-window branch of the synchronous BFS read (0x5605EE),
+a four-byte request can use `PreparedModel::scalar`. It recognizes
+the validated material header, stream and surface counts, hierarchy
+section counts and MESH group counts. Empty sections still have a
+count word. The adapter writes the value to the caller's destination,
+advances the logical cursor and resumes at the original read epilogue.
+An unknown position, unavailable index or pending I/O leaves the read
+to the existing refill path. Forward seeks retain their original hook.
+
+Rocket expects seven words per model plus one per mesh and zero window
+bytes. Impact sets `FO2_COMPARE_MODEL_SCALARS=1` alongside the four
+existing comparison flags and expects every byte through the window
+with zero direct words. Neither check measures filesystem traffic.
 
 ### Native material passes on macOS
 
