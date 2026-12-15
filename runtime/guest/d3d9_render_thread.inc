@@ -146,7 +146,7 @@ bool materialPacketsEnabled() {
     return enabled;
 }
 struct RegisterStats {
-    unsigned transforms=0,vector=0,rejected=0,verified=0,mismatch=0;
+    unsigned transforms=0,vector=0,stunt=0,rejected=0,verified=0,mismatch=0;
 } registerStats;
 struct MaterialRegisterStats {
     unsigned vertex=0,pixel=0,lighting=0,tint=0,declined=0,verified=0,mismatch=0;
@@ -1328,9 +1328,9 @@ void queuePresent(bool direct) {
             stateStats.noTable,stateStats.noSlot,stateStats.tableHits,stateStats.tableMisses,stateStats.otherHandles);
         std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u\n",
                      passStats.packets,passStats.fields,passStats.barriers);
-        std::fprintf(stderr,"[FO2 REGISTERS] transforms=%u vector=%u rejected=%u verified=%u mismatch=%u\n",
+        std::fprintf(stderr,"[FO2 REGISTERS] transforms=%u vector=%u rejected=%u verified=%u mismatch=%u stunt=%u\n",
                      registerStats.transforms,registerStats.vector,registerStats.rejected,
-                     registerStats.verified,registerStats.mismatch);
+                     registerStats.verified,registerStats.mismatch,registerStats.stunt);
         registerStats={};
         const auto& mr=materialRegisterStats;
         std::fprintf(stderr,"[FO2 MATERIAL REGISTERS] vs=%u ps=%u light=%u tint=%u declined=%u verified=%u mismatch=%u\n",

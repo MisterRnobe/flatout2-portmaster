@@ -2906,15 +2906,20 @@ extern "C" uint32_t fo2_material_registers(uint32_t key) {
 }
 
 uint32_t fo2SubmitRegisters(uint32_t,const fo2guest::EffectRegisters&,bool);
-extern "C" uint32_t fo2_effect_registers(uint32_t stack) {
+static uint32_t submitGameRegisters(uint32_t stack,bool stunt) {
     const int mode=effectEvalMode();
     if (!mode || !directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
     fo2guest::EffectRegisters bank;
-    if (!bank.prepare(stack,readSceneGuest) || !memory->readable(bank.address,bank.count*16)) return 0;
+    if (stunt) {
+        if (!bank.prepareStunt(stack,readSceneGuest)) return 0;
+    } else if (!bank.prepare(stack,readSceneGuest) || !memory->readable(bank.address,bank.count*16)) return 0;
     const auto descriptor=fo2SubmitRegisters(read32(0x8da788),bank,mode==2);
     if (descriptor>1) qpcStreak=0;
     return descriptor;
 }
+
+extern "C" uint32_t fo2_stunt_registers(uint32_t stack) { return submitGameRegisters(stack,true); }
+extern "C" uint32_t fo2_effect_registers(uint32_t stack) { return submitGameRegisters(stack,false); }
 
 bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor);
 extern "C" unsigned fo2_submit_state(uint32_t descriptor,uint32_t method,uint32_t words,

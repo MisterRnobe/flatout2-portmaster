@@ -22,6 +22,17 @@ CASES = {
 }
 
 
+def check_registers(text, stunt, verify):
+    rows = re.findall(r'\[FO2 REGISTERS\] transforms=(\d+) vector=(\d+) rejected=(\d+) '
+                      r'verified=(\d+) mismatch=(\d+) stunt=(\d+)', text)
+    total = 0
+    for transforms, vector, rejected, verified, mismatch, count in (map(int, row) for row in rows):
+        if rejected or mismatch or verified != (transforms + vector + count if verify else 0):
+            return False
+        total += count
+    return bool(rows) and (not stunt or total > 0)
+
+
 def check_track_geometry(text):
     rows = re.findall(r'\[FO2 TRACK\] format=FTG1 found=(\d+) surfaces=(\d+) '
                       r'eligible=(\d+) native=(\d+) compared=(\d+)', text)
@@ -116,7 +127,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
-            if audit_graphics == 'player':
+            if audit_graphics == 'registers':
+                env['FO2_EFFECT_EVAL'] = 'verify'
+            if audit_graphics in ('player', 'registers'):
                 # The verification-only Box4 round trip creates and releases a shader.
                 del env['FO2_VERIFY_MATERIALS']
         if verify_content:
@@ -177,6 +190,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
         frames, calls, _ = summarize(text.splitlines())
         samples, totals = race_windows(text)
         checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
+        if audit_graphics in ('player', 'registers'):
+            checks['vertex registers'] = check_registers(text, name == 'stunt', audit_graphics == 'registers')
+            if audit_graphics == 'player' and name == 'stunt':
+                checks['direct Stunt constants'] = not any(
+                    phase == 'race' and kind == 2 and slot == 94 and n
+                    for (phase, _, kind, slot), n in calls.items())
         for phase, count in frames.items():
             total = sum(n for (section, *_), n in calls.items() if section == phase)
             print(f'{name}: {phase} frames={count} dispatches={total}', flush=True)
@@ -258,11 +277,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES, action='append')
-    parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player'),
-                        help='Record guest dispatches. Use player to omit material verification calls.')
+    parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
+                        help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
     args = parser.parse_args()
-    if args.audit_graphics == 'player' and args.verify_content:
+    if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
     player = ROOT / 'work/production/fo2'
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))

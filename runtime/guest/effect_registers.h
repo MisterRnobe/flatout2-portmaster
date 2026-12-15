@@ -10,6 +10,20 @@ struct EffectRegisters {
     std::array<float,40> data{};
     uint32_t first=0,count=0,address=0,dx=0;
 
+    enum class Source { Transforms, Vector, Stunt };
+    Source source=Source::Transforms;
+
+    // Stunt already produced these four rows on the guest stack.
+    template<class Read>
+    bool prepareStunt(uint32_t stack,Read read) {
+        if (stack>UINT32_MAX-0x4f || !read(stack+0x10,data.data(),64)) return false;
+        first=80;
+        count=4;
+        address=dx=stack+0x10;
+        source=Source::Stunt;
+        return true;
+    }
+
     // 52AA70 stores the affine product as floats before adding translation.
     // 52A250 then projects each row. The lift uses double x87 temporaries.
     static void transforms(const Matrix& world,const Matrix& view,const Matrix& projection,
@@ -37,6 +51,7 @@ struct EffectRegisters {
 
     template<class Read>
     bool prepare(uint32_t stack,Read read) {
+        source=stack ? Source::Transforms : Source::Vector;
         if (!stack) {
             first=22;
             count=1;

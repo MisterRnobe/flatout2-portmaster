@@ -7,6 +7,20 @@ from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
+    def test_stunt_register_comparison(self):
+        from check_native_races import check_registers
+        row = '[FO2 REGISTERS] transforms=2 vector=3 rejected=0 verified=6 mismatch=0 stunt=1'
+        self.assertTrue(check_registers(row, True, True))
+        self.assertFalse(check_registers(row, True, False))
+        self.assertTrue(check_registers(row.replace('verified=6', 'verified=0'), True, False))
+        for change in ('verified=5', 'rejected=1', 'mismatch=1'):
+            key = change.split('=')[0]
+            bad = ' '.join(change if word.startswith(key + '=') else word for word in row.split())
+            self.assertFalse(check_registers(bad, True, True))
+        empty = row.replace('stunt=1', 'stunt=0').replace('verified=6', 'verified=5')
+        self.assertFalse(check_registers(empty, True, True))
+        self.assertTrue(check_registers(empty, False, True))
+
     def test_sdk_slots(self):
         slots = names()
         self.assertEqual(slots[2, 44], 'Device.SetTransform')

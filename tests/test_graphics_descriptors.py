@@ -33,6 +33,21 @@ class GraphicsDescriptors(unittest.TestCase):
         with self.assertRaises(ValueError):
             remove_legacy_effect_hooks('fo2_plan_effect_pass(edi,esi);')
 
+    def test_stunt_register_hook(self):
+        from refresh_guest_hooks import refresh_unit
+        unit = ROOT / 'work/gen/recomp_0010.c'
+        if not unit.exists():
+            self.skipTest("local game lift unavailable")
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder) / unit.name
+            copy.write_text(unit.read_text())
+            source = refresh_unit(copy, descriptors=True).read_text()
+            self.assertEqual(source.count('uint32_t bank=fo2_stunt_registers(esp);'), 1)
+            self.assertEqual(refresh_unit(copy, descriptors=True).read_text(), source)
+            copy.write_text(source.replace('0x004CDA62', '0xFFFFFFFF'))
+            with self.assertRaisesRegex(ValueError, 'Stunt'):
+                refresh_unit(copy, descriptors=True)
+
     def test_game_register_hooks(self):
         from refresh_guest_hooks import direct_game_registers, check_matrix_helpers
         folder = ROOT / 'work/gen'

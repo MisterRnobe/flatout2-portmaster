@@ -55,6 +55,23 @@ from the shared lift. `graphics_sites.py` reads them from
 Static hook counts include offline effect compiler units and duplicated
 lifted instructions. They cannot establish runtime coverage.
 
+## Stunt after direct vertex submission
+
+Run both checks against the production player.
+
+```sh
+python3 scripts/check_native_races.py --audit-graphics player --case stunt
+python3 scripts/check_native_races.py --audit-graphics registers --case stunt
+```
+
+The player recorded zero dispatches in 1020 race and 372 frontend frames.
+The comparison run deliberately executed the original setter in all 1064
+race frames. Complete counter intervals covered 950 Stunt uploads with
+zero mismatches or rejections. Register counters exclude the unfinished
+tail after the last 120-frame report. The comparison checks the source
+address, range, bytes, return registers and stack. Both runs reported
+zero strict draw drops.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

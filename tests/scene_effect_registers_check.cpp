@@ -30,6 +30,21 @@ int main() {
     assert(!b.prepare(1024,[](uint32_t,void*,size_t){return false;}));
     assert(b.prepare(0,read) && b.first==22 && b.count==1 && b.address==0x8e58d0);
     assert(!std::memcmp(vectors,b.data.data(),16) && b.dx==0x40400000);
+    // A queued Stunt snapshot survives reuse of the guest stack.
+    auto rows=world;
+    auto readRows=[&](uint32_t a,void* out,size_t n) {
+        if (a!=0x1010 || n!=64) return false;
+        std::memcpy(out,rows.data(),n);
+        return true;
+    };
+    assert(b.prepareStunt(0x1000,readRows));
+    rows.fill(0);
+    assert(b.source==Bank::Source::Stunt && b.first==80 && b.count==4);
+    assert(b.address==0x1010 && b.dx==b.address);
+    assert(!std::memcmp(b.data.data(),world.data(),64));
+    assert(!b.prepareStunt(0x2000,readRows));
+    assert(!b.prepareStunt(UINT32_MAX-0x4e,[](uint32_t,void*,size_t){assert(false);return true;}));
+    assert(b.prepare(0,read) && b.source==Bank::Source::Vector);
     // Rounding the affine result before adding the camera translation matters.
     auto a=world,v=view;
     a[12]=16777216; a[13]=1; v[0]=1; v[4]=1; v[12]=-16777216;

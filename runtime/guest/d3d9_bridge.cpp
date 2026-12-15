@@ -1604,23 +1604,28 @@ uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& ban
         return 0;
     }
     const auto descriptor=rt::deviceDescriptor;
+    using Source=fo2guest::EffectRegisters::Source;
     if (verify) {
         rt::registerProbe={device,(uint64_t(bank.dx)<<32)|descriptor};
         rt::registerProbe.bank=bank;
     } else {
         // The guest can still observe its scratch block after the call.
-        std::memcpy(pointer(bank.address),bank.data.data(),bank.count*16);
+        if (bank.source!=Source::Stunt) std::memcpy(pointer(bank.address),bank.data.data(),bank.count*16);
         rt::queueParameters(true,bank.first,bank.count,bank.data.data(),rt::commandContext);
     }
-    if (bank.first) ++stats.vector;
+    if (bank.source==Source::Stunt) ++stats.stunt;
+    else if (bank.source==Source::Vector) ++stats.vector;
     else ++stats.transforms;
     return verify ? 1 : descriptor;
 }
 
 extern "C" void fo2_verify_effect_registers(uint32_t cx,uint32_t dx,uint32_t ax,uint32_t stack) {
     auto& probe=rt::registerProbe;
+    using Source=fo2guest::EffectRegisters::Source;
+    const bool stackMatches=probe.bank.source==Source::Vector ||
+        stack==probe.bank.address-(probe.bank.source==Source::Stunt ? 0x10u : 0u);
     if (probe.calls==1 && probe.matched && !ax && probe.registers==((uint64_t(dx)<<32)|cx) &&
-        (probe.bank.first || stack==probe.bank.address)) ++rt::registerStats.verified;
+        stackMatches) ++rt::registerStats.verified;
     else ++rt::registerStats.mismatch;
     probe={};
 }

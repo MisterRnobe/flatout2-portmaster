@@ -599,6 +599,35 @@ def direct_material_registers(source):
     return clean.replace(start, start + before).replace(end, after + end)
 
 
+def direct_stunt_registers(source):
+    start = '    eax = MEM32(0x8DA788); /* 0x004CDA51: mov eax, dword ptr [0x8da788] */\n'
+    end = '    eax = MEM32(esp + 0xC); /* 0x004CDA68: mov eax, dword ptr [esp + 0xc] */\n'
+    before = """#ifndef FO2_GRAPHICS_SITES
+    {
+        extern uint32_t fo2_stunt_registers(uint32_t);
+        extern void fo2_verify_effect_registers(uint32_t,uint32_t,uint32_t,uint32_t);
+        uint32_t bank=fo2_stunt_registers(esp);
+        if (bank>1) {
+            eax=0;
+            ecx=bank;
+            edx=esp+0x10;
+        } else {
+#endif
+"""
+    after = """#ifndef FO2_GRAPHICS_SITES
+            if (bank==1) fo2_verify_effect_registers(ecx,edx,eax,esp);
+        }
+    }
+#endif
+"""
+    clean = source.replace(before + start, start).replace(after + end, end)
+    region = start + clean.partition(start)[2].partition(end)[0]
+    digest = '6a592355fd3484c345e7ea176c49cb054239aa341e3b633bce1c107354fd2888'
+    if clean.count(start)!=1 or clean.count(end)!=1 or hashlib.sha256(region.encode()).hexdigest()!=digest:
+        raise ValueError('Changed Stunt vertex register producer')
+    return clean.replace(start, before + start).replace(end, after + end)
+
+
 def direct_game_registers(source, transforms):
     if transforms:
         start = 'L_005A6D33:\n'
@@ -946,6 +975,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name in STATE_UNITS:
             updated = discard_device_results(updated)
         updated = descriptor_calls(updated)
+        if path.name == 'recomp_0010.c':
+            updated = direct_stunt_registers(updated)
         if path.name == "d3dx_recomp_0020.c":
             updated = remove_legacy_effect_hooks(updated)
         if path.name in ('recomp_0023.c', 'recomp_0024.c'):

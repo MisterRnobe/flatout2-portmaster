@@ -1250,6 +1250,13 @@ Both sites preserve the original guest destinations and submit through
 the shared register shadow and command queue. The refresher checks both
 producers and the two lifted matrix helpers for changes.
 
+At `0x004CDA51` Stunt has already computed VS registers 80–83 at
+`esp + 0x10`. The bridge snapshots all 64 bytes before the stack can be
+reused and queues the same vertex parameter update as the other producers.
+This site leaves the source untouched. Its success path skips four pushes
+and the callee cleanup together. The original setter remains available for
+verification, instrumentation and declined submissions.
+
 At `0x005B11AA` the material key controls two updates. Bits 16–23 scale
 VS 17–19 with a separate offset for each fourth component. Bits 24–31
 scale VS 21–22 and refresh the PS 2 copy. A forced refresh updates both
@@ -1265,7 +1272,7 @@ all uploaded bytes, the PS copy even if unused, and the return registers.
 `FO2_EFFECT_EVAL=verify` executes the original producers and compares
 the predicted register range, source address, bytes before filtering,
 and return registers. With scene inventory enabled, `[FO2 REGISTERS]`
-reports transform and vector counts, rejections and comparisons. Use
+reports transform, vector and Stunt counts, rejections and comparisons. Use
 `FO2_EFFECT_EVAL=0` to disable these shortcuts along with field evaluation.
 The pass collection switch alone does not affect these sites.
 
