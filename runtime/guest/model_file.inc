@@ -4,7 +4,7 @@
 namespace {
 struct PreparedModelFile {
     fo2content::PreparedModel model;
-    size_t windowBytes=0,scalarWords=0;
+    size_t windowBytes=0,scalarWords=0,nativeWords=0;
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
 
@@ -60,27 +60,14 @@ extern "C" [[noreturn]] void fo2_model_failure(uint32_t address) {
     throw GuestStop("FAC1 model constructor cannot continue");
 }
 
-extern "C" void fo2_model_require_word(uint32_t stack,uint32_t address) {
-#if defined(FO2_METAL) && defined(__APPLE__)
-    std::lock_guard<MachineMutex> guard(machine);
-    const auto file=read32(stack+0x4c);
-    const auto it=preparedFiles.find(file);
-    if (it!=preparedFiles.end() && it->second.scalarWords && !it->second.windowBytes) {
-        const auto position=read32(file+0x4008);
-        if (position>=4 && it->second.model.scalar(position-4)) return;
-    }
-#endif
-    fo2_model_failure(address);
-}
-
-static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
+static int modelFileIO(uint32_t file,int closing,uint32_t dest,int slot=-1) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     if (closing) {
         auto it=preparedFiles.find(file);
         if (it!=preparedFiles.end() && std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu words=%zu\n",
-                         it->second.model.size(),it->second.windowBytes,it->second.scalarWords);
+            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu words=%zu native=%zu\n",
+                         it->second.model.size(),it->second.windowBytes,it->second.scalarWords,it->second.nativeWords);
         preparedFiles.erase(file);
         return 0;
     }
@@ -113,11 +100,28 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.model;
     if (dest) {
+        if (slot>=0) {
+            if (it->second.windowBytes || it->second.nativeWords!=size_t(slot) ||
+                it->second.scalarWords!=size_t(slot)) return 0;
+            size_t expected=0;
+            if (slot==1) expected=4;
+            if (slot==2) expected=data.prefix.size();
+            if (slot==3) expected=data.offset-4;
+            if (slot>=4) {
+                expected=data.tailOffset;
+                for (int i=0;i<slot-4;++i) {
+                    const auto& rows=data.objects[i];
+                    expected=rows.empty() ? expected+4 : data.tailOffset+rows.back().end;
+                }
+            }
+            if (position!=expected) return 0;
+        }
         const auto value=data.scalar(position);
         if (!value || pendingModelIO() || !memory->writable(dest,4)) return 0;
         write32(dest,*value);
         advanceModelFile(file,position+4);
         ++it->second.scalarWords;
+        if (slot>=0) ++it->second.nativeWords;
         return 1;
     }
     const auto count=data.windowSize(position);
@@ -267,6 +271,30 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
 
 #include "model_resources.inc"
 #include "model_arrays.inc"
+
+extern "C" void fo2_model_word(uint32_t stack,unsigned slot,uint32_t site) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    std::lock_guard<MachineMutex> guard(machine);
+    ModelCalls calls;
+    // Version, materials, streams, surfaces, groups, meshes, named objects.
+    constexpr uint32_t offsets[]={0xc4,0xa0,0xd0,0x5c,0x58,0x64,0x60};
+    if (slot>=7 || stack!=g_esp) fo2_model_failure(site);
+    // Keep the queue drain from 0x54c5a0. A callback can change the
+    // manager or the open file, so resolve both again after it returns.
+    while (pendingModelIO()) {
+        g_eax=read32(0x8da72c);
+        callGuest(0x559d50,{});
+    }
+    const auto file=read32(stack+0x4c);
+    if (!file || !memory->readable(file,0x407c)) fo2_model_failure(site);
+    const auto table=read32(file);
+    if (!table || !memory->readable(table,8) || read32(table+4)!=0x5605c0 ||
+        read32(file+0x402c) || !modelFileIO(file,0,stack+offsets[slot],slot))
+        fo2_model_failure(site);
+#else
+    fo2_model_failure(site);
+#endif
+}
 
 // At 0x58D888 the guest has allocated the entire array and resolved its
 // material and stream tables. Commit all surfaces or leave the cursor and

@@ -32,6 +32,14 @@ extern "C" void fo2_model_build_materials(uint32_t stack,uint32_t root) {
     const auto count=read32(stack+0xa0);
     if (g_esp!=stack || !count || count>512 || !memory->writable(stack+0x250,4*count))
         fo2_model_failure(0x58d2a1);
+    // D237..D284 initialized four 28-byte short strings with 12 bytes
+    // of file arguments on the stack. Here stack is the caller's frame.
+    for (unsigned i=0;i<4;++i) {
+        const auto name=stack+0x130+28*i;
+        write32(name+24,15);
+        write32(name+20,0);
+        *static_cast<uint8_t*>(ptr(name+4,1))=0;
+    }
     for (uint32_t slot=0;slot<count;++slot) {
         write32(stack+0x14,slot);
         uint32_t lengths[4];

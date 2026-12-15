@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_native_races import check_model_parser, check_model_builds, check_model_arrays
+from check_native_races import check_model_parser, check_model_builds, check_model_arrays, check_model_words
 from refresh_guest_hooks import model_objects
 from model_calls import direct_model_calls
 
@@ -21,6 +21,17 @@ class ModelParserTest(unittest.TestCase):
         self.assertFalse(check_model_parser(self.direct.replace('direct=1', 'direct=0'), 1, False))
         for section in ('unprepared', 'materials', 'streams', 'surfaces', 'objects'):
             self.assertFalse(check_model_parser(self.direct + self.header.replace('header', section), 1, False))
+
+    def test_word_sources(self):
+        direct = '[FO2 MODEL READ] raw=128 window=0 words=7 native=7\n'
+        reference = '[FO2 MODEL READ] raw=128 window=128 words=0 native=0\n'
+        self.assertTrue(check_model_words(direct*2, 2, False))
+        self.assertTrue(check_model_words(reference, 1, True))
+        self.assertFalse(check_model_words(reference, 1, False))
+        self.assertFalse(check_model_words(direct, 1, True))
+        self.assertFalse(check_model_words(direct, 2, False))
+        for bad in ('native=6', 'native=0', ''):
+            self.assertFalse(check_model_words(direct.replace('native=7', bad), 1, False))
 
     def test_reference_trace(self):
         version = self.direct.replace('direct=1', 'direct=0')
@@ -40,8 +51,9 @@ class ModelParserTest(unittest.TestCase):
         exports = r'void sub_(0058[0-9A-F]{4})\(void\) \{'
         self.assertEqual(re.findall(exports, source), re.findall(exports, direct))
         body = direct.split('static void fo2_construct_model(')[1].split('void sub_0058E28E(')[0]
-        self.assertEqual(body.count('RECOMP_CALL(sub_0054C5A0)'), 7)
-        self.assertEqual(body.count('fo2_model_require_word(esp,'), 7)
+        self.assertNotIn('sub_0054C5A0', body)
+        self.assertNotIn('PUSH32(esp, 4);', body)
+        self.assertEqual(re.findall(r'fo2_model_word\(esp,(\d+),', body), list('0123456'))
         self.assertNotIn('RECOMP_CALL(sub_0058D100)', body)
         self.assertNotIn('RECOMP_CALL(sub_006035CE)', body)
         self.assertNotIn('RECOMP_CALL(sub_0054CEC0)', body)

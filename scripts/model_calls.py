@@ -77,15 +77,18 @@ L_0058D5E0:
         call = f'fo2_model_build_nodes(esp,MEM32(ebp + 8),{kind});'
         body = body[:i] + labels + bridge(call) + body[j:]
 
-    # Keep the asynchronous I/O drain in the seven scalar call sites.
-    words = re.findall(r'RECOMP_CALL\(sub_0054C5A0\); /\* 0x0058(....):', body)
-    if words != ['D21E','D28B','D57D','D7F2','DA12','DCAE','E001']:
-        raise ValueError('Unexpected model read sites')
-    for word in words:
-        read = f'    RECOMP_CALL(sub_0054C5A0); /* 0x0058{word}: call 0x54c5a0 */\n    RECOMP_FLAGS_IN();'
-        if body.count(read) != 1:
-            raise ValueError('Missing scalar call at '+word)
-        body = body.replace(read, read + f'\n    fo2_model_require_word(esp,0x0058{word}u);')
+    # Remove argument setup as well as the synchronous file calls. D28B
+    # also initialized the four temporary strings while arguments were
+    # on the stack. The native material builder initializes them now.
+    sites = [('D20F','D21E'), ('D223','D28B'), ('D56E','D57D'), ('D7E6','D7F2'),
+             ('DA06','DA12'), ('DCA2','DCAE'), ('DFF5','E001')]
+    for slot, (first, last) in enumerate(sites):
+        i = body.index(f'    PUSH32(esp, 4); /* 0x0058{first}:')
+        read = f'    RECOMP_CALL(sub_0054C5A0); /* 0x0058{last}: call 0x54c5a0 */\n    RECOMP_FLAGS_IN();\n'
+        j = body.index(read, i) + len(read)
+        body = body[:i] + bridge(f'fo2_model_word(esp,{slot},0x0058{last}u);') + body[j:]
+    if 'sub_0054C5A0' in body:
+        raise ValueError('Unexpected model read site')
 
     # Share the constructor's register frame and labels across dispatch
     # entries. Four entries inside the removed surface loop cannot resume.
@@ -111,7 +114,7 @@ L_0058D5E0:
                 '    default: fo2_model_failure(entry);', '    }']
     body = body.replace('    RECOMP_ENTER(0x0058D1D0u);', '\n'.join(dispatch))
     return (head + 'extern void fo2_model_failure(uint32_t) __attribute__((noreturn));\n'
-            'extern void fo2_model_require_word(uint32_t,uint32_t);\n'
+            'extern void fo2_model_word(uint32_t,unsigned,uint32_t);\n'
             'extern void fo2_model_build_materials(uint32_t,uint32_t);\n'
             'extern void fo2_model_build_streams(uint32_t,uint32_t,uint32_t);\n'
             'extern uint32_t fo2_model_array(uint32_t,unsigned,uint32_t,uint32_t);\n'

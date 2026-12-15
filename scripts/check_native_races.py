@@ -36,6 +36,17 @@ def check_model_parser(text, files, reference):
             all(section != 'unprepared' and strict == '0' for _, section, _, strict in fallbacks))
 
 
+def check_model_words(text, files, reference):
+    reads = re.findall(r'\[FO2 MODEL READ\] raw=(\d+) window=(\d+) words=(\d+) native=(\d+)', text)
+    if not files or len(reads) != files or text.count('[FO2 MODEL READ]') != files:
+        return False
+    if reference:
+        return all(int(raw) and window == raw and words == native == '0'
+                   for raw, window, words, native in reads)
+    return all(int(raw) and window == '0' and words == native == '7'
+               for raw, window, words, native in reads)
+
+
 def check_model_builds(text, reference):
     expected = re.findall(r'\[FO2 MODEL FILE\].* streams=(\d+) materials=(\d+)', text)
     built = re.findall(r'\[FO2 MODEL BUILD\] (materials|streams)=(\d+)', text)
@@ -141,6 +152,7 @@ def run_case(name, player, output, verify_content=False):
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
         checks['model parser'] = check_model_parser(text, files, name == 'impact')
+        checks['model words'] = check_model_words(text, files, name == 'impact')
         checks['model arrays'] = check_model_arrays(text, name == 'impact')
         checks['model resources'] = check_model_builds(text, name == 'impact')
         print(f"{name}: {text.count('[FO2 MODEL VERSION]')} constructors, "
@@ -158,12 +170,6 @@ def run_case(name, player, output, verify_content=False):
             raw = sum(int(size) for size, _, _ in reads)
             window = sum(int(size) for _, size, _ in reads)
             words = sum(int(n) for _, _, n in reads)
-            checks['model reads'] = len(reads) == files and raw > 0
-            if mode == 'direct':
-                # FAC1 supplies mesh link counts directly.
-                checks['model scalars'] = window == 0 and all(n == '7' for _, _, n in reads)
-            else:
-                checks['model reference'] = words == 0 and all(n == size for size, n, _ in reads)
             print(f'{name}: {words} direct words, {window}/{raw} logical bytes via guest reader', flush=True)
             tables = re.findall(r'\[FO2 MODEL FILE\].* materials=(\d+)', text)
             slots = re.findall(rf'\[FO2 MODEL MATERIAL\] mode={mode} slot=(\d+)', text)
