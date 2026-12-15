@@ -216,7 +216,7 @@ inline bool vehiclePartLayout(const Mesh& mesh) {
     return mesh.stride==32 && mesh.uvOffset==24;
 }
 struct Shading {
-    bool tree=false,cutout=false,puddle=false;
+    bool tree=false,cutout=false,puddle=false,unlit=false;
     Surface surface;
     VehiclePart part=VehiclePart::None;
 };

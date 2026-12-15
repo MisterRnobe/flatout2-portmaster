@@ -32,6 +32,12 @@ struct Submission {
             if (!images.base) return {};
             for (const auto& item:packet.items) if (!item.mesh.uvOffset) return {};
         }
+        if (m.unlit) {
+            if (!images.base || m.detail || m.surface.layered || m.part!=VehiclePart::None ||
+                m.tree || m.puddle || m.cutout) return {};
+            for (const auto& item:packet.items)
+                if (item.mesh.stride!=20 || item.mesh.uvOffset!=12) return {};
+        }
         if (m.detail) {
             images.detail=registry.image(m.detail);
             if (!images.base || !images.detail) return {};

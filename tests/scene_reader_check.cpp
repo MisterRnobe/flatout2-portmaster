@@ -116,6 +116,7 @@ int main() {
     assert(!lighting().valid);
     std::memset(mem,0,sizeof mem);
     using fo2guest::uvOffset;
+    assert(uvOffset(0x102,20)==12 && !uvOffset(0x102,24));
     assert(uvOffset(0x142,24)==16 && uvOffset(0x112,32)==24);
     assert(uvOffset(0x152,36)==28 && uvOffset(0x212,40)==24);
     assert(!uvOffset(0x212,32) && !uvOffset(0,40));

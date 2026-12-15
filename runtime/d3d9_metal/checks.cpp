@@ -1286,6 +1286,34 @@ static void checkSprites(Renderer& renderer) {
     nearPixel(run(Sprite::Modulate),8,8,{0,0,0,128},"Unbound overlay preserves vertex alpha");
     std::puts("[Metal check] Static2x, additive sprites and unbound overlay passed");
 }
+static void checkUnlitScene(Renderer& renderer) {
+    fo2scene::Packet packet{};
+    packet.projection=fo2scene::identity;
+    packet.projection[11]=1;
+    packet.projection[14]=-1;
+    packet.projection[15]=0;
+    packet.material.baseColor=1;
+    packet.material.unlit=true;
+    float vertices[][5]={{-1,-1,2,.75f,.5f},{0,1,2,.75f,.5f},{1,-1,2,.75f,.5f}};
+    fo2scene::Mesh mesh{};
+    mesh.world=fo2scene::identity;
+    mesh.vertices=3;mesh.triangles=1;mesh.stride=20;mesh.uvOffset=12;
+    mesh.updatedVertices.resize(sizeof vertices);
+    std::memcpy(mesh.updatedVertices.data(),vertices,sizeof vertices);
+    mesh.updatedIndices={0,0,1,0,2,0};
+    require(packet.add(std::move(mesh)),"Unlit geometry");
+    auto color=image(),depth=image(16,16,true),map=image(2,1);
+    map->rgba[0]={255,0,0,255,36,128,210,255};
+    fo2scene::Resources registry;
+    registry.publishImage(1,map,false);
+    auto submission=fo2scene::Submission::resolve(std::move(packet),registry);
+    float black[4]{};
+    renderer.clear(color,depth,3,black,1,0);
+    require(submission && renderer.drawScene(*submission,color,depth),"Unlit scene pipeline");
+    nearPixel(renderer.read(color),8,8,{36,128,210,255},"Unlit XYZ+UV texture sampling");
+    std::puts("[Metal check] Unlit scene texture passed");
+}
+
 static void checkVehicleParts(Renderer& renderer) {
     using Part=fo2scene::VehiclePart;
     fo2scene::Packet packet{};
@@ -1386,6 +1414,7 @@ int checkMetalRenderer() {
   checkLitMaterials(renderer);
   checkGeometryVersions(renderer);
   checkSprites(renderer);
+  checkUnlitScene(renderer);
   checkVehicleParts(renderer);
   Renderer().checkSceneMotion();
 #ifndef FO2_NATIVE_ONLY

@@ -42,6 +42,25 @@ int main() {
     registry.upload(5,false,vertices.size(),0,vertices.data(),vertices.size(),false,false);
     registry.upload(6,true,sizeof indices,0,indices,sizeof indices,false,false);
     for (unsigned i=1;i<=3;++i) registry.publishImage(i,std::make_shared<Image>(),i==3);
+    auto unlit=[&](unsigned stride,unsigned uv,bool terrain=false) {
+        fo2scene::Packet packet;
+        packet.material.unlit=true;
+        packet.material.baseColor=1;
+        if (terrain) packet.material.detail=2;
+        fo2scene::Item item{};
+        item.mesh={3,1,stride,1,1,0,5,6,0,fo2scene::identity};
+        item.mesh.uvOffset=uv;
+        item.vertex=registry.get(5,false);
+        item.index=registry.get(6,true);
+        assert(item.valid());
+        packet.items.push_back(std::move(item));
+        return fo2scene::Submission::resolve(std::move(packet),registry);
+    };
+    {
+        auto screen=unlit(20,12);
+        assert(screen && screen->material.unlit && screen->images.base==registry.image(1));
+        assert(!unlit(20,8) && !unlit(24,12) && !unlit(20,12,true));
+    }
     assert(!submit(1)); // missing reflection cube
     registry.publishImage(4,std::make_shared<Image>(),false);
     assert(!submit(1)); // 2D image in a cube slot

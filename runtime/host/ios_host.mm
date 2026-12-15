@@ -679,6 +679,21 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             savePath = documents / "scenarios" / stamp.UTF8String / "Savegame";
             fs::create_directories(savePath.parent_path());
             fs::copy(seed, savePath, fs::copy_options::recursive);
+#if TARGET_OS_SIMULATOR
+            // Keep the isolated level copy out of saves and exported logs.
+            const char* level=std::getenv("FO2_TEST_LEVEL");
+            if (level && std::string_view(level)=="stone-skipping") {
+                const auto scenario=fs::path(NSTemporaryDirectory().fileSystemRepresentation)/stamp.UTF8String;
+                fs::create_directories(scenario);
+                const auto assets=scenario/"gamedata";
+                NSError* error=nil;
+                if (![NSFileManager.defaultManager copyItemAtPath:[NSString stringWithUTF8String:gamePath.c_str()]
+                          toPath:[NSString stringWithUTF8String:assets.c_str()] error:&error])
+                    throw std::runtime_error("Cannot copy isolated Stunt data: "+std::string(error.localizedDescription.UTF8String ?: "unknown error"));
+                gamePath=assets.string();
+                setenv("FO2_METAL_SESSION_DIR",scenario.c_str(),1);
+            }
+#endif
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
         setGuestSaveDirectory(savePath.string());

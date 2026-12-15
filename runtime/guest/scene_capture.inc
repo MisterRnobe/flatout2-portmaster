@@ -248,7 +248,9 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                 }
                 auto& group=c.frame.batches.back();
                 uint32_t shader=0;
-                bool rim=direct && c.slot==1 && read(g_eax+140,&shader,4) && shader==9;
+                const bool trackMaterial=direct && !normals && c.slot==1 && read(g_eax+140,&shader,4);
+                const bool rim=trackMaterial && shader==9;
+                packet.material.unlit=trackMaterial && shader==40;
                 packet.items.reserve(group.count);
                 for (auto i=group.first;i<c.frame.instances.size();++i) {
                     const auto& instance=c.frame.instances[i];
@@ -313,7 +315,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                         auto mode=std::getenv("FO2_SCENE_SHADOWS");
                         return !mode || std::strcmp(mode,"0");
                     }();
-                    if (shadows && !normals && packet.lighting.valid) {
+                    if (shadows && !normals && !packet.material.unlit && packet.lighting.valid) {
                         if (!c.shadowPrepared) {
                             c.shadowPrepared=true;
                             auto start=std::chrono::steady_clock::now();
@@ -343,7 +345,10 @@ extern "C" void fo2_scene_observe(uint32_t va) {
 #ifdef __APPLE__
                     const auto packed=c.models.bind(packet,fo2content::verify());
 #endif
+                    const auto unlitDraws=packet.material.unlit ? packet.items.size() : 0;
                     sceneSubmitted=fo2QueueScene(std::move(packet));
+                    if (sceneSubmitted && unlitDraws && c.number<=3 && std::getenv("FO2_SCENE_STATS"))
+                        std::fprintf(stderr,"[FO2 SCENE] unlit_draws=%zu\n",unlitDraws);
                     if (sceneSubmitted) {
                         ++c.queued;
 #ifdef __APPLE__

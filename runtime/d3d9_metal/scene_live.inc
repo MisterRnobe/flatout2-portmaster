@@ -26,7 +26,7 @@ bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_pt
     const bool puddle=packet.material.puddle;
     if (body && (!texture || !bodyMaps[0] || !bodyMaps[1] || !bodyMaps[2])) return false;
     const bool terrain=texture && tiled;
-    const bool useShadow=!windshield && texture && packet.shadow && !impl->sunFailed;
+    const bool useShadow=!packet.material.unlit && !windshield && texture && packet.shadow && !impl->sunFailed;
     static const float debugSun=[] {
         const char* mode=std::getenv("FO2_SCENE_SHADOWS");
         if (mode && !std::strcmp(mode,"cascades")) return 3.f;
@@ -170,7 +170,8 @@ float4 shade(V v,texture2d<float> base,constant Lighting& light,float sunlight) 
         return float4(prelit*mix(.48f,1.f,sunlight),1);
     }
     float3 texel=sampleColor.rgb;
-    if (light.sunDir.w==0) return float4(texel,1);
+    // Keep texture-only displays independent of sunlight and ambient occlusion.
+    if (light.sunDir.w==0) return light.surface.z>0 ? float4(linearRGB(texel),.0625f) : float4(texel,1);
     float3 albedo=linearRGB(texel*v.tint);
     float3 eye=unitVector(-v.delta);
     float3 face=cross(dfdx(v.delta),dfdy(v.delta));
@@ -479,14 +480,14 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           auto mode=std::getenv("FO2_SCENE_ENVIRONMENT");
           return !mode || std::strcmp(mode,"0");
       }();
-      auto finish=hdr && environment && !body ? fo2scene::finish(surface.environment) : fo2scene::Finish{};
+      auto finish=hdr && environment && !body && !packet.material.unlit ? fo2scene::finish(surface.environment) : fo2scene::Finish{};
       if (puddle) {
           [e setFragmentTexture:z atIndex:0];
           [e setFragmentBytes:packet.camera.data() length:64 atIndex:2];
           impl->puddleDraws+=packet.items.size();
       } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=packet.items.size();
       const float lighting[20]={
-          l.toSun[0],l.toSun[1],l.toSun[2],useShadow ? debugSun : float(l.valid),
+          l.toSun[0],l.toSun[1],l.toSun[2],useShadow ? debugSun : float(l.valid && !packet.material.unlit),
           l.sun[0],l.sun[1],l.sun[2],surface.roughness,
           l.ambient[0],l.ambient[1],l.ambient[2],surface.metallic,
           float(packet.material.tree),float(packet.material.cutout),float(hdr),float(body && impl->cubeReady==6),

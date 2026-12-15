@@ -2217,6 +2217,27 @@ The standalone C++17 checks in `tests/scene_resource_bindings_check.cpp`,
 `tests/scene_motion_check.cpp` and `tests/scene_track_check.cpp` exercise
 handle reuse, buffer offsets, texture types, motion and foliage ownership.
 
+### Texture-only scene groups (12.26)
+
+Stone Skipping includes six opaque quads using program 40 in queue 1.
+Their 20-byte XYZ + UV vertices (layout `0x102`) store the UV pair at
+byte 12. The live reader and FTG1 use the same layout check. The scene
+submission retains the color image and skips surface lighting and shadow
+sampling. In HDR the shader converts the sampled color to linear RGB.
+
+The Stunt check requires a positive `unlit_draws` count and equal attempted
+and queued group counts in every reported sample. Other texture draws
+and the pool water pass still have separate checks. The tutorial keeps
+physics paused, so this check covers the starting view.
+
+For an iOS Simulator race, set both `SIMCTL_CHILD_FO2_TEST_LEVEL` and
+`SIMCTL_CHILD_FO2_TEST_SCENE` to `stone-skipping` and set
+`SIMCTL_CHILD_FO2_SCENE_STATS=1` before running
+`python3 scripts/ios_simulator.py --mode race`. The simulator creates a
+private copy of the bundled game data in its temporary directory, using
+the same timestamp and process ID as the log directory. The regular race
+and physical device builds use the bundled assets directly.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

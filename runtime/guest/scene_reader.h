@@ -214,6 +214,7 @@ inline bool terrainLayout(const fo2scene::Mesh& mesh) {
 // Only the observed XYZ layouts with float2 texture coordinates.
 inline uint32_t uvOffset(uint32_t fvf,uint32_t stride) {
     switch (fvf) {
+        case 0x102: return stride==20 ? 12 : 0; // XYZ + UV
         case 0x142: return stride==24 ? 16 : 0; // diffuse
         case 0x112: return stride==32 ? 24 : 0; // normal
         case 0x152: return stride==36 ? 28 : 0; // normal + diffuse

@@ -230,6 +230,9 @@ def run_case(name, player, output, verify_content=False):
         checks.update(grid=completed and result.get('scene_layout_verified'),
                       throttle=re.search(r'\[FO2 SCENE INPUT\].*gas=1\.', text))
     elif name == 'stunt':
+        rows = re.findall(r'\[FO2 SCENE\] attempted=(\d+) queued=(\d+) .*enqueue_fail=(\d+)', text)
+        checks['scene queue'] = bool(rows) and all(a == q and failed == '0' for a, q, failed in rows)
+        checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
     failed = [label for label, ok in checks.items() if not ok]
     print(f'{name}: windows={len(windows)} rejection reports={reports} failed={failed}', flush=True)
