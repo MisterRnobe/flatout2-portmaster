@@ -50,7 +50,8 @@ def check_model_access(text, files, reference):
     if not files:
         return False
     if not reference:
-        return tables == files and reads == 0 and '[FO2 MODEL HEADER]' not in text
+        return (tables == files == text.count('[FO2 MODEL TABLES] format=FMD1 ') and
+                reads == 0 and '[FO2 MODEL HEADER]' not in text)
     rows = re.findall(r'\[FO2 MODEL READ\] raw=(\d+) window=(\d+) words=(\d+)', text)
     return (not tables and len(rows) == reads == files and
             all(int(raw) and window == raw and words == '0' for raw, window, words in rows))

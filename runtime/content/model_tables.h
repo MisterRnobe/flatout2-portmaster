@@ -25,39 +25,74 @@ struct ModelTables {
     }
 };
 
-// Input is the verified result of openModelPath. The comparison reader
-// permits missing optional indices, production requires all used tables.
-inline std::optional<ModelTables> takeModelTables(PreparedModel&& source) {
-    if (source.materialRows.empty() || source.materialRows.size()!=source.materials ||
-        source.materials>512 || source.objects[0].empty() ||
-        source.streams.empty() || source.surfaces.empty()) return {};
-    ModelTables result;
-    result.materials.reserve(source.materials);
-    for (const auto& row:source.materialRows) {
-        MaterialRow material;
-        material.parameters=row.parameters;
-        for (unsigned i=0;i<4;++i)
-            material.names[i].assign(reinterpret_cast<const char*>(source.prefix.data()+row.offsets[i]),
-                                     row.lengths[i]);
-        result.materials.push_back(std::move(material));
+// FMD1 contains little-endian values and length-delimited byte strings.
+// No guest pointers, padding, original file offsets or stream headers.
+namespace detail {
+struct TableReader {
+    const Bytes& data;
+    size_t pos=0;
+    bool copy(void* dest,size_t size) {
+        if (size>data.size()-pos) return false;
+        if (size) std::memcpy(dest,data.data()+pos,size);
+        pos+=size;
+        return true;
     }
-    result.streams.reserve(source.streams.size());
-    for (auto& stream:source.streams) result.streams.push_back(std::move(stream));
-    result.surfaces=std::move(source.surfaces);
-    for (unsigned k=0;k<3;++k) {
-        auto& table=result.objects[k];
-        table.reserve(source.objects[k].size());
-        for (auto& row:source.objects[k]) {
-            NodeRow node;
-            node.bounds=row.bounds;
-            node.refs=std::move(row.refs);
-            if (k) {
-                node.name.assign(reinterpret_cast<const char*>(source.tail.data()+row.name),row.length);
-                std::memcpy(node.transform.data(),source.tail.data()+row.data+(k==1 ? 8 : 4),64);
+    bool word(uint32_t& value) { return copy(&value,4); }
+    bool name(std::string& dest,uint32_t length) {
+        if (length>=0x4000 || length>data.size()-pos ||
+            std::memchr(data.data()+pos,0,length)) return false;
+        dest.assign(reinterpret_cast<const char*>(data.data()+pos),length);
+        pos+=length;
+        return true;
+    }
+};
+}
+
+inline std::optional<ModelTables> readModelTables(Pack& pack,const ModelLink& link) {
+    const auto data=pack.read({NativeTables,link.raw,link.packed,0,link.stored},32u<<20);
+    if (data.size()<40 || std::memcmp(data.data(),"FMD1",4)) return {};
+    detail::TableReader reader{data,4};
+    Digest source;
+    uint32_t materials;
+    if (!reader.copy(source.data(),source.size()) || !reader.word(materials) ||
+        !materials || materials>512) return {};
+    auto mesh=readModel(pack,source);
+    if (!mesh || mesh->materialCount!=materials) return {};
+    ModelTables result;
+    result.streams=std::move(mesh->streams);
+    result.surfaces=std::move(mesh->surfaces);
+    result.materials.resize(materials);
+    for (auto& row:result.materials) {
+        uint32_t lengths[4];
+        if (!reader.copy(lengths,sizeof lengths) ||
+            !reader.copy(row.parameters.data(),row.parameters.size())) return {};
+        for (unsigned i=0;i<4;++i)
+            if (!reader.name(row.names[i],lengths[i])) return {};
+    }
+    for (unsigned kind=0;kind<3;++kind) {
+        uint32_t count;
+        if (!reader.word(count) || count>4096 || (!kind && !count)) return {};
+        auto& table=result.objects[kind];
+        table.resize(count);
+        for (auto& row:table) {
+            if (kind) {
+                uint32_t length;
+                if (!reader.word(length) || !reader.name(row.name,length) ||
+                    !reader.copy(row.transform.data(),row.transform.size())) return {};
+            } else {
+                if (!reader.copy(row.bounds.data(),40)) return {};
+                for (float v:row.bounds) if (!std::isfinite(v)) return {};
             }
-            table.push_back(std::move(node));
+            if (kind==2) continue;
+            uint32_t refs;
+            const auto limit=kind ? result.objects[0].size() : result.surfaces.size();
+            if (!reader.word(refs) || refs>(kind ? 3 : limit)) return {};
+            row.refs.resize(refs);
+            if (!reader.copy(row.refs.data(),refs*4)) return {};
+            for (auto id:row.refs) if (id>=limit) return {};
         }
     }
+    if (reader.pos!=data.size()) return {};
     return result;
 }
 }

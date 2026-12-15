@@ -165,23 +165,29 @@ static void surfaceObjects() {
     assert(!makeSurface(s,v,i,100,0,0));
 }
 
-// Discard the verified file view before examining the native rows. The
-// geometry payloads must retain their allocations after the transfer.
-static void checkTables(const PreparedModel& original) {
-    auto input=original;
-    std::vector<const uint8_t*> buffers;
-    for (const auto& stream:input.streams) buffers.push_back(stream.bytes.data());
-    const auto* surfaces=input.surfaces.data();
-    auto tables=takeModelTables(std::move(input));
-    input={};
+// Compare build-time FMD1 rows against the independent byte-layout reader.
+static void checkTables(Pack& pack,const ModelLink& link,const PreparedModel& original) {
+    auto tables=readModelTables(pack,link);
     if (original.objects[0].empty() || original.materialRows.empty()) {
         assert(!tables);
         return;
     }
-    assert(tables && tables->streams.size()==buffers.size());
-    assert(tables->sectionSize(0)==original.surfaces.size() && tables->surfaces.data()==surfaces);
-    for (size_t i=0;i<buffers.size();++i)
-        assert(tables->streams[i].bytes.data()==buffers[i] && tables->streams[i].bytes==original.streams[i].bytes);
+    assert(tables && tables->streams.size()==original.streams.size());
+    assert(tables->sectionSize(0)==original.surfaces.size());
+    for (size_t i=0;i<original.streams.size();++i) {
+        const auto& a=original.streams[i];
+        const auto& b=tables->streams[i];
+        assert(a.type==b.type && a.count==b.count && a.stride==b.stride &&
+               a.layout==b.layout && a.bytes==b.bytes);
+    }
+    for (size_t i=0;i<original.surfaces.size();++i) {
+        const auto& a=original.surfaces[i];
+        const auto& b=tables->surfaces[i];
+        assert(a.material==b.material && a.vertexStream==b.vertexStream &&
+               a.firstVertex==b.firstVertex && a.vertexCount==b.vertexCount &&
+               a.indexStream==b.indexStream && a.firstIndex==b.firstIndex &&
+               a.indexCount==b.indexCount && a.strip==b.strip);
+    }
     assert(tables->materials.size()==original.materials);
     for (size_t i=0;i<tables->materials.size();++i) {
         const auto& src=original.materialRows[i];
@@ -213,7 +219,7 @@ int main(int argc,char** argv) {
         for (int i=3;i<argc;++i) {
             auto model=openModelPath<AppleSHA256>(pack,argv[i]);
             assert(model && !model->objects[0].empty() && !model->materialRows.empty());
-            checkTables(*model);
+            checkTables(pack,*findModelPath(pack,argv[i]),*model);
         }
         std::printf("Checked %d native models\n",argc-3);
         return 0;
@@ -228,7 +234,7 @@ int main(int argc,char** argv) {
         assert(!openModelPath<AppleSHA256>(pack,"b"));
         return 0;
     }
-    if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject" || std::string(argv[2])=="--no-materials")) {
+    if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject" || std::string(argv[2])=="--no-materials" || std::string(argv[2])=="--bad-tables")) {
         Pack pack(argv[1],sha);
         auto read=[](const char* path) {
             std::ifstream file(path,std::ios::binary);
@@ -244,7 +250,12 @@ int main(int argc,char** argv) {
         assert(opened);
         auto table=std::move(*opened);
         assert(table.size()==original.size());
-        checkTables(table);
+        ModelLink link{uint32_t(original.size()),uint32_t(packed.size()),sha(packed.data(),packed.size())};
+        if (std::string(argv[2])=="--bad-tables") {
+            assert(!readModelTables(pack,link));
+            return 0;
+        }
+        checkTables(pack,link,table);
         auto checkWord=[&](size_t pos) {
             uint32_t expected;
             assert(pos+4<=original.size());

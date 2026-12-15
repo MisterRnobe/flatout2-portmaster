@@ -459,22 +459,22 @@ struct ModelPathSession {
 
     void open(uint32_t path) {
         const auto name=guestString(path);
-        auto model=fo2content::openModelPath<fo2content::AppleSHA256>(fo2content::assets(),name);
-        if (!model) {
-            std::fprintf(stderr,"[FO2 MODEL ERROR] missing or invalid FAC1 path %s\n",name.c_str());
+        auto& pack=fo2content::assets();
+        const auto link=fo2content::findModelPath(pack,name);
+        auto tables=link ? fo2content::readModelTables(pack,*link) : std::nullopt;
+        if (!tables) {
+            std::fprintf(stderr,"[FO2 MODEL ERROR] missing or invalid FMD1 tables for %s, rebuild FAC1\n",name.c_str());
             fo2_model_failure(0x58d20a);
         }
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL FILE] raw=%zu streams=%zu materials=%u nodes=%zu,%zu,%zu storage=fac1 path=%s\n",
-                         model->size(),model->streams.size(),model->materials,model->objects[0].size(),
-                         model->objects[1].size(),model->objects[2].size(),name.c_str());
-        auto tables=fo2content::takeModelTables(std::move(*model));
-        if (!tables) fo2_model_failure(0x58d20a);
+            std::fprintf(stderr,"[FO2 MODEL FILE] raw=%u streams=%zu materials=%zu nodes=%zu,%zu,%zu storage=fac1 path=%s\n",
+                         link->raw,tables->streams.size(),tables->materials.size(),tables->objects[0].size(),
+                         tables->objects[1].size(),tables->objects[2].size(),name.c_str());
         scratch=allocate(0x4000);
         nativeModels.emplace(scratch,std::move(*tables));
         write32(stack+0x4c,scratch);
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL TABLES] id=%08x\n",scratch);
+            std::fprintf(stderr,"[FO2 MODEL TABLES] format=FMD1 id=%08x\n",scratch);
     }
 
     void resume() {

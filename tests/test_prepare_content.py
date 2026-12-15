@@ -8,7 +8,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, object_table
+from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, MODEL_TABLES, object_table
 from check_content import check
 from bfs_names import archive_paths
 
@@ -187,7 +187,7 @@ class AssetsTest(unittest.TestCase):
                 offset += len(data)
             (folder/'data.bfs').write_bytes(archive + packed + blob + blob)
             build(folder, pack, 0)
-            self.assertEqual(check(pack), (7, 1))
+            self.assertEqual(check(pack), (9, 1))
             content = pack.read_bytes()
             directory = len(content) - HEADER.unpack_from(content)[1] * ENTRY.size
             keys = {(a,b,sha) for kind,a,b,_,sha,*_ in ENTRY.iter_unpack(content[directory:])
@@ -204,6 +204,22 @@ class AssetsTest(unittest.TestCase):
                 subprocess.run([exe, pack, '--file', folder/'raw', folder/'raw'], check=True)
                 (folder/'changed').write_bytes(blob[:-1] + b'x')
                 subprocess.run([exe, pack, '--reject', folder/'changed', folder/'raw'], check=True)
+
+            # Make the first material name exceed the scratch limit. Both
+            # checksums are repaired so the decoder must validate the row.
+            damaged = bytearray(content)
+            for pos in range(directory, len(content), ENTRY.size):
+                kind, _, size, _, _, _, start, length = ENTRY.unpack_from(content, pos)
+                if kind == MODEL_TABLES and size == len(packed):
+                    self.assertEqual(content[start:start+4], b'FMD1')
+                    struct.pack_into('<I', damaged, start+40, 0xffffffff)
+                    damaged[pos+48:pos+80] = digest(damaged[start:start+length])
+            damaged[8:40] = digest(damaged[directory:])
+            pack.write_bytes(damaged)
+            with self.assertRaisesRegex(ValueError, 'native model tables'):
+                check(pack)
+            if sys.platform == 'darwin':
+                subprocess.run([exe, pack, '--bad-tables', folder/'packed', folder/'raw'], check=True)
 
     def test_surface_ranges(self):
         records = model(self.geometry())

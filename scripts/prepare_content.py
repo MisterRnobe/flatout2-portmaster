@@ -15,7 +15,7 @@ from bfs_names import archive_paths
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH = range(1, 10)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES = range(1, 11)
 
 
 def digest(data):
@@ -90,7 +90,7 @@ def levels(blob, max_side=128):
         yield mode, width, height, blob[offset:offset+size]
 
 
-def object_table(tail, surfaces):
+def object_table(tail, surfaces, native=None):
     """Index the Zoom BMOD, MESH and OBJC sections. Unknown tails stay opaque."""
     pos = 0
     rows = bytearray()
@@ -117,11 +117,14 @@ def object_table(tail, surfaces):
             if kind == 0:
                 groups = count
             rows.extend(struct.pack('<I', count))
+            if native is not None:
+                native.extend(struct.pack('<I', count))
             for _ in range(count):
                 begin = pos
                 if tail[pos:pos+4] != tag:
                     return None
                 pos += 8 if kind == 0 else 4
+                name = pos
                 length = string_length()
                 secondary = string_length() if kind else 0
                 data = pos
@@ -139,6 +142,19 @@ def object_table(tail, surfaces):
                     if not all(map(math.isfinite, bounds)):
                         return None
                     rows.extend(struct.pack('<10f', *bounds))
+                if native is not None:
+                    if kind:
+                        if length >= 0x4000:
+                            return None
+                        native.extend(struct.pack('<I', length))
+                        native.extend(tail[name:name+length])
+                        matrix = data + (8 if kind == 1 else 4)
+                        native.extend(tail[matrix:matrix+64])
+                    else:
+                        native.extend(rows[-40:])
+                    if kind != 2:
+                        native.extend(struct.pack('<I', refs))
+                        native.extend(tail[pos-4*refs:pos])
     except (ValueError, struct.error, OverflowError):
         return None
     return rows if pos == len(tail) else None
@@ -151,6 +167,7 @@ def model(blob, slots=None, packed=None):
         return []
     pos = 8
     rows = bytearray()
+    native = bytearray(struct.pack('<I', materials))
     for _ in range(materials):
         if blob[pos:pos+4] != b'MATC':
             return []
@@ -170,6 +187,12 @@ def model(blob, slots=None, packed=None):
             rows.extend(struct.pack('<10I', len(name), *map(len, textures),
                                     *(fields[i] for i in (1, 0, 3, 2, 4, 5))))
             rows.extend(params[48:])
+            if max(len(name), *map(len, textures)) >= 0x4000:
+                raise ValueError('Model string exceeds guest scratch buffer')
+            native.extend(rows[-108:])
+            native.extend(name)
+            for texture in textures:
+                native.extend(texture.encode('latin1'))
         if slots is not None:
             slots.append(dict(name=name.decode('latin1'), textures=textures))
     prefix_end = pos
@@ -226,12 +249,18 @@ def model(blob, slots=None, packed=None):
         # Keep only material and object metadata. Geometry is already in FAC1.
         residual = struct.pack('<32sI', records[-1][0][-1], prefix_end) + blob[:prefix_end] + blob[pos:]
         if len(residual) <= 32 << 20:
-            records.append(((MODEL_FILE, len(blob), len(packed), 0, digest(packed)), residual))
+            storage = (len(blob), len(packed), 0, digest(packed))
+            records.append(((MODEL_FILE, *storage), residual))
             records.append(((MODEL_MATERIALS, materials, prefix_end, 0, digest(blob[:prefix_end])), rows))
             tail = blob[pos:]
-            objects = object_table(tail, surfaces)
+            objects = object_table(tail, surfaces, native)
             if objects:
                 records.append(((MODEL_OBJECTS, surfaces, len(tail), 0, digest(tail)), objects))
+                if materials <= 512 and struct.unpack_from('<I', objects)[0]:
+                    payload = b'FMD1' + residual[:32] + native
+                    if len(payload) > 32 << 20:
+                        raise ValueError('Native model tables too large')
+                    records.append(((MODEL_TABLES, *storage), payload))
     return records
 
 
@@ -258,7 +287,7 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*10
+    counts = [0]*11
     paths = {}
     manifest = game/'filesystem'
     archives = ('data.bfs', 'zoom_platform.bfs')
@@ -341,7 +370,7 @@ def build(game, output, max_side=128, catalog=None):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

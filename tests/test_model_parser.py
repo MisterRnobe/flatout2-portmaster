@@ -31,9 +31,10 @@ class ModelParserTest(unittest.TestCase):
             self.assertFalse(check_model_parser(self.direct + self.header.replace('header', section), 1, False))
 
     def test_table_access(self):
-        direct = '[FO2 MODEL TABLES] id=000000aa\n'
+        direct = '[FO2 MODEL TABLES] format=FMD1 id=000000aa\n'
         reference = '[FO2 MODEL READ] raw=128 window=128 words=0\n'
         self.assertTrue(check_model_access(direct*2, 2, False))
+        self.assertFalse(check_model_access(direct.replace('format=FMD1 ', ''), 1, False))
         self.assertTrue(check_model_access(reference, 1, True))
         self.assertFalse(check_model_access(reference, 1, False))
         self.assertFalse(check_model_access(direct, 1, True))

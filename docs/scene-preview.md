@@ -2048,8 +2048,8 @@ temporary input archives and checks the opposite mount order.
 
 ### Direct access to model tables (12.20)
 
-After FAC1 lookup and integrity checks, `takeModelTables` in
-`runtime/content/model_tables.h` converts the verified model into owned
+In 12.20, after FAC1 lookup and integrity checks, `takeModelTables`
+converted the verified model into owned
 material names and parameters, streams, surfaces and three node arrays.
 Each named node contains its transform. Links are indices within the
 surface or group array. Stream payloads, surface storage and link vectors
@@ -2059,16 +2059,45 @@ The production constructor gets counts from those arrays. It resumes
 partially constructed resources by row index and still drains outstanding
 game I/O at section boundaries. It uses guest scratch space for one name
 at a time. Buffer uploads still copy the payload to locked device memory.
-The pack format is unchanged. Decoding and verifying the existing FAC1
-records still requires knowledge of the original layout.
+In 12.20 this conversion still required knowledge of the original layout.
 
 With `--verify-content`, direct runs require a `[FO2 MODEL TABLES]` marker
 per model and reject file read, version read and stream header events.
 The Impact reference run retains the original byte cursor and must read
-the entire logical file through the window. The `--tables` mode of
-`tests/content_model_check.cpp` accepts a pack followed by `--tables` and
-one or more model paths. It releases the temporary input before comparing
-names, transforms, links, material parameters and geometry allocations.
+the entire logical file through the window.
+
+### Build-time model tables (12.21)
+
+Rebuild `fo2-content.bin` for macOS and iOS. The production loader requires
+FAC1 type 10 (`FMD1`) for every requested model. Its key uses the same
+raw size, stored size and stored digest as type 6, so existing type 9
+path records select it directly. The first 32 bytes after the magic
+select the mesh by its source digest. Geometry stays in the existing
+mesh, vertex and index records.
+
+The cooker writes these sections in order using little-endian 32-bit
+counts, lengths and indices. Strings contain exactly the declared number
+of bytes, without a terminator.
+
+| Section | Row layout after the section count |
+| --- | --- |
+| Materials | Four lengths, 92 parameter bytes in factory order, four strings |
+| Groups | Ten bounds floats, surface count and surface indices |
+| Meshes | Name length and name, 64 transform bytes, group count and group indices |
+| Named objects | Name length and name, 64 transform bytes |
+
+`readModelTables` in `runtime/content/model_tables.h` checks payload
+digests, counts, string lengths, link ranges and the final record extent.
+It decodes directly into owning rows. The game still creates its own
+strings and GPU resources. Original-layout records 6–8 remain available
+for reference runs and offline validation. Production reports a missing
+or malformed table and stops loading that model.
+
+Use `scripts/check_content.py` to validate a complete pack. For independent
+comparison, run the macOS binary built from `tests/content_model_check.cpp`
+with the pack path, `--tables` and one or more model paths. It checks the
+cooked materials, streams, surfaces and hierarchy against the old reader.
+Verified direct races require `[FO2 MODEL TABLES] format=FMD1`.
 
 ### Native material passes on macOS
 

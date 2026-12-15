@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, object_table, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -16,6 +16,7 @@ def check(path):
     surfaces = 0
     prefixes = {}
     tails = {}
+    native = set()
     with path.open('rb') as f:
         magic, count, checksum = HEADER.unpack(f.read(HEADER.size))
         end = path.stat().st_size-count*ENTRY.size
@@ -86,6 +87,15 @@ def check(path):
                 tails[(MODEL_OBJECTS, draws, len(tail), 0, digest(tail))] = key
                 out.extend(tail)
                 require(len(out) == a and digest(out) == model_id, 'model reconstruction')
+                # Re-cook the verified logical file. Its stored form contributes
+                # only the lookup key, which the directory already supplies.
+                tables = [payload for row, payload in model(out, packed=out) if row[0] == MODEL_TABLES]
+                if tables:
+                    target = (MODEL_TABLES, a, b, 0, source)
+                    require(target in entries and read(target) == tables[0], 'native model tables')
+                    native.add(target)
+            elif kind == MODEL_TABLES:
+                require(key in native, 'orphan native model tables')
             elif kind == MODEL_PATH:
                 require(a == b == c == 0 and 40 < len(data) <= 1063, 'model path')
                 raw, packed, sha = struct.unpack_from('<II32s', data)
