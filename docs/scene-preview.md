@@ -1873,7 +1873,7 @@ Section 12.17 covers their replacement and the pending I/O check.
 The game still owns material factories, strings, buffer creation,
 locks, object layouts, references and cleanup. The direct loader fills
 their inputs. Twelve of the sixteen secondary entry points can resume
-at preserved labels, including one with a separate x87 prologue. The
+through native dispatch since 12.18, including one with a separate x87 prologue. The
 four entries inside the removed surface loop stop with an address.
 A declined direct adapter or an unprepared file also stops loading
 with `[FO2 MODEL ERROR]`. Rebuild the pack from the same archives as
@@ -1994,6 +1994,29 @@ With `FO2_CONTENT_TRACE=1`, each production model must close with
 by the compatibility reader. The Impact comparison in
 `scripts/check_native_races.py --verify-content` expects the full logical
 size through the window and both word counters at zero.
+
+### Native constructor dispatch (12.18)
+
+`runtime/guest/model_constructor.inc` owns the production sequence from
+file open through cleanup. The main entry creates a 16-byte aligned guest
+frame, clears the model fields up to the material factory and opens the
+requested path through Zoom. C++ drives the seven FAC1 reads, builds the
+resources and fills the four arrays. It then closes the handle, destroys
+the four temporary strings and releases the file wrapper through the
+shared game routines. The caller retains the model and its resources.
+
+The generator checks the original region digest and emits 17 ABI wrappers.
+Each uses its own entry address for register and x87 handling. Twelve
+secondary entries resume work using the existing stack frame. The four
+retired surface entries still fail before reading the frame. The original
+constructor remains available in the comparison executable.
+
+`tests/model_constructor_check.cpp` uses simulated memory and callbacks
+to check entry routing, section order, stack cleanup and restored registers.
+In live races, `--verify-content` requires one
+`[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1` per direct model and
+none in the reference run. This marker follows the handle and FAC1
+registration checks. It does not indicate destruction of the loaded model.
 
 ### Native material passes on macOS
 

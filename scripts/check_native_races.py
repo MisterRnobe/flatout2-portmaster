@@ -23,6 +23,12 @@ CASES = {
 
 
 def check_model_parser(text, files, reference):
+    closed = text.count('[FO2 MODEL CONSTRUCTOR]')
+    if reference:
+        if closed:
+            return False
+    elif closed != files or text.count('[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1') != files:
+        return False
     versions = re.findall(r'\[FO2 MODEL VERSION\] file=([0-9a-f]+) version=00020000 direct=([01])', text)
     fallbacks = re.findall(r'\[FO2 MODEL FALLBACK\] file=([0-9a-f]+) section=(\w+) position=(\d+) strict=([01])', text)
     if not files or len(versions) != files or any(direct != ('0' if reference else '1') for _, direct in versions):

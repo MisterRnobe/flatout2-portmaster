@@ -452,3 +452,4 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
 }
 
 #include "model_nodes.inc"
+#include "model_constructor.inc"
