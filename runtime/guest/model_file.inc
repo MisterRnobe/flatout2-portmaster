@@ -54,6 +54,25 @@ extern "C" void fo2_model_version(uint32_t stack) {
 #endif
 }
 
+// Production constructors never resume in a removed parser block.
+extern "C" [[noreturn]] void fo2_model_failure(uint32_t address) {
+    std::fprintf(stderr,"[FO2 MODEL ERROR] FAC1 required at %08x\n",address);
+    throw GuestStop("FAC1 model constructor cannot continue");
+}
+
+extern "C" void fo2_model_require_word(uint32_t stack,uint32_t address) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    std::lock_guard<MachineMutex> guard(machine);
+    const auto file=read32(stack+0x4c);
+    const auto it=preparedFiles.find(file);
+    if (it!=preparedFiles.end() && it->second.scalarWords && !it->second.windowBytes) {
+        const auto position=read32(file+0x4008);
+        if (position>=4 && it->second.model.scalar(position-4)) return;
+    }
+#endif
+    fo2_model_failure(address);
+}
+
 static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);

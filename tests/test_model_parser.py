@@ -1,10 +1,12 @@
 from pathlib import Path
+import re
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from check_native_races import check_model_parser
 from refresh_guest_hooks import model_objects
+from model_calls import direct_model_calls
 
 
 class ModelParserTest(unittest.TestCase):
@@ -27,6 +29,35 @@ class ModelParserTest(unittest.TestCase):
         self.assertFalse(check_model_parser(version, 1, True))
         self.assertFalse(check_model_parser(reference.replace('strict=0', 'strict=1'), 1, True))
         self.assertFalse(check_model_parser(reference + self.header.replace('header', 'unprepared'), 1, True))
+
+    def test_production_constructor(self):
+        unit = Path(__file__).resolve().parents[1] / 'work/gen/recomp_0023.c'
+        if not unit.exists():
+            self.skipTest('local game lift unavailable')
+        source = unit.read_text()
+        direct = direct_model_calls(source)
+        # Keep the exported addresses used by recomp_dispatch.c.
+        exports = r'void sub_(0058[0-9A-F]{4})\(void\) \{'
+        self.assertEqual(re.findall(exports, source), re.findall(exports, direct))
+        body = direct.split('static void fo2_construct_model(')[1].split('void sub_0058E28E(')[0]
+        self.assertEqual(body.count('RECOMP_CALL(sub_0054C5A0)'), 8)
+        self.assertEqual(body.count('fo2_model_require_word(esp,'), 8)
+        self.assertNotIn('RECOMP_CALL(sub_0058D100)', body)
+        self.assertNotIn('L_0058D890:', body)
+        self.assertIn('default: fo2_model_failure(entry);', body)
+        self.assertIn('RECOMP_ENTER(0x0058E058u)', body)
+        self.assertIn('fo2_model_surfaces(esp, edi, 0)', body)
+        self.assertIn('fo2_model_material(esp, lengths)', body)
+        self.assertIn('fo2_model_node(esp,MEM32(ebp + 8),2,0,&length)', body)
+        self.assertIn('fo2_model_stream(esp + 12,edi,2,target,length,1)', body)
+        # All entry points sharing the constructor use the same x87 policy.
+        lw = unit.with_name('nfs_lw.h').read_text()
+        for address in re.findall(r'case 0x(0058....)u: goto L_', body):
+            self.assertIn(f'#define NFS_LW_0x{address}u 1', lw)
+            self.assertIn(f'#define NFS_LWK_0x{address}u 0', lw)
+        for site in ('0058D2AD', '0058D695', '0058D89F', '0058E18D'):
+            with self.assertRaises(ValueError):
+                direct_model_calls(source.replace('0x'+site+':', 'changed:', 1))
 
     def test_version_hook(self):
         unit = Path(__file__).resolve().parents[1] / 'work/gen/recomp_0023.c'

@@ -81,10 +81,17 @@ units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'
 runtime=rt/'guest/guest_runtime.cpp'
 compiler_unit=(runtime,next(flags for src,flags in units if src==runtime)+['-DFO2_D3DX_LIFTED'])
 units.append(compiler_unit)
+# Keep the diagnostic guest object in the shared cache. Only the player
+# gets a separately generated FAC1-only model constructor.
+model_unit = None
+if args.production:
+    model_unit = (gen/'recomp_0023.c',guestflags)
+    units.append(model_unit)
 def compile_unit(unit):
     src,flags=unit
     unitobj=guestobj if src.parent==gen else obj
     if unit is compiler_unit: unitobj=obj/'effects'
+    if unit is model_unit: unitobj=obj/'models'
     unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
     if src.parent==gen and src.name in (STATE_UNITS | REFERENCE_UNITS | SURFACE_UNITS):
         flags=flags+['-DFO2_STATE_HOOKS=1']
@@ -95,10 +102,15 @@ def compile_unit(unit):
     deps=[src,Path(__file__),rt/'guest/arm64_guest.h',rt/'guest/graphics_descriptor.h',rt/'host/macos_compat.h',*list((out/'include').glob('*.h')),*list(gen.glob('*.h'))]
     # Host headers change often during porting; generated sources are stable between lifts.
     material_unit = src.parent == gen and src.name == 'recomp_0024.c'
+    if unit is model_unit: deps.append(root/'scripts/model_calls.py')
     if material_unit: deps.append(root/'scripts/material_calls.py')
     if args.graphics_sites: deps.append(rt/'guest/graphics_sites.h')
     if src.parent==gen and dest.exists() and dest.stat().st_mtime>max(p.stat().st_mtime for p in deps): return dest
     compile_src=src
+    if unit is model_unit:
+        from model_calls import direct_model_calls
+        compile_src=unitobj/'recomp_0023_models.c'
+        compile_src.write_text(direct_model_calls(src.read_text()))
     if material_unit:
         # Keep the shared lift unchanged for iOS.
         from material_calls import direct_material_calls
@@ -128,8 +140,14 @@ def link(target, inputs):
     subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)
 
 compiler=binary.with_name(binary.name+'-effects')
-link(compiler, [o for o in objects if o != obj/'guest_runtime.o'])
-link(binary, [o for o in objects if o != obj/'effects/guest_runtime.o' and not o.name.startswith('d3dx_')])
+direct_model=obj/'models/recomp_0023.o'
+reference=[o for o in objects if o!=direct_model]
+link(compiler, [o for o in reference if o != obj/'guest_runtime.o'])
+player=[o for o in reference if o != obj/'effects/guest_runtime.o' and not o.name.startswith('d3dx_')]
+if model_unit:
+    link(binary.with_name(binary.name+'-model-reference'), player)
+    player=[direct_model if o==guestobj/'recomp_0023.o' else o for o in player]
+link(binary,player)
 (binary.parent/'lib').mkdir(exist_ok=True)
 for name in ['libavcodec.62.dylib','libavutil.60.dylib']:
     source=out/'lib'/name

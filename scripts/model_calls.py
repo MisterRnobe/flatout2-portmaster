@@ -1,0 +1,84 @@
+"""Generate the FAC1-only constructor from the verified, hooked Zoom lift."""
+import hashlib
+from pathlib import Path
+import re
+import sys
+
+
+def direct_model_calls(source):
+    start = 'void sub_0058D1D0(void) {'
+    end = 'void sub_0058E28E(void) {'
+    head, _, rest = source.partition(start)
+    region, _, tail = rest.partition(end)
+    # Includes the 16 independently lifted suffixes. Never discard unknown
+    # instructions or a new dispatch entry when the private lift changes.
+    if not tail or hashlib.sha256(region.encode()).hexdigest() != '28a3eaf2eae1e2d26719609184b80a84b649d55fc4d6aff78707f0510c3cdac1':
+        raise ValueError('Unexpected Zoom constructor or dispatch entries')
+    body = region.partition('\n}')[0]
+
+    def cut(first, last, site):
+        nonlocal body
+        i = body.index(first)
+        j = body.index(last, i)
+        body = body[:i] + f'    fo2_model_failure(0x0058{site}u);\n' + body[j:]
+
+    # The direct adapters jump past these blocks. A declined adapter must
+    # stop before any allocations or file reads can resume with stale data.
+    cut('    PUSH32(esp, 4); /* 0x0058D2A1:', '#ifdef __APPLE__\nfo2_model_material_ready:', 'D2A1')
+    cut('    PUSH32(esp, 4); /* 0x0058D5E0:', '#ifdef __APPLE__\nfo2_model_vertices:', 'D5E0')
+    cut('L_0058D6C4:', '#ifdef __APPLE__\nfo2_model_indices:', 'D6C4')
+    cut('L_0058D756:', 'L_0058D7D1:', 'D756')
+    for address in ('D695', 'D72E'):
+        cut('    RECOMP_CALL(sub_0054C5A0); /* 0x0058'+address+':',
+            '#ifdef __APPLE__\n          fo2_model_stream(', address)
+    body = re.sub(r'          fo2_model_stream\(esp,edi,[12],target,length,2\);\n', '', body)
+    cut('    goto L_0058D890; /* 0x0058D888:', 'L_0058DA06:', 'D888')
+    for first, last in [('DA9E','DB91'), ('DBB0','DBC1'), ('DDE0','DEAC'),
+                        ('DEF5','DF06'), ('E0CA','E1A6')]:
+        cut('    PUSH32(esp, 4); /* 0x0058'+first+':',
+            '// FAC1 node begin\n#ifdef __APPLE__\nfo2_node_'+last+':', first)
+
+    # Keep the asynchronous I/O drain in the eight scalar call sites.
+    # Require the verified scalar path even without FO2_STRICT_MODELS.
+    words = re.findall(r'RECOMP_CALL\(sub_0054C5A0\); /\* 0x0058(....):', body)
+    if words != ['D21E','D28B','D57D','D7F2','DA12','DCAE','DEDC','E001']:
+        raise ValueError('Unexpected model read sites')
+    for word in words:
+        read = f'    RECOMP_CALL(sub_0054C5A0); /* 0x0058{word}: call 0x54c5a0 */\n    RECOMP_FLAGS_IN();'
+        if body.count(read) != 1:
+            raise ValueError('Missing scalar call at '+word)
+        body = body.replace(read, read + f'\n    fo2_model_require_word(esp,0x0058{word}u);')
+
+    # Share the constructor's register frame and labels across dispatch
+    # entries. Four entries inside the removed surface loop cannot resume.
+    entries = ['0058D1D0'] + re.findall(r'void sub_(0058....)\(void\)', region)
+    cases, wrappers = [], []
+    # E058 uses the global x87 window. Keep its own prologue and only
+    # the final direct node loop and cleanup, as in the original suffix.
+    prologue = body.partition('L_0058D1D0:')[0]
+    suffix = prologue.replace('0x0058D1D0u', '0x0058E058u') + body[body.index('L_0058E058:'):]
+    for address in entries:
+        if address == '0058E058':
+            wrappers.append('void sub_0058E058(void) {' + suffix + '\n}')
+            continue
+        if address not in ('0058D890','0058D940','0058D9AF','0058D9EE'):
+            if f'L_{address}:' not in body:
+                raise ValueError('Lost constructor entry '+address)
+            cases.append(f'    case 0x{address}u: goto L_{address};')
+        wrappers.append(f'void sub_{address}(void) {{ fo2_construct_model(0x{address}u); }}')
+    dispatch = ['    RECOMP_ENTER(0x0058D1D0u);',
+                '#if defined(NFS_TRACK_CUR_FUNC) && !defined(NFS_COUNT_CALLS)',
+                '    NFS_SET_CUR_FUNC(entry);', '#endif',
+                '    switch (entry) {', *cases,
+                '    default: fo2_model_failure(entry);', '    }']
+    body = body.replace('    RECOMP_ENTER(0x0058D1D0u);', '\n'.join(dispatch))
+    return (head + 'extern void fo2_model_failure(uint32_t) __attribute__((noreturn));\n'
+            'extern void fo2_model_require_word(uint32_t,uint32_t);\n'
+            'static void fo2_construct_model(uint32_t entry) {' + body + '\n}\n\n' +
+            '\n'.join(wrappers) + '\n\n' + end + tail)
+
+
+if __name__ == '__main__':
+    source, output = map(Path, sys.argv[1:])
+    output.parent.mkdir(exist_ok=True, parents=True)
+    output.write_text(direct_model_calls(source.read_text()))

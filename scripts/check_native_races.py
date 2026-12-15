@@ -59,6 +59,9 @@ def run_case(name, player, output, verify_content=False):
         if verify_content:
             env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
             if name == 'impact':
+                player = player.with_name('fo2-model-reference')
+                if not player.is_file():
+                    raise RuntimeError('Rebuild with build_macos.py --production for model comparison')
                 env['FO2_COMPARE_MODEL_SURFACES'] = '1'
                 env['FO2_COMPARE_MODEL_STREAMS'] = '1'
                 env['FO2_COMPARE_MODEL_MATERIALS'] = '1'
@@ -102,7 +105,8 @@ def run_case(name, player, output, verify_content=False):
         'native materials': 'host imports, module=0' in text and 'prepared=1' in text,
         'native post': '[FO2 POST] Native HDR did not start' not in text,
         'program comparison': not re.search(r'\[FO2 GROUPS\].*mismatches=[1-9]', text),
-        'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text,
+        'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text
+                   and '[FO2 MODEL ERROR]' not in text,
     }
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')

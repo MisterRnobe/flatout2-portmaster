@@ -51,6 +51,15 @@ foreach(UNIT recomp_0004.c recomp_0010.c recomp_0012.c recomp_0013.c recomp_0014
   list(REMOVE_ITEM GUEST "${INPUT}")
   list(APPEND GUEST "${OUTPUT}")
 endforeach()
+set(MODEL_SCRIPT "${ROOT}/scripts/model_calls.py")
+set(MODEL_INPUT "${GEN}/recomp_0023.c")
+set(MODEL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0023.c")
+add_custom_command(OUTPUT "${MODEL_OUTPUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${MODEL_SCRIPT}" "${MODEL_INPUT}" "${MODEL_OUTPUT}"
+  DEPENDS "${MODEL_SCRIPT}" "${MODEL_INPUT}"
+  VERBATIM)
+list(REMOVE_ITEM GUEST "${MODEL_INPUT}")
+list(APPEND GUEST "${MODEL_OUTPUT}")
 set(MATERIAL_SCRIPT "${ROOT}/scripts/material_calls.py")
 set(MATERIAL_INPUT "${GEN}/recomp_0024.c")
 set(MATERIAL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0024.c")
