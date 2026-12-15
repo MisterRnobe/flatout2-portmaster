@@ -1,3 +1,4 @@
+#include "../scene/submission.h"
 #include "../scene/coverage.h"
 #include "../scene/diagnostics.h"
 #include "../scene/live.h"

@@ -7,7 +7,6 @@ namespace fo2render {
 // Pixel uploads still execute in FIFO order. Only identity is captured here.
 struct SceneImages {
   std::shared_ptr<Image> base, detail;
-  std::array<std::shared_ptr<Image>,2> leaves{};
   // Damage map, environment cube, reflection cube.
   std::array<std::shared_ptr<Image>,3> body{};
 };

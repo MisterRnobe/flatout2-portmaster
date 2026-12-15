@@ -1,10 +1,10 @@
 // Included in fo2render. Share the existing command buffer, attachments and
 // completion-fenced upload pages. No readback, waits or guest pointers here.
-bool Renderer::drawScene(const fo2scene::Packet& packet,const std::shared_ptr<Image>& color,
-                         const std::shared_ptr<Image>& depth,const std::shared_ptr<Image>& baseColor,
-                         const std::shared_ptr<Image>& detail,
-                         const std::array<std::shared_ptr<Image>,2>& leaves,
-                         const std::array<std::shared_ptr<Image>,3>& bodyMaps) {
+bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_ptr<Image>& color,
+                         const std::shared_ptr<Image>& depth) {
+  const auto& baseColor=packet.images.base;
+  const auto& detail=packet.images.detail;
+  const auto& bodyMaps=packet.images.body;
   FO2_GPU_ACTIVITY;
   if (impl->nativeFailed || packet.items.empty()) return false;
   fo2scene::coverage::Timer coverageTimer(fo2scene::coverage::window.native);
@@ -15,7 +15,7 @@ bool Renderer::drawScene(const fo2scene::Packet& packet,const std::shared_ptr<Im
       if (!item.mesh.uvOffset || item.mesh.uvOffset%4 || item.mesh.uvOffset>item.mesh.stride-8)
         texture=nil;
     auto tiled=impl->image(detail);
-    if (packet.material.detail && !tiled) texture=nil;
+    if (detail && !tiled) texture=nil;
     const bool body=packet.material.surface.layered;
     const bool tire=packet.material.part==fo2scene::VehiclePart::Tire;
     const bool windshield=packet.material.part==fo2scene::VehiclePart::Windshield;
@@ -523,7 +523,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
                (m.uvOffset==16 ? 2u : m.uvOffset>=24 ? 1u : 0u) : 0u};
       auto& buffers=resources[i];
       if (motion && item.motionKey) {
-          auto old=impl->history.record(item,packet.material.baseColor);
+          auto old=impl->history.record(item,baseColor);
           ++impl->motionObjects;
           Slice previous=buffers.vb;
           if (old && (old->vertex!=item.vertex || old->vertexOffset!=size_t(item.first())*m.stride)) {

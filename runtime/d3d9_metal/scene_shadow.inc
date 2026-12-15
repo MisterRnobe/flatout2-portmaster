@@ -33,7 +33,7 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
                     return false;
                 }
             }
-            for (unsigned i=0;i<2;++i) alphaMaps[i]=impl->image(leaves[i]);
+            for (unsigned i=0;i<2;++i) alphaMaps[i]=impl->image(packet.shadow->leafTextures[i]);
         }
         // Upload streamed/deformed geometry only once even when both tiles use it.
         struct Geometry { Slice vb,ib; };
@@ -100,6 +100,6 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
     else {
         impl->sunFailed=true;
         NSLog(@"Sun shadows disabled, continuing with direct lighting");
-        return drawScene(packet,color,depth,baseColor,detail,leaves,bodyMaps);
+        return drawScene(packet,color,depth);
     }
 }

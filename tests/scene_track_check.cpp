@@ -1,4 +1,5 @@
 #include "../runtime/guest/scene_shadows.h"
+#include "../runtime/render/commands.h"
 #include <cassert>
 #include <cstring>
 #include <vector>
@@ -70,8 +71,15 @@ int main() {
     assert(!track.trees(read,14000,14016,12,mat,packet));
     Lighting sun;
     sun.valid=true; sun.toSun={0,1,0};
+    auto leaf=std::make_shared<fo2render::Image>();
+    resources.publishImage(777,leaf,false);
     auto shadow=fo2guest::shadowView(read,15000,identity,sun,0,0,&track);
-    assert(shadow && shadow->foliage==1 && shadow->cutouts[0]==1 && shadow->leafTextures[0]==777);
+    resources.retire(777);
+    resources.publishImage(777,std::make_shared<fo2render::Image>(),false);
+    assert(shadow && shadow->foliage==1 && shadow->cutouts[0]==1 && shadow->leafTextures[0]==leaf);
+    assert(!shadow->items.front().mesh.vb && !shadow->items.front().mesh.ib);
+    assert(shadow->items.front().valid());
+    resources.retire(777);
     assert(track.current());
     resources.retire(20);
     assert(!track.current());

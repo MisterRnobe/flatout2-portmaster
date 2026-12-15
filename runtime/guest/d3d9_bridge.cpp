@@ -10,6 +10,7 @@
 #include "draw_range.h"
 #include "surface_transfer.h"
 #include "../scene/model_upload.h"
+#include "../scene/submission.h"
 #include "../scene/material_batch.h"
 #include "../scene/post_gate.h"
 #include "../render/reflection_mode.h"
@@ -70,7 +71,6 @@ struct Object {GraphicsObject* native;Kind kind;uint32_t references=1;Compressed
     BackendSurface* surface=nullptr; // borrowed until the ordered guest release
     BackendTexture* texture=nullptr; // borrowed until the ordered guest release
     fo2render::PixelTarget pixels;
-    std::shared_ptr<fo2render::Image> sceneImage;
     struct { uint32_t guest=0,offset=0,size=0,flags=0; } staging;
     uint32_t descriptor=0;
     uint32_t serial=0;  // unique per created guest object: a handle reused by a new object gets a new serial
@@ -116,7 +116,8 @@ uint32_t wrap(GraphicsObject* native,Kind kind){
     if (kind==Kind::Texture || kind==Kind::Cube) {
         created.texture=backendTexture(native);
         if (created.texture) created.compressed.texture=created.texture->guestDXT;
-        created.sceneImage=backendSceneImage(native,kind==Kind::Cube);
+        const bool cube=kind==Kind::Cube;
+        fo2scene::resources.publishImage(guestObject,backendSceneImage(native,cube),cube);
     }
     if (kind==Kind::VertexShader || kind==Kind::PixelShader || kind==Kind::Declaration)
         created.pipeline=backendPipelineResource(native);
@@ -172,7 +173,8 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
     if(found->second.kind==Kind::Texture)::rt::forgetTextureLocks(address);
     if(found->second.kind==Kind::Surface)::rt::forgetTarget(address);
 #endif
-    if (fo2scene::tracking() && (found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer))
+    if (found->second.kind==Kind::Texture || found->second.kind==Kind::Cube ||
+        found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer)
         fo2scene::resources.retire(address);
     if(found->second.staging.guest)freeGuest(found->second.staging.guest);
     freeGuest(address);addresses.erase(found->second.native);objects.erase(found);handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
@@ -256,6 +258,7 @@ void shutdownD3D9Bridge(){
 }
 static void shutdownD3D9BridgeNow(){
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+    fo2scene::resources.clear();
     for(auto& lock:resourceLocks)freeGuest(lock.second.guest);resourceLocks.clear();
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
@@ -1773,49 +1776,17 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
         auto device=rt::cachedObject(rt::deviceHandle);
         if (!device || device->kind!=Kind::Device || device->native!=rt::deviceNative) return false;
     }
-    fo2render::SceneImages images;
-    if (auto handle=packet.material.baseColor) {
-        auto texture=rt::cachedObject(handle);
-        if (!texture || texture->kind!=Kind::Texture || !texture->native) return false;
-        for (auto& item:packet.items) if (!item.mesh.uvOffset) return false;
-        images.base=texture->sceneImage;
-    }
-    if (auto handle=packet.material.detail) {
-        auto texture=rt::cachedObject(handle);
-        if (!packet.material.baseColor || !texture || texture->kind!=Kind::Texture || !texture->native) return false;
-        images.detail=texture->sceneImage;
-    }
-    if (packet.material.part!=fo2scene::VehiclePart::None) {
-        if (!packet.material.baseColor || packet.material.detail || packet.material.surface.layered || packet.material.puddle) return false;
-        for (auto& item:packet.items)
-            if (!item.motionKey || !fo2scene::vehiclePartLayout(item.mesh)) return false;
-        auto cube=rt::cachedObject(packet.material.cubes[0]);
-        if (!cube || cube->kind!=Kind::Cube || !cube->native) return false;
-        images.body[1]=cube->sceneImage;
-    } else if (packet.material.surface.layered) {
-        for (auto& item:packet.items)
-            if (!fo2scene::bodyLayout(item.mesh)) return false;
-        for (unsigned i=0;i<3;i++) {
-            auto obj=rt::cachedObject(i ? packet.material.cubes[i-1] : packet.material.damage);
-            if (!obj || obj->kind!=(i ? Kind::Cube : Kind::Texture) || !obj->native) return false;
-            images.body[i]=obj->sceneImage;
-        }
-    }
+    auto submission=fo2scene::Submission::resolve(std::move(packet),fo2scene::resources);
+    if (!submission) return false;
     auto& groups=rt::sceneGroups[rt::arenaIndex];
-    if (packet.shadow) for (size_t i=0;i<images.leaves.size();++i) {
-        if (auto key=packet.shadow->leafTextures[i]) {
-            auto obj=rt::cachedObject(key);
-            if (obj && obj->kind==Kind::Texture) images.leaves[i]=obj->sceneImage;
-        }
-    }
     // Race capture can submit the entire first frame between two host
     // input polls. Publish visibility before the first scene packet so
     // the producer and consumer agree on the native post pass.
     if (groups.empty() && !fo2MetalRaceActive() && fo2RaceSceneVisible())
         fo2MetalSetRaceActive(true);
     auto& gate=rt::postGates[rt::arenaIndex];
-    if (packet.material.baseColor && packet.lighting.valid) gate.scheduled=true;
-    groups.push_back({std::move(packet),std::move(images),&gate});
+    if (submission->images.base && submission->lighting.valid) gate.scheduled=true;
+    groups.push_back({std::move(*submission),&gate});
     rt::Cmd command{};
     command.op=rt::OpScene;
     command.context=rt::commandContext;

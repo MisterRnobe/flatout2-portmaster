@@ -1276,8 +1276,11 @@ The guest bridge resolves the native image when it wraps a texture.
 Each queued scene retains its own references to base, detail, leaf,
 damage and cube images until the frame arena is recycled after Present.
 The references identify storage. Uploads still run in FIFO order, so
-queueing a scene does not take a snapshot of the pixels. As before,
-2D render targets are excluded from these scene texture slots.
+queueing a scene does not take a snapshot of the pixels. A color texture
+from an earlier pass can be sampled after switching targets. The registry
+excludes depth textures. At execution time the adapter rejects feedback
+through the current color target, including mip and face views of the
+same storage. The Metal check exercises a nonzero mip alias.
 
 The scene command reads the current viewport and targets through the
 render context. The compatibility device owns this context even when
@@ -2189,6 +2192,30 @@ on macOS and pass the pack as its sole argument. Feed the original W32
 files on stdin, each prefixed by its little-endian uint32 byte length.
 The checker reconstructs the live buffer bindings and compares every
 indexed range and box, including surfaces outside the static cache.
+
+### Native scene resource lifetime (12.25)
+
+The producer builds a `Packet` using game handles. Before queueing a draw,
+`Submission::resolve` looks up native images in the scene registry and
+checks the expected texture type for each material slot. Shadow views
+resolve foliage masks once when collecting casters. Both paths preserve
+the first vertex of each captured buffer range and clear the buffer
+handles. Metal consumes the resulting submission and native targets.
+
+Retiring a handle removes its registry entry. Already queued draws retain
+their images and immutable geometry revisions through the frame arena.
+Reusing a handle cannot redirect an older draw. Uploads to the same image
+still follow command order. Motion history compares weak image ownership
+so a recycled address cannot inherit the previous texture's motion.
+Shutdown drains the worker and releases both arenas and the registry.
+
+The game still initiates loads, uploads and releases. The bridge publishes
+the aliases and checks the active device. The native scene renderer needs
+no game object lookup to draw a submitted mesh.
+
+The standalone C++17 checks in `tests/scene_resource_bindings_check.cpp`,
+`tests/scene_motion_check.cpp` and `tests/scene_track_check.cpp` exercise
+handle reuse, buffer offsets, texture types, motion and foliage ownership.
 
 ### Native material passes on macOS
 

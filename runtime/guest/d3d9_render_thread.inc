@@ -34,8 +34,7 @@ int arenaIndex=0;
 // Stable addresses while the previous frame is consumed. Release after the
 // existing Present fence, even for groups that never emitted a draw.
 struct SceneGroup {
-    fo2scene::Packet packet;
-    fo2render::SceneImages images;
+    fo2scene::Submission submission;
     fo2scene::PostGate* post;
 };
 std::deque<SceneGroup> sceneGroups[2];
@@ -331,7 +330,7 @@ void exec(const Cmd& c){
     case OpScene: {
         auto& group=*static_cast<const SceneGroup*>(c.p0);
         fo2scene::seededPost=false;
-        if (fo2DrawScene(c.context,group.packet,group.images)) {
+        if (fo2DrawScene(c.context,group.submission)) {
             if (fo2scene::seededPost) group.post->seeded=true;
         } else if (!fo2scene::unavailable.exchange(true))
             std::fprintf(stderr,"[FO2 NATIVE] Incompatible render target, restoring guest pass loop\n");
@@ -448,6 +447,7 @@ void stop(){
     if(!running.load())return;
     drain();running=false;{std::lock_guard<std::mutex> l(wakeMutex);wakeCv.notify_all();}
     if(worker.joinable())worker.join();
+    for(auto& groups:sceneGroups)groups.clear();
     for(auto& pins:uploadPins)pins.clear();
 }
 

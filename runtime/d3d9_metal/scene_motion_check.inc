@@ -8,8 +8,8 @@ void Renderer::checkSceneMotion() {
     depth->depth=true;
     float black[4]{};
     clear(color,depth,3,black,1,0);
-    fo2scene::Packet packet{};
-    auto& p=packet.projection;
+    fo2scene::Packet input{};
+    auto& p=input.projection;
     p=fo2scene::identity;
     p[11]=1;p[14]=-1;p[15]=0;
     float xyz[]={-1,-1,2, 1,-1,2, 0,1,2};
@@ -19,7 +19,11 @@ void Renderer::checkSceneMotion() {
     mesh.updatedVertices.resize(sizeof xyz);
     std::memcpy(mesh.updatedVertices.data(),xyz,sizeof xyz);
     mesh.updatedIndices={0,0,1,0,2,0};
-    if (!packet.add(std::move(mesh)) || !drawScene(packet,color,depth,{},{},{},{}))
+    if (!input.add(std::move(mesh))) throw error("Invalid motion fixture");
+    auto resolved=fo2scene::Submission::resolve(std::move(input),fo2scene::resources);
+    if (!resolved) throw error("Motion test submission");
+    auto& packet=*resolved;
+    if (!drawScene(packet,color,depth))
         throw error("Motion test geometry");
     impl->endPass();
     impl->passDepth=impl->image(depth);

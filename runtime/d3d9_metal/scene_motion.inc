@@ -29,7 +29,7 @@ static int motionMode() {
     }();
     return mode;
 }
-bool beginMotion(const fo2scene::Packet& packet) {
+bool beginMotion(const fo2scene::Submission& packet) {
     if ((!motionMode() && !temporalEnabled() && !fxActive) || motionFailed || motionDone || !unifiedActive || !passDepth) return false;
     if (!motionActive) {
         history.begin({packet.camera,packet.projection,unsigned(passDepth.width),unsigned(passDepth.height),frames});

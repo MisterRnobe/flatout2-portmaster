@@ -103,9 +103,9 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         auto mask=fo2scene::cascadeMask(m.box,m.item.mesh.world,view->projections);
         if (!mask || m.item.count()>indices) continue;
         if (m.leaf) {
-            auto& handle=view->leafTextures[m.leaf-1];
-            if (!handle) handle=baseColor(read,m.material);
-            if (!handle) continue;
+            auto& image=view->leafTextures[m.leaf-1];
+            if (!image) image=fo2scene::resources.image(baseColor(read,m.material));
+            if (!image) continue;
             ++view->foliage;
         }
         indices-=m.item.count();
@@ -116,6 +116,7 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         view->cutouts.push_back(m.leaf);
     }
     if (casters.items.empty()) return {};
+    for (auto& item:casters.items) item.detachBuffers();
     view->items=std::move(casters.items);
     return view;
 }

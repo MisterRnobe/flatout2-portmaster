@@ -10,6 +10,7 @@
 #include <mutex>
 #include <unordered_map>
 
+namespace fo2render { struct Image; }
 namespace fo2scene {
 inline bool vehicleFinishEnabled() {
     static const bool enabled=[] {
@@ -66,10 +67,36 @@ using Snapshot=std::shared_ptr<const Resource>;
 class Resources {
     std::mutex mutex;
     std::unordered_map<uint32_t,std::shared_ptr<Resource>> entries;
+    struct Texture {
+        std::shared_ptr<fo2render::Image> image;
+        bool cube;
+    };
+    std::unordered_map<uint32_t,Texture> textures;
 public:
+    // These keys are only producer-side aliases. A submitted frame retains
+    // the image itself, so retiring or reusing an alias cannot retarget it.
+    void publishImage(uint32_t key,std::shared_ptr<fo2render::Image> image,bool cube) {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (!key) return;
+        entries.erase(key);
+        if (image) textures.insert_or_assign(key,Texture{std::move(image),cube});
+        else textures.erase(key);
+    }
+    std::shared_ptr<fo2render::Image> image(uint32_t key,bool cube=false) {
+        std::lock_guard<std::mutex> guard(mutex);
+        auto it=textures.find(key);
+        if (it==textures.end() || it->second.cube!=cube) return {};
+        return it->second.image;
+    }
+    void clear() {
+        std::lock_guard<std::mutex> guard(mutex);
+        entries.clear();
+        textures.clear();
+    }
     void retire(uint32_t key) {
         std::lock_guard<std::mutex> guard(mutex);
         entries.erase(key);
+        textures.erase(key);
     }
     Snapshot upload(uint32_t key,bool index,uint32_t size,uint32_t offset,
                 const void* src,uint32_t length,bool discard,bool dynamic,
@@ -163,7 +190,12 @@ struct Item {
     const auto& vertices() const { return vertex?vertex->bytes:mesh.updatedVertices; }
     const auto& indices() const { return index?index->bytes:mesh.updatedIndices; }
     uint32_t count() const {return mesh.strip?mesh.triangles+2:mesh.triangles*3;}
-    uint32_t first() const {return mesh.vb?mesh.base+mesh.minimum:0;}
+    uint32_t resolvedFirst=0;
+    uint32_t first() const {return mesh.vb?mesh.base+mesh.minimum:resolvedFirst;}
+    void detachBuffers() {
+        resolvedFirst=first();
+        mesh.vb=mesh.ib=0;
+    }
     bool valid() const {
         if (!mesh.vertices || !mesh.triangles || mesh.vertices>65535 || mesh.triangles>65535 ||
             mesh.stride<12 || mesh.stride>256 || mesh.stride%4 || mesh.minimum>65535 ||
@@ -183,13 +215,15 @@ inline bool bodyLayout(const Mesh& mesh) {
 inline bool vehiclePartLayout(const Mesh& mesh) {
     return mesh.stride==32 && mesh.uvOffset==24;
 }
-struct Material {
+struct Shading {
     bool tree=false,cutout=false,puddle=false;
-    uint32_t detail=0; // tiled surface on UV1, modulates baked color on UV0
     Surface surface;
+    VehiclePart part=VehiclePart::None;
+};
+struct Material : Shading {
+    uint32_t detail=0; // tiled surface on UV1, modulates baked color on UV0
     uint32_t damage=0;
     std::array<uint32_t,2> cubes{};
-    VehiclePart part=VehiclePart::None;
     uint32_t baseColor=0; // opaque texture handle, resolved before submission
 };
 // Compute a conservative local box from the validated snapshot, including
@@ -241,7 +275,7 @@ inline unsigned cascadeMask(const Item& item,const std::array<Matrix,2>& project
     return cascadeMask(bounds(item),item.mesh.world,projections);
 }
 struct ShadowView {
-    std::array<uint32_t,2> leafTextures{};
+    std::array<std::shared_ptr<fo2render::Image>,2> leafTextures{};
     std::vector<uint8_t> cutouts; // zero for solid, otherwise 1-based texture index
     unsigned staticCount=0, foliage=0;
     std::array<Matrix,2> projections;

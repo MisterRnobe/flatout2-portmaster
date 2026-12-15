@@ -1,6 +1,6 @@
 #include "../scene/coverage.h"
 #include "../scene/strict.h"
-#include "../scene/live.h"
+#include "../scene/submission.h"
 #include "../scene/sprites.h"
 #include "../scene/material_batch.h"
 #include "../scene/frontend.h"
@@ -4289,8 +4289,10 @@ int fo2CheckMetalAdapter() {
     ImageHandle* targetTexture=nullptr;
     check(backendCreateTexture(raw,16,8,2,D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&targetTexture));
     auto targetOwner=adopt(targetTexture);
-    if (backendSceneImage(targetTexture,false))
-      throw std::runtime_error("Scene accepted a 2D render target");
+    fo2scene::Submission scene;
+    scene.images.base=backendSceneImage(targetTexture,false);
+    if (!scene.images.base || scene.aliases(bindings.colorTarget))
+      throw std::runtime_error("Scene rejected an independent color texture");
     SurfaceHandle* mip=nullptr;
     check(targetOwner->GetSurfaceLevel(1,&mip));
     auto mipOwner=adopt(mip);
@@ -4300,7 +4302,7 @@ int fo2CheckMetalAdapter() {
     bindings.bindTargets(snapshot);
     if (!snapshot.color || snapshot.color->baseLevel!=1 || snapshot.depth ||
         bindings.viewport.width!=8 || bindings.viewport.height!=4 ||
-        !bindings.sampled[3].aliases(snapshot.color))
+        !bindings.sampled[3].aliases(snapshot.color) || !scene.aliases(snapshot.color))
       throw std::runtime_error("Mip target view, viewport or alias mismatch");
     mipOwner.reset();
     targetOwner.reset();
@@ -4741,11 +4743,11 @@ std::shared_ptr<fo2render::Image> backendSceneImage(GraphicsObject* object,bool 
     auto* texture=dynamic_cast<TextureHandle*>(object);
     auto data=fo2metal::textureData(texture);
     if (!data || !data->image || data->image->faces!=(cube ? 6u : 1u)) return {};
-    if (!cube && (data->usage&D3DUSAGE_RENDERTARGET)) return {};
+    if (data->image->depth || (data->usage&D3DUSAGE_DEPTHSTENCIL)) return {};
     return data->image;
 }
 
-bool fo2DrawScene(fo2render::CommandContext* raw,const fo2scene::Packet& packet,const fo2render::SceneImages& images) {
+bool fo2DrawScene(fo2render::CommandContext* raw,const fo2scene::Submission& packet) {
     auto device=static_cast<fo2metal::RenderContext*>(raw);
     if (!device) return false;
     auto& state=device->state;
@@ -4762,6 +4764,8 @@ bool fo2DrawScene(fo2render::CommandContext* raw,const fo2scene::Packet& packet,
     const auto& vp=state.viewport;
     if (!color || !depth || vp.x || vp.y || vp.width!=color->width || vp.height!=color->height ||
         depth->width!=color->width || depth->height!=color->height) return reject("scene-target");
-    return device->renderer->drawScene(packet,color,depth,images.base,images.detail,images.leaves,images.body)
+    // A previous color pass may be sampled once a different target is bound.
+    if (packet.aliases(color)) return reject("scene-feedback");
+    return device->renderer->drawScene(packet,color,depth)
         || reject("scene-packet");
 }

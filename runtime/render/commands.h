@@ -8,7 +8,7 @@
 #include <memory>
 #include <string>
 #include <vector>
-namespace fo2scene { struct Packet; }
+namespace fo2scene { struct Submission; }
 namespace fo2render {
 using Bytes = std::vector<uint8_t>;
 struct Buffer {
@@ -197,9 +197,7 @@ public:
   void checkSceneAA(const std::shared_ptr<Image>&,const std::shared_ptr<Image>&);
   void validateShader(const std::shared_ptr<Shader> &);
   void draw(const Draw &);
-  bool drawScene(const fo2scene::Packet&,const std::shared_ptr<Image>&,const std::shared_ptr<Image>&,
-                 const std::shared_ptr<Image>&,const std::shared_ptr<Image>&,
-                 const std::array<std::shared_ptr<Image>,2>&,const std::array<std::shared_ptr<Image>,3>&);
+  bool drawScene(const fo2scene::Submission&,const std::shared_ptr<Image>&,const std::shared_ptr<Image>&);
   void clear(const std::shared_ptr<Image> &, const std::shared_ptr<Image> &,
              uint32_t, const float *, float, uint32_t,
              const uint32_t *rect = nullptr);

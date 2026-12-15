@@ -1,3 +1,4 @@
+#include "../scene/submission.h"
 #include "../render/commands.h"
 #include "../render/geometry_storage.h"
 #include "../render/material_geometry.h"
@@ -1305,13 +1306,20 @@ static void checkVehicleParts(Renderer& renderer) {
     auto color=image(),depth=image(16,16,true),cube=image(1,1);
     cube->faces=6;
     cube->rgba.assign(6,Bytes(4,0));
+    fo2scene::Resources registry;
+    registry.publishImage(2,cube,true);
+    packet.material.baseColor=1;
+    packet.material.cubes[0]=2;
+    packet.items.front().motionKey=1;
     auto draw=[&](Part part,uint8_t alpha) {
         packet.material.part=part;
         auto map=image(1,1);
         map->rgba[0]={255,0,0,alpha};
         float blue[]={0,0,1,1};
         renderer.clear(color,depth,3,blue,1,0);
-        require(renderer.drawScene(packet,color,depth,map,{},{},{nullptr,cube,nullptr}),"Vehicle part pipeline");
+        registry.publishImage(1,map,false);
+        auto submission=fo2scene::Submission::resolve(fo2scene::Packet(packet),registry);
+        require(submission && renderer.drawScene(*submission,color,depth),"Vehicle part pipeline");
         return renderer.read(color);
     };
     nearPixel(draw(Part::Tire,8),8,8,{0,0,255,255},"Tire alpha cutout");

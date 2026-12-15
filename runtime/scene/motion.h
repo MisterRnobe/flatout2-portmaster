@@ -25,7 +25,8 @@ struct MotionPose {
     Matrix world;
     Snapshot vertex,index;
     size_t vertexOffset,indexOffset;
-    unsigned stride,count,minimum,vertices,texture;
+    unsigned stride,count,minimum,vertices;
+    std::weak_ptr<fo2render::Image> texture;
     bool strip,ambiguous;
     // Called only for a matching mesh. Ignore normals, UVs and padding.
     bool positionsChanged(const Item& item) const {
@@ -35,9 +36,12 @@ struct MotionPose {
             if (std::memcmp(a+i*stride,b+i*stride,3*sizeof(float))) return true;
         return false;
     }
-    bool matches(const Item& item,unsigned color) const {
+    bool matches(const Item& item,const std::shared_ptr<fo2render::Image>& color) const {
         auto& m=item.mesh;
-        if (ambiguous || texture!=color || vertices!=m.vertices || stride!=m.stride ||
+        // Compare control blocks, including expired images. An allocator
+        // can reuse both the game handle and the raw image address.
+        if (ambiguous || texture.owner_before(color) || color.owner_before(texture) ||
+            vertices!=m.vertices || stride!=m.stride ||
             count!=item.count() || strip!=m.strip || minimum!=m.minimum) return false;
         for (unsigned i=12;i<15;i++) if (std::abs(world[i]-m.world[i])>12) return false;
         size_t offset=2ull*m.start;
@@ -59,7 +63,7 @@ struct MotionHistory {
         if (!valid) old.clear();
         copied=0;
     }
-    const MotionPose* record(const Item& item,unsigned color) {
+    const MotionPose* record(const Item& item,const std::shared_ptr<fo2render::Image>& color) {
         const auto& m=item.mesh;
         if (!item.motionKey) return nullptr;
         auto found=now.find(item.motionKey);
