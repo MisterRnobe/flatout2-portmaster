@@ -45,8 +45,10 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
         if (data.bytes.empty()) return 0;
         it=preparedFiles.emplace(file,std::move(data)).first;
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu materials=%u\n",
-                         offset,packed,raw,it->second.table.streams.size(),it->second.table.materials);
+            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu materials=%u nodes=%zu,%zu,%zu\n",
+                         offset,packed,raw,it->second.table.streams.size(),it->second.table.materials,
+                         it->second.table.objects[0].size(),it->second.table.objects[1].size(),
+                         it->second.table.objects[2].size());
     }
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.bytes;
@@ -224,6 +226,88 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
     if (std::getenv("FO2_CONTENT_TRACE"))
         std::fprintf(stderr,"[FO2 MODEL SURFACES] mode=%s count=%u\n",after ? "compare" : "direct",count);
     return !after;
+#else
+    return 0;
+#endif
+}
+
+// Zoom model hierarchy. Phase 0 prepares the row, phase 1 supplies a link
+// to the game's container code, phase 2 checks the resulting live object.
+extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
+                                  unsigned phase,uint32_t* length) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    static const bool compare=std::getenv("FO2_COMPARE_MODEL_OBJECTS")!=nullptr;
+    if (kind>2 || (compare && phase!=2) || (phase==2 && !compare && !fo2content::verify())) return 0;
+    std::lock_guard<MachineMutex> guard(machine);
+    const auto file=read32(stack+0x4c);
+    auto it=preparedFiles.find(file);
+    if (it==preparedFiles.end() || (phase!=2 && pendingModelIO())) return 0;
+    const auto& model=it->second;
+    const auto& table=model.table.objects[kind];
+    const auto index=read32(stack+(kind==1 ? 0x18 : 0x10));
+    if (index>=table.size() || read32(root+4+4*kind)!=table.size()) return 0;
+    const auto& row=table[index];
+    const auto pos=read32(file+0x4008);
+    constexpr uint32_t strides[]={60,288,240};
+    const auto base=read32(root+0x14+4*kind);
+    const auto dest=base+strides[kind]*index;
+    if (!base || read32(stack+0x14)!=strides[kind]*index || !memory->writable(dest,strides[kind])) return 0;
+    if (phase==1) {
+        const auto n=read32(stack+(kind ? 0x10 : 0x1c));
+        if (n>=row.refs.size() || pos!=row.links+n*4) return 0;
+        write32(stack+(kind ? 0x54 : 0x20),row.refs[n]);
+        advanceModelFile(file,pos+4);
+        return 1;
+    }
+    const auto* data=model.bytes.data()+row.data;
+    const auto* name=model.bytes.data()+row.name;
+    const auto* matrix=data+(kind==1 ? 8 : 4);
+    if (!phase) {
+        if (pos!=row.begin || row.length>=0x4000) return 0;
+        if (!kind) {
+            std::memcpy(ptr(dest+8,40),row.bounds.data(),40);
+            write32(stack+0x18,row.refs.size());
+            // The original loop destroys a temporary name after each row.
+            write32(stack+0x9c,15);
+        } else {
+            *length=row.length;
+            std::memcpy(ptr(file+4,row.length+1),name,row.length+1);
+            std::memcpy(ptr(stack+0x210,64),matrix,64);
+            write32(stack+0x20,dest+0x80);
+            write32(stack+0xc0,15);
+            if (kind==1) write32(stack+0x1c,dest);
+        }
+        // MESH resumes before the original count read at 0x58DEDC.
+        // BMOD already has the count and OBJC has no links.
+        advanceModelFile(file,kind==1 ? row.links-4 : row.links);
+    } else {
+        if (pos!=row.end) throw GuestStop("FAC1 object cursor mismatch");
+        if (!kind) {
+            const auto links=read32(dest+0x30);
+            if (std::memcmp(ptr(dest+8,40),row.bounds.data(),40) ||
+                read32(dest+0x34)-links!=4*row.refs.size())
+                throw GuestStop("FAC1 group bounds or size mismatch");
+            for (size_t j=0;j<row.refs.size();++j)
+                if (read32(links+4*j)!=read32(root+0x10)+52*row.refs[j])
+                    throw GuestStop("FAC1 surface link mismatch");
+        } else {
+            const auto str=dest+0xcc;
+            const auto text=read32(str+24)<16 ? str+4 : read32(str+4);
+            if (read32(str+20)!=row.length || std::memcmp(ptr(text,row.length+1),name,row.length+1) ||
+                std::memcmp(ptr(dest+0x40,64),matrix,64) || std::memcmp(ptr(dest+0x80,64),matrix,64))
+                throw GuestStop("FAC1 node name or transform mismatch");
+            if (kind==1) {
+                if (read32(dest+0x108)!=row.refs.size()) throw GuestStop("FAC1 mesh size mismatch");
+                for (size_t j=0;j<row.refs.size();++j)
+                    if (read32(dest+0xf0+8*j)!=read32(root+0x14)+60*row.refs[j])
+                        throw GuestStop("FAC1 mesh link mismatch");
+            }
+        }
+    }
+    if (compare==(phase==2) && std::getenv("FO2_CONTENT_TRACE"))
+        std::fprintf(stderr,"[FO2 MODEL NODE] mode=%s kind=%u slot=%u links=%zu\n",
+                     compare ? "compare" : "direct",kind,index,row.refs.size());
+    return kind ? file+4 : 1;
 #else
     return 0;
 #endif

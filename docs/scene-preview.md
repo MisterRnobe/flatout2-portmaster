@@ -1747,6 +1747,32 @@ compare the original loader's four strings and 92 parameter bytes for
 every slot. Rocket checks the same values after direct construction.
 `[FO2 MODEL MATERIAL]` records the mode and ordinal within the model.
 
+### Model hierarchy (12.8)
+
+FAC1 kind 8 uses the surface count, tail byte length, zero and SHA-256
+of the verified bytes following the surface table. The index has three
+sections in BMOD, MESH and OBJC order. Each starts with a uint32 count.
+Rows store four uint32 values (tail-relative start, primary and secondary
+name lengths, reference count). BMOD rows additionally contain ten floats
+for the minimum, maximum, center and radius. The cooker derives the radius
+from the half extents, matching the Zoom loader. Names, transforms and
+reference ordinals share the existing file view.
+
+The portable reader validates tags, lengths, links and section boundaries.
+Unknown or incomplete tails leave the original object reader available.
+Only the full Zoom constructor uses this index. It supplies BMOD bounds,
+MESH and OBJC names and matrices, and the surface and group ordinals.
+The game allocates its containers, assigns strings, resolves each live
+pointer and manages subsequent animation and damage. The second name
+remains in the source view because this constructor discards it.
+
+In `--verify-content` races, impact uses `FO2_COMPARE_MODEL_OBJECTS=1`
+to compare the original output against the table. Rocket checks the
+direct path. Both check group bounds and surface pointers, mesh links,
+node names and both copies of each transform. `[FO2 MODEL NODE]` logs
+kind, slot and link count per row. The original guest still reads the
+three section counts and handles files without an index.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

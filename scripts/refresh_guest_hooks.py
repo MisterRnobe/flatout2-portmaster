@@ -648,6 +648,56 @@ def check_matrix_helpers(source):
             raise ValueError('Changed game matrix helper ' + name)
 
 
+def model_objects(source):
+    # Patch the full constructor only. Mid-function dispatch entries lack
+    # the verified stack frame and continue to use their original reads.
+    head, marker, tail = source.partition('void sub_0058D1D0(void) {')
+    if not marker:
+        return source
+    body, close, rest = tail.partition('\n}')
+    body = re.sub(r'// FAC1 node begin\n.*?// FAC1 node end\n', '', body, flags=re.S)
+    blocks = (
+        ('DA9E', 'DB91', 0, 0, 'dd854f32bdba92eba4ea41708afa69a146e6537465e9daa7c1cd8e4fb3c4072c'),
+        ('DBB0', 'DBC1', 0, 1, 'fd9a940586591ef3b42befe9bb10b466a9087db7892647fb8bcffaf15a31a542'),
+        ('DDE0', 'DEAC', 1, 0, 'b1776810abefeea2c8dc3eac8d6667ccca9586f18bd08aa35dc265aefe00a9bc'),
+        ('DEF5', 'DF06', 1, 1, '2c1e214701e92e84bc400f099226fbd7dce3f769db8577b90d74e1d363281fb2'),
+        ('E0CA', 'E1A6', 2, 0, '5d5d52ff61748f73712e157463455648f99306f4bc7c94c0ecc44b316d92aaf7'),
+    )
+    def offset(address):
+        return body.rindex('\n', 0, body.index('0x0058' + address + ':')) + 1
+
+    def hook(text):
+        return '// FAC1 node begin\n#ifdef __APPLE__\n' + text + '\n#endif\n// FAC1 node end\n'
+
+    decl = 'extern uint32_t fo2_model_node(uint32_t,uint32_t,unsigned,unsigned,uint32_t*);'
+    for start, end, kind, phase, digest in blocks:
+        i, j = offset(start), offset(end)
+        if hashlib.sha256(body[i:j].encode()).hexdigest() != digest:
+            raise ValueError('Changed model node block ' + start)
+        action = ''
+        if not phase and not kind:
+            action = 'esi += ecx;'
+        elif not phase:
+            action = '''eax = name;
+          ecx = esi + 0xCC;
+          PUSH32(esp, length);
+          RECOMP_CALL(sub_00402030);
+          RECOMP_FLAGS_IN();'''
+        code = f"""    {{ {decl}
+      uint32_t length = 0;
+      uint32_t name = fo2_model_node(esp,MEM32(ebp + 8),{kind},{phase},&length);
+      if (name) {{
+          {action}
+          goto fo2_node_{end};
+      }}
+    }}"""
+        body = body[:i] + hook(code) + body[i:j] + hook(f'fo2_node_{end}:') + body[j:]
+    for kind, address in enumerate(('DC45', 'DF93', 'E1CA')):
+        i = offset(address)
+        body = body[:i] + hook(f'    {{ {decl} fo2_model_node(esp,MEM32(ebp + 8),{kind},2,0); }}') + body[i:]
+    return head + marker + body + close + rest
+
+
 def model_materials(source):
     start = 'L_0058D2A1:\n'
     end = '    eax = MEM32(ebp + 0x8); /* 0x0058D52E:'
@@ -843,7 +893,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
-        updated = model_materials(model_streams(model_surfaces(updated)))
+        updated = model_objects(model_materials(model_streams(model_surfaces(updated))))
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)

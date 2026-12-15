@@ -8,7 +8,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS
+from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, object_table
 from check_content import check
 
 
@@ -118,6 +118,42 @@ class AssetsTest(unittest.TestCase):
                 check(pack)
             if sys.platform == 'darwin':
                 subprocess.run([exe, pack, '--reject', folder/'packed', folder/'raw'], check=True)
+
+    def test_model_objects(self):
+        word = lambda n: struct.pack('<I', n)
+        group = (word(1) + b'BMOD' + word(0) + b'body\0' +
+                 struct.pack('<7f', 1, 2, 3, 3, 4, 0, 0) + word(1) + word(0))
+        mesh = word(1) + b'MESHdoor_left\0alt\0' + bytes(72) + word(1) + word(0)
+        node = word(1) + b'OBJCwheel_fl\0\0' + bytes(68)
+        tail = group + mesh + node
+        table = object_table(tail, 1)
+        self.assertEqual(struct.unpack_from('<10f', table, 20),
+                         (-2, -2, 3, 4, 6, 3, 1, 2, 3, 5))
+        for bad in (tail[:-1], tail+b'x', tail.replace(b'BMOD', b'XMOD'),
+                    group[:-4]+word(1)+mesh+node, group+mesh[:-4]+word(1)+node,
+                    group+mesh[:-8]+word(4)+bytes(16)+node,
+                    group+mesh+word(1)+b'OBJCunterminated'):
+            self.assertIsNone(object_table(bad, 1))
+
+        # The mesh count is one, while its first group ordinal is zero.
+        # Keep these adjacent fields distinct across the pack round trip.
+        blob = self.geometry() + tail
+        packed = zlib.compress(blob)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            pack = folder/'objects.bin'
+            (folder/'data.bfs').write_bytes(
+                struct.pack('<6I', 0x31736662, 0, 48, 1, 0, 24) +
+                struct.pack('<6I', 1, 48, len(blob), len(packed), 0, 15) + packed)
+            build(folder, pack, 0)
+            self.assertEqual(check(pack), (6, 1))
+            if sys.platform == 'darwin':
+                exe = folder/'model'
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
+                                '-o', exe], check=True)
+                (folder/'packed').write_bytes(packed)
+                (folder/'raw').write_bytes(blob)
+                subprocess.run([exe, pack, '--file', folder/'packed', folder/'raw'], check=True)
 
     def test_surface_ranges(self):
         records = model(self.geometry())

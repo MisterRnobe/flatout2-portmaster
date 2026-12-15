@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 import struct
@@ -12,7 +13,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS = 1, 2, 3, 4, 5, 6, 7
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS = range(1, 9)
 
 
 def digest(data):
@@ -83,6 +84,60 @@ def levels(blob, max_side=128):
             width, height = max(1, width//2), max(1, height//2)
     for mode, width, height, offset, size in selected:
         yield mode, width, height, blob[offset:offset+size]
+
+
+def object_table(tail, surfaces):
+    """Index the Zoom BMOD, MESH and OBJC sections. Unknown tails stay opaque."""
+    pos = 0
+    rows = bytearray()
+    groups = 0
+
+    def word():
+        nonlocal pos
+        value, = struct.unpack_from('<I', tail, pos)
+        pos += 4
+        return value
+
+    def string_length():
+        nonlocal pos
+        end = tail.index(0, pos)
+        size = end-pos
+        pos = end+1
+        return size
+
+    try:
+        for kind, tag in enumerate((b'BMOD', b'MESH', b'OBJC')):
+            count = word()
+            if count > 4096:
+                return None
+            if kind == 0:
+                groups = count
+            rows.extend(struct.pack('<I', count))
+            for _ in range(count):
+                begin = pos
+                if tail[pos:pos+4] != tag:
+                    return None
+                pos += 8 if kind == 0 else 4
+                length = string_length()
+                secondary = string_length() if kind else 0
+                data = pos
+                pos += (28, 72, 68)[kind]
+                refs = word() if kind != 2 else 0
+                if refs > (surfaces, 3, 0)[kind]:
+                    return None
+                for _ in range(refs):
+                    if word() >= (surfaces if kind == 0 else groups):
+                        return None
+                rows.extend(struct.pack('<4I', begin, length, secondary, refs))
+                if kind == 0:
+                    x, y, z, a, b, c = struct.unpack_from('<6f', tail, data)
+                    bounds = (x-a, y-b, z-c, x+a, y+b, z+c, x, y, z, math.sqrt(a*a+b*b+c*c))
+                    if not all(map(math.isfinite, bounds)):
+                        return None
+                    rows.extend(struct.pack('<10f', *bounds))
+    except (ValueError, struct.error, OverflowError):
+        return None
+    return rows if pos == len(tail) else None
 
 
 def model(blob, slots=None, packed=None):
@@ -169,6 +224,10 @@ def model(blob, slots=None, packed=None):
         if len(residual) <= 32 << 20:
             records.append(((MODEL_FILE, len(blob), len(packed), 0, digest(packed)), residual))
             records.append(((MODEL_MATERIALS, materials, prefix_end, 0, digest(blob[:prefix_end])), rows))
+            tail = blob[pos:]
+            objects = object_table(tail, surfaces)
+            if objects:
+                records.append(((MODEL_OBJECTS, surfaces, len(tail), 0, digest(tail)), objects))
     return records
 
 
@@ -195,7 +254,7 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*8
+    counts = [0]*9
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         helper = Path(tmp)/'decode'
         subprocess.run(['clang++', '-std=c++17', '-O2', ROOT/'scripts/asset_decode.cpp',
@@ -257,7 +316,7 @@ def build(game, output, max_side=128, catalog=None):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} compressed models, '
-          f'{counts[7]} material tables, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

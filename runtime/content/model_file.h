@@ -1,6 +1,7 @@
 #pragma once
 #include "model.h"
 #include "model_materials.h"
+#include "model_objects.h"
 
 namespace fo2content {
 struct SurfaceTable {
@@ -13,6 +14,7 @@ struct SurfaceTable {
     std::vector<StreamLayout> streams;
     std::vector<Surface> surfaces;
     std::vector<ModelMaterial> materialRows;
+    ObjectTables objects;
 };
 
 // Rebuild the exact byte view still consumed by the game's CPU model loader.
@@ -65,12 +67,14 @@ inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed,SurfaceTable*
         word(s.vertexStream); word(s.firstVertex*v.stride);
         word(s.indexStream); word(s.firstIndex*2);
     }
+    const auto tail=uint32_t(out.size());
     out.insert(out.end(),split,residual.end());
     if (pack.fingerprint(out.data(),out.size())!=source) return {};
     if (table) {
         result.offset=offset;
         result.materials=model->materialCount;
         result.materialRows=modelMaterials(pack,out,prefix,model->materialCount);
+        result.objects=modelObjects(pack,out,tail,model->surfaces.size());
         result.surfaces=std::move(model->surfaces);
         *table=std::move(result);
     }

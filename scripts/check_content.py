@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -15,6 +15,7 @@ def check(path):
     entries = {}
     surfaces = 0
     prefixes = {}
+    tails = {}
     with path.open('rb') as f:
         magic, count, checksum = HEADER.unpack(f.read(HEADER.size))
         end = path.stat().st_size-count*ENTRY.size
@@ -81,8 +82,12 @@ def check(path):
                 for mat, vb, first, nv, ib, start, ni, strip in struct.iter_unpack('<8I', mesh[12+48*n:]):
                     out.extend(struct.pack('<12I', 0, mat, nv, refs[vb][2], ni-2 if strip else ni//3,
                                            5 if strip else 4, ni, 2, vb, first*refs[vb][1], ib, start*2))
-                out.extend(data[36+split:])
+                tail = data[36+split:]
+                tails[(MODEL_OBJECTS, draws, len(tail), 0, digest(tail))] = key
+                out.extend(tail)
                 require(len(out) == a and digest(out) == model_id, 'model reconstruction')
+            elif kind == MODEL_OBJECTS:
+                require(key in tails and data == object_table(read(tails[key])[-b:], a), 'object table')
             elif kind == MODEL_MATERIALS:
                 require(key in prefixes and len(data) == 108*a, 'material table')
                 prefix = read(prefixes[key])[36:36+b]

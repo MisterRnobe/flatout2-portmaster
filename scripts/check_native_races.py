@@ -48,6 +48,7 @@ def run_case(name, player, output, verify_content=False):
                 env['FO2_COMPARE_MODEL_SURFACES'] = '1'
                 env['FO2_COMPARE_MODEL_STREAMS'] = '1'
                 env['FO2_COMPARE_MODEL_MATERIALS'] = '1'
+                env['FO2_COMPARE_MODEL_OBJECTS'] = '1'
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -91,6 +92,12 @@ def run_case(name, player, output, verify_content=False):
         if name in ('impact', 'rocket'):
             checks['prepared model files'] = files > 0
             mode = 'compare' if name == 'impact' else 'direct'
+            nodes = re.findall(r'\[FO2 MODEL FILE\].* nodes=(\d+),(\d+),(\d+)', text)
+            actual = re.findall(rf'\[FO2 MODEL NODE\] mode={mode} kind=(\d+) slot=(\d+)', text)
+            expected_nodes = [(str(k), str(i)) for row in nodes for k, n in enumerate(row) for i in range(int(n))]
+            checks['model hierarchy'] = (len(nodes) == files and all(int(row[0]) for row in nodes)
+                                         and actual == expected_nodes)
+            print(f'{name}: {len(actual)} hierarchy records ({mode})', flush=True)
             tables = re.findall(r'\[FO2 MODEL FILE\].* materials=(\d+)', text)
             slots = re.findall(rf'\[FO2 MODEL MATERIAL\] mode={mode} slot=(\d+)', text)
             checks['model materials'] = (len(tables) == files and bool(slots) and
