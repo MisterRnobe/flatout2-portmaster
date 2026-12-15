@@ -1,21 +1,5 @@
 // The guest wrapper calls the same small loader interface, but a resolved
 // program pair never needs a guest effect, technique or parameter object.
-static constexpr uint32_t rowOffset=formatOffset+EffectLayout::formatCapacity;
-
-static void packedReference(uint32_t handle,bool release) {
-    if (!handle || fo2ResourceRef(handle,release)) return;
-    const auto kind=fo2_descriptor_kind(read32(handle));
-    callGuest(fo2_method_token(kind,release ? 2 : 1),{handle});
-}
-
-static void packedCommand(unsigned method,std::initializer_list<uint32_t> args) {
-    if (fo2QueueState(method,args.begin())) return;
-    // Recording and synchronous diagnostics can disable the direct queue.
-    const auto kind=fo2_descriptor_kind(read32(*args.begin()));
-    if (callGuest(fo2_method_token(kind,method),args))
-        throw GuestStop("Packed material command failed "+std::to_string(method));
-}
-
 static void releasePackedMaterial(GameMaterial& material) {
     auto& effect=material.effect;
     for (auto& texture:material.bound) {
@@ -76,23 +60,8 @@ extern "C" void fo2_capture_material(uint32_t proxy) {
 extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active || pass) throw GuestStop("Invalid material selection "+hex(proxy));
-    const auto device=material.device;
-    const auto& effect=material.effect;
-    using W=fo2guest::PackedPrograms::Write;
-    for (const auto& w:material.programs.writes) {
-        switch (w.kind) {
-        case W::Texture: packedCommand(65,{device,w.slot,material.bound[w.value]}); break;
-        case W::Sampler: packedCommand(69,{device,w.slot,w.key,w.value}); break;
-        case W::VertexRow: case W::PixelRow:
-            // The queue copies each row before the next write. The
-            // synchronous device path uses the same guest scratch row.
-            std::memcpy(ptr(proxy+rowOffset,16),w.row.data(),16);
-            packedCommand(w.kind==W::VertexRow ? 94 : 109,{device,w.slot,proxy+rowOffset,1});
-            break;
-        }
-    }
-    packedCommand(92,{device,effect.vertex.program});
-    packedCommand(107,{device,effect.pixel.program});
+    fo2BindPackedMaterial(material.device,material.programs,material.bound,
+                          material.effect.vertex.program,material.effect.pixel.program);
     static const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
     if (trace) {
         static thread_local uint64_t count=0;

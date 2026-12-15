@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/material_instance.h"
+#include "../render/state_update.h"
 #include <vector>
 #include <cstring>
 #include <cmath>
@@ -19,6 +20,26 @@ struct PackedPrograms {
     unsigned textures=0;
     bool nullVertex=false;
     explicit operator bool() const { return (nullVertex || !vertex.empty()) && !pixel.empty(); }
+
+    // Values borrow the compiled rows only for the duration of emit().
+    // Keep guest handles separate from the backend resource pointer.
+    template<class Emit>
+    void emit(const std::array<uint32_t,4>& bound,uint32_t vs,uint32_t ps,Emit write) const {
+        using F=fo2render::StateField;
+        for (const auto& w:writes) {
+            switch (w.kind) {
+            case Write::Texture: write({F::Texture,w.slot},bound.at(w.value));break;
+            case Write::Sampler: write({F::Sampler,w.slot,w.key,w.value},0);break;
+            case Write::VertexRow: case Write::PixelRow:
+                write({w.kind==Write::VertexRow ? F::VertexFloat : F::PixelFloat,
+                       w.slot,0,1,nullptr,w.row.data()},0);
+                break;
+            }
+        }
+        // A null vertex program explicitly unbinds the previous one.
+        write({F::VertexProgram},vs);
+        write({F::PixelProgram},ps);
+    }
 
     // Box4 uses sampler_state expressions and an inline PS with a CTAB
     // comment. The source and compiled payload are both fingerprinted, so

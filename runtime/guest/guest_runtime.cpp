@@ -152,6 +152,9 @@ void fo2MaterialBindings(uint32_t,fo2render::MaterialBindings*,unsigned,bool);
 uint64_t fo2ResourceRef(uint32_t,bool);
 bool fo2QueueState(uint32_t,const uint32_t*);
 bool fo2QueueBlock(uint32_t,const uint32_t*);
+void packedReference(uint32_t,bool);
+void fo2BindPackedMaterial(uint32_t,const fo2guest::PackedPrograms&,const std::array<uint32_t,4>&,
+                           uint32_t,uint32_t);
 bool fo2ComparePackedShader(uint32_t,bool,const std::vector<uint32_t>&);
 uint32_t fo2CreatePackedShader(bool,const std::vector<uint32_t>&);
 namespace {

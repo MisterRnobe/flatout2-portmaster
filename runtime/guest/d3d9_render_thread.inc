@@ -176,7 +176,7 @@ struct RegisterProbe {
     fo2guest::EffectRegisters bank{};
 };
 thread_local RegisterProbe registerProbe;
-struct PassStats { unsigned packets=0,fields=0,barriers=0,captures=0,restores=0; };
+struct PassStats { unsigned packets=0,fields=0,barriers=0,captures=0,restores=0,binds=0; };
 PassStats passStats;
 void flushMaterialWrites(bool barrier=false) {
     auto p=pendingPass;
@@ -742,21 +742,11 @@ inline bool filterState(uint32_t method,const uint32_t* args,uint32_t* count){
     Shadow& sh=*shadow;
     switch(method){
     case 57:*count=3;if(args[1]<256){if(sh.rsValid[args[1]]&&sh.rs[args[1]]==args[2])return true;sh.rs[args[1]]=args[2];sh.rsValid[args[1]]=true;}return false;
-    case 65:*count=3;
-        if(args[1]<16){if(sh.texValid[args[1]]&&sh.tex[args[1]]==args[2]&&sh.texEpoch[args[1]]==handlesRetiredEpoch)return true;
-            sh.tex[args[1]]=args[2];sh.texEpoch[args[1]]=handlesRetiredEpoch;sh.texValid[args[1]]=true;}
-        return false;
     case 67:*count=4;if(args[1]<8&&args[2]<33){uint32_t& v=sh.tss[args[1]][args[2]];bool& ok=sh.tssValid[args[1]][args[2]];
-        if(ok&&v==args[3])return true;v=args[3];ok=true;}return false;
-    case 69:*count=4;if(args[1]<16&&args[2]<16){uint32_t& v=sh.ss[args[1]][args[2]];bool& ok=sh.ssValid[args[1]][args[2]];
         if(ok&&v==args[3])return true;v=args[3];ok=true;}return false;
     case 87:*count=2;if(sh.declValid&&sh.decl==args[1]&&sh.declE==handlesRetiredEpoch)return true;
         sh.decl=args[1];sh.declE=handlesRetiredEpoch;sh.declValid=true;sh.fvfValid=false;return false;
     case 89:*count=2;if(sh.fvfValid&&sh.fvf==args[1])return true;sh.fvf=args[1];sh.fvfValid=true;sh.declValid=false;return false;
-    case 92:*count=2;if(sh.vsValid&&sh.vs==args[1]&&sh.vsE==handlesRetiredEpoch)return true;
-        sh.vs=args[1];sh.vsE=handlesRetiredEpoch;sh.vsValid=true;return false;
-    case 107:*count=2;if(sh.psValid&&sh.ps==args[1]&&sh.psE==handlesRetiredEpoch)return true;
-        sh.ps=args[1];sh.psE=handlesRetiredEpoch;sh.psValid=true;return false;
     case 100:*count=5;return sh.buffers.redundantStream(args[1],args[2],args[3],args[4],handlesRetiredEpoch);
     case 104:*count=2;return sh.buffers.redundantIndices(args[1],handlesRetiredEpoch);
     }
@@ -914,8 +904,62 @@ inline bool queueParameters(bool vertex,uint32_t first,uint32_t rows,const void*
     return publishState(update,device);
 }
 
-// One encoder for lifted state setters and device
-// calls. No guest address or method number crosses the queue in this command.
+// Shared by the packed material writer and the remaining guest setters.
+inline bool redundantBinding(const fo2render::StateUpdate& u,uint32_t handle) {
+    using F=fo2render::StateField;
+    auto& sh=*shadow;
+    auto same=[&](uint32_t& previous,uint64_t& epoch,bool& valid) {
+        const auto current=handlesRetiredEpoch.load(std::memory_order_acquire);
+        if (valid && previous==handle && epoch==current) return true;
+        previous=handle;
+        epoch=current;
+        valid=true;
+        return false;
+    };
+    switch (u.field) {
+    case F::Texture:
+        return u.slot<16 && same(sh.tex[u.slot],sh.texEpoch[u.slot],sh.texValid[u.slot]);
+    case F::VertexProgram: return same(sh.vs,sh.vsE,sh.vsValid);
+    case F::PixelProgram: return same(sh.ps,sh.psE,sh.psValid);
+    case F::Sampler:
+        if (u.slot<16 && u.key<16) {
+            auto& valid=sh.ssValid[u.slot][u.key];
+            auto& previous=sh.ss[u.slot][u.key];
+            if (valid && previous==u.value) return true;
+            previous=u.value;
+            valid=true;
+        }
+        return false;
+    default: return false;
+    }
+}
+
+inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
+                          fo2render::CommandContext* device,bool queued) {
+    using F=fo2render::StateField;
+    if (handle) {
+        auto* object=cachedObject(handle);
+        if (!object) return false;
+        if (u.field==F::Texture) {
+            if (!object->texture) return false;
+            u.resource=object->texture;
+        } else {
+            if (!object->pipeline || object->pipeline->field!=u.field) return false;
+            u.resource=object->pipeline;
+        }
+    }
+    if (!queued) {
+        backendApplyState(device,u);
+        return true;
+    }
+    if (!recordingBlock && redundantBinding(u,handle)) { ++filtered;return true; }
+    if (u.field==F::Texture) ++stateStats.texture;
+    else if (u.field==F::Sampler) ++stateStats.pipeline;
+    else ++stateStats.program;
+    prepareMaterialWrites(device);
+    return publishState(u,device);
+}
+
 inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t* args,
                        uint32_t* count,fo2render::CommandContext* device) {
     using F=fo2render::StateField;
@@ -930,8 +974,12 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     }
     if (spec.field==F::VertexFloat || spec.field==F::PixelFloat)
         return args[2] && queueParameters(spec.field==F::VertexFloat,args[1],args[3],pointer(args[2]),device);
+    if (spec.field==F::Texture) return submitBinding({F::Texture,args[1]},args[2],device,true);
+    if (spec.field==F::Sampler) return submitBinding({F::Sampler,args[1],args[2],args[3]},0,device,true);
+    if (spec.field==F::VertexProgram || spec.field==F::PixelProgram)
+        return submitBinding({spec.field},args[1],device,true);
     BackendPipelineResource* pipeline=nullptr;
-    if ((spec.field==F::VertexProgram || spec.field==F::PixelProgram || spec.field==F::Declaration) && args[1]) {
+    if (spec.field==F::Declaration && args[1]) {
         auto* object=cachedObject(args[1]);
         if (!object || !object->pipeline || object->pipeline->field!=spec.field) return false;
         pipeline=object->pipeline;
@@ -944,12 +992,6 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
             if (!object || !object->surface) return false;
             surface=object->surface;
         }
-    }
-    BackendTexture* texture=nullptr;
-    if (spec.field==F::Texture && args[2]) {
-        auto* object=cachedObject(args[2]);
-        if (!object || !object->texture) return false;
-        texture=object->texture;
     }
     BackendGeometry* geometry=nullptr;
     if (spec.field==F::Stream || spec.field==F::Indices) {
@@ -967,15 +1009,10 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
         stream[0]=args[2];stream[1]=args[3];stream[2]=args[4];
     }
     if (!recordingBlock && filterState(method,args,count)) { ++filtered;return true; }
-    if (spec.field==F::Texture || spec.field==F::Sampler || spec.field==F::Raster ||
-        spec.field==F::VertexProgram || spec.field==F::PixelProgram)
-        prepareMaterialWrites(device);
+    if (spec.field==F::Raster) prepareMaterialWrites(device);
     fo2render::StateUpdate u{spec.field};
     switch (spec.field) {
-    case F::Texture:
-        u.slot=args[1];u.resource=texture;
-        ++stateStats.texture;break;
-    case F::VertexProgram: case F::PixelProgram: u.resource=pipeline;++stateStats.program;break;
+    case F::Texture: case F::Sampler: case F::VertexProgram: case F::PixelProgram:
     case F::VertexFloat: case F::PixelFloat: return false; // dispatched above
     case F::VertexInt: case F::VertexBool:
     case F::PixelInt: case F::PixelBool: {
@@ -1016,7 +1053,7 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     case F::Declaration: u.resource=pipeline;break;
     case F::VertexFormat: u.value=args[1];break;
     case F::Raster: u.key=args[1];u.value=args[2];break;
-    case F::Sampler: case F::TextureStage: u.slot=args[1];u.key=args[2];u.value=args[3];break;
+    case F::TextureStage: u.slot=args[1];u.key=args[2];u.value=args[3];break;
     case F::Stream:
         u.slot=args[1];u.resource=geometry;
         u.key=args[3];u.value=args[4];break;
@@ -1024,8 +1061,7 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     case F::Indices: u.resource=geometry;break;
     case F::None: return false;
     }
-    if (spec.field!=F::Texture && spec.field!=F::VertexProgram && spec.field!=F::PixelProgram &&
-        !(spec.field>=F::VertexFloat && spec.field<=F::PixelBool)) ++stateStats.pipeline;
+    if (!(spec.field>=F::VertexFloat && spec.field<=F::PixelBool)) ++stateStats.pipeline;
     return publishState(u,device);
 }
 // Translate the guest ABI before submitting. Calls requiring synchronous
@@ -1329,8 +1365,8 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 STATE] direct=%u textures=%u constants=%u programs=%u pipeline=%u legacy=%u blocks=%u directBlocks=%u cached=%u reads=%u noTable=%u noSlot=%u tableHits=%u tableMisses=%u otherHandles=%u\n",
             stateStats.direct,stateStats.texture,stateStats.constants,stateStats.program,stateStats.pipeline,stateStats.legacy,stateStats.blocks,stateStats.directBlocks,stateStats.cached,stateStats.reads,
             stateStats.noTable,stateStats.noSlot,stateStats.tableHits,stateStats.tableMisses,stateStats.otherHandles);
-        std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u captures=%u restores=%u\n",
-                     passStats.packets,passStats.fields,passStats.barriers,passStats.captures,passStats.restores);
+        std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u captures=%u restores=%u binds=%u\n",
+                     passStats.packets,passStats.fields,passStats.barriers,passStats.captures,passStats.restores,passStats.binds);
         std::fprintf(stderr,"[FO2 REGISTERS] transforms=%u vector=%u rejected=%u verified=%u mismatch=%u stunt=%u\n",
                      registerStats.transforms,registerStats.vector,registerStats.rejected,
                      registerStats.verified,registerStats.mismatch,registerStats.stunt);

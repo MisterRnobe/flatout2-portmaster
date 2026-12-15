@@ -2,6 +2,7 @@
 #include "../content/block_path.h"
 #include "effect_registers.h"
 #include "material_registers.h"
+#include "packed_programs.h"
 #include "d3d9_bridge.h"
 #include "graphics_descriptor.h"
 #include "d3d9_inventory.h"
@@ -1658,16 +1659,53 @@ void fo2ReleaseMaterialBindings(fo2render::MaterialBindings* saved) {
     rt::push(c);
 }
 
+void packedReference(uint32_t handle,bool release) {
+    if (!handle || fo2ResourceRef(handle,release)) return;
+    // Synchronous mode and disabled asynchronous texture retirement.
+    rt::runOnRenderThread([&]{
+        std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+        auto& object=objects.at(handle);
+        if (!object.references || (!release && object.references==UINT32_MAX))
+            throw std::runtime_error("Invalid material reference count");
+        if (release) releaseGuest(handle);
+        else ++object.references;
+    });
+}
+
+template<class Apply>
+static void applyMaterialSync(uint32_t device,Apply apply) {
+    rt::runOnRenderThread([&]{
+        std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+        auto it=objects.find(device);
+        if (it==objects.end() || it->second.kind!=Kind::Device)
+            throw std::runtime_error("Missing material device");
+        apply(backendCommandContext(it->second.native));
+    });
+}
+
+void fo2BindPackedMaterial(uint32_t device,const fo2guest::PackedPrograms& programs,
+                           const std::array<uint32_t,4>& bound,uint32_t vs,uint32_t ps) {
+    const bool queued=sceneDeviceCurrent(device,true);
+    auto bind=[&](fo2render::CommandContext* context) {
+        programs.emit(bound,vs,ps,[&](const fo2render::StateUpdate& u,uint32_t handle) {
+            using F=fo2render::StateField;
+            if (u.field==F::VertexFloat || u.field==F::PixelFloat) {
+                if (queued) rt::queueParameters(u.field==F::VertexFloat,u.slot,u.value,u.data,context);
+                else backendApplyState(context,u);
+            } else if (!rt::submitBinding(u,handle,context,queued)) {
+                throw std::runtime_error("Invalid packed material resource");
+            }
+        });
+    };
+    if (queued) {
+        bind(rt::commandContext);
+        ++rt::passStats.binds;
+    } else applyMaterialSync(device,bind);
+}
+
 void fo2MaterialBindings(uint32_t device,fo2render::MaterialBindings* saved,unsigned slots,bool restore) {
     if (!sceneDeviceCurrent(device)) {
-        // The synchronous player has no producer shadow or FIFO.
-        rt::runOnRenderThread([&]{
-            std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-            auto it=objects.find(device);
-            if (it==objects.end() || it->second.kind!=Kind::Device)
-                throw std::runtime_error("Missing material device");
-            backendMaterialBindings(backendCommandContext(it->second.native),saved,restore);
-        });
+        applyMaterialSync(device,[&](auto* context){backendMaterialBindings(context,saved,restore);});
         return;
     }
     if (restore) {

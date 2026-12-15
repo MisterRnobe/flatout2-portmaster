@@ -14,6 +14,30 @@ int main() {
     const auto bytes=r.encode();
     auto decoded=R::read(bytes);
     assert(decoded.encode()==bytes && decoded.programs.textures==1 && !decoded.programs.nullVertex);
+    // Texture parameters can be remapped. Rows precede the program pair,
+    // including explicit unbinds, and keep their original floating-point bits.
+    auto program=decoded.programs;
+    program.writes.front().value=2;
+    program.writes.push_back({W::VertexRow,22,0,0,{0,1,2,3}});
+    using F=fo2render::StateField;
+    for (auto texture:{42u,0u}) {
+        unsigned n=0;
+        program.emit({5,6,texture,8},0,73,[&](const fo2render::StateUpdate& u,uint32_t handle) {
+            assert(!u.resource);
+            switch (n++) {
+            case 0: assert(u.field==F::Texture && u.slot==0 && handle==texture);break;
+            case 1: assert(u.field==F::Sampler && !u.slot && u.key==5 && u.value==2 && !handle);break;
+            case 2: assert(u.field==F::PixelFloat && u.slot==3 && u.value==1 && !handle);
+                    assert(!std::memcmp(u.data,r.programs.writes[2].row.data(),16));break;
+            case 3: assert(u.field==F::VertexFloat && u.slot==22 && u.value==1 && !handle);
+                    assert(!std::memcmp(u.data,program.writes[3].row.data(),16));break;
+            case 4: assert(u.field==F::VertexProgram && !handle);break;
+            case 5: assert(u.field==F::PixelProgram && handle==73);break;
+            default: assert(false);
+            }
+        });
+        assert(n==6);
+    }
     for (size_t i=0;i<bytes.size();++i)
         assert(!R::read({bytes.begin(),bytes.begin()+i}).programs);
     auto invalid=bytes;

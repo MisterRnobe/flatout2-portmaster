@@ -70,7 +70,7 @@ static void installMaterialMethods() {
 
 static uint32_t installGameMaterial(uint32_t device,fo2scene::GroupProgram program,
                                     fo2guest::MaterialRecord record) {
-    const auto proxy=allocate(rowOffset+16);
+    const auto proxy=allocate(formatOffset+EffectLayout::formatCapacity);
     write32(proxy,materialTable);
     const char* technique=record.technique==2 ? "PostProcess" : record.technique==1 ? "t0" : "T0";
     std::memcpy(ptr(proxy+techniqueOffset,16),technique,std::strlen(technique)+1);
