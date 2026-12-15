@@ -5,6 +5,7 @@ namespace {
 struct PreparedModelFile {
     fo2content::PreparedModel model;
     size_t windowBytes=0,scalarWords=0,nativeWords=0;
+    std::optional<uint32_t> cursor; // present only for a native path lookup
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
 
@@ -24,7 +25,17 @@ bool pendingModelIO() {
     const auto manager=read32(0x8da72c);
     return manager && read32(manager+0x58)!=read32(manager+0x5c);
 }
+uint32_t modelPosition(uint32_t file) {
+    auto it=preparedFiles.find(file);
+    if (it!=preparedFiles.end() && it->second.cursor) return *it->second.cursor;
+    return read32(file+0x4008);
+}
 void advanceModelFile(uint32_t file,uint32_t end) {
+    auto& cursor=preparedFiles.at(file).cursor;
+    if (cursor) {
+        cursor=end;
+        return;
+    }
     write32(file+0x4008,end);
     write32(file+0x402c,0);
     write32(file+0x4030,0);
@@ -49,7 +60,7 @@ extern "C" void fo2_model_version(uint32_t stack) {
         std::fprintf(stderr,"[FO2 MODEL VERSION] file=%08x version=%08x direct=%d\n",
                      file,read32(stack+0xc4),int(state.scalarWords==1 && !state.windowBytes));
     if (strictModels() && (state.scalarWords!=1 || state.windowBytes ||
-                           read32(stack+0xc4)!=0x20000 || read32(file+0x4008)!=4))
+                           read32(stack+0xc4)!=0x20000 || modelPosition(file)!=4))
         modelFallback(file,"version",0);
 #endif
 }
@@ -71,9 +82,11 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest,int slot=-1) {
         preparedFiles.erase(file);
         return 0;
     }
-    const auto position=read32(file+0x4008);
     auto it=preparedFiles.find(file);
-    if (!position) {
+    const bool native=it!=preparedFiles.end() && it->second.cursor.has_value();
+    if (native!=(slot>=0)) return 0;
+    const auto position=modelPosition(file);
+    if (!native && !position) {
         if (it!=preparedFiles.end()) preparedFiles.erase(it);
         // The archive stores both sizes for raw entries too. Use the same
         // fingerprint lookup for both modes before touching the BFS cursor.
@@ -168,7 +181,7 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
     const auto index=read32(stack+0x14);
     if (index>=rows.size() || read32(stack+0xa0)!=rows.size() || read32(stack+0xc4)!=0x20000) return 0;
     const auto& row=rows[index];
-    const auto position=read32(file+0x4008);
+    const auto position=modelPosition(file);
     if (lengths) {
         if (position!=row.begin || pendingModelIO() || row.end-row.begin>0x4000) return 0;
         uint32_t cursor=file+4;
@@ -223,7 +236,7 @@ static int modelStreamIO(uint32_t stack,uint32_t row,uint32_t kind,
     if (index>=specs.size() || read32(stack+0x1c)!=specs.size()-index) return 0;
     const auto& spec=specs[index];
     const uint32_t type=spec.type==fo2content::Vertices ? 1 : 2;
-    const auto position=read32(file+0x4008);
+    const auto position=modelPosition(file);
     if (!phase) {
         if (position!=spec.offset-spec.headerSize()) return 0;
         if (output) {
@@ -286,11 +299,7 @@ extern "C" void fo2_model_word(uint32_t stack,unsigned slot,uint32_t site) {
         callGuest(0x559d50,{});
     }
     const auto file=read32(stack+0x4c);
-    if (!file || !memory->readable(file,0x407c)) fo2_model_failure(site);
-    const auto table=read32(file);
-    if (!table || !memory->readable(table,8) || read32(table+4)!=0x5605c0 ||
-        read32(file+0x402c) || !modelFileIO(file,0,stack+offsets[slot],slot))
-        fo2_model_failure(site);
+    if (!file || !modelFileIO(file,0,stack+offsets[slot],slot)) fo2_model_failure(site);
 #else
     fo2_model_failure(site);
 #endif
@@ -315,7 +324,7 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
         table.materials!=read32(stack+0xa0) || read32(stack+0xc4)!=0x20000 ||
         !streams || !memory->readable(streams,20*table.streams.size())) return 0;
     const uint32_t end=table.offset+48*count;
-    if (read32(file+0x4008)!=(after ? end : table.offset)) return 0;
+    if (modelPosition(file)!=(after ? end : table.offset)) return 0;
     const uint32_t size=count*sizeof(fo2guest::ModelSurface);
     if (after) dest-=size;
     if (!dest || !memory->writable(dest,size)) return 0;
@@ -375,7 +384,7 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
     const auto index=read32(stack+(kind==1 ? 0x18 : 0x10));
     if (index>=table.size() || read32(root+4+4*kind)!=table.size()) return 0;
     const auto& row=table[index];
-    const auto position=read32(file+0x4008);
+    const auto position=modelPosition(file);
     if (position<model.tailOffset) return 0;
     const auto pos=position-model.tailOffset;
     constexpr uint32_t strides[]={60,288,240};
@@ -452,4 +461,48 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
 }
 
 #include "model_nodes.inc"
+#if defined(FO2_METAL) && defined(__APPLE__)
+namespace {
+// Only the temporary name buffer is visible to guest string callbacks.
+// The logical cursor and all model data stay in the native registration.
+struct ModelPathSession {
+    const uint32_t stack;
+    uint32_t scratch=0;
+
+    void open(uint32_t path) {
+        const auto name=guestString(path);
+        auto model=fo2content::openModelPath<fo2content::AppleSHA256>(fo2content::assets(),name);
+        if (!model) {
+            std::fprintf(stderr,"[FO2 MODEL ERROR] missing or invalid FAC1 path %s\n",name.c_str());
+            fo2_model_failure(0x58d20a);
+        }
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL FILE] raw=%zu streams=%zu materials=%u nodes=%zu,%zu,%zu storage=fac1 path=%s\n",
+                         model->size(),model->streams.size(),model->materials,model->objects[0].size(),
+                         model->objects[1].size(),model->objects[2].size(),name.c_str());
+        scratch=allocate(0x4004);
+        PreparedModelFile state{std::move(*model)};
+        state.cursor=0;
+        preparedFiles.emplace(scratch,std::move(state));
+        write32(stack+0x4c,scratch);
+    }
+
+    void resume() {
+        const auto file=read32(stack+0x4c);
+        auto it=preparedFiles.find(file);
+        if (it==preparedFiles.end() || !it->second.cursor) fo2_model_failure(0x58d5e0);
+        scratch=file;
+    }
+
+    void close() {
+        if (!scratch) return;
+        modelFileIO(scratch,1,0);
+        write32(stack+0x4c,0);
+        heaps->free(GuestHeaps::process,scratch);
+        scratch=0;
+    }
+    ~ModelPathSession() { close(); }
+};
+}
+#endif
 #include "model_constructor.inc"

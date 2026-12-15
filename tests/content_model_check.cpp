@@ -169,6 +169,16 @@ int main(int argc,char** argv) {
     surfaceObjects();
     if (argc<2) return 1;
 #ifdef __APPLE__
+    if (argc==4 && std::string(argv[2])=="--path") {
+        Pack pack(argv[1],sha);
+        auto model=openModelPath<AppleSHA256>(pack,"A\\B");
+        assert(model && model->prefix.size()>=17);
+        assert(!std::memcmp(model->prefix.data()+12,argv[3],5));
+        assert(openModelPath<AppleSHA256>(pack,"a/b"));
+        assert(!openModelPath<AppleSHA256>(pack,"other/b"));
+        assert(!openModelPath<AppleSHA256>(pack,"b"));
+        return 0;
+    }
     if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject" || std::string(argv[2])=="--no-materials")) {
         Pack pack(argv[1],sha);
         auto read=[](const char* path) {

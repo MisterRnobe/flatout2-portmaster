@@ -13,7 +13,7 @@ namespace fo2content {
 using Digest=std::array<uint8_t,32>;
 using Bytes=std::vector<uint8_t>;
 using Key=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,Digest>;
-enum Type : uint32_t { Material=1, RGBA=2, Vertices=3, Indices=4, Mesh=5, ModelFile=6, ModelMaterials=7, ModelObjects=8 };
+enum Type : uint32_t { Material=1, RGBA=2, Vertices=3, Indices=4, Mesh=5, ModelFile=6, ModelMaterials=7, ModelObjects=8, ModelPath=9 };
 
 // FAC1 is little-endian. Keep the directory resident and read only requested
 // payloads. Atomic replacement leaves readers on the same open file.

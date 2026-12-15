@@ -1,15 +1,13 @@
 // The model builders share the guest frame with Zoom callbacks. A secondary
-// entry already owns that frame, the open file and any published resources.
+// entry already owns that frame, the path session and any published resources.
 #if defined(FO2_METAL) && defined(__APPLE__)
 namespace {
 struct ModelConstructor {
     const uint32_t stack,root;
 
-    void open(uint32_t path) const {
+    void build() const {
         // Preserve the material factory and context at +0x24 and +0x28.
         std::memset(ptr(root,0x24),0,0x24);
-        g_eax=stack+0x2c;
-        callGuest(0x54c3b0,{path,9,0,0});
         fo2_model_word(stack,0,0x58d21e);
         fo2_model_version(stack);
         fo2_model_word(stack,1,0x58d28b);
@@ -84,18 +82,6 @@ struct ModelConstructor {
         }
     }
 
-    void close() const {
-        const auto file=read32(stack+0x4c);
-        // Use the shared Zoom close and file destructor. Close clears the
-        // handle before the temporary material strings are destroyed.
-        g_esi=stack+0x2c;
-        callGuest(0x54c540,{});
-        g_esi=stack+0x130;
-        callGuest(0x58e420,{});
-        g_eax=stack+0x2c;
-        g_eax=callGuest(0x54c410,{});
-        if (read32(stack+0x4c) || preparedFiles.count(file)) fo2_model_failure(0x58e416);
-    }
 };
 }
 #endif
@@ -124,14 +110,20 @@ extern "C" void fo2_construct_model(uint32_t entry) {
     const auto root=read32(frame+8);
     if (!root || !memory->writable(root,0x2c)) fo2_model_failure(entry);
     const ModelConstructor model{stack,root};
+    ModelPathSession session{stack};
     if (start) {
         g_edi=root;
-        model.open(read32(frame+12));
+        session.open(read32(frame+12));
+        model.build();
         model.sections(0);
     } else {
+        session.resume();
         model.resume(entry);
     }
-    model.close();
+    session.close();
+    g_esi=stack+0x130;
+    callGuest(0x58e420,{}); // destroy the four temporary material strings
+    g_eax=0;
     if (g_esp!=stack || g_ebp!=frame) fo2_model_failure(entry);
     g_edi=read32(stack);
     g_esi=read32(stack+4);

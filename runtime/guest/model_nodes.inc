@@ -67,7 +67,7 @@ extern "C" void fo2_model_build_nodes(uint32_t stack,uint32_t root,unsigned kind
         const auto& table=model.objects[kind];
         if (table.size()!=count) fo2_model_failure(0x58da94);
         const auto& row=table[i];
-        const auto pos=read32(file+0x4008)-model.tailOffset;
+        const auto pos=modelPosition(file)-model.tailOffset;
         // A secondary entry can resume midway through the current group's
         // links. Rebuild that vector from the start using its allocation.
         const bool resume=!kind && i==first && pos>=row.links && pos<=row.end && (pos-row.links)%4==0;

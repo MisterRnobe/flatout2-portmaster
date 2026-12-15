@@ -3,6 +3,7 @@
 #include "model_materials.h"
 #include "model_objects.h"
 #include <algorithm>
+#include <string>
 
 namespace fo2content {
 // Original file offsets are only needed at the guest boundary. The native
@@ -106,10 +107,9 @@ struct PreparedModel {
 // The caller provides a streaming SHA-256 implementation. Nothing is
 // published until the complete logical source has passed verification.
 template<class Hash>
-std::optional<PreparedModel> openModel(Pack& pack,uint32_t raw,const Bytes& packed) {
-    if (packed.size()>(32u<<20) || !pack.hasModelFile(raw,packed.size())) return {};
-    auto residual=pack.read({ModelFile,raw,uint32_t(packed.size()),0,
-                             pack.fingerprint(packed.data(),packed.size())},32u<<20);
+std::optional<PreparedModel> openModelRecord(Pack& pack,uint32_t raw,uint32_t packed,const Digest& id) {
+    if (!pack.hasModelFile(raw,packed)) return {};
+    auto residual=pack.read({ModelFile,raw,packed,0,id},32u<<20);
     if (residual.size()<36) return {};
     Digest source;
     uint32_t prefix;
@@ -142,5 +142,30 @@ std::optional<PreparedModel> openModel(Pack& pack,uint32_t raw,const Bytes& pack
     result.materialRows=modelMaterials(pack,result.prefix,prefix,result.materials);
     result.objects=modelObjects(pack,result.tail,0,result.surfaces.size());
     return result;
+}
+
+// Only the comparison reader needs the original stored bytes.
+template<class Hash>
+std::optional<PreparedModel> openModel(Pack& pack,uint32_t raw,const Bytes& packed) {
+    if (packed.empty() || packed.size()>(32u<<20)) return {};
+    return openModelRecord<Hash>(pack,raw,packed.size(),pack.fingerprint(packed.data(),packed.size()));
+}
+
+template<class Hash>
+std::optional<PreparedModel> openModelPath(Pack& pack,std::string path) {
+    if (path.empty() || path.size()>1023 || path.find('\0')!=std::string::npos) return {};
+    for (char& ch:path) {
+        if (ch=='\\') ch='/';
+        else if (ch>='A' && ch<='Z') ch+='a'-'A';
+    }
+    const auto id=pack.fingerprint(path.data(),path.size());
+    const auto link=pack.read({ModelPath,0,0,0,id},40+1023);
+    if (link.size()!=40+path.size() || std::memcmp(link.data()+40,path.data(),path.size())) return {};
+    uint32_t raw,packed;
+    Digest stored;
+    std::memcpy(&raw,link.data(),4);
+    std::memcpy(&packed,link.data()+4,4);
+    std::memcpy(stored.data(),link.data()+8,32);
+    return openModelRecord<Hash>(pack,raw,packed,stored);
 }
 }

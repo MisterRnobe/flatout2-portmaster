@@ -1986,8 +1986,8 @@ The adapter drains pending I/O through 0x559D50 before looking up the
 open file. It checks the BFS reader type, requires an empty read window
 and verifies the section order and logical cursor against FAC1. Empty
 sections still consume one count word. The first lookup still reads
-the archive entry for fingerprinting. Opening and closing the file
-remain in the game.
+the archive entry for fingerprinting through 12.18. Section 12.19
+describes the production lookup by path.
 
 With `FO2_CONTENT_TRACE=1`, each production model must close with
 `window=0 words=7 native=7`. The native count excludes values delivered
@@ -2017,6 +2017,34 @@ In live races, `--verify-content` requires one
 `[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1` per direct model and
 none in the reference run. This marker follows the handle and FAC1
 registration checks. It does not indicate destruction of the loaded model.
+
+### Path-indexed model loading (12.19)
+
+Rebuild `fo2-content.bin` with the game whenever model files or archive
+mount order change. Older packs lack the path index. During cooking,
+`scripts/bfs_names.py` decodes the BFS filename dictionary. The two
+16-bit halves of each entry's key select the directory and filename.
+Paths use forward slashes and lowercase ASCII. The last archive listed
+in `filesystem` takes precedence, including when its replacement asset
+cannot be prepared.
+
+FAC1 type 9 uses the SHA-256 of the full normalized path as its key.
+Its payload contains the original and stored sizes as little-endian
+32-bit integers, the stored digest and the normalized path bytes.
+Multiple paths may point at one type 6 model record. The reader checks
+the path and target and verifies the reconstructed model digest.
+Bad or absent entries stop loading and report the requested path.
+
+The production constructor owns its logical cursor and a temporary
+16 KiB guest string buffer. It no longer opens a Zoom file or reads
+the original model bytes. The buffer and FAC1 registration are released
+when the session ends. The comparison executable still uses the BFS
+reader. Both applications still need archives for other assets.
+
+`--verify-content` requires `storage=fac1 path=...` for each direct
+model and rejects those markers on the reference path. The path test
+in `tests/test_prepare_content.py` also loads a model after removing its
+temporary input archives and checks the opposite mount order.
 
 ### Native material passes on macOS
 

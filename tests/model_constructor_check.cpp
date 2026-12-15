@@ -6,13 +6,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
 using MachineMutex=std::recursive_mutex;
 MachineMutex machine;
-std::set<uint32_t> preparedFiles;
 uint32_t g_esp,g_ebp,g_edi,g_esi,g_ebx,g_eax,g_ecx,g_edx;
 constexpr uint32_t root=128,frame=0x2008,stack=0x2000-0xa50;
 static unsigned char ram[0x2100];
@@ -25,20 +23,22 @@ uint32_t read32(uint32_t p) { uint32_t v; std::memcpy(&v,ptr(p,4),4); return v; 
 void write32(uint32_t p,uint32_t v) { std::memcpy(ptr(p,4),&v,4); }
 [[noreturn]] void fo2_model_failure(uint32_t site) { throw site; }
 
+struct ModelPathSession {
+    uint32_t base;
+    void open(uint32_t path) {
+        assert(base==stack && path==42 && read32(root+0x24)==77);
+        events+='O'; write32(stack+0x4c,1);
+    }
+    void resume() { assert(read32(base+0x4c)==1); }
+    void close() {
+        assert(read32(base+0x4c)==1);
+        events+='C'; write32(base+0x4c,0);
+    }
+};
 uint32_t callGuest(uint32_t target,std::vector<uint32_t> args) {
     assert(g_esp==stack && g_ebp==frame);
-    switch (target) {
-    case 0x54c3b0:
-        assert(g_eax==stack+0x2c && args==std::vector<uint32_t>({42,9,0,0}));
-        assert(!read32(root) && read32(root+0x24)==77);
-        events+='O'; write32(stack+0x4c,1); break;
-    case 0x54c540:
-        assert(g_esi==stack+0x2c && read32(stack+0x4c)==1);
-        events+='C'; write32(stack+0x4c,0); break;
-    case 0x58e420: assert(g_esi==stack+0x130); events+='T'; break;
-    case 0x54c410: assert(g_eax==stack+0x2c); events+='D'; break;
-    default: assert(false);
-    }
+    assert(target==0x58e420 && g_esi==stack+0x130 && args.empty());
+    events+='T';
     return 0;
 }
 void fo2_model_word(uint32_t,unsigned slot,uint32_t) { events+=char('0'+slot); }
@@ -68,7 +68,7 @@ void check(uint32_t entry,const char* expected,uint32_t left=1) {
         g_esp=stack; g_ebp=frame; g_eax=800; g_ecx=801; g_edx=1;
     }
     fo2_construct_model(entry);
-    assert(events==std::string(expected)+"CTD");
+    assert(events==std::string(expected)+"CT");
     assert(g_esp==frame+16 && g_ebp==44 && g_edi==801 && g_esi==22 && g_ebx==33);
 }
 

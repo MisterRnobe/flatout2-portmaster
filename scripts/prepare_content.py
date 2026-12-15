@@ -10,10 +10,12 @@ import subprocess
 import tempfile
 import zlib
 
+from bfs_names import archive_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS = range(1, 9)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH = range(1, 10)
 
 
 def digest(data):
@@ -256,13 +258,24 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*9
+    counts = [0]*10
+    paths = {}
+    manifest = game/'filesystem'
+    archives = ('data.bfs', 'zoom_platform.bfs')
+    if manifest.is_file():
+        archives = [line.strip() for line in manifest.read_text(encoding='utf-8-sig').splitlines()
+                    if line.strip()]
+        for name in archives:
+            if Path(name).name != name or '\\' in name or ':' in name or not name.lower().endswith('.bfs'):
+                raise ValueError(f'Bad archive name: {name!r}')
+            if not (game/name).is_file():
+                raise FileNotFoundError(game/name)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         helper = Path(tmp)/'decode'
         subprocess.run(['clang++', '-std=c++17', '-O2', ROOT/'scripts/asset_decode.cpp',
                         '-o', helper], check=True)
-        path = Path(tmp)/'content'
-        with path.open('wb') as out, subprocess.Popen([helper], stdin=subprocess.PIPE,
+        temp_pack = Path(tmp)/'content'
+        with temp_pack.open('wb') as out, subprocess.Popen([helper], stdin=subprocess.PIPE,
                                                        stdout=subprocess.PIPE) as decoder:
             out.write(bytes(HEADER.size))
 
@@ -274,9 +287,14 @@ def build(game, output, max_side=128, catalog=None):
                 out.write(data)
                 counts[key[0]] += 1
 
-            for name in ('data.bfs', 'zoom_platform.bfs'):
+            for name in archives:
                 if not (game/name).exists():
                     continue
+                names = archive_paths(game/name)
+                # Zoom searches the last mounted archive first, even when
+                # an overriding entry cannot be cooked as a model.
+                for path in names.values():
+                    paths.pop(path, None)
                 for archive_key, blob, packed in archive_entries(game/name, stored=True):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
@@ -304,6 +322,11 @@ def build(game, output, max_side=128, catalog=None):
                                                source=next(k[-1].hex() for k, _ in mesh if k[0] == MESH), slots=slots))
                         for key, payload in mesh:
                             add(key, payload)
+                            if key[0] == MODEL_FILE and archive_key in names:
+                                path = names[archive_key]
+                                paths.setdefault(path, struct.pack('<II32s', key[1], key[2], key[4]))
+            for path, target in sorted(paths.items()):
+                add((MODEL_PATH, 0, 0, 0, digest(path)), target + path)
             decoder.stdin.close()
             if decoder.wait() or not 0 < len(index) <= 100000:
                 raise ValueError('Content build failed')
@@ -311,14 +334,14 @@ def build(game, output, max_side=128, catalog=None):
             out.write(directory)
             out.seek(0)
             out.write(HEADER.pack(b'FAC1', len(index), digest(directory)))
-        path.replace(output)
+        temp_pack.replace(output)
         if catalog:
             catalog.parent.mkdir(parents=True, exist_ok=True)
             catalog.write_text(json.dumps(dict(directory_sha256=digest(directory).hex(),
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

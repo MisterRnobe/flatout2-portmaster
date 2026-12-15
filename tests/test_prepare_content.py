@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, object_table
 from check_content import check
+from bfs_names import archive_paths
 
 
 class AssetsTest(unittest.TestCase):
@@ -68,6 +69,41 @@ class AssetsTest(unittest.TestCase):
                              source=digest(blob).hex(), slots=[dict(name='panel', textures=['skin1.tga', '', ''])])])
             with self.assertRaises(ValueError):
                 build(folder, pack, 0, pack)
+
+    def test_model_path_lookup(self):
+        # One bucket and a two-leaf dictionary encoding the path A/B.
+        def archive(blob, child=2):
+            names = struct.pack('<5I2I2H3H2B', 40, 20, 28, 32, 38, 0, 1, 1, 1,
+                                child, 0x8042, 0x8041, 0, 1)
+            return (struct.pack('<7I', 0x31736662, 0, 92, 1, 1, 68, 0) + names +
+                    struct.pack('<6I', 0, 92, len(blob), len(blob), 0, 1 << 16) + blob)
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            first, second = folder/'data.bfs', folder/'zoom_platform.bfs'
+            blob = self.geometry()
+            first.write_bytes(archive(blob, 0))
+            with self.assertRaises(ValueError):
+                archive_paths(first)
+            first.write_bytes(archive(blob))
+            self.assertEqual(archive_paths(first), {1 << 16: b'a/b'})
+            replacement = blob.replace(b'body', b'test')
+            second.write_bytes(archive(replacement))
+            pack = folder/'model.bin'
+            build(folder, pack, 0)
+            check(pack)
+            if sys.platform == 'darwin':
+                exe = folder/'model'
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
+                                '-o', exe], check=True)
+                first.unlink()
+                second.unlink()
+                subprocess.run([exe, pack, '--path', 'test'], check=True)
+                first.write_bytes(archive(blob))
+                second.write_bytes(archive(replacement))
+                (folder/'filesystem').write_text('zoom_platform.bfs\ndata.bfs\n')
+                build(folder, pack, 0)
+                subprocess.run([exe, pack, '--path', 'body'], check=True)
 
     def test_compressed_model_file(self):
         names = b'long-texture-name-123.dds\0\0glass\xff.dds\0'

@@ -14,7 +14,7 @@ from model_calls import direct_model_calls
 class ModelParserTest(unittest.TestCase):
     version = '[FO2 MODEL VERSION] file=000000aa version=00020000 direct=1\n'
     closed = '[FO2 MODEL CONSTRUCTOR] entry=0058d1d0 closed=1\n'
-    direct = version + closed
+    direct = '[FO2 MODEL FILE] raw=128 storage=fac1 path=data/car.bgm\n' + version + closed
     header = '[FO2 MODEL FALLBACK] file=000000aa section=header position=0 strict=0\n'
 
     def test_strict_trace(self):
@@ -22,6 +22,7 @@ class ModelParserTest(unittest.TestCase):
         self.assertTrue(check_model_parser(self.direct * 2, 2, False))
         self.assertFalse(check_model_parser('', 0, False))
         self.assertFalse(check_model_parser(self.version, 1, False))
+        self.assertFalse(check_model_parser(self.version+self.closed, 1, False))
         self.assertFalse(check_model_parser(self.direct+self.closed, 1, False))
         self.assertFalse(check_model_parser(self.direct.replace('closed=1', 'closed=0'), 1, False))
         self.assertFalse(check_model_parser(self.direct, 2, False))

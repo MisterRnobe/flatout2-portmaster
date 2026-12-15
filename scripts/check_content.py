@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, object_table, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -86,6 +86,13 @@ def check(path):
                 tails[(MODEL_OBJECTS, draws, len(tail), 0, digest(tail))] = key
                 out.extend(tail)
                 require(len(out) == a and digest(out) == model_id, 'model reconstruction')
+            elif kind == MODEL_PATH:
+                require(a == b == c == 0 and 40 < len(data) <= 1063, 'model path')
+                raw, packed, sha = struct.unpack_from('<II32s', data)
+                name = data[40:]
+                require(name == name.lower() and b'\\' not in name and b'\0' not in name and
+                        digest(name) == source and (MODEL_FILE, raw, packed, 0, sha) in entries,
+                        'model path target')
             elif kind == MODEL_OBJECTS:
                 require(key in tails and data == object_table(read(tails[key])[-b:], a), 'object table')
             elif kind == MODEL_MATERIALS:
