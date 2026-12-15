@@ -28,7 +28,7 @@ Open the resulting `work/dist/<timestamp>/FlatOut 2.app` on an Apple Silicon Mac
 
 The macOS build and its archives are for local use. The packager includes files from the Windows installation you supplied. Keep the app, archives and build output outside Git.
 
-The macOS release uses native Metal scene and menu shaders. Unsupported draws are logged and skipped. The game still uses 32-bit D3D9 method tokens and data layouts. Host objects and render commands compile without the Direct3D SDK or generated COM interfaces. See the [rendering guide](docs/scene-preview.md) for profiling and compatibility builds.
+The macOS release and all iOS builds use native Metal scene and menu shaders. Unsupported draws are logged and skipped. The game still uses 32-bit D3D9 method tokens and data layouts. Host objects and render commands compile without the Direct3D SDK or generated COM interfaces. See the [rendering guide](docs/scene-preview.md) for profiling and compatibility builds.
 
 Developer shader checks can use a local capture from your game. Run the developer engine with `FO2_SHADER_CAPTURE=work/metal/shaders` to collect shaders as they are drawn, then run `work/metal/fo2-metal --metal-check-shaders work/metal/shaders`. GPU fixture checks also accept `FO2_SHADER_FIXTURES` as the path to this directory.
 

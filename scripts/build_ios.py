@@ -27,7 +27,7 @@ def run(command, log):
 def package_ipa(app: Path, destination: Path, assets: tuple[str, ...]):
     files = {file.relative_to(app).as_posix(): file for file in app.rglob('*') if file.is_file()}
     required = {'FlatOut2', 'Info.plist', 'PkgInfo', 'licenses/Port-license.txt', 'licenses/THIRD_PARTY_NOTICES.md',
-                'licenses/SDL2-license.txt', 'licenses/MojoShader-license.txt', 'licenses/FFmpeg-license.txt',
+                'licenses/SDL2-license.txt', 'licenses/FFmpeg-license.txt',
                 '_CodeSignature/CodeResources', 'embedded.mobileprovision', 'gamedata/fo2-materials.bin',
                 'gamedata/fo2-content.bin'}
     required.update(path.relative_to(ROOT / 'ios/Resources').as_posix()
@@ -132,9 +132,10 @@ def main():
     if not args.configure_only:
         if args.target == 'FlatOut2':
             # Xcode leaves stale resources in custom product directories.
-            # Remove the obsolete bundle copy before building and signing.
+            # Clean obsolete resources from incremental Xcode products before signing.
             product = (ipa_build or build / f'Release-{args.sdk}') / 'FlatOut2.app'
             (product / 'gamedata/d3dx9_30.dll').unlink(missing_ok=True)
+            (product / 'licenses/MojoShader-license.txt').unlink(missing_ok=True)
         with (build / 'build.log').open('w') as log:
             command = ['xcodebuild', '-project', build / 'FlatOut2IOS.xcodeproj',
                        '-scheme', args.target, '-configuration', 'Release',

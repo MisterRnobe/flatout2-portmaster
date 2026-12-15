@@ -1,7 +1,7 @@
 // Runs on the producer only. Only bypass the guest pass loop after queue publication.
 extern "C" {
 int fo2_scene_capture=[] {
-#if defined(FO2_IOS_SCENE_PREVIEW) || defined(FO2_NATIVE_ONLY)
+#ifdef FO2_NATIVE_ONLY
     // live() caches its first result before the iOS host enters main.
     setenv("FO2_NATIVE_SCENE","1",0);
     setenv("FO2_SCENE_HDR","1",0);

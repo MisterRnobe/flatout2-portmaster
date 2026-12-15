@@ -44,7 +44,7 @@ class IOSMaterials(unittest.TestCase):
         resources = ROOT / 'ios/Resources'
         for name in ('FlatOut2', 'PkgInfo', '_CodeSignature/CodeResources', 'embedded.mobileprovision',
                      'licenses/Port-license.txt', 'licenses/THIRD_PARTY_NOTICES.md',
-                     'licenses/SDL2-license.txt', 'licenses/MojoShader-license.txt', 'licenses/FFmpeg-license.txt',
+                     'licenses/SDL2-license.txt', 'licenses/FFmpeg-license.txt',
                      *(p.relative_to(resources) for p in resources.glob('*.lproj/Localizable.strings'))):
             target = self.app / name
             target.parent.mkdir(parents=True, exist_ok=True)

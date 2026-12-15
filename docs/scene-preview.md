@@ -3,7 +3,7 @@
 ## Build profiles
 
 The macOS release (`python3 scripts/build_macos.py --production`) and
-the iOS native preview (`FO2_IOS_SCENE_PREVIEW=ON`) define
+all iOS builds define
 `FO2_NATIVE_ONLY`. They always select native scene rendering and strict
 race submission. HDR defaults on. No MojoShader objects, bytecode translator
 or generated fixed-function shader path are linked. The original executable
@@ -16,8 +16,7 @@ translator for comparisons, shader-corpus tests and experimental RT.
 Set `FO2_NATIVE_SCENE=1 FO2_SCENE_HDR=1 FO2_NATIVE_STRICT=1` to exercise
 native routing in standard or SSR races. Use `--metal-check-memory` and
 `--metal-check` on either binary. The developer build additionally checks
-translated shaders and fixed-function rendering. The regular iOS profile
-retains the compatibility path.
+translated shaders and fixed-function rendering.
 
 The following switches describe developer experiments. `FO2_SCENE_UNLIT=1`
 selects the texture-only path. `FO2_SCENE_NORMALS=1` selects a geometry
@@ -285,14 +284,11 @@ bypass HDR.
 Extra resolves increase bandwidth and pass count. Compare matching camera views with HDR disabled before enabling on
 mobile devices. The output remains SDR.
 
-### iPhone preview build
+### iPhone build
 
-Configure the device Xcode project with `cmake -S ios -B work/ios/iphoneos
--DFO2_IOS_SCENE_PREVIEW=ON` after the initial iOS setup. Signed builds from
-this configuration use native-only rendering even when launched from
-the Home Screen. HDR defaults on.
-The launcher still controls resolution, FPS and SSR. Set the CMake option
-back to `OFF` for the regular build defaults.
+Regenerate older Xcode projects with `scripts/build_ios.py`. The app uses
+native Metal on the Home Screen and in automated runs. HDR defaults on.
+The launcher controls resolution, FPS, anti-aliasing and SSR.
 
 ### macOS development launch and atmosphere
 
@@ -986,7 +982,7 @@ and preserved display alpha.
 
 ### MetalFX temporal upscaling (experimental)
 
-In iOS builds configured with `FO2_IOS_SCENE_PREVIEW=ON`, choose MetalFX
+On iOS, choose MetalFX
 in the launcher for a two-thirds input scale on supported devices.
 The following environment controls apply to macOS.
 
@@ -1019,6 +1015,9 @@ Check the startup line `[FO2 MetalFX] temporal` and the per-interval
 with solid colors, history resets, output resizing and backbuffer transfer.
 
 ### Remaining guest D3D9 calls
+
+See the [dependency audit](renderer-dependencies.md) for per-race counts,
+remaining guest responsibilities and the Stunt shader constant call.
 
 Set `FO2_D3D9_INVENTORY=1` and redirect stderr to a fresh log for each run.
 Run `python3 scripts/d3d9_inventory.py path/to/run.log` to resolve method slots
