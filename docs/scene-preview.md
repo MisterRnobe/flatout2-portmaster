@@ -1660,28 +1660,28 @@ reused the corresponding upload directly. All counters include repeats.
 
 ### Compressed model files (12.4)
 
-FAC1 kind 6 uses (raw size, packed size, zero, SHA-256 of the compressed
+FAC1 kind 6 uses (raw size, stored size, zero, SHA-256 of the stored
 BFS entry). Its payload is the 32-byte mesh source ID, a little-endian
 uint32 prefix length, the original material prefix up to the stream count
 and the opaque object data after the surface table. The geometry lives in
-the mesh and stream records. Uncompressed files keep the normal BFS path.
+the mesh and stream records. Section 12.11 covers uncompressed files.
 
 The Zoom guest hooks cover the 16 KiB read/seek refill at 0x560720 and
-close at 0x560570. On first refill, check sizes and read the actual
-compressed bytes from the open archive with pread. The portable
+close at 0x560570. On first access, check sizes and read the actual
+stored bytes from the open archive with pread. The portable
 `fo2content::openModel` checks the complete logical source digest
 before exposing any bytes. Missing records, altered files or bad
-payloads leave the original inflater available. The file object owns the
+payloads leave the original BFS reader available. The file object owns the
 verified byte view until close. Older packs without kind 6 remain usable.
 
-This bypasses guest inflation for matching entries. It still reads the
-compressed source for identification and preserves the original CPU model
-parser. `FO2_CONTENT_TRACE=1` logs each successful open as
+Matching compressed entries bypass guest inflation. The adapter still
+reads the stored source for identification and preserves the original
+CPU parser for compatibility. `FO2_CONTENT_TRACE=1` logs each successful open as
 `[FO2 MODEL FILE]`. Run the impact and rocket checks above to exercise it.
 
 ### Constructing CPU surfaces (12.5)
 
-A verified compressed file also retains its FAC1 surface table and stream
+A verified model file also retains its FAC1 surface table and stream
 layouts until close. At 0x58D888 the Zoom loader has resolved materials,
 created buffers and allocated the array of 52-byte surface objects.
 The guest adapter binds live handles to FAC1 element ranges and derives
@@ -1771,7 +1771,7 @@ kind, slot and link count per row. The original guest handles files without an i
 
 ### Unified model loader (12.9)
 
-`fo2content::openModel<Hash>(pack, rawSize, compressedBytes)` replaces
+`fo2content::openModel<Hash>(pack, rawSize, storedBytes)` replaces
 `modelFile` and its separate `SurfaceTable` output. The result is an
 optional `PreparedModel`. The FAC1 format and the standalone `readModel`
 API are unchanged. Provide a streaming SHA-256 implementation with
@@ -1808,6 +1808,25 @@ Rocket expects seven words per model plus one per mesh and zero window
 bytes. Impact sets `FO2_COMPARE_MODEL_SCALARS=1` alongside the four
 existing comparison flags and expects every byte through the window
 with zero direct words. Neither check measures filesystem traffic.
+
+### Uncompressed BFS models (12.11)
+
+The packer also emits kind 6, 7 and 8 records for supported raw BFS
+entries (flag 0). Stored size equals logical size and the kind 6 key
+uses the mesh source digest. Equal raw entries share one record.
+Raw and zlib versions of the same source have distinct storage keys
+but share the mesh, streams, materials and object tables.
+
+Both the four-byte read and refill hooks now accept either storage
+mode. The size pair narrows the lookup before any archive read.
+The adapter verifies the stored digest and the reconstructed logical
+digest before advancing the cursor. Older packs without raw records
+continue through BFS. Trace lines for model opens include
+`storage=raw` or `storage=zlib` from the guest compression flag.
+
+The mixed archive test in `tests/test_prepare_content.py` checks both
+keys, alias deduplication and rejection of changed raw bytes. A race
+only exercises uncompressed reads if its log includes `storage=raw`.
 
 ### Native material passes on macOS
 

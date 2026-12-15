@@ -825,9 +825,13 @@ def model_surfaces(source):
 def model_windows(source):
     # Both synchronous reads and forward seeks use the same refill helper.
     # Preserve the original open/close routines and their zlib ownership.
+    # Refresh pre-12.11 generated sources as well as clean lifts. Both
+    # storage modes share the same size and digest checks in modelFileIO.
+    for call in ('fo2_model_window(edi, 0)', 'fo2_model_scalar(edi, ebp)'):
+        source = source.replace('MEM8(edi + 0x4070) && ' + call, call)
     for instruction, action in (
         ('SET_LO8(eax, MEM8(edi + 0x4070)); /* 0x00560720: mov al, byte ptr [edi + 0x4070] */',
-         'if (MEM8(edi + 0x4070) && fo2_model_window(edi, 0)) { esp += 4; RECOMP_RETURN(); }'),
+         'if (fo2_model_window(edi, 0)) { esp += 4; RECOMP_RETURN(); }'),
         ('PUSH32(esp, esi); /* 0x00560570: push esi */',
          'fo2_model_window(ecx, 1);'),
     ):
@@ -842,7 +846,7 @@ def model_windows(source):
     anchor = '    RECOMP_CALL(sub_00560720); /* 0x005605EE: call 0x560720 */'
     block = """#ifdef __APPLE__
     { extern int fo2_model_scalar(uint32_t, uint32_t);
-      if (ebx == 4 && MEM8(edi + 0x4070) && fo2_model_scalar(edi, ebp)) {
+      if (ebx == 4 && fo2_model_scalar(edi, ebp)) {
           ebp += 4; goto L_00560647;
       } }
 #endif

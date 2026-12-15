@@ -60,7 +60,7 @@ def check(path):
                     surfaces += 1
             elif kind == MODEL_FILE:
                 require(0 < a <= 32 << 20 and 0 < b <= 32 << 20 and c == 0 and
-                        len(data) >= 44, 'compressed model')
+                        len(data) >= 44, 'model file')
                 model_id, split = struct.unpack_from('<32sI', data)
                 require(8 <= split <= len(data)-36, 'model prefix')
                 # Verify the original byte view independently of the C++ loader.

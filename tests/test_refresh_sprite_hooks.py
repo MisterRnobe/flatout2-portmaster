@@ -29,6 +29,12 @@ L_00560647:
         self.assertEqual(updated.count('fo2_model_window(edi, 0)'), 1)
         self.assertEqual(updated.count('fo2_model_window(ecx, 1)'), 1)
         self.assertEqual(updated.count('fo2_model_scalar(edi, ebp)'), 1)
+        legacy = updated
+        for call in ('fo2_model_window(edi, 0)', 'fo2_model_scalar(edi, ebp)'):
+            guarded = 'MEM8(edi + 0x4070) && ' + call
+            self.assertNotIn(guarded, updated)
+            legacy = legacy.replace(call, guarded)
+        self.assertEqual(model_windows(legacy), updated)
         for invalid in (source + source, source.replace('00560647', '00560646'),
                         source.replace('0x00560720', '0x00560721')):
             with self.assertRaises(ValueError):

@@ -34,6 +34,8 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
     auto it=preparedFiles.find(file);
     if (!position) {
         if (it!=preparedFiles.end()) preparedFiles.erase(it);
+        // The archive stores both sizes for raw entries too. Use the same
+        // fingerprint lookup for both modes before touching the BFS cursor.
         const auto raw=read32(file+0x4010),packed=read32(file+0x4074);
         auto& pack=fo2content::assets();
         if (!pack.hasModelFile(raw,packed)) return 0;
@@ -48,10 +50,11 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
         if (!model) return 0;
         it=preparedFiles.emplace(file,PreparedModelFile{std::move(*model)}).first;
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu materials=%u nodes=%zu,%zu,%zu\n",
+            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu materials=%u nodes=%zu,%zu,%zu storage=%s\n",
                          offset,packed,raw,it->second.model.streams.size(),it->second.model.materials,
                          it->second.model.objects[0].size(),it->second.model.objects[1].size(),
-                         it->second.model.objects[2].size());
+                         it->second.model.objects[2].size(),
+                         (read32(file+0x4070)&1) ? "zlib" : "raw");
     }
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.model;

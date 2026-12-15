@@ -61,7 +61,7 @@ class AssetsTest(unittest.TestCase):
                        struct.pack('<6I', 0, 48, len(blob), len(blob), 0, 15) + blob)
             (folder/'data.bfs').write_bytes(archive)
             build(folder, pack, 0, catalog)
-            self.assertEqual(check(pack), (3, 1))
+            self.assertEqual(check(pack), (5, 1))
             meta = json.loads(catalog.read_text())
             self.assertEqual(meta['directory_sha256'], HEADER.unpack_from(pack.read_bytes())[2].hex())
             self.assertEqual(meta['models'], [dict(archive='data.bfs', key='0000000f',
@@ -139,14 +139,24 @@ class AssetsTest(unittest.TestCase):
         # Keep these adjacent fields distinct across the pack round trip.
         blob = self.geometry() + tail
         packed = zlib.compress(blob)
+        # One compressed entry and two raw aliases share a single mesh,
+        # material table and hierarchy. Only the storage keys differ.
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
             pack = folder/'objects.bin'
-            (folder/'data.bfs').write_bytes(
-                struct.pack('<6I', 0x31736662, 0, 48, 1, 0, 24) +
-                struct.pack('<6I', 1, 48, len(blob), len(packed), 0, 15) + packed)
+            offset = 24 + 3*24
+            archive = bytearray(struct.pack('<6I', 0x31736662, 0, offset, 3, 0, 24))
+            for key, data in enumerate((packed, blob, blob)):
+                archive.extend(struct.pack('<6I', int(key == 0), offset, len(blob), len(data), 0, key))
+                offset += len(data)
+            (folder/'data.bfs').write_bytes(archive + packed + blob + blob)
             build(folder, pack, 0)
-            self.assertEqual(check(pack), (6, 1))
+            self.assertEqual(check(pack), (7, 1))
+            content = pack.read_bytes()
+            directory = len(content) - HEADER.unpack_from(content)[1] * ENTRY.size
+            keys = {(a,b,sha) for kind,a,b,_,sha,*_ in ENTRY.iter_unpack(content[directory:])
+                    if kind == MODEL_FILE}
+            self.assertEqual(keys, {(len(blob),len(data),digest(data)) for data in (packed,blob)})
             if sys.platform == 'darwin':
                 exe = folder/'model'
                 subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
@@ -154,6 +164,10 @@ class AssetsTest(unittest.TestCase):
                 (folder/'packed').write_bytes(packed)
                 (folder/'raw').write_bytes(blob)
                 subprocess.run([exe, pack, '--file', folder/'packed', folder/'raw'], check=True)
+
+                subprocess.run([exe, pack, '--file', folder/'raw', folder/'raw'], check=True)
+                (folder/'changed').write_bytes(blob[:-1] + b'x')
+                subprocess.run([exe, pack, '--reject', folder/'changed', folder/'raw'], check=True)
 
     def test_surface_ranges(self):
         records = model(self.geometry())

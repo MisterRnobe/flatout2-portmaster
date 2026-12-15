@@ -42,7 +42,9 @@ def archive_entries(path, *, stored=False):
                 continue
             f.seek(offset)
             blob = f.read(packed)
-            packed_model = blob if stored and flags == 1 and prefix[8:12] == b'MATC' else None
+            # The lookup key covers the exact bytes stored in the archive.
+            # For uncompressed entries the source and storage digests coincide.
+            stored_model = blob if stored and flags in (0, 1) and prefix[8:12] == b'MATC' else None
             if flags & 1:
                 dec = zlib.decompressobj()
                 blob = dec.decompress(blob, raw+1)
@@ -50,7 +52,7 @@ def archive_entries(path, *, stored=False):
                     raise ValueError('Bad compressed asset')
             if len(blob) != raw:
                 raise ValueError('Bad asset size')
-            yield (key, blob, packed_model) if stored else (key, blob)
+            yield (key, blob, stored_model) if stored else (key, blob)
 
 
 def records(path):
@@ -315,7 +317,7 @@ def build(game, output, max_side=128, catalog=None):
             catalog.write_text(json.dumps(dict(directory_sha256=digest(directory).hex(),
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
-          f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} compressed models, '
+          f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
           f'{counts[7]} material tables, {counts[8]} object tables, {output.stat().st_size} bytes')
 
 
