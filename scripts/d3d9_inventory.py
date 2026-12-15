@@ -45,6 +45,25 @@ def summarize(lines):
     return frames, calls, active
 
 
+def race_windows(text):
+    """Direct producer counters for complete 120-present windows wholly in a race."""
+    phases = re.findall(r'\[FO2 D3D9\] frame=\d+ (race|frontend)', text)
+    # Counters precede the frame marker. Discard an unfinished final Present.
+    text = text.rpartition('[FO2 D3D9] frame=')[0]
+    complete = len(phases) // 120
+    windows = [i for i in range(complete)
+               if 'frontend' not in phases[i * 120:(i + 1) * 120]]
+    totals = {}
+    for tag, field in [('STATE', 'direct'), ('STATE', 'blocks'), ('MATERIAL PASS', 'packets'),
+                       ('RESOURCES', 'locks'), ('SURFACES', 'targets')]:
+        values = re.findall(r'\[FO2 ' + tag + r'\].*?\b' + field + r'=(\d+)', text)
+        # A log may end during the next Present. Never align missing rows by guesswork.
+        if len(values) != complete:
+            raise ValueError(f'Expected {complete} {tag} windows, found {len(values)}')
+        totals[field] = sum(int(values[i]) for i in windows)
+    return 120 * len(windows), totals
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)

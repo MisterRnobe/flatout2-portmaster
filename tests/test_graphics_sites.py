@@ -87,6 +87,24 @@ class SiteTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Stale'):
             parse('x = 0;', {1: {0x7e002390}})
 
+    def test_compiled_variant_uses_its_own_lines_and_shared_site_key(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / UNIT).write_text('unmodified lift')
+            log = root / 'run.log'
+            log.write_text('[FO2 SITE] recomp_0023_models.c:2 00000001\n')
+            with self.assertRaisesRegex(ValueError, 'Missing lift'):
+                inventory(root, [log], root)
+            (root / 'models').mkdir()
+            (root / 'models/recomp_0023_models.c').write_text(
+                '\necx = FO2_DEVICE_LOAD(eax); /* 0x00590001: mov ecx, dword ptr [eax] */')
+            sites = inventory(root, [log], root)
+            self.assertTrue(sites[UNIT, 0x590001, 'DEVICE_LOAD'].accepted)
+            with log.open('a') as out:
+                out.write(f'[FO2 SITE] {UNIT}:1 00000001\n')
+            with self.assertRaisesRegex(ValueError, 'Mixed variants'):
+                inventory(root, [log], root)
+
     def test_logs(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

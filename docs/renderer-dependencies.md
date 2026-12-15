@@ -1,0 +1,71 @@
+# Native renderer dependency audit
+
+The player can render a race without entering the indirect D3D9 dispatcher.
+The guest still supplies state, material inputs and dynamic resource data.
+Removing the dispatcher alone would leave that work in place.
+
+## Reproduce the measurements
+
+Build the macOS production player and run the standard 960×540 scenarios.
+
+```sh
+python3 scripts/build_macos.py --production
+python3 scripts/check_native_races.py --audit-graphics
+python3 scripts/check_native_races.py --audit-graphics player --case rocket
+```
+
+The first audit keeps material verification enabled. The second isolates
+player traffic by disabling the Box4 verification round trip. Both collect
+per-frame dispatch counts and direct producer counters. Resolve individual
+methods with `python3 scripts/d3d9_inventory.py path/to/session.log`.
+See [the rendering guide](scene-preview.md#remaining-guest-d3d9-calls)
+for the scope of each counter.
+
+## Baseline after the unlit geometry migration
+
+Dispatches cover every completed race Present. The five producer columns
+are per-frame averages over complete 120-frame intervals entirely inside
+a race. Mixed loading intervals and partial tails are excluded. Material
+packets can group several fields. Locks include updates to existing
+resources. These counts overlap and do not measure CPU time.
+
+| Scenario | Race frames | Dispatches | Sample frames | Direct state | Blocks | Material packets | Locks | Targets |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1216 | 0 | 1080 | 1076.3 | 261.0 | 338.3 | 83.2 | 2.0 |
+| Derby | 1080 | 0 | 960 | 608.8 | 135.6 | 194.9 | 76.7 | 2.0 |
+| Impact | 1053 | 0 | 840 | 581.1 | 124.9 | 184.3 | 73.8 | 2.0 |
+| Stunt | 1048 | 1048 | 840 | 685.0 | 190.0 | 881.0 | 56.0 | 2.0 |
+
+Each verification run also recorded one synchronous frontend
+`PixelShader.Release`. The Box4 check in the packed effect path creates
+and releases a shader. Rocket without material verification recorded
+zero dispatches across 585 frontend and 1090 race frames.
+
+A separate instrumented Stunt run without verification recorded 1073
+deferred `Device.SetVertexShaderConstantF` calls in 1073 race frames.
+The sole observed indirect site was `0x004CDA62` in `recomp_0010.c`.
+It passes four float4 registers starting at c80 from guest stack memory.
+A direct submission must copy the values before the stack is reused,
+preserve ordering with draws and consume the same four stack arguments.
+
+Use the matching generated sources when resolving instrumented logs.
+The compiled model and material variants have different line numbers
+from the shared lift. `graphics_sites.py` reads them from
+`work/graphics-sites/obj` by default. Use `--objects` for another build.
+Static hook counts include offline effect compiler units and duplicated
+lifted instructions. They cannot establish runtime coverage.
+
+## Remaining dependencies
+
+- Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
+  Unhandled cases can still execute the original loop. Compare capture
+  attempts, queued draws and strict drops before retiring each loop.
+- The material producer still collects shader constants and state blocks.
+  Move each input into the scene submission that consumes it. Verify draw
+  ordering, shader selection and visible results before removing its writer.
+- Dynamic buffer locks, texture uploads and target changes still depend
+  on guest resource identity and lifetime. Preserve data through GPU
+  completion and check offscreen passes and readbacks independently.
+- Menu rendering, loading, diagnostics and the offline effect compiler
+  exercise different interfaces. Keep their coverage separate from strict
+  race checks when removing method tokens or guest object layouts.

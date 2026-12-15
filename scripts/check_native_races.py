@@ -94,7 +94,7 @@ def check_model_arrays(text, reference):
     return arrays == expected and sorted(deleted) == [(k, '3') for k in sorted({a[0] for a in expected})]
 
 
-def run_case(name, player, output, verify_content=False):
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None):
     level, settings = CASES[name]
     session = output / name
     session.mkdir()
@@ -114,6 +114,11 @@ def run_case(name, player, output, verify_content=False):
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if audit_graphics:
+            env['FO2_D3D9_INVENTORY'] = '1'
+            if audit_graphics == 'player':
+                # The verification-only Box4 round trip creates and releases a shader.
+                del env['FO2_VERIFY_MATERIALS']
         if verify_content:
             env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
             if name == 'impact':
@@ -167,6 +172,17 @@ def run_case(name, player, output, verify_content=False):
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text
                    and '[FO2 MODEL ERROR]' not in text,
     }
+    if audit_graphics:
+        from d3d9_inventory import race_windows, summarize
+        frames, calls, _ = summarize(text.splitlines())
+        samples, totals = race_windows(text)
+        checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
+        for phase, count in frames.items():
+            total = sum(n for (section, *_), n in calls.items() if section == phase)
+            print(f'{name}: {phase} frames={count} dispatches={total}', flush=True)
+        if samples:
+            rates = ' '.join(f'{key}={value/samples:.1f}' for key, value in totals.items())
+            print(f'{name}: producer averages over {samples} race frames: {rates}', flush=True)
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
         checks['track geometry'] = check_track_geometry(text)
@@ -242,12 +258,17 @@ def run_case(name, player, output, verify_content=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES, action='append')
+    parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player'),
+                        help='Record guest dispatches. Use player to omit material verification calls.')
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
     args = parser.parse_args()
+    if args.audit_graphics == 'player' and args.verify_content:
+        parser.error('Use --audit-graphics verified for content verification and the reference player')
     player = ROOT / 'work/production/fo2'
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content) for case in dict.fromkeys(args.case or CASES)]
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics)
+               for case in dict.fromkeys(args.case or CASES)]
     return 0 if all(results) else 1
 
 

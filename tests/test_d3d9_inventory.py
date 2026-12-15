@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from d3d9_inventory import names, summarize
+from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
@@ -28,6 +28,22 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(active['race', 'shortcut', 2, 44], 2)
         self.assertEqual(active['race', 'deferred', 2, 44], 1)
         self.assertEqual(sum(calls.values()), 22)
+
+    def test_producer_windows_exclude_transitions_and_partial_frames(self):
+        rows = []
+        for n in range(1, 368):
+            if n % 120 == 0:
+                rows.extend([f'[FO2 STATE] direct={n} blocks=10', '[FO2 MATERIAL PASS] packets=20',
+                             '[FO2 RESOURCES] locks=30 unlocks=30', '[FO2 SURFACES] targets=40'])
+            phase = 'frontend' if n <= 130 else 'race'
+            rows.append(f'[FO2 D3D9] frame={n} {phase}')
+        rows.extend(f'[FO2 D3D9] frame={n} race' for n in range(368, 480))
+        rows.append('[FO2 STATE] direct=480 blocks=10')
+        frames, totals = race_windows('\n'.join(rows))
+        self.assertEqual(frames, 120)
+        self.assertEqual(totals, dict(direct=360, blocks=10, packets=20, locks=30, targets=40))
+        with self.assertRaisesRegex(ValueError, 'STATE'):
+            race_windows('\n'.join(rows).replace('[FO2 STATE] direct=240', 'missing'))
 
     def test_missing_frame(self):
         with self.assertRaises(ValueError):

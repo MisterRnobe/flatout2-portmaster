@@ -22,7 +22,7 @@ DEPENDENCY = {
 HOOK = re.compile(r'\bFO2_(' + '|'.join(DEPENDENCY) + r')\(')
 INSTRUCTION = re.compile(r'/\* 0x([\dA-Fa-f]{8}): (call|jmp|mov) (.*?) \*/')
 OFFSET = re.compile(r'dword ptr \[\w+ \+ (0x[\da-fA-F]+|\d+)\]')
-TRACE = re.compile(r'\[FO2 SITE\] ((?:d3dx_)?recomp_\d+\.c):(\d+) ([\da-f]{8})')
+TRACE = re.compile(r'\[FO2 SITE\] ((?:d3dx_)?recomp_\d+(?:_models|_materials)?\.c):(\d+) ([\da-f]{8})')
 
 
 @dataclass
@@ -145,18 +145,29 @@ def scan(unit, lines, events, sites):
             site.targets.add(target)
 
 
-def inventory(folder, logs):
+def inventory(folder, logs, objects=Path('work/graphics-sites/obj')):
     events = observations(logs)
     sites = {}
-    units = sorted(folder.glob('*recomp_*.c'))
-    missing = {unit for unit, _ in events} - {p.name for p in units}
+    units = {path.name: path for path in sorted(folder.glob('*recomp_*.c'))}
+    # __LINE__ refers to the compiled FAC1 and material variants. Preserve
+    # the shared unit name as the key when comparing against a control.
+    observed = {unit for unit, _ in events}
+    for path in (objects / 'models/recomp_0023_models.c', objects / 'recomp_0024_materials.c'):
+        if path.name in observed:
+            base = path.stem.rsplit('_', 1)[0] + '.c'
+            if base in observed:
+                raise ValueError(f'Mixed variants of {base}. Use --control for a separate build.')
+            units[base] = path
+    missing = observed - {p.name for p in units.values() if p.is_file()}
     if not units or missing:
         raise ValueError(f'Missing lift in {folder}: {sorted(missing)}')
-    observed = {unit for unit, _ in events}
-    for path in units:
+    for unit, path in units.items():
         data = path.read_bytes()
         if path.name in observed or b'FO2_' in data.replace(b'FO2_SLOT(', b''):
-            scan(path.name, data.decode().splitlines(), events, sites)
+            if unit != path.name:
+                events = {(unit if name == path.name else name, line): values
+                          for (name, line), values in events.items()}
+            scan(unit, data.decode().splitlines(), events, sites)
     return sites
 
 
@@ -199,12 +210,13 @@ def report(sites, control, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gen', type=Path, default=Path('work/gen'))
+    parser.add_argument('--objects', type=Path, default=Path('work/graphics-sites/obj'))
     parser.add_argument('--log', type=Path, action='append', default=[])
     parser.add_argument('--control', type=Path, action='append', default=[])
     parser.add_argument('--csv', type=Path)
     args = parser.parse_args()
-    sites = inventory(args.gen, args.log)
-    control = inventory(args.gen, args.control) if args.control else {}
+    sites = inventory(args.gen, args.log, args.objects)
+    control = inventory(args.gen, args.control, args.objects) if args.control else {}
     if args.csv:
         with args.csv.open('w', newline='') as dest:
             output = csv.writer(dest)
