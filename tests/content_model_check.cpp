@@ -1,3 +1,4 @@
+#include "../runtime/scene/model_upload.h"
 #include "../runtime/scene/model_bindings.h"
 #include <cassert>
 #include <cstdio>
@@ -11,7 +12,9 @@ using namespace fo2content;
 
 // The optional local check reads every model from a real game pack.
 // The portable fixture below needs neither Apple headers nor game assets.
+static unsigned hashCalls=0;
 static Digest checksum(const void* ptr,size_t n) {
+    ++hashCalls;
     Digest d{};
     for (size_t i=0;i<n;++i) d[i%32]^=static_cast<const uint8_t*>(ptr)[i];
     return d;
@@ -69,6 +72,35 @@ static void bindings(Pack& pack,const Model& model) {
     const auto stats=cache.bind(packet,true);
     assert(stats.pairs==1 && stats.layered==1 && stats.indicesOnly==0);
     assert(packet.material.baseColor==81 && packet.items[0].motionKey==123);
+    Resources registry;
+    auto upload=[&](uint32_t handle,bool index,const Bytes& data,bool dynamic=false) {
+        return uploadModel(registry,&pack,true,handle,index,data.size(),0,data.data(),data.size(),true,dynamic);
+    };
+    auto vertex=upload(1,false,v->bytes);
+    auto index=upload(2,true,i->bytes);
+    assert(vertex && index && vertex->contentID && index->contentID);
+    auto queued=packet;
+    queued.items[0].vertex=vertex;
+    queued.items[0].index=index;
+    ModelBindings cold(pack);
+    // A cold draw must neither fingerprint nor read and hash a payload.
+    const auto before=hashCalls;
+    auto early=cold.bind(queued,true);
+    assert(hashCalls==before);
+    assert(early.earlyIndices==1 && early.earlyVertices==1 && early.pairs==1);
+    assert(queued.items[0].vertex==vertex && queued.items[0].index==index);
+    const uint8_t change=42;
+    assert(!uploadModel(registry,&pack,false,1,false,v->bytes.size(),0,&change,1,false,false));
+    auto changed=registry.get(1,false);
+    assert(changed && !changed->contentID && changed->bytes[0]==42 && vertex->bytes[0]==0);
+    Item updated{mesh,changed,index};
+    assert(cache.bind(updated)==Hit::Indices && updated.vertex==changed);
+    assert(!upload(1,false,changed->bytes) && !registry.get(1,false)->contentID);
+    assert(!upload(1,false,v->bytes,true) && !registry.get(1,false)->contentID);
+    assert(!upload(1,true,v->bytes));
+    registry.retire(2);
+    assert(!registry.get(2,true) && queued.items[0].valid() && queued.items[0].index==index);
+
     auto first=original;
     assert(cache.bind(first)==Hit::Both && first.valid());
     assert(first.vertex!=v && first.index!=i && first.motionKey==123);

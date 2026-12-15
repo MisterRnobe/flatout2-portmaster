@@ -39,6 +39,7 @@ struct SceneGroup {
     fo2scene::PostGate* post;
 };
 std::deque<SceneGroup> sceneGroups[2];
+std::vector<fo2scene::Snapshot> uploadPins[2];
 fo2scene::PostGate postGates[2];
 bool postFailed=false;
 
@@ -429,6 +430,7 @@ void stop(){
     if(!running.load())return;
     drain();running=false;{std::lock_guard<std::mutex> l(wakeMutex);wakeCv.notify_all();}
     if(worker.joinable())worker.join();
+    for(auto& pins:uploadPins)pins.clear();
 }
 
 // Handle -> native lookups for SetTexture/SetStreamSource/... (thousands per frame): a direct-mapped cache on the
@@ -525,14 +527,17 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
     sh.offset=offset;sh.lockSize=size;sh.flags=args[4];sh.locked=true;
     write(args[3],sh.guest+offset);*result=D3D_OK;return true;
 }
-void queueBufferUpload(BackendGeometry* geometry,const BufferShadow& sh,const void* source){
+void queueBufferUpload(BackendGeometry* geometry,const BufferShadow& sh,const void* source,fo2scene::Snapshot pin={}){
     if (!geometry) throw std::runtime_error("Missing native geometry on unlock");
     Cmd c{};
     c.op=OpBufferUpdate;
     // OpRelease for this wrapper always follows its pending uploads.
     c.obj=geometry;
     c.a[0]=sh.offset;c.a[1]=sh.lockSize;c.detail=(sh.flags&D3DLOCK_DISCARD)!=0;
-    c.p0=copyData(source,sh.lockSize);
+    if (pin) {
+        c.p0=pin->bytes.data();
+        uploadPins[arenaIndex].push_back(std::move(pin));
+    } else c.p0=copyData(source,sh.lockSize);
     push(c);
 }
 bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t* result){
@@ -542,9 +547,11 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
         if(!sh.temp||!sh.locked)return false;
         *count=1;sh.locked=false;*result=D3D_OK;
         Object* o=cachedObject(args[0]);
-        if(o)queueBufferUpload(o->geometry,sh,pointer(sh.temp));
-        if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,sh.size,sh.offset,
-            pointer(sh.temp),sh.lockSize,sh.flags&D3DLOCK_DISCARD,false);
+        if(o) {
+            auto* src=pointer(sh.temp);
+            auto pin=trackGeometry(args[0],o->geometry,sh.offset,src,sh.lockSize,sh.flags&D3DLOCK_DISCARD);
+            queueBufferUpload(o->geometry,sh,src,std::move(pin));
+        }
         freeGuest(sh.temp);sh.temp=0;return true;
     }
     *count=1;
@@ -1334,6 +1341,7 @@ void queuePresent(bool direct) {
     d3d9BridgeWaitWithoutMachine([&]{nfsEmulatePace();waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
     arenaIndex^=1;arenas[arenaIndex].used=0;
     sceneGroups[arenaIndex].clear();
+    uploadPins[arenaIndex].clear();
     const bool retainPost=postGates[arenaIndex].needsGuestPost(postFailed);
     if (retainPost!=postFailed) {
         postFailed=retainPost;

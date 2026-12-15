@@ -81,8 +81,9 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             if (c.number%120==0) {
                 c.models.prune();
                 if (std::getenv("FO2_CONTENT_TRACE") && (c.packed.pairs || c.packed.indicesOnly))
-                    std::fprintf(stderr,"[FO2 MODELS] frame=%u pairs=%u indices_only=%u layered=%u\n",
-                                 c.number,c.packed.pairs,c.packed.indicesOnly,c.packed.layered);
+                    std::fprintf(stderr,"[FO2 MODELS] frame=%u pairs=%u indices_only=%u layered=%u early_indices=%u early_vertices=%u\n",
+                                 c.number,c.packed.pairs,c.packed.indicesOnly,c.packed.layered,
+                                 c.packed.earlyIndices,c.packed.earlyVertices);
                 c.packed={};
             }
 #endif

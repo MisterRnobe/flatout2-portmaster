@@ -87,10 +87,14 @@ def run_case(name, player, output, verify_content=False):
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
         geometry = re.findall(r'\[FO2 MODELS\] frame=\d+ pairs=(\d+) indices_only=(\d+) layered=(\d+)', text)
         pairs, indices, bodies = (sum(int(row[i]) for row in geometry) for i in range(3))
+        early = re.findall(r'\[FO2 MODELS\].* early_indices=(\d+) early_vertices=(\d+)', text)
+        early_i, early_v = (sum(int(row[i]) for row in early) for i in range(2))
+        checks['geometry recognized on upload'] = 0 < early_i <= pairs + indices and 0 < early_v <= pairs
         checks['prepared geometry'] = (pairs > 0 and indices > 0 and bodies > 0 and
                                        'Capture disabled' not in text and 'Cooked geometry mismatch' not in text)
         print(f'{name}: {hits} verified RGBA uploads, {pairs} geometry pairs, '
-              f'{indices} index-only draws, {bodies} layered draws', flush=True)
+              f'{indices} index-only draws, {bodies} layered draws, '
+              f'{early_i} early indices, {early_v} early vertices', flush=True)
     if name == 'rocket':
         checks.update(reset=re.search(r'\[FO2 RESET\].*held=1', text),
                       fade=re.search(r'\[FO2 LIT\].*faded_paint=[1-9].*faded_driver=[1-9]', text),

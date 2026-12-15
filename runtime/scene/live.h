@@ -1,5 +1,7 @@
 #pragma once
 #include "geometry.h"
+#include <array>
+#include <optional>
 #include "shadow.h"
 #include "lighting.h"
 #include <cstdlib>
@@ -55,6 +57,7 @@ struct Resource {
     uint64_t revision=0;
     bool index=false;
     bool dynamic=false;
+    std::optional<std::array<uint8_t,32>> contentID;
 };
 using Snapshot=std::shared_ptr<const Resource>;
 
@@ -68,12 +71,13 @@ public:
         std::lock_guard<std::mutex> guard(mutex);
         entries.erase(key);
     }
-    void upload(uint32_t key,bool index,uint32_t size,uint32_t offset,
-                const void* src,uint32_t length,bool discard,bool dynamic) {
+    Snapshot upload(uint32_t key,bool index,uint32_t size,uint32_t offset,
+                const void* src,uint32_t length,bool discard,bool dynamic,
+                const std::array<uint8_t,32>* id=nullptr) {
         std::lock_guard<std::mutex> guard(mutex);
         if (!key || !src || !size || size>(32u<<20) || offset>size || length>size-offset) {
             entries.erase(key);
-            return;
+            return {};
         }
         auto& current=entries[key];
         if (!current || discard || current->bytes.size()!=size || current->index!=index) {
@@ -86,6 +90,9 @@ public:
         ++current->revision;
         current->dynamic=dynamic;
         std::memcpy(current->bytes.data()+offset,src,length);
+        current->contentID.reset();
+        if (id && !dynamic && !offset && length==size) current->contentID=*id;
+        return current;
     }
     Snapshot get(uint32_t key,bool index) {
         std::lock_guard<std::mutex> guard(mutex);

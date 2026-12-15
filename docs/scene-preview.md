@@ -1617,22 +1617,37 @@ binding layer has no graphics API dependencies and uses the existing FAC1
 directory. There is no dependency on the optional JSON catalog.
 
 1. `fo2content::ModelIndex` reads mesh descriptors and maps the size and
-   digest of each index stream to candidate models. The first matching
-   upload loads and validates the model streams. Commands retain shared
+   digest of each index stream to candidate surfaces. Commands retain shared
    snapshots, even if a game buffer is released before rendering.
 2. A moving item can reuse indices when the whole source index buffer
    matches and the surface has matching topology, stride and ranges.
    Material, skin, owner, transform and motion history stay on the
    original item. Multiple models can share the same index stream.
-3. Resident vertices require an exact comparison of the active range.
+3. Resident vertices require a matching stream ID or an exact comparison
+   of the active range.
    Results are valid only for the same live resource and upload revision.
    Deformations, CPU streams, dynamic vertices and nonzero base offsets
    keep the game's vertices. Posed springs stay on the pose path. A
    missing or corrupt pack leaves the existing draw path available.
 
-This is a binding step. Original game uploads are still used for matching
-and for passes that consume the original geometry. A pack hit alone does
-not measure memory savings or frame time.
+### Recognizing geometry on upload (12.3)
+
+Call `fo2scene::uploadModel` with the registry and the same pack used by
+the scene producer. For a complete static upload, the pack filters by
+stream kind and size before computing SHA-256. FAC1 stores raw geometry,
+so a match against both the directory ID and checksum allows the scene
+to keep the original snapshot. The renderer queue can borrow its bytes
+until the corresponding frame fence by retaining the returned snapshot.
+A null result means the queue must copy its input. The registry still
+tracks ordinary uploads. Partial writes clear the ID and copy on write
+protects earlier frames.
+
+The catalog retains surface descriptors. Untagged buffers load only the
+candidate streams needed for comparison. Verification mode also reads
+matched payloads at upload time to check them against the game bytes.
+The original game still reads its archives and builds CPU geometry for
+damage and other consumers. Backend storage still receives the upload.
+A pack hit alone does not measure memory savings or frame time.
 
 Run `python3 scripts/check_native_races.py --verify-content --case rocket
 --case impact` for reset and contact tests. Verification compares the
@@ -1640,7 +1655,8 @@ selected geometry with the live packet, including on cache hits.
 `[FO2 MODELS]` counts queued surface submissions per 120 scene frames.
 `pairs` counts both streams from FAC1 and `indices_only` counts a prepared
 index buffer with live vertices. `layered` is the subset of both counts
-using layered paint. These are repeated draws, not distinct models.
+using layered paint. `early_indices` and `early_vertices` count draws that
+reused the corresponding upload directly. All counters include repeats.
 
 ### Native material passes on macOS
 

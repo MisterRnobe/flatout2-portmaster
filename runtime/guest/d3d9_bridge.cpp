@@ -8,7 +8,7 @@
 #include "state_update.h"
 #include "draw_range.h"
 #include "surface_transfer.h"
-#include "../scene/live.h"
+#include "../scene/model_upload.h"
 #include "../scene/material_batch.h"
 #include "../scene/post_gate.h"
 #include "../render/reflection_mode.h"
@@ -473,6 +473,22 @@ static uint32_t createPlainSurface(DeviceHandle* device,const uint32_t* args) {
     return status;
 }
 
+static fo2scene::Snapshot trackGeometry(uint32_t handle,BackendGeometry* storage,
+                                       uint32_t offset,const void* bytes,uint32_t count,bool discard) {
+    if (!storage || !fo2scene::tracking()) return {};
+    fo2content::Pack* pack=nullptr;
+    bool verify=false;
+#ifdef __APPLE__
+    if (!storage->dynamic && storage->indexBytes!=4) {
+        pack=&fo2content::assets();
+        verify=fo2content::verify();
+    }
+#endif
+    return fo2scene::uploadModel(fo2scene::resources,pack,verify,handle,storage->indexBytes!=0,
+                                 storage->size,offset,bytes,count,discard,storage->dynamic);
+}
+
+
 // The synchronous ABI uses private staging too. Never publish a pointer
 // into render storage or change its revision until a write is committed.
 static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const uint32_t* args) {
@@ -501,8 +517,7 @@ static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const 
         const bool replace=span.flags&D3DLOCK_DISCARD;
         auto* bytes=pointer(span.guest);
         if (!storage->upload(span.offset,bytes,span.size,replace)) return D3DERR_INVALIDCALL;
-        if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,storage->size,
-            span.offset,bytes,span.size,replace,storage->dynamic);
+        trackGeometry(args[0],storage,span.offset,bytes,span.size,replace);
     }
     freeGuest(span.guest);
     span={};

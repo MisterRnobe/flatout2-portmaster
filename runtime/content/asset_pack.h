@@ -20,6 +20,7 @@ enum Type : uint32_t { Material=1, RGBA=2, Vertices=3, Indices=4, Mesh=5 };
 class Pack {
     struct Entry { Digest checksum; uint64_t offset; uint32_t size; };
     std::map<Key,Entry> entries;
+    std::map<std::tuple<bool,size_t,Digest>,Key> streams;
     std::ifstream file;
     std::mutex lock;
     using Hash=Digest(*)(const void*,size_t);
@@ -53,9 +54,29 @@ public:
                 !parsed.emplace(key,e).second) return;
         }
         entries.swap(parsed);
+        for (const auto& [key,entry]:entries) {
+            const auto& [type,stride,layout,n,id]=key;
+            if ((type==Vertices || type==Indices) && entry.checksum==id &&
+                uint64_t(stride)*n==entry.size)
+                streams.emplace(std::make_tuple(type==Indices,entry.size,id),key);
+        }
     }
     bool empty() const { return entries.empty(); }
     Digest fingerprint(const void* data,size_t size) const { return hash(data,size); }
+    // A full stream is stored verbatim. Its source ID and payload digest
+    // must agree before the existing upload can stand in for a file read.
+    const Key* identify(bool index,const void* bytes,size_t size) const {
+        if (!bytes || !size || size>(32u<<20)) return nullptr;
+        auto it=streams.lower_bound({index,size,{}});
+        if (it==streams.end() || std::get<0>(it->first)!=index || std::get<1>(it->first)!=size) return nullptr;
+        it=streams.find({index,size,hash(bytes,size)});
+        return it==streams.end() ? nullptr : &it->second;
+    }
+    bool hasStream(const Key& key) const {
+        auto it=entries.find(key);
+        return it!=entries.end() && it->second.checksum==std::get<4>(key) &&
+            it->second.size==uint64_t(std::get<1>(key))*std::get<3>(key);
+    }
     std::vector<Digest> modelSources() const {
         std::vector<Digest> sources;
         for (auto it=entries.lower_bound({Mesh,0,0,0,{}});it!=entries.end();++it) {

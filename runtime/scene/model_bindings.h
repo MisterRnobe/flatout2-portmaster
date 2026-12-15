@@ -9,8 +9,8 @@ namespace fo2scene {
 class ModelBindings {
     struct Candidate {
         fo2content::Surface range;
-        Snapshot vertices,indices;
-        uint32_t stride;
+        fo2content::StreamInfo stream;
+        Snapshot vertices;
         std::weak_ptr<const Resource> lastVertex;
         uint64_t revision=0;
         bool matched=false;
@@ -18,6 +18,7 @@ class ModelBindings {
     struct Binding {
         std::weak_ptr<const Resource> owner;
         uint64_t revision=0;
+        Snapshot indices;
         std::unordered_multimap<uint32_t,Candidate> byStart;
     };
     fo2content::Pack& pack;
@@ -25,38 +26,37 @@ class ModelBindings {
     std::unordered_map<const Resource*,Binding> bindings;
     std::map<fo2content::Digest,std::weak_ptr<const Resource>> shared;
 
-    Snapshot intern(fo2content::Stream& stream) {
-        auto& weak=shared[pack.fingerprint(stream.bytes.data(),stream.bytes.size())];
+    Snapshot load(const fo2content::StreamInfo& stream) {
+        auto& weak=shared[stream.digest];
         if (auto resource=weak.lock(); resource && resource->index==(stream.type==fo2content::Indices) &&
-            resource->bytes==stream.bytes) return resource;
+            resource->bytes.size()==stream.size()) return resource;
+        auto bytes=pack.read(stream.key(),stream.size());
+        if (bytes.size()!=stream.size()) return {};
         auto resource=std::make_shared<Resource>();
         resource->index=stream.type==fo2content::Indices;
-        resource->bytes=std::move(stream.bytes);
+        resource->bytes=std::move(bytes);
         weak=resource;
         return resource;
     }
 
     Binding resolve(const Snapshot& indices) {
-        Binding binding{indices,indices->revision,{}};
-        auto sources=catalog.find(pack,indices->bytes);
-        if (!sources) return binding;
-        for (const auto& digest:*sources) {
-            auto model=fo2content::readModel(pack,digest);
-            if (!model) continue;
-            std::vector<Snapshot> streams(model->streams.size());
-            for (const auto& surface:model->surfaces) {
-                auto& ib=streams[surface.indexStream];
-                auto& vb=streams[surface.vertexStream];
-                if (!ib) {
-                    auto& stream=model->streams[surface.indexStream];
-                    if (stream.bytes!=indices->bytes) continue;
-                    ib=intern(stream);
-                }
-                auto& vertices=model->streams[surface.vertexStream];
-                if (!vb) vb=intern(vertices);
-                binding.byStart.emplace(surface.firstIndex,Candidate{surface,vb,ib,vertices.stride,{}});
-            }
+        Binding binding{indices,indices->revision,{},{}};
+        const auto& bytes=indices->bytes;
+        auto id=indices->contentID;
+        if (!id) {
+            auto key=pack.identify(true,bytes.data(),bytes.size());
+            if (!key) return binding;
+            id=std::get<4>(*key);
         }
+        auto parts=catalog.find(bytes.size(),*id);
+        if (!parts) return binding;
+        // Never keep a strong reference to the owner used for pruning.
+        if (!indices->contentID) {
+            binding.indices=load({fo2content::Indices,2,0,uint32_t(bytes.size()/2),*id});
+            if (!binding.indices || binding.indices->bytes!=bytes) return binding;
+        }
+        for (const auto& part:*parts)
+            binding.byStart.emplace(part.range.firstIndex,Candidate{part.range,part.vertices,{},{}});
         return binding;
     }
 public:
@@ -79,15 +79,21 @@ public:
         for (auto it=begin;it!=end;++it) {
             auto& candidate=it->second;
             const auto& r=candidate.range;
-            if (candidate.stride!=m.stride || r.firstVertex!=m.minimum || r.vertexCount!=m.vertices ||
+            if (candidate.stream.stride!=m.stride || r.firstVertex!=m.minimum || r.vertexCount!=m.vertices ||
                 r.indexCount!=item.count() || r.strip!=m.strip) continue;
-            indices=candidate.indices;
+            indices=binding.indices ? binding.indices : item.index;
             // Keep posed, CPU-updated and per-instance damage streams intact.
             // A shared index buffer alone cannot establish vertex identity.
             if (!item.vertex || !m.vb || item.vertex->dynamic || m.base) continue;
             const size_t offset=size_t(r.firstVertex)*m.stride;
             const size_t bytes=size_t(r.vertexCount)*m.stride;
             const auto& live=item.vertex->bytes;
+            if (item.vertex->contentID==candidate.stream.digest && live.size()==candidate.stream.size()) {
+                item.index=indices;
+                return Hit::Both;
+            }
+            if (!candidate.vertices) candidate.vertices=load(candidate.stream);
+            if (!candidate.vertices) continue;
             // Resources::upload bumps the revision even for in-place writes.
             // A weak owner disambiguates a recycled allocation at the same address.
             if (candidate.lastVertex.lock()!=item.vertex || candidate.revision!=item.vertex->revision) {
@@ -107,11 +113,13 @@ public:
     }
 
     struct Counts {
-        unsigned pairs=0, indicesOnly=0, layered=0;
+        unsigned pairs=0, indicesOnly=0, layered=0, earlyIndices=0, earlyVertices=0;
         void add(Counts other) {
             pairs+=other.pairs;
             indicesOnly+=other.indicesOnly;
             layered+=other.layered;
+            earlyIndices+=other.earlyIndices;
+            earlyVertices+=other.earlyVertices;
         }
     };
     Counts bind(Packet& packet,bool verify) {
@@ -131,7 +139,11 @@ public:
                      std::memcmp(v->bytes.data()+offset,item.vertices().data()+offset,size))))
                     throw std::runtime_error("Cooked geometry mismatch");
             }
-            if (hit==Hit::Both) ++counts.pairs;
+            if (item.index->contentID) ++counts.earlyIndices;
+            if (hit==Hit::Both) {
+                ++counts.pairs;
+                if (item.vertex->contentID) ++counts.earlyVertices;
+            }
             else ++counts.indicesOnly;
             if (packet.material.surface.layered) ++counts.layered;
         }
