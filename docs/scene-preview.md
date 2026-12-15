@@ -1669,9 +1669,8 @@ the mesh and stream records. Uncompressed files keep the normal BFS path.
 The Zoom guest hooks cover the 16 KiB read/seek refill at 0x560720 and
 close at 0x560570. On first refill, check sizes and read the actual
 compressed bytes from the open archive with pread. The portable
-`fo2content::modelFile` reconstructs stream headers, payloads and surfaces
-from FAC1, including the original byte offsets, and checks the full source
-digest before exposing any bytes. Missing records, altered files or bad
+`fo2content::openModel` checks the complete logical source digest
+before exposing any bytes. Missing records, altered files or bad
 payloads leave the original inflater available. The file object owns the
 verified byte view until close. Older packs without kind 6 remain usable.
 
@@ -1697,8 +1696,7 @@ byte of its results to the new builder. Rocket uses direct construction.
 Trace output records the mode and row count per table under
 `[FO2 MODEL SURFACES]`. The original CPU loader still handles material creation, the object
 hierarchy and files without a verified table.
-The source byte view is still reconstructed to verify the whole file and
-support fallback.
+The compatibility reader can supply the original surface records on demand.
 
 ### Creating model buffers from FAC1 (12.6)
 
@@ -1708,8 +1706,7 @@ as the inputs to its vertex or index buffer constructor. The game retains
 ownership of allocation, locking, unlocking, and reference counting. At
 0x58D695 and 0x58D72E the guest adapter copies the complete FAC1 payload
 into the locked buffer in one operation. This skips the 16 KiB reader
-loop. The byte view built for file verification also supplies the data
-for this copy, so no additional stream copy is kept in the catalog.
+loop. The verified stream owns the data for this copy.
 
 The adapter checks the current stream slot, remaining count and file
 position before supplying a header. Before copying it also checks kind,
@@ -1772,6 +1769,31 @@ direct path. Both check group bounds and surface pointers, mesh links,
 node names and both copies of each transform. `[FO2 MODEL NODE]` logs
 kind, slot and link count per row. The original guest still reads the
 three section counts and handles files without an index.
+
+### Unified model loader (12.9)
+
+`fo2content::openModel<Hash>(pack, rawSize, compressedBytes)` replaces
+`modelFile` and its separate `SurfaceTable` output. The result is an
+optional `PreparedModel`. The FAC1 format and the standalone `readModel`
+API are unchanged. Provide a streaming SHA-256 implementation with
+`update(data, length)` and `finish()` returning a `Digest`. The Apple
+adapter supplies `AppleSHA256`.
+
+Each stream owns its FAC1 bytes. Material string offsets refer to
+`prefix`, while object offsets refer to `tail`. Add `tailOffset` to an
+object offset only when interacting with the guest file cursor.
+`visit` traverses a logical range in order. It feeds the hash directly
+from the parts and synthesizes original headers and surface records
+on the stack. Its callback must consume each span before returning.
+`read` copies a requested range, including ranges across section
+boundaries, without allocating a contiguous model image.
+
+The guest reader requests small windows for the version and counts,
+and up to 16 KiB for compatibility reads. With `FO2_CONTENT_TRACE=1`,
+`[FO2 MODEL READ]` reports logical size and bytes copied into the guest
+file window at close. The direct race check expects 28 bytes per model
+plus four per mesh for the group count. These counters exclude archive
+I/O, verification, string assignment and uploads to render buffers.
 
 ### Native material passes on macOS
 

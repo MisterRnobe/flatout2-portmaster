@@ -2,25 +2,98 @@
 #include "model.h"
 #include "model_materials.h"
 #include "model_objects.h"
+#include <algorithm>
 
 namespace fo2content {
-struct SurfaceTable {
-    uint32_t offset=0,materials=0;
-    struct StreamLayout {
-        uint32_t count,stride,layout,type,offset;
+// Original file offsets are only needed at the guest boundary. The native
+// loader owns each stream once and retains no contiguous copy of the file.
+struct PreparedModel {
+    struct StreamLayout : Stream {
+        uint32_t offset;
         uint32_t headerSize() const { return type==Vertices ? 20 : 12; }
         uint32_t size() const { return count*stride; }
     };
+    Bytes prefix,tail;
+    uint32_t offset=0,tailOffset=0,materials=0;
     std::vector<StreamLayout> streams;
     std::vector<Surface> surfaces;
     std::vector<ModelMaterial> materialRows;
     ObjectTables objects;
+
+    size_t size() const { return tailOffset+tail.size(); }
+
+    // Visit exactly the requested bytes in file order. Headers are small
+    // stack values, consumed immediately by the digest or guest reader.
+    template<class Emit>
+    bool visit(size_t pos,size_t length,Emit emit) const {
+        if (pos>size() || length>size()-pos) return false;
+        const size_t end=pos+length;
+        auto part=[&](size_t base,const void* bytes,size_t n) {
+            if (pos<base || pos>=end || pos>=base+n) return;
+            const size_t stop=std::min(end,base+n);
+            emit(static_cast<const uint8_t*>(bytes)+(pos-base),stop-pos);
+            pos=stop;
+        };
+        part(0,prefix.data(),prefix.size());
+        const uint32_t streamCount=streams.size(),surfaceCount=surfaces.size();
+        part(prefix.size(),&streamCount,4);
+        if (pos<offset-4) {
+            for (const auto& s:streams) {
+                if (pos>=end) break;
+                if (pos>=s.offset+s.size()) continue;
+                const uint32_t header[]={s.type==Vertices ? 1u : 2u,0,s.count,s.stride,s.layout};
+                part(s.offset-s.headerSize(),header,s.headerSize());
+                part(s.offset,s.bytes.data(),s.bytes.size());
+            }
+        }
+        part(offset-4,&surfaceCount,4);
+        if (pos>=offset && pos<end && pos<tailOffset) {
+            for (size_t j=(pos-offset)/48;j<surfaces.size() && pos<end;++j) {
+                const auto& s=surfaces[j];
+                const auto& v=streams[s.vertexStream];
+                const uint32_t fields[]={0,s.material,s.vertexCount,v.layout,
+                    s.strip ? s.indexCount-2 : s.indexCount/3,s.strip ? 5u : 4u,
+                    s.indexCount,2,s.vertexStream,s.firstVertex*v.stride,
+                    s.indexStream,s.firstIndex*2};
+                part(offset+48*j,fields,sizeof fields);
+            }
+        }
+        part(tailOffset,tail.data(),tail.size());
+        return pos==end;
+    }
+
+    bool read(size_t pos,void* dest,size_t length) const {
+        if (length && !dest) return false;
+        auto* out=static_cast<uint8_t*>(dest);
+        return visit(pos,length,[&](const void* data,size_t n) {
+            std::memcpy(out,data,n);
+            out+=n;
+        });
+    }
+
+    // The guest still consumes the version and section counts. Avoid
+    // prefetching 16 KiB just to invalidate it on the next direct call.
+    size_t windowSize(size_t pos) const {
+        if (pos>=size()) return 0;
+        if (!pos) return 8;
+        if (pos==prefix.size() || pos==offset-4) return 4;
+        if (pos>=tailOffset && !objects[0].empty()) {
+            const size_t local=pos-tailOffset;
+            for (const auto& rows:objects)
+                if (!rows.empty() && local+4==rows.front().begin) return 4;
+            const auto& meshes=objects[1];
+            auto it=std::lower_bound(meshes.begin(),meshes.end(),local+4,
+                [](const ObjectRow& row,size_t target) { return row.links<target; });
+            if (it!=meshes.end() && it->links==local+4) return 4;
+        }
+        return std::min<size_t>(0x4000,size()-pos);
+    }
 };
 
-// Rebuild the exact byte view still consumed by the game's CPU model loader.
-// The compressed source selects the recipe. Check the complete result before
-// returning even one block, so a failed match can use the original inflater.
-inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed,SurfaceTable* table=nullptr) {
+// The caller provides a streaming SHA-256 implementation. Nothing is
+// published until the complete logical source has passed verification.
+template<class Hash>
+std::optional<PreparedModel> openModel(Pack& pack,uint32_t raw,const Bytes& packed) {
     if (packed.size()>(32u<<20) || !pack.hasModelFile(raw,packed.size())) return {};
     auto residual=pack.read({ModelFile,raw,uint32_t(packed.size()),0,
                              pack.fingerprint(packed.data(),packed.size())},32u<<20);
@@ -32,52 +105,29 @@ inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed,SurfaceTable*
     if (prefix<8 || prefix>residual.size()-36) return {};
     auto model=readModel(pack,source);
     if (!model) return {};
-    size_t size=residual.size()-36+8+48*model->surfaces.size();
-    for (const auto& stream:model->streams)
-        size+=stream.bytes.size()+(stream.type==Vertices ? 20 : 12);
-    if (size!=raw) return {};
-    Bytes out;
-    out.reserve(raw);
-    auto word=[&](uint32_t value) {
-        auto p=reinterpret_cast<const uint8_t*>(&value);
-        out.insert(out.end(),p,p+4);
-    };
-    auto split=residual.begin()+36+prefix;
-    out.insert(out.end(),residual.begin()+36,split);
-    word(model->streams.size());
-    SurfaceTable result;
-    for (const auto& stream:model->streams) {
-        word(stream.type==Vertices ? 1 : 2);
-        word(0);
-        word(stream.count);
-        if (stream.type==Vertices) { word(stream.stride); word(stream.layout); }
-        // Keep offsets into the verified file view, without retaining a
-        // second copy of the FAC1 payloads or pointers into a moving vector.
-        if (table) result.streams.push_back({stream.count,stream.stride,stream.layout,
-                                             stream.type,uint32_t(out.size())});
-        out.insert(out.end(),stream.bytes.begin(),stream.bytes.end());
+    PreparedModel result;
+    result.materials=model->materialCount;
+    result.surfaces=std::move(model->surfaces);
+    const auto split=residual.begin()+36+prefix;
+    result.prefix.assign(residual.begin()+36,split);
+    result.tail.assign(split,residual.end());
+    uint32_t cursor=prefix+4;
+    result.streams.reserve(model->streams.size());
+    for (auto& s:model->streams) {
+        PreparedModel::StreamLayout stream{std::move(s),0};
+        cursor+=stream.headerSize();
+        stream.offset=cursor;
+        cursor+=stream.size();
+        result.streams.push_back(std::move(stream));
     }
-    word(model->surfaces.size());
-    const auto offset=uint32_t(out.size());
-    for (const auto& s:model->surfaces) {
-        const auto& v=model->streams[s.vertexStream];
-        word(0); word(s.material); word(s.vertexCount); word(v.layout);
-        word(s.strip ? s.indexCount-2 : s.indexCount/3);
-        word(s.strip ? 5 : 4); word(s.indexCount); word(2);
-        word(s.vertexStream); word(s.firstVertex*v.stride);
-        word(s.indexStream); word(s.firstIndex*2);
-    }
-    const auto tail=uint32_t(out.size());
-    out.insert(out.end(),split,residual.end());
-    if (pack.fingerprint(out.data(),out.size())!=source) return {};
-    if (table) {
-        result.offset=offset;
-        result.materials=model->materialCount;
-        result.materialRows=modelMaterials(pack,out,prefix,model->materialCount);
-        result.objects=modelObjects(pack,out,tail,model->surfaces.size());
-        result.surfaces=std::move(model->surfaces);
-        *table=std::move(result);
-    }
-    return out;
+    result.offset=cursor+4;
+    result.tailOffset=result.offset+48*result.surfaces.size();
+    if (result.size()!=raw) return {};
+    Hash hash;
+    if (!result.visit(0,raw,[&](const void* p,size_t n) { hash.update(p,n); }) ||
+        hash.finish()!=source) return {};
+    result.materialRows=modelMaterials(pack,result.prefix,prefix,result.materials);
+    result.objects=modelObjects(pack,result.tail,0,result.surfaces.size());
+    return result;
 }
 }

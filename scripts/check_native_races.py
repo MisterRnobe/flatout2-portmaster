@@ -98,6 +98,15 @@ def run_case(name, player, output, verify_content=False):
             checks['model hierarchy'] = (len(nodes) == files and all(int(row[0]) for row in nodes)
                                          and actual == expected_nodes)
             print(f'{name}: {len(actual)} hierarchy records ({mode})', flush=True)
+            reads = re.findall(r'\[FO2 MODEL READ\] raw=(\d+) window=(\d+)', text)
+            raw = sum(int(size) for size, _ in reads)
+            window = sum(int(size) for _, size in reads)
+            checks['model reads'] = len(reads) == files and 0 < window <= raw
+            if mode == 'direct':
+                # Version, material/stream/surface counts, three hierarchy
+                # counts and one group count per mesh remain guest reads.
+                checks['model count reads'] = window == sum(28 + 4*int(row[1]) for row in nodes)
+            print(f'{name}: {window}/{raw} logical bytes via guest reader', flush=True)
             tables = re.findall(r'\[FO2 MODEL FILE\].* materials=(\d+)', text)
             slots = re.findall(rf'\[FO2 MODEL MATERIAL\] mode={mode} slot=(\d+)', text)
             checks['model materials'] = (len(tables) == files and bool(slots) and

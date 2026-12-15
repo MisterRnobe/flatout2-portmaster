@@ -3,8 +3,8 @@
 #if defined(FO2_METAL) && defined(__APPLE__)
 namespace {
 struct PreparedModelFile {
-    fo2content::Bytes bytes;
-    fo2content::SurfaceTable table;
+    fo2content::PreparedModel model;
+    size_t windowBytes=0;
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
 
@@ -23,6 +23,10 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
 #if defined(FO2_METAL) && defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     if (closing) {
+        auto it=preparedFiles.find(file);
+        if (it!=preparedFiles.end() && std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL READ] raw=%zu window=%zu\n",
+                         it->second.model.size(),it->second.windowBytes);
         preparedFiles.erase(file);
         return 0;
     }
@@ -40,21 +44,22 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
         const auto offset=read32(file+0x4078);
         fo2content::Bytes input(packed);
         if (::pread(fd->second,input.data(),packed,offset)!=ssize_t(packed)) return 0;
-        PreparedModelFile data;
-        data.bytes=fo2content::modelFile(pack,raw,input,&data.table);
-        if (data.bytes.empty()) return 0;
-        it=preparedFiles.emplace(file,std::move(data)).first;
+        auto model=fo2content::openModel<fo2content::AppleSHA256>(pack,raw,input);
+        if (!model) return 0;
+        it=preparedFiles.emplace(file,PreparedModelFile{std::move(*model)}).first;
         if (std::getenv("FO2_CONTENT_TRACE"))
             std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu materials=%u nodes=%zu,%zu,%zu\n",
-                         offset,packed,raw,it->second.table.streams.size(),it->second.table.materials,
-                         it->second.table.objects[0].size(),it->second.table.objects[1].size(),
-                         it->second.table.objects[2].size());
+                         offset,packed,raw,it->second.model.streams.size(),it->second.model.materials,
+                         it->second.model.objects[0].size(),it->second.model.objects[1].size(),
+                         it->second.model.objects[2].size());
     }
     if (it==preparedFiles.end()) return 0;
-    const auto& data=it->second.bytes;
-    if (position>=data.size()) return 0;
-    const auto count=std::min<size_t>(0x4000,data.size()-position);
-    std::memcpy(ptr(file+4,count),data.data()+position,count);
+    const auto& data=it->second.model;
+    const auto count=data.windowSize(position);
+    if (!count) return 0;
+    if (!data.read(position,ptr(file+4,count),count))
+        throw GuestStop("FAC1 model read outside verified range");
+    it->second.windowBytes+=count;
     write32(file+0x402c,count);
     write32(file+0x4030,0);
     return 1;
@@ -74,8 +79,8 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
     const auto file=read32(stack+0x4c);
     auto it=preparedFiles.find(file);
     if (it==preparedFiles.end()) return 0;
-    const auto& model=it->second;
-    const auto& rows=model.table.materialRows;
+    const auto& model=it->second.model;
+    const auto& rows=model.materialRows;
     const auto index=read32(stack+0x14);
     if (index>=rows.size() || read32(stack+0xa0)!=rows.size() || read32(stack+0xc4)!=0x20000) return 0;
     const auto& row=rows[index];
@@ -85,7 +90,7 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
         uint32_t cursor=file+4;
         for (unsigned i=0;i<4;++i) {
             lengths[i]=row.lengths[i];
-            std::memcpy(ptr(cursor,lengths[i]+1),model.bytes.data()+row.offsets[i],lengths[i]+1);
+            std::memcpy(ptr(cursor,lengths[i]+1),model.prefix.data()+row.offsets[i],lengths[i]+1);
             cursor+=lengths[i]+1;
         }
         std::memcpy(ptr(stack+0x1a0,24),row.parameters.data(),24);
@@ -104,7 +109,7 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
         const auto str=stack+0x130+28*i;
         const auto data=read32(str+24)<16 ? str+4 : read32(str+4);
         const auto size=row.lengths[i];
-        if (read32(str+20)!=size || std::memcmp(ptr(data,size+1),model.bytes.data()+row.offsets[i],size+1))
+        if (read32(str+20)!=size || std::memcmp(ptr(data,size+1),model.prefix.data()+row.offsets[i],size+1))
             throw GuestStop("FAC1 material string mismatch");
     }
     if (compare && std::getenv("FO2_CONTENT_TRACE"))
@@ -124,12 +129,12 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
     const auto file=read32(stack+0x4c);
     auto it=preparedFiles.find(file);
     if (it==preparedFiles.end() || (!compare && pendingModelIO())) return 0;
-    const auto& model=it->second;
+    const auto& model=it->second.model;
     const auto base=read32(stack+0x24);
     constexpr uint32_t step=sizeof(fo2guest::ModelStream);
     if (!base || row<base || (row-base)%step || read32(stack+0xc4)!=0x20000) return 0;
     const auto index=(row-base)/step;
-    const auto& specs=model.table.streams;
+    const auto& specs=model.streams;
     if (index>=specs.size() || read32(stack+0x1c)!=specs.size()-index) return 0;
     const auto& spec=specs[index];
     const uint32_t type=spec.type==fo2content::Vertices ? 1 : 2;
@@ -151,7 +156,7 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
     const auto end=spec.offset+spec.size();
     if (type!=kind || length!=spec.size() || position!=(compare ? end : spec.offset) ||
         !dest || !memory->writable(dest,length)) return 0;
-    const auto* src=model.bytes.data()+spec.offset;
+    const auto* src=spec.bytes.data();
     if (compare) {
         if (std::memcmp(ptr(dest,length),src,length))
             throw GuestStop("FAC1 stream payload mismatch");
@@ -180,7 +185,7 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
     const auto file=read32(stack+0x4c);
     auto it=preparedFiles.find(file);
     if (it==preparedFiles.end()) return 0;
-    const auto& table=it->second.table;
+    const auto& table=it->second.model;
     const auto count=read32(stack+0x5c);
     const auto streams=read32(stack+0x24);
     if (count!=table.surfaces.size() || !count || table.materials>512 ||
@@ -242,12 +247,14 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
     const auto file=read32(stack+0x4c);
     auto it=preparedFiles.find(file);
     if (it==preparedFiles.end() || (phase!=2 && pendingModelIO())) return 0;
-    const auto& model=it->second;
-    const auto& table=model.table.objects[kind];
+    const auto& model=it->second.model;
+    const auto& table=model.objects[kind];
     const auto index=read32(stack+(kind==1 ? 0x18 : 0x10));
     if (index>=table.size() || read32(root+4+4*kind)!=table.size()) return 0;
     const auto& row=table[index];
-    const auto pos=read32(file+0x4008);
+    const auto position=read32(file+0x4008);
+    if (position<model.tailOffset) return 0;
+    const auto pos=position-model.tailOffset;
     constexpr uint32_t strides[]={60,288,240};
     const auto base=read32(root+0x14+4*kind);
     const auto dest=base+strides[kind]*index;
@@ -256,11 +263,11 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
         const auto n=read32(stack+(kind ? 0x10 : 0x1c));
         if (n>=row.refs.size() || pos!=row.links+n*4) return 0;
         write32(stack+(kind ? 0x54 : 0x20),row.refs[n]);
-        advanceModelFile(file,pos+4);
+        advanceModelFile(file,position+4);
         return 1;
     }
-    const auto* data=model.bytes.data()+row.data;
-    const auto* name=model.bytes.data()+row.name;
+    const auto* data=model.tail.data()+row.data;
+    const auto* name=model.tail.data()+row.name;
     const auto* matrix=data+(kind==1 ? 8 : 4);
     if (!phase) {
         if (pos!=row.begin || row.length>=0x4000) return 0;
@@ -279,7 +286,7 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
         }
         // MESH resumes before the original count read at 0x58DEDC.
         // BMOD already has the count and OBJC has no links.
-        advanceModelFile(file,kind==1 ? row.links-4 : row.links);
+        advanceModelFile(file,model.tailOffset+row.links-(kind==1 ? 4 : 0));
     } else {
         if (pos!=row.end) throw GuestStop("FAC1 object cursor mismatch");
         if (!kind) {

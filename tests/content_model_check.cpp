@@ -178,11 +178,34 @@ int main(int argc,char** argv) {
         auto packed=read(argv[3]),original=read(argv[4]);
         assert(!packed.empty() && !original.empty());
         if (std::string(argv[2])=="--reject") {
-            assert(modelFile(pack,original.size(),packed).empty());
+            assert(!openModel<AppleSHA256>(pack,original.size(),packed));
             return 0;
         }
-        SurfaceTable table;
-        assert(modelFile(pack,original.size(),packed,&table)==original);
+        auto opened=openModel<AppleSHA256>(pack,original.size(),packed);
+        assert(opened);
+        auto table=std::move(*opened);
+        assert(table.size()==original.size());
+        Bytes window(0x4000);
+        for (size_t cursor=0;cursor<original.size();) {
+            const auto n=table.windowSize(cursor);
+            assert(n && n<=window.size() && table.read(cursor,window.data(),n));
+            assert(!std::memcmp(window.data(),original.data()+cursor,n));
+            cursor+=n;
+        }
+        assert(table.windowSize(original.size())==0);
+        assert(table.read(original.size(),nullptr,0));
+        assert(!table.read(original.size()-1,window.data(),2));
+        assert(!table.read(SIZE_MAX,window.data(),1));
+        assert(!table.read(0,window.data(),SIZE_MAX));
+        auto boundary=[&](size_t pos) {
+            const auto start=pos ? pos-1 : 0;
+            const auto n=std::min<size_t>(53,original.size()-start);
+            assert(table.read(start,window.data(),n));
+            assert(!std::memcmp(window.data(),original.data()+start,n));
+        };
+        boundary(table.prefix.size());
+        boundary(table.offset);
+        boundary(table.tailOffset);
         if (std::string(argv[2])=="--no-materials") {
             assert(table.materialRows.empty() && !table.streams.empty());
             return 0;
@@ -205,6 +228,9 @@ int main(int argc,char** argv) {
         size_t next=0;
         for (const auto& spec:table.streams) {
             assert(spec.offset>=spec.headerSize());
+            boundary(spec.offset-spec.headerSize());
+            boundary(spec.offset);
+            assert(!std::memcmp(original.data()+spec.offset,spec.bytes.data(),spec.size()));
             const size_t start=spec.offset-spec.headerSize();
             assert(!next || start==next);
             next=spec.offset+spec.size();
@@ -234,6 +260,7 @@ int main(int argc,char** argv) {
             assert(row->topology==fields[5] && row->indices==fields[6]);
             assert(row->firstVertex*row->stride==fields[9] && row->firstIndex*2u==fields[11]);
         }
+        assert(pos==table.tailOffset);
         if (pos+8<=original.size() && !std::memcmp(original.data()+pos+4,"BMOD",4)) {
             for (unsigned kind=0;kind<3;++kind) {
                 const auto& rows=table.objects[kind];
@@ -243,11 +270,11 @@ int main(int argc,char** argv) {
                 pos+=4;
                 assert(rows.size()==count);
                 for (const auto& row:rows) {
-                    assert(pos==row.begin && row.name+row.length<row.end);
-                    assert(original[row.name+row.length]==0);
+                    assert(pos==table.tailOffset+row.begin && row.name+row.length<row.end);
+                    assert(original[table.tailOffset+row.name+row.length]==0);
                     if (!kind) {
                         float b[6];
-                        std::memcpy(b,original.data()+row.data,sizeof b);
+                        std::memcpy(b,original.data()+table.tailOffset+row.data,sizeof b);
                         double r2=0;
                         for (unsigned k=0;k<3;++k) {
                             assert(row.bounds[k]==b[k]-b[k+3]);
@@ -259,19 +286,19 @@ int main(int argc,char** argv) {
                     } else assert(row.data+(kind==1 ? 72 : 68)<=row.end);
                     if (kind!=2) {
                         uint32_t refs;
-                        std::memcpy(&refs,original.data()+row.links-4,4);
+                        std::memcpy(&refs,original.data()+table.tailOffset+row.links-4,4);
                         assert(refs==row.refs.size());
                     }
                     assert(row.links+4*row.refs.size()==row.end);
                     for (auto id:row.refs) assert(id<(kind ? table.objects[0].size() : table.surfaces.size()));
-                    pos=row.end;
+                    pos=table.tailOffset+row.end;
                 }
             }
             assert(pos==original.size());
         } else assert(table.objects[0].empty());
-        assert(modelFile(pack,original.size()-1,packed).empty());
+        assert(!openModel<AppleSHA256>(pack,original.size()-1,packed));
         packed.back()^=1;
-        assert(modelFile(pack,original.size(),packed).empty());
+        assert(!openModel<AppleSHA256>(pack,original.size(),packed));
         return 0;
     }
     if (argc>2) {
