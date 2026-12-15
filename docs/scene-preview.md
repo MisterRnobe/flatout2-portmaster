@@ -2155,6 +2155,41 @@ Run `--metal-check` for sampling, alpha and CPU readback. The standalone
 `tests/content_block_check.cpp` uses zlib (`-lz`) and accepts a pack,
 game directory and list of paths to check archive payloads independently.
 
+### Track geometry (12.24)
+
+The cooker reads the material, stream, surface and fixed-object sections
+of `track_geom.w32` (0x20001). FAC1 type 13 stores one `FTG1` table per
+distinct track. Its key is the surface count, static count, zero and SHA-256
+of the first indexed surface's complete index buffer. Last-mounted archive
+paths take precedence. Conflicting tables with the same key fail the build.
+
+* The header has four little-endian uint32 counts after the magic (streams,
+  surfaces, fixed objects and materials).
+* Each 48-byte stream descriptor contains kind, count, stride, layout and
+  SHA-256. Vertex fingerprints cover the packed XYZ triples, so changing
+  baked colours does not invalidate bounds. Index fingerprints cover every
+  byte of the stream.
+* Each 56-byte draw contains material slot, vertex stream, first vertex,
+  vertex count, index stream, first index, index count, strip flag and six
+  float32 bounds (minimum XYZ then maximum XYZ). Offsets are elements.
+  Billboard rows stay zeroed to preserve surface ordinals. The fixed prefix
+  is used only after checking the sequential W32 object references.
+
+The static scene cache and tree passes use the prepared ranges and bounds.
+The game still loads W32, applies lighting and creates vertex and index
+buffers. FTG1 binds the current immutable revisions without storing a second
+copy of those bytes. Material selection, movable objects, billboard expansion
+and physics remain live. Unknown geometry or a changed stream uses the
+existing live mesh reader. Retired or replaced buffers invalidate the cache.
+
+With `--verify-content`, the macOS race check requires every eligible
+surface to match the live reader, including its bounds, buffer revisions
+and topology. For an independent check, compile `tests/content_track_check.cpp`
+on macOS and pass the pack as its sole argument. Feed the original W32
+files on stdin, each prefixed by its little-endian uint32 byte length.
+The checker reconstructs the live buffer bindings and compares every
+indexed range and box, including surfaces outside the static cache.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

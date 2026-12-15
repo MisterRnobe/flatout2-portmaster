@@ -1,5 +1,5 @@
 #pragma once
-#include "scene_reader.h"
+#include "track_bindings.h"
 #include "../scene/live.h"
 #include "../scene/foliage.h"
 #include <unordered_map>
@@ -57,7 +57,7 @@ struct Track {
 
     // 579594 stores the track at environment+1804. Its geometry table at
     // +110 owns the surface array, bounded static records and tree materials.
-    template<class Read> void prepare(Read read,uint32_t context) {
+    template<class Read> void prepare(Read read,uint32_t context,fo2content::Pack* pack=nullptr,bool verify=false) {
         uint32_t ref=0,track=0,h[28]{},length=0;
         if (!context || context>UINT32_MAX-0x1a7 || !read(context+0x1a4,&ref,4) ||
             ref<=48 || ref-48>UINT32_MAX-0x1807 || !read(ref-48+0x1804,&track,4) ||
@@ -69,9 +69,11 @@ struct Track {
         if (owner==track && base==h[3] && count==length && current()) return;
         *this={};
         owner=track; base=h[3]; count=length;
-        std::vector<bool> fixed(length);
+        TrackBindings cooked(pack,read,base,length,h[24]);
+        unsigned native=0,compared=0;
+        std::vector<bool> fixed(cooked && !verify ? 0 : length);
         uint32_t n=0;
-        if (h[4]>=4 && h[24]<=length && h[4]<=UINT32_MAX-36*h[24] &&
+        if ((!cooked || verify) && h[4]>=4 && h[24]<=length && h[4]<=UINT32_MAX-36*h[24] &&
             read(h[4]-4,&n,4) && n==h[24]) {
             for (unsigned i=0;i<n;++i) {
                 uint32_t rec[3];
@@ -81,7 +83,9 @@ struct Track {
             }
         }
         for (unsigned i=0;i<length;++i) {
-            uint32_t object=base+52*i,header[5],shader=0;
+            if (cooked && verify && fixed[i]!=(i<h[24]))
+                throw std::runtime_error("FTG1 static membership mismatch");
+            uint32_t object=base+52*i,header[13],shader=0;
             if (!read(object,header,sizeof header) || header[1] || !header[0] ||
                 header[0]>UINT32_MAX-147 || !read(header[0]+140,&shader,4)) continue;
             uint32_t mat=header[0];
@@ -90,21 +94,48 @@ struct Track {
             bool tree=trunk || leaf;
             if (tree) {
                 if (!nativeTrees() || header[3]!=0x142 || header[4]!=24 || !baseColor(read,mat)) continue;
-            } else if (!fixed[i] || !basicMaterial(read,mat) || (header[2]&0xff)!=0) continue;
-            fo2scene::Mesh mesh;
-            if (!readMesh(read,{object,0,0,fo2scene::identity},0,mesh,0) || !mesh.vb || !mesh.ib) continue;
-            auto v=fo2scene::resources.get(mesh.vb,false),idx=fo2scene::resources.get(mesh.ib,true);
-            if (!v || !idx || v->dynamic || idx->dynamic) continue;
-            fo2scene::Item item{std::move(mesh),v,idx};
-            if (!item.valid()) continue;
-            buffers.emplace(item.mesh.vb,v);
-            buffers.emplace(item.mesh.ib,idx);
+            } else if (!(cooked ? i<h[24] : fixed[i]) || !basicMaterial(read,mat) || (header[2]&0xff)!=0) continue;
+            fo2scene::Item item{};
+            bool prepared=cooked.bind(read,i,header,item);
+            if (!prepared || verify) {
+                fo2scene::Item legacy{};
+                auto& mesh=legacy.mesh;
+                bool valid=readMesh(read,{object,0,0,fo2scene::identity},0,mesh,0) && mesh.vb && mesh.ib;
+                if (valid) {
+                    legacy.vertex=fo2scene::resources.get(mesh.vb,false);
+                    legacy.index=fo2scene::resources.get(mesh.ib,true);
+                    valid=legacy.vertex && legacy.index && !legacy.vertex->dynamic &&
+                          !legacy.index->dynamic && legacy.valid();
+                }
+                if (!valid) {
+                    if (prepared) throw std::runtime_error("FTG1 unexpected track draw");
+                    continue;
+                }
+                legacy.staticBox=fo2scene::bounds(legacy);
+                if (prepared) {
+                    if (item.vertex!=legacy.vertex || item.index!=legacy.index ||
+                        item.mesh.base!=mesh.base || item.mesh.minimum!=mesh.minimum ||
+                        item.mesh.start!=mesh.start || item.mesh.strip!=mesh.strip ||
+                        item.mesh.vertices!=mesh.vertices || item.mesh.triangles!=mesh.triangles ||
+                        item.mesh.stride!=mesh.stride || item.mesh.uvOffset!=mesh.uvOffset ||
+                        std::memcmp(&item.staticBox,&legacy.staticBox,sizeof(item.staticBox)))
+                        throw std::runtime_error("FTG1 track geometry mismatch");
+                    ++compared;
+                } else {
+                    item=std::move(legacy);
+                }
+            }
+            native+=prepared;
+            buffers.emplace(item.mesh.vb,item.vertex);
+            buffers.emplace(item.mesh.ib,item.index);
             lookup.emplace(object,meshes.size());
-            item.staticBox=fo2scene::bounds(item);
             item.bounded=true;
             if (tree) treeSlots[leaf].push_back(meshes.size());
             meshes.push_back({object,mat,leaf,tree,item.staticBox,std::move(item)});
         }
+        if (pack && std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 TRACK] format=FTG1 found=%d surfaces=%u eligible=%zu native=%u compared=%u\n",
+                         int(bool(cooked)),length,meshes.size(),native,compared);
         submitted.resize(meshes.size());
         // A low percentile rejects isolated geometry below the level and
         // avoids a moving fog bank when the camera climbs a hill.

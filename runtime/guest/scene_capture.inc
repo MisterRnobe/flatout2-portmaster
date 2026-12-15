@@ -111,7 +111,11 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             c.camera=camera;
             read(context+0x1b4,&c.queues,4);
             if (fo2scene::live() && c.queues) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+                c.track.prepare(read,context,&fo2content::assets(),fo2content::verify());
+#else
                 c.track.prepare(read,context);
+#endif
                 c.lighting.ground=c.track.ground;
             }
 #if defined(FO2_METAL) && defined(NFS_R36S)

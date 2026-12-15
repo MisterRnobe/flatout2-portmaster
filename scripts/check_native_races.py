@@ -22,6 +22,14 @@ CASES = {
 }
 
 
+def check_track_geometry(text):
+    rows = re.findall(r'\[FO2 TRACK\] format=FTG1 found=(\d+) surfaces=(\d+) '
+                      r'eligible=(\d+) native=(\d+) compared=(\d+)', text)
+    return bool(rows) and all(found == 1 and 0 < eligible == native == compared <= total
+                              for found, total, eligible, native, compared in
+                              (map(int, row) for row in rows))
+
+
 def check_model_parser(text, files, reference):
     closed = text.count('[FO2 MODEL CONSTRUCTOR]')
     paths = text.count(' storage=fac1 path=')
@@ -161,6 +169,7 @@ def run_case(name, player, output, verify_content=False):
     }
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
+        checks['track geometry'] = check_track_geometry(text)
         checks['model parser'] = check_model_parser(text, files, name == 'impact')
         checks['model access'] = check_model_access(text, files, name == 'impact')
         checks['model arrays'] = check_model_arrays(text, name == 'impact')

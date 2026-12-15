@@ -11,11 +11,12 @@ import tempfile
 import zlib
 
 from bfs_names import archive_paths
+import track_geometry
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH = range(1, 13)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK = range(1, 14)
 
 
 def digest(data):
@@ -40,7 +41,8 @@ def archive_entries(path, *, stored=False):
             prefix = f.read(min(1024, packed))
             if flags & 1:
                 prefix = zlib.decompressobj().decompress(prefix, 128)
-            if not (prefix.startswith((b'DDS ', b'//')) or prefix[8:12] == b'MATC'):
+            if not (prefix.startswith((b'DDS ', b'//')) or prefix[8:12] == b'MATC' or
+                    (prefix[:4] == b'\x01\0\x02\0' and prefix[12:16] == b'MATC')):
                 continue
             f.seek(offset)
             blob = f.read(packed)
@@ -324,7 +326,8 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*13
+    counts = [0]*14
+    tracks = {}
     textures = {}
     paths = {}
     manifest = game/'filesystem'
@@ -363,11 +366,18 @@ def build(game, output, max_side=128, catalog=None):
                 for path in names.values():
                     paths.pop(path, None)
                     textures.pop(path, None)
+                    tracks.pop(path, None)
                 for archive_key, blob, packed, extent in archive_entries(game/name, stored=True):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
                         if sha in programs:
                             add((MATERIAL, 0, 0, 0, sha), programs[sha])
+                    elif names.get(archive_key, b'').endswith(b'/track_geom.w32'):
+                        try:
+                            key, table = track_geometry.cook(blob)
+                        except (ValueError, struct.error) as error:
+                            raise ValueError(f'Bad track {names[archive_key]!r}') from error
+                        tracks.setdefault(names[archive_key], (key, table))
                     elif blob.startswith(b'DDS '):
                         chain = list(levels(blob, max_side))
                         if archive_key in names and max_side:
@@ -407,6 +417,11 @@ def build(game, output, max_side=128, catalog=None):
                 add((MODEL_PATH, 0, 0, 0, digest(path)), target + path)
             for path, (kind, target) in sorted(textures.items()):
                 add((kind, 0, 0, 0, digest(path)), target)
+            for key, table in tracks.values():
+                if (TRACK, *key) in index:
+                    if ENTRY.unpack(index[(TRACK, *key)])[-3] != digest(table):
+                        raise ValueError('Ambiguous track geometry')
+                add((TRACK, *key), table)
             decoder.stdin.close()
             if decoder.wait() or not 0 < len(index) <= 100000:
                 raise ValueError('Content build failed')
@@ -421,7 +436,7 @@ def build(game, output, max_side=128, catalog=None):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):
