@@ -2099,6 +2099,32 @@ with the pack path, `--tables` and one or more model paths. It checks the
 cooked materials, streams, surfaces and hierarchy against the old reader.
 Verified direct races require `[FO2 MODEL TABLES] format=FMD1`.
 
+### Named 2D textures (12.22)
+
+FAC1 type 11 indexes complete power-of-two 2D DXT1/3/5 textures with one
+level or a full mip chain. The default 128-pixel profile covers 605 paths
+in the current archives. The key is the SHA-256 of the lowercase path
+with forward slashes, using the same archive precedence as model paths.
+
+Each record begins with `FTX1`, then five little-endian uint32 values
+(mode, width, height, level count, path length) and the path bytes.
+Each level contains the SHA-256 of its compressed blocks followed by the
+blocks themselves. Their length follows from dimensions and mode. The ID
+selects a shared RGBA record. Compressed bytes preserve the texture shadow
+for CPU reads and later partial updates.
+
+The named constructor resolves the path before opening the DDS. The game
+keeps control of device sizing and resource creation. The bridge queues
+the selected levels in order, retains the shadow and skips guest locks
+and DXT decode. A missing or invalid record, a partial chain, a cubemap
+or a disabled render FIFO uses the existing file path. Memory textures
+and large textures can still use the RGBA cache for individual levels.
+
+Rebuild the pack before running `scripts/check_native_races.py --verify-content`.
+This requires direct uploads and compares the prepared pixels with the
+CPU decoder. `tests/content_texture_check.cpp` accepts a pack and paths
+for a standalone comparison with the block-based lookup on Apple hosts.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

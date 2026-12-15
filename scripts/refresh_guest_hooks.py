@@ -865,6 +865,41 @@ def model_windows(source):
     return source
 
 
+def texture_paths(source):
+    # Only the main entry has the path. Separate lifted continuations
+    # that start in the file branch must still close their own file.
+    if 'fo2_texture_open(' in source:
+        return source
+    start = '    RECOMP_ENTER(0x005AEED0u);'
+    if source.count(start) != 1:
+        raise ValueError('Missing named texture constructor')
+    before, body = source.split(start)
+    body, end, after = body.partition('\n}')
+    for anchor, code in (
+        ('    PUSH32(esp, ebx); /* 0x005AEFFD: push ebx */', """
+    extern void* fo2_texture_open(uint32_t,uint32_t);
+    extern void fo2_texture_finish(void*,uint32_t);
+    void* cookedTexture=fo2_texture_open(esp+0xCC,esp+0x50);
+    if (cookedTexture) goto fo2_texture_setup;"""),
+        ('    edx = esp + 0x98; /* 0x005AF159: lea edx, [esp + 0x98] */', 'fo2_texture_setup:'),
+        ('    eax = esp + 0x28; /* 0x005AF23B: lea eax, [esp + 0x28] */', """
+    if (cookedTexture) {
+        fo2_texture_finish(cookedTexture,MEM32(esi+0x50));
+        MEM32(esp+0x1C)=esi;
+        goto L_005AF2E7;
+    }"""),
+        ('    eax = esp + 0x28; /* 0x005AF259: lea eax, [esp + 0x28] */', """
+    if (cookedTexture) {
+        fo2_texture_finish(cookedTexture,0);
+        goto L_005AF2E7;
+    }"""),
+    ):
+        if body.count(anchor) != 1:
+            raise ValueError('Changed named texture setup: ' + anchor)
+        body = body.replace(anchor, '#ifdef __APPLE__\n' + code + '\n#endif\n' + anchor)
+    return before + start + body + end + after
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -891,6 +926,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         updated = direct_adapter(direct_frame(clean.replace(start + end, start + hook + end)))
     if path.name == 'recomp_0024.c':
         updated = direct_resources(direct_ranges(updated, path))
+        if descriptors:
+            updated = texture_paths(updated)
     if path.name in STATE_UNITS:
         updated = split_device_loads(device_setters(direct_state(updated)))
     if path.name in ('recomp_0023.c', 'recomp_0024.c', 'd3dx_recomp_0019.c',

@@ -348,7 +348,7 @@ void exec(const Cmd& c){
             auto& raw=job->shadow->bytes(0,target.level);
             std::memcpy(raw.data(),job->raw,job->size);
             const uint32_t w=job->width,h=job->height;
-            auto pixels=job->submitted ? std::move(job->pixels) : texturePixels(job->mode,w,h,raw.data(),raw.size());
+            auto pixels=!job->pixels.empty() ? std::move(job->pixels) : texturePixels(job->mode,w,h,raw.data(),raw.size());
             if (!target.storage->uploadRGBA(target.level,w,h,pixels.data(),pixels.size()))
                 throw std::runtime_error("Invalid decoded texture upload");
         } else {

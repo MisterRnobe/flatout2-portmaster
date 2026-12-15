@@ -15,7 +15,7 @@ from bfs_names import archive_paths
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES = range(1, 11)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH = range(1, 12)
 
 
 def digest(data):
@@ -88,6 +88,22 @@ def levels(blob, max_side=128):
             width, height = max(1, width//2), max(1, height//2)
     for mode, width, height, offset, size in selected:
         yield mode, width, height, blob[offset:offset+size]
+
+
+def texture_path(blob, path, chain):
+    """Index complete 2D chains. Retain DXT blocks for readback and partial locks."""
+    mode, w, h, _ = chain[0]
+    height, width, _, _, count = struct.unpack_from('<5I', blob, 12)
+    caps, = struct.unpack_from('<I', blob, 112)
+    if (caps & 0x20fe00 or (width, height) != (w, h) or not path or
+            w & (w-1) or h & (h-1) or len(chain) != (count or 1) or
+            len(chain) not in (1, max(w, h).bit_length())):
+        return None
+    data = bytearray(struct.pack('<4s5I', b'FTX1', mode, w, h, len(chain), len(path)) + path)
+    for _, _, _, blocks in chain:
+        data.extend(digest(blocks))
+        data.extend(blocks)
+    return data
 
 
 def object_table(tail, surfaces, native=None):
@@ -287,7 +303,8 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*11
+    counts = [0]*12
+    textures = {}
     paths = {}
     manifest = game/'filesystem'
     archives = ('data.bfs', 'zoom_platform.bfs')
@@ -324,13 +341,20 @@ def build(game, output, max_side=128, catalog=None):
                 # an overriding entry cannot be cooked as a model.
                 for path in names.values():
                     paths.pop(path, None)
+                    textures.pop(path, None)
                 for archive_key, blob, packed in archive_entries(game/name, stored=True):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
                         if sha in programs:
                             add((MATERIAL, 0, 0, 0, sha), programs[sha])
                     elif blob.startswith(b'DDS '):
-                        for mode, w, h, blocks in levels(blob, max_side):
+                        chain = list(levels(blob, max_side))
+                        if archive_key in names and chain:
+                            path = names[archive_key]
+                            texture = texture_path(blob, path, chain)
+                            if texture:
+                                textures.setdefault(path, texture)
+                        for mode, w, h, blocks in chain:
                             key = (RGBA, mode, w, h, digest(blocks))
                             if key in index:
                                 continue
@@ -356,6 +380,8 @@ def build(game, output, max_side=128, catalog=None):
                                 paths.setdefault(path, struct.pack('<II32s', key[1], key[2], key[4]))
             for path, target in sorted(paths.items()):
                 add((MODEL_PATH, 0, 0, 0, digest(path)), target + path)
+            for path, target in sorted(textures.items()):
+                add((TEXTURE_PATH, 0, 0, 0, digest(path)), target)
             decoder.stdin.close()
             if decoder.wait() or not 0 < len(index) <= 100000:
                 raise ValueError('Content build failed')
@@ -370,7 +396,7 @@ def build(game, output, max_side=128, catalog=None):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

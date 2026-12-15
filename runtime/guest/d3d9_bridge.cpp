@@ -1,4 +1,5 @@
 #include "content_texture.h"
+#include "../content/texture_path.h"
 #include "effect_registers.h"
 #include "material_registers.h"
 #include "d3d9_bridge.h"
@@ -525,6 +526,9 @@ static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const 
 }
 
 #include "d3d9_render_thread.inc"
+#ifdef __APPLE__
+#include "texture_path.inc"
+#endif
 
 #ifdef FO2_METAL
 static HRESULT captureGameFrame(DeviceHandle* device,SurfaceHandle* target) {

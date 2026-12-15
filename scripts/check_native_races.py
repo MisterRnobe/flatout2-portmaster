@@ -194,6 +194,10 @@ def run_case(name, player, output, verify_content=False):
             print(f'{name}: {sum(map(int, counts))} surface objects ({mode})', flush=True)
         hits = text.count('[FO2 CONTENT] rgba ')
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
+        paths = text.count('[FO2 TEXTURE PATH] ')
+        direct = text.count(' path=FTX1')
+        checks['texture paths'] = 0 < paths <= direct <= hits
+        print(f'{name}: {paths} direct texture requests, {direct} FTX1 uploads', flush=True)
         geometry = re.findall(r'\[FO2 MODELS\] frame=\d+ pairs=(\d+) indices_only=(\d+) layered=(\d+)', text)
         pairs, indices, bodies = (sum(int(row[i]) for row in geometry) for i in range(3))
         early = re.findall(r'\[FO2 MODELS\].* early_indices=(\d+) early_vertices=(\d+)', text)

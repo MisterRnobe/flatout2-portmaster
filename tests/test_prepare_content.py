@@ -70,6 +70,49 @@ class AssetsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(folder, pack, 0, pack)
 
+    def test_texture_path_lookup(self):
+        def archive(blob):
+            names = struct.pack('<5I2I2H3H2B', 40, 20, 28, 32, 38, 0, 1, 1, 1,
+                                2, 0x8042, 0x8041, 0, 1)
+            return (struct.pack('<7I', 0x31736662, 0, 92, 1, 1, 68, 0) + names +
+                    struct.pack('<6I', 0, 92, len(blob), len(blob), 0, 1 << 16) + blob)
+
+        header = bytearray(128)
+        struct.pack_into('<4sI', header, 0, b'DDS ', 124)
+        struct.pack_into('<5I', header, 12, 4, 4, 0, 0, 3)
+        header[84:88] = b'DXT1'
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            first, second = folder/'data.bfs', folder/'zoom_platform.bfs'
+            pack = folder/'content'
+            first.write_bytes(archive(header + bytes(range(24))))
+            build(folder, pack, 2)
+            self.assertEqual(check(pack), (2, 0))  # Partial chain, no path.
+            second.write_bytes(archive(b'unsupported asset'))
+            build(folder, pack, 4)
+            self.assertEqual(check(pack), (3, 0))  # Override masks the old path.
+            second.unlink()
+            build(folder, pack, 4)
+            first.unlink()
+            self.assertEqual(check(pack), (4, 0))
+            if sys.platform == 'darwin':
+                exe = folder/'texture'
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_texture_check.cpp'),
+                                '-o', exe], check=True)
+                subprocess.run([exe, pack, 'A\\B'], check=True)
+            data = bytearray(pack.read_bytes())
+            row = list(ENTRY.unpack_from(data, len(data)-ENTRY.size))
+            offset = row[-2]
+            struct.pack_into('<I', data, offset+16, 99)
+            row[-3] = digest(data[offset:offset+row[-1]])
+            ENTRY.pack_into(data, len(data)-ENTRY.size, *row)
+            HEADER.pack_into(data, 0, b'FAC1', 4, digest(data[-4*ENTRY.size:]))
+            pack.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'texture layout'):
+                check(pack)
+            if sys.platform == 'darwin':
+                subprocess.run([exe, pack, '--missing', 'A/B'], check=True)
+
     def test_model_path_lookup(self):
         # One bucket and a two-leaf dictionary encoding the path A/B.
         def archive(blob, child=2):

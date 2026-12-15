@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, model, object_table, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -127,6 +127,26 @@ def check(path):
             elif kind in (VERTICES, INDICES):
                 layouts = ((2, 0),) if kind == INDICES else ((12, 2), (32, 0x112), (36, 0x152))
                 require((a, b) in layouts and len(data) == a*c and digest(data) == source, 'stream')
+            elif kind == TEXTURE_PATH:
+                require(a == b == c == 0 and len(data) >= 24, 'texture path')
+                tag, mode, w, h, levels, length = struct.unpack_from('<4s5I', data)
+                require(tag == b'FTX1' and mode in (1, 3, 5) and
+                        0 < w <= 2048 and 0 < h <= 2048 and not (w & (w-1) or h & (h-1)) and
+                        levels in (1, max(w, h).bit_length()), 'texture layout')
+                pos = 24 + length
+                name = data[24:pos]
+                require(0 < length <= 1023 and len(name) == length and name == name.lower()
+                        and b'\\' not in name and b'\0' not in name and digest(name) == source,
+                        'texture name')
+                for _ in range(levels):
+                    size = ((w+3)//4)*((h+3)//4)*(8 if mode == 1 else 16)
+                    sha = data[pos:pos+32]
+                    pos += 32
+                    require(pos+size <= len(data) and digest(data[pos:pos+size]) == sha and
+                            (RGBA, mode, w, h, sha) in entries, 'texture level')
+                    pos += size
+                    w, h = max(1, w//2), max(1, h//2)
+                require(pos == len(data), 'texture extent')
             elif kind == RGBA:
                 require(a in (1, 3, 5) and 0 < b <= 2048 and 0 < c <= 2048 and len(data) == b*c*4, 'pixels')
             else:
