@@ -1695,10 +1695,34 @@ With `--verify-content`, the impact scenario sets
 `FO2_COMPARE_MODEL_SURFACES=1` to run the original loop and compare every
 byte of its results to the new builder. Rocket uses direct construction.
 Trace output records the mode and row count per table under
-`[FO2 MODEL SURFACES]`. The original CPU loader still handles material and
-stream creation, object hierarchy, and files without a verified table.
+`[FO2 MODEL SURFACES]`. The original CPU loader still handles material creation, the object
+hierarchy and files without a verified table.
 The source byte view is still reconstructed to verify the whole file and
 support fallback.
+
+### Creating model buffers from FAC1 (12.6)
+
+Each verified stream retains its kind, count, stride, layout and payload
+offset in the file view. At 0x58D5E0 the Zoom loader can use these fields
+as the inputs to its vertex or index buffer constructor. The game retains
+ownership of allocation, locking, unlocking, and reference counting. At
+0x58D695 and 0x58D72E the guest adapter copies the complete FAC1 payload
+into the locked buffer in one operation. This skips the 16 KiB reader
+loop. The byte view built for file verification also supplies the data
+for this copy, so no additional stream copy is kept in the catalog.
+
+The adapter checks the current stream slot, remaining count and file
+position before supplying a header. Before copying it also checks kind,
+length and writable destination. Each successful step moves the file
+cursor to the next boundary and invalidates the old read window. If a
+step declines, the original read starts at the same boundary. Pending
+asynchronous work also takes the original path.
+
+With `--verify-content`, impact sets `FO2_COMPARE_MODEL_STREAMS=1` and
+compares the game's reads against the verified bytes before unlock.
+Rocket exercises direct construction. The check requires every stream
+in the opened model files, including both buffer kinds, and compares
+the ordered direct header and payload sizes in the trace.
 
 ### Native material passes on macOS
 

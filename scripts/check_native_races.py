@@ -46,6 +46,7 @@ def run_case(name, player, output, verify_content=False):
             env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
             if name == 'impact':
                 env['FO2_COMPARE_MODEL_SURFACES'] = '1'
+                env['FO2_COMPARE_MODEL_STREAMS'] = '1'
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -89,6 +90,15 @@ def run_case(name, player, output, verify_content=False):
         if name in ('impact', 'rocket'):
             checks['prepared model files'] = files > 0
             mode = 'compare' if name == 'impact' else 'direct'
+            expected = re.findall(r'\[FO2 MODEL FILE\].* streams=(\d+)', text)
+            streams = re.findall(rf'\[FO2 MODEL STREAM\] mode={mode} kind=([12]) bytes=(\d+)', text)
+            checks['model streams'] = (len(expected) == files and len(streams) == sum(map(int, expected))
+                                       and {k for k, _ in streams} == {'1', '2'}
+                                       and 'FAC1 stream payload mismatch' not in text)
+            if mode == 'direct':
+                headers = re.findall(r'\[FO2 MODEL HEADER\] kind=([12]) bytes=(\d+)', text)
+                checks['model stream headers'] = headers == streams
+            print(f'{name}: {len(streams)} streams, {sum(int(b) for _, b in streams)} bytes ({mode})', flush=True)
             counts = re.findall(rf'\[FO2 MODEL SURFACES\] mode={mode} count=(\d+)', text)
             checks['prepared surface objects'] = (len(counts) == files and all(map(int, counts)) and
                                                   'FAC1 surface object mismatch' not in text)

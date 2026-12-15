@@ -648,6 +648,59 @@ def check_matrix_helpers(source):
             raise ValueError('Changed game matrix helper ' + name)
 
 
+def model_streams(source):
+    start, end = 'L_0058D5E0:\n', 'L_0058D756:'
+    if start not in source and 'RECOMP_ENTER(0x0058D1D0u)' not in source:
+        return source
+    declaration = 'extern int fo2_model_stream(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,int);'
+    header = f"""#ifdef __APPLE__
+    {{ {declaration}
+      switch (fo2_model_stream(esp,edi,0,0,0,0)) {{
+      case 1: goto fo2_model_vertices;
+      case 2: goto fo2_model_indices;
+      }} }}
+#endif
+"""
+    # Hook just the loader reads. Keep both game buffer constructors and
+    # their lock/unlock pairs. Preserve arguments across the comparison read.
+    def patch(match):
+        body = match[1]
+        additions = []
+        for kind, label, address, call in ((1, 'vertices', '612', '695'), (2, 'indices', '6E1', '72E')):
+            anchor = f'    eax = MEM32(esp + 0xD4); /* 0x0058D{address}:'
+            additions.append((anchor, f'#ifdef __APPLE__\nfo2_model_{label}:\n#endif\n' + anchor))
+            read = f'    RECOMP_CALL(sub_0054C5A0); /* 0x0058D{call}: call 0x54c5a0 */\n    RECOMP_FLAGS_IN();'
+            wrapped = f"""#ifdef __APPLE__
+    {{ {declaration}
+      const uint32_t target = MEM32(esp + 4), length = MEM32(esp + 8);
+      if (fo2_model_stream(esp + 12,edi,{kind},target,length,1)) {{
+          esp += 12;
+          eax = length;
+      }} else {{
+#endif
+{read}
+#ifdef __APPLE__
+          fo2_model_stream(esp,edi,{kind},target,length,2);
+      }}
+    }}
+#endif"""
+            additions.append((read, wrapped))
+        body = body.removeprefix(header)
+        for anchor, replacement in additions:
+            body = body.replace(replacement, anchor)
+        if hashlib.sha256(body.encode()).hexdigest() != 'ac18c07816a2cf34fe9d8cf43df91f8134c6fd1f649a4075deca1707d00644b6':
+            raise ValueError('Changed model stream loop')
+        for anchor, replacement in additions:
+            if body.count(anchor) != 1:
+                raise ValueError('Missing model stream instruction')
+            body = body.replace(anchor, replacement)
+        return start + header + body + end
+    updated, count = re.subn(re.escape(start) + '(.*?)' + end, patch, source, flags=re.S)
+    if count != 3:
+        raise ValueError('Missing model stream loop')
+    return updated
+
+
 def model_surfaces(source):
     start = '    goto L_0058D890; /* 0x0058D888: jmp 0x58d890 */'
     end = 'L_0058DA06:'
@@ -754,7 +807,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
-        updated = model_surfaces(updated)
+        updated = model_streams(model_surfaces(updated))
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)

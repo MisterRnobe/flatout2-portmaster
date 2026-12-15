@@ -4,7 +4,11 @@
 namespace fo2content {
 struct SurfaceTable {
     uint32_t offset=0,materials=0;
-    struct StreamLayout { uint32_t count,stride,layout; };
+    struct StreamLayout {
+        uint32_t count,stride,layout,type,offset;
+        uint32_t headerSize() const { return type==Vertices ? 20 : 12; }
+        uint32_t size() const { return count*stride; }
+    };
     std::vector<StreamLayout> streams;
     std::vector<Surface> surfaces;
 };
@@ -37,11 +41,16 @@ inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed,SurfaceTable*
     auto split=residual.begin()+36+prefix;
     out.insert(out.end(),residual.begin()+36,split);
     word(model->streams.size());
+    SurfaceTable result;
     for (const auto& stream:model->streams) {
         word(stream.type==Vertices ? 1 : 2);
         word(0);
         word(stream.count);
         if (stream.type==Vertices) { word(stream.stride); word(stream.layout); }
+        // Keep offsets into the verified file view, without retaining a
+        // second copy of the FAC1 payloads or pointers into a moving vector.
+        if (table) result.streams.push_back({stream.count,stream.stride,stream.layout,
+                                             stream.type,uint32_t(out.size())});
         out.insert(out.end(),stream.bytes.begin(),stream.bytes.end());
     }
     word(model->surfaces.size());
@@ -57,9 +66,9 @@ inline Bytes modelFile(Pack& pack,uint32_t raw,const Bytes& packed,SurfaceTable*
     out.insert(out.end(),split,residual.end());
     if (pack.fingerprint(out.data(),out.size())!=source) return {};
     if (table) {
-        SurfaceTable result{offset,model->materialCount,{},std::move(model->surfaces)};
-        for (const auto& stream:model->streams)
-            result.streams.push_back({stream.count,stream.stride,stream.layout});
+        result.offset=offset;
+        result.materials=model->materialCount;
+        result.surfaces=std::move(model->surfaces);
         *table=std::move(result);
     }
     return out;

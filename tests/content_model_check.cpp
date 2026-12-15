@@ -185,6 +185,23 @@ int main(int argc,char** argv) {
         assert(modelFile(pack,original.size(),packed,&table)==original);
         assert(table.materials && !table.streams.empty() && !table.surfaces.empty());
         assert(table.offset+48*table.surfaces.size()<=original.size());
+        size_t next=0;
+        for (const auto& spec:table.streams) {
+            assert(spec.offset>=spec.headerSize());
+            const size_t start=spec.offset-spec.headerSize();
+            assert(!next || start==next);
+            next=spec.offset+spec.size();
+            assert(next<=original.size());
+            uint32_t header[5]{};
+            std::memcpy(header,original.data()+start,spec.headerSize());
+            assert(!header[1] && header[2]==spec.count);
+            if (spec.type==Vertices) {
+                assert(header[0]==1 && header[3]==spec.stride && header[4]==spec.layout);
+            } else {
+                assert(spec.type==Indices && header[0]==2 && spec.stride==2 && !spec.layout);
+            }
+        }
+        assert(next+4==table.offset);
         size_t pos=table.offset;
         for (const auto& surface:table.surfaces) {
             assert(surface.material<table.materials);

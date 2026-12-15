@@ -7,6 +7,16 @@ struct PreparedModelFile {
     fo2content::SurfaceTable table;
 };
 std::map<uint32_t,PreparedModelFile> preparedFiles;
+
+bool pendingModelIO() {
+    const auto manager=read32(0x8da72c);
+    return manager && read32(manager+0x58)!=read32(manager+0x5c);
+}
+void advanceModelFile(uint32_t file,uint32_t end) {
+    write32(file+0x4008,end);
+    write32(file+0x402c,0);
+    write32(file+0x4030,0);
+}
 }
 #endif
 extern "C" int fo2_model_window(uint32_t file,int closing) {
@@ -35,7 +45,8 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
         if (data.bytes.empty()) return 0;
         it=preparedFiles.emplace(file,std::move(data)).first;
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u\n",offset,packed,raw);
+            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu\n",
+                         offset,packed,raw,it->second.table.streams.size());
     }
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.bytes;
@@ -45,6 +56,61 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
     write32(file+0x402c,count);
     write32(file+0x4030,0);
     return 1;
+#else
+    return 0;
+#endif
+}
+
+// Use the original allocation, lock and unlock calls. Phase 0 supplies
+// constructor inputs, 1 fills a locked buffer and 2 checks an original read.
+extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
+                                uint32_t dest,uint32_t length,int phase) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    static const bool compare=std::getenv("FO2_COMPARE_MODEL_STREAMS")!=nullptr;
+    if (compare!=(phase==2)) return 0;
+    std::lock_guard<MachineMutex> guard(machine);
+    const auto file=read32(stack+0x4c);
+    auto it=preparedFiles.find(file);
+    if (it==preparedFiles.end() || (!compare && pendingModelIO())) return 0;
+    const auto& model=it->second;
+    const auto base=read32(stack+0x24);
+    constexpr uint32_t step=sizeof(fo2guest::ModelStream);
+    if (!base || row<base || (row-base)%step || read32(stack+0xc4)!=0x20000) return 0;
+    const auto index=(row-base)/step;
+    const auto& specs=model.table.streams;
+    if (index>=specs.size() || read32(stack+0x1c)!=specs.size()-index) return 0;
+    const auto& spec=specs[index];
+    const uint32_t type=spec.type==fo2content::Vertices ? 1 : 2;
+    const auto position=read32(file+0x4008);
+    if (!phase) {
+        if (position!=spec.offset-spec.headerSize()) return 0;
+        write32(stack+0x10,type);
+        write32(stack+0xd0,0);
+        write32(stack+0xd4,spec.count);
+        if (type==1) {
+            write32(stack+0xd8,spec.stride);
+            write32(stack+0xdc,spec.layout);
+        }
+        advanceModelFile(file,spec.offset);
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL HEADER] kind=%u bytes=%u\n",type,spec.size());
+        return type;
+    }
+    const auto end=spec.offset+spec.size();
+    if (type!=kind || length!=spec.size() || position!=(compare ? end : spec.offset) ||
+        !dest || !memory->writable(dest,length)) return 0;
+    const auto* src=model.bytes.data()+spec.offset;
+    if (compare) {
+        if (std::memcmp(ptr(dest,length),src,length))
+            throw GuestStop("FAC1 stream payload mismatch");
+    } else {
+        std::memcpy(ptr(dest,length),src,length);
+        advanceModelFile(file,end);
+    }
+    if (std::getenv("FO2_CONTENT_TRACE"))
+        std::fprintf(stderr,"[FO2 MODEL STREAM] mode=%s kind=%u bytes=%u\n",
+                     compare ? "compare" : "direct",type,length);
+    return !compare;
 #else
     return 0;
 #endif
@@ -74,8 +140,7 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
     if (after) dest-=size;
     if (!dest || !memory->writable(dest,size)) return 0;
     // The guest read helper drains outstanding asynchronous work first.
-    const auto manager=read32(0x8da72c);
-    if (!after && manager && read32(manager+0x58)!=read32(manager+0x5c)) return 0;
+    if (!after && pendingModelIO()) return 0;
     std::vector<fo2guest::ModelStream> live(table.streams.size());
     std::memcpy(live.data(),ptr(streams,live.size()*20),live.size()*20);
     for (size_t j=0;j<live.size();++j) {
@@ -100,9 +165,7 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
         std::memcpy(ptr(dest,size),rows.data(),size);
         // Discard any remaining bytes from the old window. The next refill
         // starts at the object table, even when surfaces span several blocks.
-        write32(file+0x4008,end);
-        write32(file+0x402c,0);
-        write32(file+0x4030,0);
+        advanceModelFile(file,end);
         write32(stack+0x18,count);
         write32(stack+0x1c,0);
         write32(stack+0x20,rows.back().topology);
