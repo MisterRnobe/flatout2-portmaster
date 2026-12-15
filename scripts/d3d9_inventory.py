@@ -54,8 +54,12 @@ def race_windows(text):
     windows = [i for i in range(complete)
                if 'frontend' not in phases[i * 120:(i + 1) * 120]]
     totals = {}
-    for tag, field in [('STATE', 'direct'), ('STATE', 'blocks'), ('MATERIAL PASS', 'packets'),
-                       ('RESOURCES', 'locks'), ('SURFACES', 'targets')]:
+    fields = [('STATE', 'direct'), ('STATE', 'blocks'), ('MATERIAL PASS', 'packets'),
+              ('RESOURCES', 'locks'), ('SURFACES', 'targets')]
+    # Older captures predate native material snapshots.
+    if re.search(r'\[FO2 MATERIAL PASS\].*?\b(?:captures|restores)=', text):
+        fields.extend([('MATERIAL PASS', 'captures'), ('MATERIAL PASS', 'restores')])
+    for tag, field in fields:
         values = re.findall(r'\[FO2 ' + tag + r'\].*?\b' + field + r'=(\d+)', text)
         # A log may end during the next Present. Never align missing rows by guesswork.
         if len(values) != complete:

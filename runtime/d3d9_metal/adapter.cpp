@@ -3271,6 +3271,35 @@ fo2render::StateSnapshot* backendSnapshot(GraphicsObject* raw) {
   auto* block=dynamic_cast<fo2metal::StateBlock*>(raw);
   return block ? &block->snapshot : nullptr;
 }
+// Packed materials leave shaders bound. Save only the contiguous texture
+// slots and sampler keys selected by the material compiler.
+struct fo2render::MaterialBindings {
+  struct Slot {
+    std::shared_ptr<fo2metal::TextureData> texture;
+    std::array<DWORD,materialSamplerKeys> sampler;
+  };
+  std::vector<Slot> slots;
+};
+fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots) {
+  if (!slots || slots>16) throw std::invalid_argument("Invalid material texture count");
+  return new fo2render::MaterialBindings{std::vector<fo2render::MaterialBindings::Slot>(slots)};
+}
+void backendDestroyMaterialBindings(fo2render::MaterialBindings* saved) { delete saved; }
+void backendMaterialBindings(fo2render::CommandContext* context,fo2render::MaterialBindings* saved,bool restore) {
+  auto& state=static_cast<fo2metal::RenderContext*>(context)->state;
+  for (unsigned i=0;i<saved->slots.size();++i) {
+    auto& slot=saved->slots[i];
+    if (!restore) {
+      slot.texture=state.textures[i];
+      std::copy_n(state.ss[i].begin()+1,slot.sampler.size(),slot.sampler.begin());
+    } else {
+      for (unsigned k=1;k<=slot.sampler.size();++k)
+        if (state.ss[i][k]!=slot.sampler[k-1]) state.samplerValue(i,k,slot.sampler[k-1]);
+      state.textureSlot(i,std::move(slot.texture));
+    }
+  }
+}
+
 void backendStateBlock(fo2render::CommandContext* device,fo2render::StateSnapshot* raw,
                        fo2render::BlockAction action,fo2render::StateScope scope) {
   using A=fo2render::BlockAction;
@@ -4251,6 +4280,27 @@ int fo2CheckMetalAdapter() {
     if (resource->GetLevelCount()!=4) throw std::runtime_error("Cube mip count mismatch");
     std::puts("[Metal check] Native pipeline recording, partial restore and cube creation passed");
     auto& bindings=static_cast<Device*>(raw)->state;
+    {
+      auto* context=backendCommandContext(raw);
+      std::unique_ptr<MaterialBindings,decltype(&backendDestroyMaterialBindings)> saved(
+          backendCreateMaterialBindings(4),backendDestroyMaterialBindings);
+      check(backendBindTexture(raw,3,cube));
+      backendMaterialBindings(context,saved.get(),false);
+      check(backendBindTexture(raw,3,nullptr));
+      check(backendSamplerState(raw,3,D3DSAMP_SRGBTEXTURE,1));
+      check(backendSamplerState(raw,4,D3DSAMP_SRGBTEXTURE,1));
+      backendMaterialBindings(context,saved.get(),true);
+      if (!bindings.sampled[3].image || live.srgbMask!=16)
+        throw std::runtime_error("Partial material restore changed adjacent sampler");
+      check(backendBindTexture(raw,3,nullptr));
+      check(backendSamplerState(raw,4,D3DSAMP_SRGBTEXTURE,0));
+      backendMaterialBindings(context,saved.get(),false);
+      check(backendBindTexture(raw,3,cube));
+      backendMaterialBindings(context,saved.get(),true);
+      if (bindings.sampled[3].image || live.srgbMask)
+        throw std::runtime_error("Material recapture retained stale texture");
+      std::puts("[Metal check] Material texture and sampler restore passed");
+    }
     auto first=adopt(new VertexBuffer(64,0,0,D3DFMT_VERTEXDATA,D3DPOOL_MANAGED));
     auto second=adopt(new VertexBuffer(128,0,0,D3DFMT_VERTEXDATA,D3DPOOL_MANAGED));
     auto index=adopt(new IndexBuffer(32,0,0,D3DFMT_INDEX32,D3DPOOL_MANAGED));

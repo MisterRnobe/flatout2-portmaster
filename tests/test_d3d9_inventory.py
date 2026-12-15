@@ -56,6 +56,11 @@ class InventoryTest(unittest.TestCase):
         frames, totals = race_windows('\n'.join(rows))
         self.assertEqual(frames, 120)
         self.assertEqual(totals, dict(direct=360, blocks=10, packets=20, locks=30, targets=40))
+        native = '\n'.join(rows).replace('packets=20', 'packets=20 captures=8 restores=8')
+        _, counts = race_windows(native)
+        self.assertEqual((counts['captures'], counts['restores']), (8, 8))
+        with self.assertRaisesRegex(ValueError, 'MATERIAL PASS'):
+            race_windows(native.replace(' restores=8', '', 1))
         with self.assertRaisesRegex(ValueError, 'STATE'):
             race_windows('\n'.join(rows).replace('[FO2 STATE] direct=240', 'missing'))
 

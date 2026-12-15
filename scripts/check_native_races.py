@@ -190,6 +190,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
         frames, calls, _ = summarize(text.splitlines())
         samples, totals = race_windows(text)
         checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
+        checks['material bindings'] = 0 < totals.get('captures', 0) == totals.get('restores')
         if audit_graphics in ('player', 'registers'):
             checks['vertex registers'] = check_registers(text, name == 'stunt', audit_graphics == 'registers')
             if audit_graphics == 'player' and name == 'stunt':

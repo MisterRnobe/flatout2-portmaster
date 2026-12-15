@@ -9,6 +9,8 @@ namespace fo2render {
 // Backend-owned objects. Commands borrow them until ordered retirement.
 struct CommandContext {};
 struct StateSnapshot {};
+struct MaterialBindings;
+inline constexpr unsigned materialSamplerKeys=12;
 
 }
 struct BackendPipelineResource {
@@ -31,6 +33,9 @@ void backendPresent(fo2render::CommandContext*);
 void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);
 void backendSubmit(fo2render::CommandContext*,const fo2render::DrawPacket&,const void* vertices=nullptr,const void* indices=nullptr);
 void backendMaterialPass(fo2render::CommandContext*,const fo2render::MaterialPass&);
+fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots);
+void backendDestroyMaterialBindings(fo2render::MaterialBindings*);
+void backendMaterialBindings(fo2render::CommandContext*,fo2render::MaterialBindings*,bool restore);
 void backendStateBlock(fo2render::CommandContext*,fo2render::StateSnapshot*,fo2render::BlockAction,
                        fo2render::StateScope scope=fo2render::StateScope::All);
 bool fo2DrawScene(fo2render::CommandContext*,const fo2scene::Submission&);

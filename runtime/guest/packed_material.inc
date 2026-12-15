@@ -1,8 +1,6 @@
 // The guest wrapper calls the same small loader interface, but a resolved
 // program pair never needs a guest effect, technique or parameter object.
-static constexpr uint32_t blockOffset=formatOffset+EffectLayout::formatCapacity;
-
-static constexpr uint32_t rowOffset=blockOffset+4;
+static constexpr uint32_t rowOffset=formatOffset+EffectLayout::formatCapacity;
 
 static void packedReference(uint32_t handle,bool release) {
     if (!handle || fo2ResourceRef(handle,release)) return;
@@ -11,8 +9,7 @@ static void packedReference(uint32_t handle,bool release) {
 }
 
 static void packedCommand(unsigned method,std::initializer_list<uint32_t> args) {
-    const bool block=method==4 || method==5 || method==60 || method==61;
-    if (block ? fo2QueueBlock(method,args.begin()) : fo2QueueState(method,args.begin())) return;
+    if (fo2QueueState(method,args.begin())) return;
     // Recording and synchronous diagnostics can disable the direct queue.
     const auto kind=fo2_descriptor_kind(read32(*args.begin()));
     if (callGuest(fo2_method_token(kind,method),args))
@@ -25,12 +22,11 @@ static void releasePackedMaterial(GameMaterial& material) {
         packedReference(texture,true);
         texture=0;
     }
-    packedReference(material.block,true);
+    material.bindings.reset();
     packedReference(effect.vertex.program,true);
     packedReference(effect.pixel.program,true);
     effect.vertex={};
     effect.pixel={};
-    material.block=0;
     material.active=false;
 }
 
@@ -47,18 +43,7 @@ static void preparePackedMaterial(uint32_t proxy,GameMaterial& material) {
     }
     effect.link(true,vs);
     effect.link(false,ps);
-    // The PC Begin sites use flag 2 (leave shaders bound). The selected
-    // state blocks overlap on textures. One snapshot covers their union.
-    const auto device=material.device;
-    if (programs.textures) {
-        packedCommand(60,{device});
-        for (unsigned i=0;i<programs.textures;++i) {
-            packedCommand(65,{device,i,0});
-            for (unsigned key=1;key<=12;++key) packedCommand(69,{device,i,key,0});
-        }
-        packedCommand(61,{device,proxy+blockOffset});
-        material.block=read32(proxy+blockOffset);
-    }
+    if (programs.textures) material.bindings.reset(backendCreateMaterialBindings(programs.textures));
     if (std::getenv("FO2_D3DX_TRACE"))
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","native object=%x textures=%u",proxy,programs.textures);
 }
@@ -83,7 +68,8 @@ extern "C" void fo2_capture_material(uint32_t proxy) {
     auto& material=gameMaterials.at(proxy);
     if (material.active) throw GuestStop("Overlapping material capture "+hex(proxy));
     preparePackedMaterial(proxy,material);
-    if (material.block) packedCommand(4,{material.block});
+    if (material.bindings)
+        fo2MaterialBindings(material.device,material.bindings.get(),material.programs.textures,false);
     material.active=true;
 }
 
@@ -118,6 +104,7 @@ extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
 extern "C" void fo2_restore_material(uint32_t proxy) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active) throw GuestStop("Inactive material restore "+hex(proxy));
-    if (material.block) packedCommand(5,{material.block});
+    if (material.bindings)
+        fo2MaterialBindings(material.device,material.bindings.get(),material.programs.textures,true);
     material.active=false;
 }

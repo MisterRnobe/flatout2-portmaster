@@ -176,7 +176,7 @@ struct RegisterProbe {
     fo2guest::EffectRegisters bank{};
 };
 thread_local RegisterProbe registerProbe;
-struct PassStats { unsigned packets=0,fields=0,barriers=0; };
+struct PassStats { unsigned packets=0,fields=0,barriers=0,captures=0,restores=0; };
 PassStats passStats;
 void flushMaterialWrites(bool barrier=false) {
     auto p=pendingPass;
@@ -377,6 +377,9 @@ void exec(const Cmd& c){
     }
     case OpMaterialPass:
         backendMaterialPass(c.context,*static_cast<const fo2render::MaterialPass*>(c.p0));
+        break;
+    case OpMaterialBindings:
+        backendMaterialBindings(c.context,static_cast<fo2render::MaterialBindings*>(c.obj2),c.detail!=0);
         break;
     case OpStateBlock: {
         const auto action=fo2render::BlockAction(c.detail);
@@ -1326,8 +1329,8 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 STATE] direct=%u textures=%u constants=%u programs=%u pipeline=%u legacy=%u blocks=%u directBlocks=%u cached=%u reads=%u noTable=%u noSlot=%u tableHits=%u tableMisses=%u otherHandles=%u\n",
             stateStats.direct,stateStats.texture,stateStats.constants,stateStats.program,stateStats.pipeline,stateStats.legacy,stateStats.blocks,stateStats.directBlocks,stateStats.cached,stateStats.reads,
             stateStats.noTable,stateStats.noSlot,stateStats.tableHits,stateStats.tableMisses,stateStats.otherHandles);
-        std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u\n",
-                     passStats.packets,passStats.fields,passStats.barriers);
+        std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u captures=%u restores=%u\n",
+                     passStats.packets,passStats.fields,passStats.barriers,passStats.captures,passStats.restores);
         std::fprintf(stderr,"[FO2 REGISTERS] transforms=%u vector=%u rejected=%u verified=%u mismatch=%u stunt=%u\n",
                      registerStats.transforms,registerStats.vector,registerStats.rejected,
                      registerStats.verified,registerStats.mismatch,registerStats.stunt);
@@ -1375,6 +1378,7 @@ bool queueLastRelease(uint32_t handle,Object& object) {
     if (object.references!=1) return false;
     switch (object.kind) {
     case Kind::StateBlock: blockViewports.erase(handle);break;
+    case Kind::VertexShader: case Kind::PixelShader:
     case Kind::Declaration: case Kind::D3D9:break;
     case Kind::Surface: case Kind::Texture: case Kind::Cube:
     case Kind::VertexBuffer: case Kind::IndexBuffer:
@@ -1484,6 +1488,7 @@ uint64_t fo2ResourceRef(uint32_t handle,bool release) {
     if (!o || !o->descriptor || !o->references) return 0;
     const bool surface=o->kind==Kind::Surface;
     switch (o->kind) {
+    case Kind::VertexShader:case Kind::PixelShader:
     case Kind::Device:case Kind::D3D9:case Kind::StateBlock:case Kind::Declaration:
     case Kind::Surface:case Kind::Texture:case Kind::Cube:
     case Kind::VertexBuffer:case Kind::IndexBuffer:break;

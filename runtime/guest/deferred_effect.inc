@@ -1,7 +1,9 @@
 // Only GPU resources are deferred. The game sees a small loader interface
 // and all state belongs to this material for the lifetime of the proxy.
 struct GameMaterial {
-    uint32_t device=0,block=0;
+    uint32_t device=0;
+    std::unique_ptr<fo2render::MaterialBindings,decltype(&fo2ReleaseMaterialBindings)>
+        bindings{nullptr,fo2ReleaseMaterialBindings};
     uint8_t textures=0;
     bool active=false;
     std::array<uint32_t,4> bound{};

@@ -72,12 +72,32 @@ tail after the last 120-frame report. The comparison checks the source
 address, range, bytes, return registers and stack. Both runs reported
 zero strict draw drops.
 
+## Native material bindings and shader retirement
+
+After migrating packed material bindings, all four macOS scenarios
+recorded zero indirect dispatches in both phases with material verification
+enabled. Each run verified the Box4 shader. No general state block
+operations appeared in the complete producer intervals.
+
+| Scenario | Race frames | Frontend frames | Sampled race frames | Captures | Restores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1194 | 601 | 960 | 112302 | 112302 |
+| Derby | 1071 | 377 | 960 | 53821 | 53821 |
+| Impact | 1083 | 379 | 960 | 55827 | 55827 |
+| Stunt | 1076 | 371 | 960 | 90240 | 90240 |
+
+The paired commands still run on the render thread. A capture saves
+texture storage and sampler keys 1–12. A restore leaves programs, geometry,
+shader constants and unrelated texture slots alone. The counters cover
+only whole race intervals. General state blocks remain available to other
+guest callers, diagnostic tests and the offline compiler.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
   Unhandled cases can still execute the original loop. Compare capture
   attempts, queued draws and strict drops before retiring each loop.
-- The material producer still collects shader constants and state blocks.
+- The material producer still submits individual shader and sampler writes.
   Move each input into the scene submission that consumes it. Verify draw
   ordering, shader selection and visible results before removing its writer.
 - Dynamic buffer locks, texture uploads and target changes still depend

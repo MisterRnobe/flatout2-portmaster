@@ -1047,7 +1047,7 @@ int fo2CheckMetalBridgeResetCPU(){
         checkRefs(parentHandle);
         if (rt::asyncBuffersOn()) {
             for (auto kind:{Kind::Surface,Kind::Texture,Kind::Cube,Kind::VertexBuffer,Kind::IndexBuffer,
-                            Kind::StateBlock,Kind::Declaration,Kind::D3D9}) {
+                            Kind::StateBlock,Kind::Declaration,Kind::VertexShader,Kind::PixelShader,Kind::D3D9}) {
                 const auto before=retired.load();
                 auto* temporary=new CounterObject(retired);
                 const auto h=wrap(temporary,kind);
@@ -1647,6 +1647,43 @@ uint32_t fo2CreatePackedShader(bool vertex,const std::vector<uint32_t>& code) {
     }
     PixelShaderHandle* shader=nullptr;
     return backendCreatePixelShader(code.data(),&shader) ? 0 : wrap(shader,Kind::PixelShader);
+}
+
+void fo2ReleaseMaterialBindings(fo2render::MaterialBindings* saved) {
+    if (!rt::running.load()) return backendDestroyMaterialBindings(saved);
+    rt::Cmd c{};
+    c.op=rt::OpRelease;
+    c.obj=saved;
+    c.retire=[](void* p){backendDestroyMaterialBindings(static_cast<fo2render::MaterialBindings*>(p));};
+    rt::push(c);
+}
+
+void fo2MaterialBindings(uint32_t device,fo2render::MaterialBindings* saved,unsigned slots,bool restore) {
+    if (!sceneDeviceCurrent(device)) {
+        // The synchronous player has no producer shadow or FIFO.
+        rt::runOnRenderThread([&]{
+            std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+            auto it=objects.find(device);
+            if (it==objects.end() || it->second.kind!=Kind::Device)
+                throw std::runtime_error("Missing material device");
+            backendMaterialBindings(backendCommandContext(it->second.native),saved,restore);
+        });
+        return;
+    }
+    if (restore) {
+        // Only these bindings are changed behind the producer's shadow.
+        for (unsigned i=0;i<slots;++i) {
+            rt::shadow->texValid[i]=false;
+            std::fill_n(rt::shadow->ssValid[i]+1,fo2render::materialSamplerKeys,false);
+        }
+        ++rt::passStats.restores;
+    } else ++rt::passStats.captures;
+    rt::Cmd c{};
+    c.op=rt::OpMaterialBindings;
+    c.context=rt::commandContext;
+    c.obj2=saved;
+    c.detail=restore;
+    rt::push(c);
 }
 
 bool fo2QueueBlock(uint32_t method,const uint32_t* args) {

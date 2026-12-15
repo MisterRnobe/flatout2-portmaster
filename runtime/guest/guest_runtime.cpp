@@ -145,6 +145,10 @@ uint32_t g_icall_trace_idx, g_icall_count;
 extern uint32_t g_cpuid_edx1;   // the lifted code's CPUID leaf 1 EDX (recomp_types.h; guest_kernel.inc, cpuidMaskInit)
 }
 
+namespace fo2render { struct MaterialBindings; }
+fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned);
+void fo2ReleaseMaterialBindings(fo2render::MaterialBindings*);
+void fo2MaterialBindings(uint32_t,fo2render::MaterialBindings*,unsigned,bool);
 uint64_t fo2ResourceRef(uint32_t,bool);
 bool fo2QueueState(uint32_t,const uint32_t*);
 bool fo2QueueBlock(uint32_t,const uint32_t*);
