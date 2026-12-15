@@ -40,8 +40,8 @@ class ModelParserTest(unittest.TestCase):
         exports = r'void sub_(0058[0-9A-F]{4})\(void\) \{'
         self.assertEqual(re.findall(exports, source), re.findall(exports, direct))
         body = direct.split('static void fo2_construct_model(')[1].split('void sub_0058E28E(')[0]
-        self.assertEqual(body.count('RECOMP_CALL(sub_0054C5A0)'), 8)
-        self.assertEqual(body.count('fo2_model_require_word(esp,'), 8)
+        self.assertEqual(body.count('RECOMP_CALL(sub_0054C5A0)'), 7)
+        self.assertEqual(body.count('fo2_model_require_word(esp,'), 7)
         self.assertNotIn('RECOMP_CALL(sub_0058D100)', body)
         self.assertNotIn('L_0058D890:', body)
         self.assertIn('default: fo2_model_failure(entry);', body)
@@ -50,7 +50,10 @@ class ModelParserTest(unittest.TestCase):
         self.assertEqual(body.count('fo2_model_build_materials(esp,'), 1)
         self.assertNotIn('fo2_model_material(esp, lengths)', body)
         self.assertNotIn('0x0058D544:', body)
-        self.assertIn('fo2_model_node(esp,MEM32(ebp + 8),2,0,&length)', body)
+        self.assertNotIn('fo2_model_node(', body)
+        self.assertNotIn('0x0058DEDC:', body)
+        for kind in range(3):
+            self.assertIn(f'fo2_model_build_nodes(esp,MEM32(ebp + 8),{kind});', body)
         self.assertIn('fo2_model_build_streams(esp,MEM32(ebp + 8),0)', body)
         self.assertIn('fo2_model_build_streams(esp,MEM32(ebp + 8),edi)', body)
         for address in ('D59A','D649','D669','D69E','D6F9','D719','D72E'):
@@ -68,11 +71,16 @@ class ModelParserTest(unittest.TestCase):
         opened = '[FO2 MODEL FILE] raw=9 streams=3 materials=5 nodes=1,1,1\n'
         materials = '[FO2 MODEL BUILD] materials=5\n'
         streams = '[FO2 MODEL BUILD] streams=3\n'
+        nodes = ''.join(f'[FO2 MODEL BUILD] nodes={kind} count=1\n' for kind in range(3))
         self.assertTrue(check_model_builds(opened, True))
-        self.assertTrue(check_model_builds((opened+materials+streams)*2, False))
+        self.assertFalse(check_model_builds(opened+materials+streams, False))
+        self.assertFalse(check_model_builds(opened+materials+streams+nodes.replace('count=1', 'count=2'), False))
+        self.assertTrue(check_model_builds(opened.replace('1,1,1','1,1,0')+materials+streams+
+                                          nodes.split('[FO2 MODEL BUILD] nodes=2')[0], False))
+        self.assertTrue(check_model_builds((opened+materials+streams+nodes)*2, False))
         self.assertFalse(check_model_builds(opened+materials+streams, True))
         for bad in ('', materials, streams+materials, materials+streams.replace('3', '4')):
-            self.assertFalse(check_model_builds(opened+bad, False))
+            self.assertFalse(check_model_builds(opened+bad+nodes, False))
 
     def test_version_hook(self):
         unit = Path(__file__).resolve().parents[1] / 'work/gen/recomp_0023.c'

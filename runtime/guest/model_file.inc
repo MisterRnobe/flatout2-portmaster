@@ -399,9 +399,17 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
                 throw GuestStop("FAC1 node name or transform mismatch");
             if (kind==1) {
                 if (read32(dest+0x108)!=row.refs.size()) throw GuestStop("FAC1 mesh size mismatch");
-                for (size_t j=0;j<row.refs.size();++j)
-                    if (read32(dest+0xf0+8*j)!=read32(root+0x14)+60*row.refs[j])
-                        throw GuestStop("FAC1 mesh link mismatch");
+                float step;
+                std::memcpy(&step,ptr(0x67dbe8,4),4);
+                for (uint32_t j=0;j<row.refs.size();++j) {
+                    const auto group=read32(root+0x14)+60*row.refs[j];
+                    const float distance=float(double(j)*step);
+                    if (read32(dest+0xf0+8*j)!=group ||
+                        std::memcmp(ptr(dest+0xf4+8*j,4),&distance,4))
+                        throw GuestStop("FAC1 mesh link or distance mismatch");
+                    if (!j && std::memcmp(ptr(dest+0x14,40),ptr(group+8,40),40))
+                        throw GuestStop("FAC1 mesh bounds mismatch");
+                }
             }
         }
     }
@@ -413,3 +421,5 @@ extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
     return 0;
 #endif
 }
+
+#include "model_nodes.inc"

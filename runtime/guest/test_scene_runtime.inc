@@ -124,10 +124,33 @@ static void testSceneAiLifted(){
 }
 #endif
 static void fo2SceneInputTick(){
-    if(!fo2SceneMode())return;static unsigned ticks=0;if(++ticks%500||ticks>6000)return;
+    if(!fo2SceneMode())return;
+    static const bool damage=std::getenv("FO2_SCENE_DAMAGE")!=nullptr;
+    static unsigned ticks=0;
+    if(++ticks%(damage ? 25 : 500)||ticks>6000)return;
     auto field=[](uint32_t p,uint32_t offset){return p&&p<=UINT32_MAX-offset-4&&memory->readable(p+offset,4)?read32(p+offset):0u;};
     const auto race=field(0x696dc8,0),begin=field(race,0x14),end=field(race,0x18);
     if(!begin||end<begin||end-begin!=32)return;
+    if(damage){
+      // Sample the physics owner and parent pointer on the game thread.
+      // No RT pass or extra draw submissions are needed.
+      unsigned loose=0,released=0;
+      for(unsigned i=0;i<8;++i){
+        const auto car=field(field(begin,i*4),0x33c);
+        const auto first=field(car,0x1bec),last=field(car,0x1bf0);
+        if(!first||last<first||last-first>128*4||(last-first)%4)continue;
+        for(auto at=first;at<last;at+=4){
+          const auto part=field(at,0),node=field(part,0x2b0);
+          if(!node||field(part,0xfc)!=car||node>UINT32_MAX-0xc4||
+             !memory->readable(node+0xc0,4)||field(node,0xc0))continue;
+          const auto state=field(part,0x10);
+          loose+=state==1;
+          released+=state==2;
+        }
+      }
+      std::printf("[FO2 SCENE DAMAGE] tick=%u loose=%u released=%u\n",ticks,loose,released);
+      if(ticks%500)return;
+    }
     unsigned humans=0;for(unsigned i=0;i<8;++i){const auto player=field(begin,i*4);if(field(player,0x36c)!=1)continue;
       ++humans;const auto car=field(player,0x33c);float controls[5]{};
       if(car&&car<=UINT32_MAX-0x1e08&&memory->readable(car+0x1df4,20))std::memcpy(controls,ptr(car+0x1df4,20),20);

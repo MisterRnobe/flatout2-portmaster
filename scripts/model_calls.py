@@ -50,15 +50,22 @@ L_0058D5E0:
     # The direct adapters jump past these blocks. A declined adapter must
     # stop before any allocations or file reads can resume with stale data.
     cut('    goto L_0058D890; /* 0x0058D888:', 'L_0058DA06:', 'D888')
-    for first, last in [('DA9E','DB91'), ('DBB0','DBC1'), ('DDE0','DEAC'),
-                        ('DEF5','DF06'), ('E0CA','E1A6')]:
-        cut('    PUSH32(esp, 4); /* 0x0058'+first+':',
-            '// FAC1 node begin\n#ifdef __APPLE__\nfo2_node_'+last+':', first)
+    # Zoom allocates and initializes the arrays. C++ fills each section
+    # from the validated index, including all links and mesh group counts.
+    for kind, first, last in [(0,'DA94','DCA2'), (1,'DD60','DFF5'), (2,'E072','E22C')]:
+        i = body.index('L_0058'+first+':')
+        j = body.index('L_0058'+last+':', i)
+        labels = 'L_0058'+first+':\n'
+        if kind == 0:
+            # Secondary entries inside vector growth can reconstruct the
+            # current group from the immutable table and reuse its storage.
+            labels += 'L_0058DBB0:\nL_0058DBF5:\nL_0058DC45:\n'
+        call = f'fo2_model_build_nodes(esp,MEM32(ebp + 8),{kind});'
+        body = body[:i] + labels + bridge(call) + body[j:]
 
-    # Keep the asynchronous I/O drain in the eight scalar call sites.
-    # Require the verified scalar path even without FO2_STRICT_MODELS.
+    # Keep the asynchronous I/O drain in the seven scalar call sites.
     words = re.findall(r'RECOMP_CALL\(sub_0054C5A0\); /\* 0x0058(....):', body)
-    if words != ['D21E','D28B','D57D','D7F2','DA12','DCAE','DEDC','E001']:
+    if words != ['D21E','D28B','D57D','D7F2','DA12','DCAE','E001']:
         raise ValueError('Unexpected model read sites')
     for word in words:
         read = f'    RECOMP_CALL(sub_0054C5A0); /* 0x0058{word}: call 0x54c5a0 */\n    RECOMP_FLAGS_IN();'
@@ -93,6 +100,7 @@ L_0058D5E0:
             'extern void fo2_model_require_word(uint32_t,uint32_t);\n'
             'extern void fo2_model_build_materials(uint32_t,uint32_t);\n'
             'extern void fo2_model_build_streams(uint32_t,uint32_t,uint32_t);\n'
+            'extern void fo2_model_build_nodes(uint32_t,uint32_t,unsigned);\n'
             'static void fo2_construct_model(uint32_t entry) {' + body + '\n}\n\n' +
             '\n'.join(wrappers) + '\n\n' + end + tail)
 

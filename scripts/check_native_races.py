@@ -39,8 +39,13 @@ def check_model_parser(text, files, reference):
 def check_model_builds(text, reference):
     expected = re.findall(r'\[FO2 MODEL FILE\].* streams=(\d+) materials=(\d+)', text)
     built = re.findall(r'\[FO2 MODEL BUILD\] (materials|streams)=(\d+)', text)
+    nodes = re.findall(r'\[FO2 MODEL FILE\].* nodes=(\d+),(\d+),(\d+)', text)
+    sections = re.findall(r'\[FO2 MODEL BUILD\] nodes=(\d+) count=(\d+)', text)
     if reference:
-        return not built
+        return not built and not sections
+    if len(nodes) != len(expected) or sections != [(str(k), n) for row in nodes
+                                                    for k, n in enumerate(row) if int(n)]:
+        return False
     return bool(expected) and built == [row for streams, materials in expected
                                         for row in (('materials', materials), ('streams', streams))]
 
@@ -138,9 +143,8 @@ def run_case(name, player, output, verify_content=False):
             words = sum(int(n) for _, _, n in reads)
             checks['model reads'] = len(reads) == files and raw > 0
             if mode == 'direct':
-                # Version, six section counts and one group count per mesh.
-                checks['model scalars'] = window == 0 and sorted(int(n) for _, _, n in reads) == sorted(
-                    7 + int(row[1]) for row in nodes)
+                # FAC1 supplies mesh link counts directly.
+                checks['model scalars'] = window == 0 and all(n == '7' for _, _, n in reads)
             else:
                 checks['model reference'] = words == 0 and all(n == size for size, n, _ in reads)
             print(f'{name}: {words} direct words, {window}/{raw} logical bytes via guest reader', flush=True)
