@@ -12,7 +12,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE = 1, 2, 3, 4, 5, 6
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS = 1, 2, 3, 4, 5, 6, 7
 
 
 def digest(data):
@@ -91,17 +91,26 @@ def model(blob, slots=None, packed=None):
     if version != 0x20000 or not 0 < materials <= 1024:
         return []
     pos = 8
+    rows = bytearray()
     for _ in range(materials):
         if blob[pos:pos+4] != b'MATC':
             return []
         end = blob.index(0, pos+4)
         name = blob[pos+4:end]
+        params = blob[end+1:end+117]
         pos = end+1+116
         textures = []
         for _ in range(3):
             end = blob.index(0, pos)
             textures.append(blob[pos:end].decode('latin1'))
             pos = end+1
+        if packed:
+            # Zoom uses six scalar fields in a different order, skips 24
+            # bytes, then consumes four vectors and a final scalar verbatim.
+            fields = struct.unpack_from('<6I', params)
+            rows.extend(struct.pack('<10I', len(name), *map(len, textures),
+                                    *(fields[i] for i in (1, 0, 3, 2, 4, 5))))
+            rows.extend(params[48:])
         if slots is not None:
             slots.append(dict(name=name.decode('latin1'), textures=textures))
     prefix_end = pos
@@ -159,6 +168,7 @@ def model(blob, slots=None, packed=None):
         residual = struct.pack('<32sI', records[-1][0][-1], prefix_end) + blob[:prefix_end] + blob[pos:]
         if len(residual) <= 32 << 20:
             records.append(((MODEL_FILE, len(blob), len(packed), 0, digest(packed)), residual))
+            records.append(((MODEL_MATERIALS, materials, prefix_end, 0, digest(blob[:prefix_end])), rows))
     return records
 
 
@@ -185,7 +195,7 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*7
+    counts = [0]*8
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         helper = Path(tmp)/'decode'
         subprocess.run(['clang++', '-std=c++17', '-O2', ROOT/'scripts/asset_decode.cpp',
@@ -246,7 +256,8 @@ def build(game, output, max_side=128, catalog=None):
             catalog.write_text(json.dumps(dict(directory_sha256=digest(directory).hex(),
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
-          f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} compressed models, {output.stat().st_size} bytes')
+          f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} compressed models, '
+          f'{counts[7]} material tables, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128):

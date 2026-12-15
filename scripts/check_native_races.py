@@ -47,6 +47,7 @@ def run_case(name, player, output, verify_content=False):
             if name == 'impact':
                 env['FO2_COMPARE_MODEL_SURFACES'] = '1'
                 env['FO2_COMPARE_MODEL_STREAMS'] = '1'
+                env['FO2_COMPARE_MODEL_MATERIALS'] = '1'
         with log.open('wb') as stream:
             process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
@@ -90,6 +91,12 @@ def run_case(name, player, output, verify_content=False):
         if name in ('impact', 'rocket'):
             checks['prepared model files'] = files > 0
             mode = 'compare' if name == 'impact' else 'direct'
+            tables = re.findall(r'\[FO2 MODEL FILE\].* materials=(\d+)', text)
+            slots = re.findall(rf'\[FO2 MODEL MATERIAL\] mode={mode} slot=(\d+)', text)
+            checks['model materials'] = (len(tables) == files and bool(slots) and
+                                         list(map(int, slots)) == [i for n in tables for i in range(int(n))]
+                                         and 'FAC1 material ' not in text)
+            print(f'{name}: {len(slots)} materials ({mode})', flush=True)
             expected = re.findall(r'\[FO2 MODEL FILE\].* streams=(\d+)', text)
             streams = re.findall(rf'\[FO2 MODEL STREAM\] mode={mode} kind=([12]) bytes=(\d+)', text)
             checks['model streams'] = (len(expected) == files and len(streams) == sum(map(int, expected))

@@ -648,6 +648,42 @@ def check_matrix_helpers(source):
             raise ValueError('Changed game matrix helper ' + name)
 
 
+def model_materials(source):
+    start = 'L_0058D2A1:\n'
+    end = '    eax = MEM32(ebp + 0x8); /* 0x0058D52E:'
+    if start not in source and 'RECOMP_ENTER(0x0058D1D0u)' not in source:
+        return source
+    before = """#ifdef __APPLE__
+    { extern uint32_t fo2_model_material(uint32_t, uint32_t*);
+      uint32_t lengths[4];
+      uint32_t cursor = fo2_model_material(esp, lengths);
+      if (cursor) {
+          for (unsigned slot = 0; slot < 4; ++slot) {
+              eax = cursor;
+              ecx = esp + 0x130 + 28 * slot;
+              PUSH32(esp, lengths[slot]);
+              RECOMP_CALL(sub_00402030);
+              RECOMP_FLAGS_IN();
+              cursor += lengths[slot] + 1;
+          }
+          goto fo2_model_material_ready;
+      }
+    }
+#endif
+"""
+    after = """#ifdef __APPLE__
+fo2_model_material_ready:
+    { extern uint32_t fo2_model_material(uint32_t, uint32_t*);
+      fo2_model_material(esp, 0); }
+#endif
+"""
+    clean = source.replace(start + before, start).replace(after + end, end)
+    body = clean.partition(start)[2].partition(end)[0]
+    if clean.count(start)!=1 or clean.count(end)!=1 or hashlib.sha256(body.encode()).hexdigest() != '7aa1a80e6da2f1934e87f941ddb654e8d43fdba6149f4a33c2461121bde684af':
+        raise ValueError('Changed model material loop')
+    return clean.replace(start, start + before).replace(end, after + end)
+
+
 def model_streams(source):
     start, end = 'L_0058D5E0:\n', 'L_0058D756:'
     if start not in source and 'RECOMP_ENTER(0x0058D1D0u)' not in source:
@@ -807,7 +843,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
-        updated = model_streams(model_surfaces(updated))
+        updated = model_materials(model_streams(model_surfaces(updated)))
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)

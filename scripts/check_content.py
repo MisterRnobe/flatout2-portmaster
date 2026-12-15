@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, digest, material_programs
+from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, digest, material_programs
 
 
 def require(condition, label):
@@ -14,6 +14,7 @@ def check(path):
     programs = material_programs()
     entries = {}
     surfaces = 0
+    prefixes = {}
     with path.open('rb') as f:
         magic, count, checksum = HEADER.unpack(f.read(HEADER.size))
         end = path.stat().st_size-count*ENTRY.size
@@ -65,6 +66,9 @@ def check(path):
                 mesh = read((MESH, 0, 0, 0, model_id))
                 n, draws, _ = struct.unpack_from('<3I', mesh)
                 out = bytearray(data[36:36+split])
+                prefix_key = (MODEL_MATERIALS, struct.unpack_from('<I', mesh, 8)[0], split, 0, digest(out))
+                if prefix_key in entries:
+                    prefixes[prefix_key] = key
                 out.extend(struct.pack('<I', n))
                 refs = list(struct.iter_unpack('<4I32s', mesh[12:12+48*n]))
                 for ref in refs:
@@ -79,6 +83,25 @@ def check(path):
                                            5 if strip else 4, ni, 2, vb, first*refs[vb][1], ib, start*2))
                 out.extend(data[36+split:])
                 require(len(out) == a and digest(out) == model_id, 'model reconstruction')
+            elif kind == MODEL_MATERIALS:
+                require(key in prefixes and len(data) == 108*a, 'material table')
+                prefix = read(prefixes[key])[36:36+b]
+                require(struct.unpack_from('<2I', prefix) == (0x20000, a), 'material header')
+                pos = 8
+                for row in range(0, len(data), 108):
+                    require(prefix[pos:pos+4] == b'MATC', 'material tag')
+                    pos += 4
+                    for slot, length in enumerate(struct.unpack_from('<4I', data, row)):
+                        require(prefix.find(b'\0', pos) == pos+length, 'material string')
+                        pos += length+1
+                        if slot == 0:
+                            require(pos+116 <= b, 'material parameters')
+                            values = struct.unpack_from('<6I', data, row+16)
+                            require(struct.unpack_from('<6I', prefix, pos) ==
+                                    (values[1], values[0], values[3], values[2], values[4], values[5])
+                                    and data[row+40:row+108] == prefix[pos+48:pos+116], 'material values')
+                            pos += 116
+                require(pos == b, 'material extent')
             elif kind in (VERTICES, INDICES):
                 layouts = ((2, 0),) if kind == INDICES else ((12, 2), (32, 0x112), (36, 0x152))
                 require((a, b) in layouts and len(data) == a*c and digest(data) == source, 'stream')

@@ -45,8 +45,8 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
         if (data.bytes.empty()) return 0;
         it=preparedFiles.emplace(file,std::move(data)).first;
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu\n",
-                         offset,packed,raw,it->second.table.streams.size());
+            std::fprintf(stderr,"[FO2 MODEL FILE] offset=%u packed=%u raw=%u streams=%zu materials=%u\n",
+                         offset,packed,raw,it->second.table.streams.size(),it->second.table.materials);
     }
     if (it==preparedFiles.end()) return 0;
     const auto& data=it->second.bytes;
@@ -59,6 +59,56 @@ extern "C" int fo2_model_window(uint32_t file,int closing) {
 #else
     return 0;
 #endif
+}
+
+// Feed four length-delimited strings to Zoom's own string assignment routine.
+// The invalidated BFS window is scratch space until the next file read.
+extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    static const bool compare=std::getenv("FO2_COMPARE_MODEL_MATERIALS")!=nullptr;
+    if (lengths && compare) return 0;
+    if (!lengths && !compare && !fo2content::verify() && !std::getenv("FO2_CONTENT_TRACE")) return 0;
+    std::lock_guard<MachineMutex> guard(machine);
+    const auto file=read32(stack+0x4c);
+    auto it=preparedFiles.find(file);
+    if (it==preparedFiles.end()) return 0;
+    const auto& model=it->second;
+    const auto& rows=model.table.materialRows;
+    const auto index=read32(stack+0x14);
+    if (index>=rows.size() || read32(stack+0xa0)!=rows.size() || read32(stack+0xc4)!=0x20000) return 0;
+    const auto& row=rows[index];
+    const auto position=read32(file+0x4008);
+    if (lengths) {
+        if (position!=row.begin || pendingModelIO() || row.end-row.begin>0x4000) return 0;
+        uint32_t cursor=file+4;
+        for (unsigned i=0;i<4;++i) {
+            lengths[i]=row.lengths[i];
+            std::memcpy(ptr(cursor,lengths[i]+1),model.bytes.data()+row.offsets[i],lengths[i]+1);
+            cursor+=lengths[i]+1;
+        }
+        std::memcpy(ptr(stack+0x1a0,24),row.parameters.data(),24);
+        std::memcpy(ptr(stack+0x1c0,68),row.parameters.data()+24,68);
+        advanceModelFile(file,row.end);
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 MODEL MATERIAL] mode=direct slot=%u\n",index);
+        return file+4;
+    }
+    // Compare the actual values passed to the material factory. The game
+    // owns heap-backed strings and switches to inline storage below 16 bytes.
+    if (position!=row.end || std::memcmp(ptr(stack+0x1a0,24),row.parameters.data(),24) ||
+        std::memcmp(ptr(stack+0x1c0,68),row.parameters.data()+24,68))
+        throw GuestStop("FAC1 material parameter mismatch");
+    for (unsigned i=0;i<4;++i) {
+        const auto str=stack+0x130+28*i;
+        const auto data=read32(str+24)<16 ? str+4 : read32(str+4);
+        const auto size=row.lengths[i];
+        if (read32(str+20)!=size || std::memcmp(ptr(data,size+1),model.bytes.data()+row.offsets[i],size+1))
+            throw GuestStop("FAC1 material string mismatch");
+    }
+    if (compare && std::getenv("FO2_CONTENT_TRACE"))
+        std::fprintf(stderr,"[FO2 MODEL MATERIAL] mode=compare slot=%u\n",index);
+#endif
+    return 0;
 }
 
 // Use the original allocation, lock and unlock calls. Phase 0 supplies

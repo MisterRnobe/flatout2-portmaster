@@ -8,7 +8,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE
+from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS
 from check_content import check
 
 
@@ -43,8 +43,8 @@ class AssetsTest(unittest.TestCase):
         self.assertFalse(list(levels(data[:-1])))
         self.assertEqual(len(list(levels(data))), 6)
 
-    def geometry(self, last=3, material=0, offset=32):
-        return (struct.pack('<2I', 0x20000, 1) + b'MATCbody\0' + bytes(119) +
+    def geometry(self, last=3, material=0, offset=32, fields=bytes(119)):
+        return (struct.pack('<2I', 0x20000, 1) + b'MATCbody\0' + fields +
                 struct.pack('<6I', 2, 1, 0, 4, 32, 0x112) + bytes(128) +
                 struct.pack('<3I3H', 2, 0, 3, 1, 2, last) +
                 struct.pack('<13I', 1, 0, material, 3, 0x112, 1, 4, 3, 2, 0, offset, 1, 0))
@@ -70,7 +70,8 @@ class AssetsTest(unittest.TestCase):
                 build(folder, pack, 0, pack)
 
     def test_compressed_model_file(self):
-        blob = self.geometry() + b'opaque object table'
+        names = b'long-texture-name-123.dds\0\0glass\xff.dds\0'
+        blob = self.geometry(fields=bytes(range(116))+names) + b'opaque object table'
         packed = zlib.compress(blob)
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
@@ -79,7 +80,7 @@ class AssetsTest(unittest.TestCase):
                 struct.pack('<6I', 0x31736662, 0, 48, 1, 0, 24) +
                 struct.pack('<6I', 1, 48, len(blob), len(packed), 0, 15) + packed)
             build(folder, pack, 0)
-            self.assertEqual(check(pack), (4, 1))
+            self.assertEqual(check(pack), (5, 1))
             if sys.platform == 'darwin':
                 exe = folder/'model'
                 subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
@@ -87,9 +88,25 @@ class AssetsTest(unittest.TestCase):
                 (folder/'packed').write_bytes(packed)
                 (folder/'raw').write_bytes(blob)
                 subprocess.run([exe, pack, '--file', folder/'packed', folder/'raw'], check=True)
+            # Corrupt the string length, then restore both outer checksums.
+            damaged = bytearray(pack.read_bytes())
+            start = len(damaged) - 5*ENTRY.size
+            for pos in range(start, len(damaged), ENTRY.size):
+                kind, *_, offset, length = ENTRY.unpack_from(damaged, pos)
+                if kind == MODEL_MATERIALS:
+                    self.assertEqual(struct.unpack_from('<4I', damaged, offset), (4, 25, 0, 10))
+                    struct.pack_into('<I', damaged, offset, 0xffffffff)
+                    damaged[pos+48:pos+80] = digest(damaged[offset:offset+length])
+            damaged[8:40] = digest(damaged[start:])
+            bad = folder/'bad.bin'
+            bad.write_bytes(damaged)
+            with self.assertRaisesRegex(ValueError, 'material string'):
+                check(bad)
+            if sys.platform == 'darwin':
+                subprocess.run([exe, bad, '--no-materials', folder/'packed', folder/'raw'], check=True)
             # Even an internally checksummed recipe must match the original model ID.
             data = bytearray(pack.read_bytes())
-            directory = len(data) - 4*ENTRY.size
+            directory = len(data) - 5*ENTRY.size
             for pos in range(directory, len(data), ENTRY.size):
                 kind, *_, offset, length = ENTRY.unpack_from(data, pos)
                 if kind == MODEL_FILE:

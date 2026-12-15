@@ -169,7 +169,7 @@ int main(int argc,char** argv) {
     surfaceObjects();
     if (argc<2) return 1;
 #ifdef __APPLE__
-    if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject")) {
+    if (argc==5 && (std::string(argv[2])=="--file" || std::string(argv[2])=="--reject" || std::string(argv[2])=="--no-materials")) {
         Pack pack(argv[1],sha);
         auto read=[](const char* path) {
             std::ifstream file(path,std::ios::binary);
@@ -183,6 +183,23 @@ int main(int argc,char** argv) {
         }
         SurfaceTable table;
         assert(modelFile(pack,original.size(),packed,&table)==original);
+        if (std::string(argv[2])=="--no-materials") {
+            assert(table.materialRows.empty() && !table.streams.empty());
+            return 0;
+        }
+        assert(table.materialRows.size()==table.materials);
+        uint32_t materialPos=8;
+        for (const auto& row:table.materialRows) {
+            assert(row.begin==materialPos);
+            materialPos+=4;
+            for (unsigned slot=0;slot<4;++slot) {
+                assert(row.offsets[slot]==materialPos);
+                assert(row.lengths[slot]==std::strlen(reinterpret_cast<const char*>(original.data()+materialPos)));
+                materialPos+=row.lengths[slot]+1;
+                if (!slot) materialPos+=116;
+            }
+            assert(materialPos==row.end);
+        }
         assert(table.materials && !table.streams.empty() && !table.surfaces.empty());
         assert(table.offset+48*table.surfaces.size()<=original.size());
         size_t next=0;

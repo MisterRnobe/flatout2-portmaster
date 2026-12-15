@@ -1724,6 +1724,29 @@ Rocket exercises direct construction. The check requires every stream
 in the opened model files, including both buffer kinds, and compares
 the ordered direct header and payload sizes in the trace.
 
+### Model material tables (12.7)
+
+FAC1 kind 7 uses the material count, prefix size, zero and SHA-256 of
+the original model prefix. Models sharing a prefix reuse one table.
+Each 108-byte record contains four uint32 byte lengths for the material
+name and three texture names, six uint32 fields in factory order
+(1, 0, 3, 2, 4, 5), four 16-byte vectors and a final 4-byte scalar.
+Strings refer to the verified prefix and preserve the original encoding.
+The game skips 24 bytes between the six fields and the vectors.
+
+The portable reader checks the complete table against the verified file
+before exposing rows. Older packs and invalid rows use the original
+material loop. At 0x58D2A1 the Zoom adapter stages the four strings in
+the invalidated read window, uses the game's own string assignment routine
+and passes prepared values to the original material factory. The factory
+still chooses textures and applies per-instance skins. An oversized row
+or pending I/O leaves the file position untouched for the guest reader.
+
+With `--verify-content`, impact sets `FO2_COMPARE_MODEL_MATERIALS=1` to
+compare the original loader's four strings and 92 parameter bytes for
+every slot. Rocket checks the same values after direct construction.
+`[FO2 MODEL MATERIAL]` records the mode and ordinal within the model.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the
