@@ -33,6 +33,10 @@ extern "C" void fo2_scene_observe(uint32_t va) {
         std::unordered_map<uint32_t,uint8_t> owners;
         bool shadowPrepared=false;
         fo2scene::Streams streams;
+#if defined(FO2_METAL) && defined(__APPLE__)
+        fo2scene::ModelBindings models{fo2content::assets()};
+        fo2scene::ModelBindings::Counts packed;
+#endif
         uint32_t context=0, camera=0, queues=0, slot=20, rejected=0, number=0;
         uint32_t attempted=0, queued=0, projectionFailed=0, meshFailed=0, packetFailed=0;
         bool disabled=false;
@@ -71,6 +75,15 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     fo2PreviewScene(c.geometry,preview);
                 }
                 c.geometry={};
+            }
+#endif
+#if defined(FO2_METAL) && defined(__APPLE__)
+            if (c.number%120==0) {
+                c.models.prune();
+                if (std::getenv("FO2_CONTENT_TRACE") && (c.packed.pairs || c.packed.indicesOnly))
+                    std::fprintf(stderr,"[FO2 MODELS] frame=%u pairs=%u indices_only=%u layered=%u\n",
+                                 c.number,c.packed.pairs,c.packed.indicesOnly,c.packed.layered);
+                c.packed={};
             }
 #endif
             c.streams.advance();
@@ -322,8 +335,16 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                             if (owner!=c.owners.end()) item.vehicle=owner->second;
                         }
                     }
+#ifdef __APPLE__
+                    const auto packed=c.models.bind(packet,fo2content::verify());
+#endif
                     sceneSubmitted=fo2QueueScene(std::move(packet));
-                    if (sceneSubmitted) ++c.queued;
+                    if (sceneSubmitted) {
+                        ++c.queued;
+#ifdef __APPLE__
+                        c.packed.add(packed);
+#endif
+                    }
                 }
             }
 #endif

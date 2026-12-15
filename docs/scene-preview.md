@@ -1590,8 +1590,8 @@ file offsets, including on 32-bit hosts. No GPU handles are serialized.
   Surface ranges use element units. Indices are absolute uint16 values
   within the referenced vertex stream. Use base vertex zero. The strip
   flag selects a triangle strip or list. Material slots are model-local.
-  The running game still owns model selection, skin bindings, streamed
-  geometry and deformations. The model reader can be used independently.
+  The game owns model selection, skins and deformation updates. See
+  the scene binding rules below for runtime stream reuse.
 * Program names are keyed by source digest in `config/material_programs.inc`.
   Compiled effect state lives separately in FMT1.
 
@@ -1606,6 +1606,41 @@ Set `FO2_CONTENT_PACK` to override the path or to an empty string to disable
 the pack. `FO2_CONTENT_TRACE=1` logs RGBA hits and program usage.
 `FO2_VERIFY_CONTENT=1` compares hits to the DXT decoder and checks the active
 effect slot. Disable verification for regular play.
+
+### Binding FAC1 geometry to scene packets (12.2)
+
+The Apple scene producer calls `fo2scene::ModelBindings::bind(packet, verify)`
+before publishing a native draw group. A separate C++17 renderer can own
+the same binding cache per scene producer. Keep the pack alive for the
+lifetime of the cache. Prune expired source owners periodically. The
+binding layer has no graphics API dependencies and uses the existing FAC1
+directory. There is no dependency on the optional JSON catalog.
+
+1. `fo2content::ModelIndex` reads mesh descriptors and maps the size and
+   digest of each index stream to candidate models. The first matching
+   upload loads and validates the model streams. Commands retain shared
+   snapshots, even if a game buffer is released before rendering.
+2. A moving item can reuse indices when the whole source index buffer
+   matches and the surface has matching topology, stride and ranges.
+   Material, skin, owner, transform and motion history stay on the
+   original item. Multiple models can share the same index stream.
+3. Resident vertices require an exact comparison of the active range.
+   Results are valid only for the same live resource and upload revision.
+   Deformations, CPU streams, dynamic vertices and nonzero base offsets
+   keep the game's vertices. Posed springs stay on the pose path. A
+   missing or corrupt pack leaves the existing draw path available.
+
+This is a binding step. Original game uploads are still used for matching
+and for passes that consume the original geometry. A pack hit alone does
+not measure memory savings or frame time.
+
+Run `python3 scripts/check_native_races.py --verify-content --case rocket
+--case impact` for reset and contact tests. Verification compares the
+selected geometry with the live packet, including on cache hits.
+`[FO2 MODELS]` counts queued surface submissions per 120 scene frames.
+`pairs` counts both streams from FAC1 and `indices_only` counts a prepared
+index buffer with live vertices. `layered` is the subset of both counts
+using layered paint. These are repeated draws, not distinct models.
 
 ### Native material passes on macOS
 

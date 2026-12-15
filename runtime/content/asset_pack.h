@@ -55,6 +55,16 @@ public:
         entries.swap(parsed);
     }
     bool empty() const { return entries.empty(); }
+    Digest fingerprint(const void* data,size_t size) const { return hash(data,size); }
+    std::vector<Digest> modelSources() const {
+        std::vector<Digest> sources;
+        for (auto it=entries.lower_bound({Mesh,0,0,0,{}});it!=entries.end();++it) {
+            const auto& [kind,a,b,c,source]=it->first;
+            if (kind!=Mesh || a || b || c) break;
+            sources.push_back(source);
+        }
+        return sources;
+    }
     // Dimension lookup avoids hashing large uploads outside the cooked profile.
     Bytes texture(uint32_t mode,uint32_t width,uint32_t height,const void* blocks,size_t size) {
         if (empty() || !blocks || (mode!=1 && mode!=3 && mode!=5) ||

@@ -1,5 +1,6 @@
 #if defined(FO2_METAL) && defined(__APPLE__)
 #include "../content/apple_assets.h"
+#include "../scene/model_bindings.h"
 #endif
 #include <map>
 #include "material_layout.h"

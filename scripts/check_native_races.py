@@ -85,7 +85,12 @@ def run_case(name, player, output, verify_content=False):
     if verify_content:
         hits = text.count('[FO2 CONTENT] rgba ')
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
-        print(f'{name}: {hits} verified RGBA uploads', flush=True)
+        geometry = re.findall(r'\[FO2 MODELS\] frame=\d+ pairs=(\d+) indices_only=(\d+) layered=(\d+)', text)
+        pairs, indices, bodies = (sum(int(row[i]) for row in geometry) for i in range(3))
+        checks['prepared geometry'] = (pairs > 0 and indices > 0 and bodies > 0 and
+                                       'Capture disabled' not in text and 'Cooked geometry mismatch' not in text)
+        print(f'{name}: {hits} verified RGBA uploads, {pairs} geometry pairs, '
+              f'{indices} index-only draws, {bodies} layered draws', flush=True)
     if name == 'rocket':
         checks.update(reset=re.search(r'\[FO2 RESET\].*held=1', text),
                       fade=re.search(r'\[FO2 LIT\].*faded_paint=[1-9].*faded_driver=[1-9]', text),
@@ -103,7 +108,7 @@ def run_case(name, player, output, verify_content=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=CASES, action='append')
-    parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixel hits')
+    parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
     args = parser.parse_args()
     player = ROOT / 'work/production/fo2'
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))

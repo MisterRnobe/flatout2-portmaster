@@ -21,6 +21,39 @@ struct Model {
     std::vector<Surface> surfaces;
 };
 
+// Reverse lookup for games that publish a GPU index stream instead of a
+// model identifier. Read just the descriptors until an actual stream hits.
+class ModelIndex {
+    std::map<std::pair<size_t,Digest>,std::vector<Digest>> sources;
+public:
+    explicit ModelIndex(Pack& pack) {
+        for (const auto& source:pack.modelSources()) {
+            auto bytes=pack.read({Mesh,0,0,0,source},12+48*256+32*4096);
+            if (bytes.size()<12) continue;
+            uint32_t count;
+            std::memcpy(&count,bytes.data(),4);
+            if (count>256 || bytes.size()<12+48*count) continue;
+            for (unsigned i=0;i<count;++i) {
+                auto p=bytes.data()+12+48*i;
+                uint32_t fields[4];
+                std::memcpy(fields,p,16);
+                if (fields[0]!=Indices || fields[1]!=2 || fields[2] ||
+                    !fields[3] || fields[3]>(16u<<20)) continue;
+                Digest id;
+                std::memcpy(id.data(),p+16,id.size());
+                auto& list=sources[{2u*fields[3],id}];
+                if (list.empty() || list.back()!=source) list.push_back(source);
+            }
+        }
+    }
+    const std::vector<Digest>* find(const Pack& pack,const Bytes& indices) const {
+        auto it=sources.lower_bound({indices.size(),{}});
+        if (it==sources.end() || it->first.first!=indices.size()) return nullptr;
+        it=sources.find({indices.size(),pack.fingerprint(indices.data(),indices.size())});
+        return it==sources.end() ? nullptr : &it->second;
+    }
+};
+
 // FAC1 stores element offsets. Indices are absolute within the vertex
 // stream, so firstVertex is a bounds check, not a second base vertex.
 inline std::optional<Model> readModel(Pack& pack,const Digest& source) {
