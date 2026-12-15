@@ -22,16 +22,33 @@ def direct_model_calls(source):
         j = body.index(last, i)
         body = body[:i] + f'    fo2_model_failure(0x0058{site}u);\n' + body[j:]
 
+    # Transfer the live register frame around C++ calls into Zoom.
+    def bridge(call):
+        return f"""    RECOMP_FLAGS_OUT();
+    RECOMP_REGS_OUT();
+    {call}
+    RECOMP_REGS_IN();
+    RECOMP_FLAGS_IN();
+"""
+
+    i = body.index('L_0058D2A1:')
+    j = body.index('L_0058D569:', i)
+    body = body[:i] + bridge('fo2_model_build_materials(esp,MEM32(ebp + 8));') + body[j:]
+
+    # D5E0 resumes at the current stream. D7D1 has already finished it.
+    i = body.index('    eax = MEM32(esp + 0xD0); /* 0x0058D582:')
+    j = body.index('L_0058D7E3:', i)
+    build = bridge('fo2_model_build_streams(esp,MEM32(ebp + 8),0);')
+    resume = bridge('fo2_model_build_streams(esp,MEM32(ebp + 8),edi);')
+    body = body[:i] + build + """    goto L_0058D7E3;
+L_0058D7D1:
+    edi += 20;
+    if (--MEM32(esp + 0x1C) == 0) goto L_0058D7E3;
+L_0058D5E0:
+""" + resume + body[j:]
+
     # The direct adapters jump past these blocks. A declined adapter must
     # stop before any allocations or file reads can resume with stale data.
-    cut('    PUSH32(esp, 4); /* 0x0058D2A1:', '#ifdef __APPLE__\nfo2_model_material_ready:', 'D2A1')
-    cut('    PUSH32(esp, 4); /* 0x0058D5E0:', '#ifdef __APPLE__\nfo2_model_vertices:', 'D5E0')
-    cut('L_0058D6C4:', '#ifdef __APPLE__\nfo2_model_indices:', 'D6C4')
-    cut('L_0058D756:', 'L_0058D7D1:', 'D756')
-    for address in ('D695', 'D72E'):
-        cut('    RECOMP_CALL(sub_0054C5A0); /* 0x0058'+address+':',
-            '#ifdef __APPLE__\n          fo2_model_stream(', address)
-    body = re.sub(r'          fo2_model_stream\(esp,edi,[12],target,length,2\);\n', '', body)
     cut('    goto L_0058D890; /* 0x0058D888:', 'L_0058DA06:', 'D888')
     for first, last in [('DA9E','DB91'), ('DBB0','DBC1'), ('DDE0','DEAC'),
                         ('DEF5','DF06'), ('E0CA','E1A6')]:
@@ -74,6 +91,8 @@ def direct_model_calls(source):
     body = body.replace('    RECOMP_ENTER(0x0058D1D0u);', '\n'.join(dispatch))
     return (head + 'extern void fo2_model_failure(uint32_t) __attribute__((noreturn));\n'
             'extern void fo2_model_require_word(uint32_t,uint32_t);\n'
+            'extern void fo2_model_build_materials(uint32_t,uint32_t);\n'
+            'extern void fo2_model_build_streams(uint32_t,uint32_t,uint32_t);\n'
             'static void fo2_construct_model(uint32_t entry) {' + body + '\n}\n\n' +
             '\n'.join(wrappers) + '\n\n' + end + tail)
 

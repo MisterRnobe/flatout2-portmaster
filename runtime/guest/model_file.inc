@@ -200,9 +200,10 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
 
 // Use the original allocation, lock and unlock calls. Phase 0 supplies
 // constructor inputs, 1 fills a locked buffer and 2 checks an original read.
-extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
-                                uint32_t dest,uint32_t length,int phase) {
 #if defined(FO2_METAL) && defined(__APPLE__)
+static int modelStreamIO(uint32_t stack,uint32_t row,uint32_t kind,
+                         uint32_t dest,uint32_t length,int phase,
+                         fo2guest::ModelStream* output) {
     static const bool compare=std::getenv("FO2_COMPARE_MODEL_STREAMS")!=nullptr;
     if (compare!=(phase==2)) return 0;
     std::lock_guard<MachineMutex> guard(machine);
@@ -221,12 +222,16 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
     const auto position=read32(file+0x4008);
     if (!phase) {
         if (position!=spec.offset-spec.headerSize()) return 0;
-        write32(stack+0x10,type);
-        write32(stack+0xd0,0);
-        write32(stack+0xd4,spec.count);
-        if (type==1) {
-            write32(stack+0xd8,spec.stride);
-            write32(stack+0xdc,spec.layout);
+        if (output) {
+            *output={type,spec.count,spec.stride,spec.layout,0};
+        } else {
+            write32(stack+0x10,type);
+            write32(stack+0xd0,0);
+            write32(stack+0xd4,spec.count);
+            if (type==1) {
+                write32(stack+0xd8,spec.stride);
+                write32(stack+0xdc,spec.layout);
+            }
         }
         advanceModelFile(file,spec.offset);
         if (std::getenv("FO2_CONTENT_TRACE"))
@@ -248,10 +253,19 @@ extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
         std::fprintf(stderr,"[FO2 MODEL STREAM] mode=%s kind=%u bytes=%u\n",
                      compare ? "compare" : "direct",type,length);
     return !compare;
+}
+#endif
+
+extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
+                                uint32_t dest,uint32_t length,int phase) {
+#if defined(FO2_METAL) && defined(__APPLE__)
+    return modelStreamIO(stack,row,kind,dest,length,phase,nullptr);
 #else
     return 0;
 #endif
 }
+
+#include "model_resources.inc"
 
 // At 0x58D888 the guest has allocated the entire array and resolved its
 // material and stream tables. Commit all surfaces or leave the cursor and

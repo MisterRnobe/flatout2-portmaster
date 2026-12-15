@@ -36,6 +36,15 @@ def check_model_parser(text, files, reference):
             all(section != 'unprepared' and strict == '0' for _, section, _, strict in fallbacks))
 
 
+def check_model_builds(text, reference):
+    expected = re.findall(r'\[FO2 MODEL FILE\].* streams=(\d+) materials=(\d+)', text)
+    built = re.findall(r'\[FO2 MODEL BUILD\] (materials|streams)=(\d+)', text)
+    if reference:
+        return not built
+    return bool(expected) and built == [row for streams, materials in expected
+                                        for row in (('materials', materials), ('streams', streams))]
+
+
 def run_case(name, player, output, verify_content=False):
     level, settings = CASES[name]
     session = output / name
@@ -111,6 +120,7 @@ def run_case(name, player, output, verify_content=False):
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
         checks['model parser'] = check_model_parser(text, files, name == 'impact')
+        checks['model resources'] = check_model_builds(text, name == 'impact')
         print(f"{name}: {text.count('[FO2 MODEL VERSION]')} constructors, "
               f"{text.count('[FO2 MODEL FALLBACK]')} compatibility reads", flush=True)
         if name in ('impact', 'rocket'):

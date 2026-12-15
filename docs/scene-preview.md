@@ -1886,6 +1886,32 @@ packaged in the app. Use the reference binary for `FO2_COMPARE_MODEL_*`
 flags. The race checker selects it for Impact with `--verify-content`.
 Impact without that option exercises the production constructor.
 
+### Native material and buffer construction (12.14)
+
+The production constructor calls `fo2_model_build_materials` and
+`fo2_model_build_streams` in `runtime/guest/model_resources.inc`.
+Both enter with synchronized guest registers. The adapter checks the
+stack pointer and restores the argument registers and indirect target.
+`callGuest` checks the stack balance for each callback.
+
+For every material, C++ assigns four strings from the checked FAC1 row
+and passes the parameters and model context to the game's material
+factory. The constructor frame has room for 512 material handles.
+The existing string assignment routine retains ownership of any heap
+storage. The reference executable still uses the lifted material loop.
+
+C++ allocates the stream array through Zoom with its four-byte count
+prefix and 20-byte rows. It takes typed metadata from FAC1, calls the
+device's vertex or index factory, locks the resource, copies the stream
+and unlocks it before publishing the row. The original object retains
+the handles for drawing, deformation and destruction. Secondary entries
+D5E0 and D7D1 reuse the existing array and resume at the current or next
+row. The allocator, device methods and destructor are still guest calls.
+
+With `FO2_CONTENT_TRACE=1`, each completed table emits a
+`[FO2 MODEL BUILD]` line. The verified race checks require both totals
+for every direct model and no native build messages in reference mode.
+
 ### Native material passes on macOS
 
 The game still calls its original loader import. The adapter hashes the

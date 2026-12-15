@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_native_races import check_model_parser
+from check_native_races import check_model_parser, check_model_builds
 from refresh_guest_hooks import model_objects
 from model_calls import direct_model_calls
 
@@ -47,9 +47,14 @@ class ModelParserTest(unittest.TestCase):
         self.assertIn('default: fo2_model_failure(entry);', body)
         self.assertIn('RECOMP_ENTER(0x0058E058u)', body)
         self.assertIn('fo2_model_surfaces(esp, edi, 0)', body)
-        self.assertIn('fo2_model_material(esp, lengths)', body)
+        self.assertEqual(body.count('fo2_model_build_materials(esp,'), 1)
+        self.assertNotIn('fo2_model_material(esp, lengths)', body)
+        self.assertNotIn('0x0058D544:', body)
         self.assertIn('fo2_model_node(esp,MEM32(ebp + 8),2,0,&length)', body)
-        self.assertIn('fo2_model_stream(esp + 12,edi,2,target,length,1)', body)
+        self.assertIn('fo2_model_build_streams(esp,MEM32(ebp + 8),0)', body)
+        self.assertIn('fo2_model_build_streams(esp,MEM32(ebp + 8),edi)', body)
+        for address in ('D59A','D649','D669','D69E','D6F9','D719','D72E'):
+            self.assertNotIn('0x0058'+address+':', body)
         # All entry points sharing the constructor use the same x87 policy.
         lw = unit.with_name('nfs_lw.h').read_text()
         for address in re.findall(r'case 0x(0058....)u: goto L_', body):
@@ -58,6 +63,16 @@ class ModelParserTest(unittest.TestCase):
         for site in ('0058D2AD', '0058D695', '0058D89F', '0058E18D'):
             with self.assertRaises(ValueError):
                 direct_model_calls(source.replace('0x'+site+':', 'changed:', 1))
+
+    def test_native_resources(self):
+        opened = '[FO2 MODEL FILE] raw=9 streams=3 materials=5 nodes=1,1,1\n'
+        materials = '[FO2 MODEL BUILD] materials=5\n'
+        streams = '[FO2 MODEL BUILD] streams=3\n'
+        self.assertTrue(check_model_builds(opened, True))
+        self.assertTrue(check_model_builds((opened+materials+streams)*2, False))
+        self.assertFalse(check_model_builds(opened+materials+streams, True))
+        for bad in ('', materials, streams+materials, materials+streams.replace('3', '4')):
+            self.assertFalse(check_model_builds(opened+bad, False))
 
     def test_version_hook(self):
         unit = Path(__file__).resolve().parents[1] / 'work/gen/recomp_0023.c'
