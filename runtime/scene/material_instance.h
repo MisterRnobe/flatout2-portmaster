@@ -39,49 +39,4 @@ inline GroupProgram materialProgram(std::string_view digest) {
 #undef FO2_MATERIAL
     return GroupProgram::Unknown;
 }
-
-// Texture IDs are borrowed for one submission. The render queue retains
-// the underlying resources when it accepts the binding.
-struct MaterialInstance {
-    MaterialPass pass;
-    std::array<uint32_t,4> textures{};
-    // A runtime override belongs to this submission, never the shared pass.
-    // Compare representations so signed zero and other bit patterns survive.
-    bool resolveConstant(bool vertex,unsigned slot,const void* current,MaterialPass::Vector& out,
-                         bool& overridden) const {
-        const auto* initial=pass.constant(vertex,slot);
-        if (!initial || !current) return false;
-        overridden=std::memcmp(initial->data(),current,sizeof out)!=0;
-        std::memcpy(out.data(),overridden ? current : initial->data(),sizeof out);
-        return true;
-    }
-    bool texture(unsigned slot,uint32_t& value) const {
-        if (slot>=pass.slots.size()) return false;
-        const auto parameter=pass.slots[slot].parameter;
-        if (parameter>=textures.size()) return false;
-        value=textures[parameter];
-        return true;
-    }
-};
-
-// A single-pass material owns the description and current program pair.
-// Device handles are borrowed until submission. The queue retains them.
-// Texture arguments belong to the invocation, including explicit nulls.
-struct MaterialEffect {
-    MaterialPass pass;
-    struct Stage {
-        uint32_t program=0;
-        bool linked=false;
-    };
-    Stage vertex{},pixel{};
-
-    MaterialInstance bind(const std::array<uint32_t,4>& textures) const {
-        return {pass,textures};
-    }
-    const Stage& link(bool vs,uint32_t program) {
-        auto& stage=vs ? vertex : pixel;
-        stage={program,true};
-        return stage;
-    }
-};
 }

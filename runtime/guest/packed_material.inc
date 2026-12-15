@@ -1,22 +1,20 @@
 // The guest wrapper calls the same small loader interface, but a resolved
 // program pair never needs a guest effect, technique or parameter object.
 static void releasePackedMaterial(GameMaterial& material) {
-    auto& effect=material.effect;
     for (auto& texture:material.bound) {
         packedReference(texture,true);
         texture=0;
     }
     material.bindings.reset();
-    packedReference(effect.vertex.program,true);
-    packedReference(effect.pixel.program,true);
-    effect.vertex={};
-    effect.pixel={};
+    packedReference(material.vertex,true);
+    packedReference(material.pixel,true);
+    material.vertex=material.pixel=0;
     material.active=false;
 }
 
 static void preparePackedMaterial(uint32_t proxy,GameMaterial& material) {
-    auto& effect=material.effect;
-    if (effect.vertex.linked) return;
+    // A linked pair always has a pixel program, including Box4.
+    if (material.pixel) return;
     const auto& programs=material.programs;
     const auto vs=programs.nullVertex ? 0u : fo2CreatePackedShader(true,programs.vertex);
     const auto ps=fo2CreatePackedShader(false,programs.pixel);
@@ -25,8 +23,8 @@ static void preparePackedMaterial(uint32_t proxy,GameMaterial& material) {
         packedReference(ps,true);
         throw GuestStop("Cannot create packed shader pair");
     }
-    effect.link(true,vs);
-    effect.link(false,ps);
+    material.vertex=vs;
+    material.pixel=ps;
     if (programs.textures) material.bindings.reset(backendCreateMaterialBindings(programs.textures));
     if (std::getenv("FO2_D3DX_TRACE"))
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","native object=%x textures=%u",proxy,programs.textures);
@@ -61,7 +59,7 @@ extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active || pass) throw GuestStop("Invalid material selection "+hex(proxy));
     fo2BindPackedMaterial(material.device,material.programs,material.bound,
-                          material.effect.vertex.program,material.effect.pixel.program);
+                          material.vertex,material.pixel);
     static const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
     if (trace) {
         static thread_local uint64_t count=0;

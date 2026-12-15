@@ -2274,6 +2274,15 @@ The wrapper at 005B1090 clears the selected index and restores the saved
 bindings once, leaving shaders bound. No virtual pass or texture setter
 is installed.
 
+Selection walks the prepared writes in order. Each write supplies a
+typed renderer field and a separate resource handle when needed. The
+producer resolves the handle before queueing. Constant rows are copied
+directly from the prepared material into the frame arena. Synchronous
+selection consumes the same rows while the material is live. Both paths
+bind the vertex and pixel programs last, including explicit nulls.
+The loader proxy ends at its format string. Its old scratch row and the
+runtime readers for D3DX assignment, pass and technique layouts are gone.
+
 Each packed material with textures owns a native snapshot. The FIFO
 flushes pending material writes before capture and restore. Capture keeps
 the texture storage and sampler keys 1–12 for each selected slot. Restore
@@ -2283,8 +2292,10 @@ restore. On reset or destruction its storage retires after the last queued
 operation. The same FIFO now handles final vertex and pixel shader
 releases, including the Box4 verification shader.
 
-With scene inventory enabled, `[FO2 MATERIAL PASS]` reports `captures`
-and `restores` separately from general state block operations. The
+With scene inventory enabled, `[FO2 MATERIAL PASS]` reports `captures`,
+`restores` and `binds` separately from general state block operations.
+Repeated selection and passes without textures can make the bind count
+differ from the number of snapshots. The
 [dependency audit](renderer-dependencies.md) tracks the migration.
 
 `FO2_D3DX_TRACE=1` logs `prepared=1` at load and `[FO2 PROGRAMS] native`

@@ -92,12 +92,37 @@ shader constants and unrelated texture slots alone. The counters cover
 only whole race intervals. General state blocks remain available to other
 guest callers, diagnostic tests and the offline compiler.
 
+## Typed material submission
+
+The prepared program now emits texture, sampler, float4 and program fields
+directly. The bridge shares resource validation and duplicate filtering
+with guest setters. It resolves handles before queueing and copies literal
+rows before returning. The guest proxy no longer needs a scratch row.
+The retired D3DX field, pass, scope and binding readers had no remaining
+production callers.
+
+The four verified macOS runs recorded zero indirect dispatches and zero
+strict drops in 4397 race frames. Only complete race intervals contribute
+to the producer measurements below.
+
+| Scenario | Sample frames | Material selections | Direct guest setters per frame | General block operations |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1200 | 156758 | 288.7 | 0 |
+| Derby | 960 | 72119 | 188.8 | 0 |
+| Impact | 720 | 49122 | 177.7 | 0 |
+| Stunt | 960 | 95040 | 326.0 | 0 |
+
+In Stunt, direct guest setters fell from 682 to 326 per frame. The
+prepared material writes moved out of that counter. Both builds emitted
+843 packets per frame with 1819 fields. These counts measure routing.
+Use a separate run without inventory logging for performance comparisons.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
   Unhandled cases can still execute the original loop. Compare capture
   attempts, queued draws and strict drops before retiring each loop.
-- The material producer still submits individual shader and sampler writes.
+- The material producer still resolves guest resource handles and submits individual fields.
   Move each input into the scene submission that consumes it. Verify draw
   ordering, shader selection and visible results before removing its writer.
 - Dynamic buffer locks, texture uploads and target changes still depend

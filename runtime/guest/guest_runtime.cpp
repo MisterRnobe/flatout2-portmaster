@@ -2971,8 +2971,8 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
         if (readSceneGuest(0x8e5698,&wrapper,4) && wrapper && wrapper<=UINT32_MAX-0x57 &&
             readSceneGuest(wrapper+0x54,&object,4)) {
             auto it=gameMaterials.find(object);
-            if (it!=gameMaterials.end() && it->second.effect.pass.program!=fo2scene::GroupProgram::Unknown) {
-                batch.program=it->second.effect.pass.program;
+            if (it!=gameMaterials.end() && it->second.program!=fo2scene::GroupProgram::Unknown) {
+                batch.program=it->second.program;
                 if (verifyMaterialBindings() && batch.program!=fo2guest::activeProgram(readSceneGuest))
                     throw GuestStop("Native material program mismatch");
                 static thread_local uint64_t hits=0;
