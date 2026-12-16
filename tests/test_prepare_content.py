@@ -9,7 +9,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, MODEL_TABLES, object_table
+from prepare_content import font_atlas, levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, MODEL_TABLES, object_table
 from check_content import check
 from audit_content import inventory, trace
 from bfs_names import archive_paths
@@ -143,6 +143,40 @@ class AssetsTest(unittest.TestCase):
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
                     archive.unlink()
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
+
+    def test_font_atlas(self):
+        # Transparent top mip, opaque second mip. The latter is the last
+        # level large enough to resize to the startup surface.
+        name = b'data/global/fonts/test.dds'
+        header = bytearray(128)
+        struct.pack_into('<4sI', header, 0, b'DDS ', 124)
+        struct.pack_into('<5I', header, 12, 5888, 5888, 5888**2, 1, 2)
+        struct.pack_into('<II4s', header, 76, 32, 4, b'DXT5')
+        self.assertIsNone(font_atlas(header, name, None))
+        raw = header + bytes(5888**2) + (b'\xff'+bytes(15))*(2944**2//16)
+        self.assertIsNone(font_atlas(raw, b'data/cars/test.dds', None))
+        payload = zlib.compress(raw, 1)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            pack = folder/'content'
+            archive = (struct.pack('<6I', 0x31736662, 0, 48, 1, 1, 24) +
+                       struct.pack('<6I', 1, 48, len(raw), len(payload), 0, 7) + payload)
+            (folder/'data.bfs').write_bytes(archive)
+            with patch('prepare_content.archive_paths', return_value={7: name}):
+                build(folder, pack)
+            self.assertEqual(check(pack), (1, 0))
+            data = pack.read_bytes()
+            row = ENTRY.unpack_from(data, len(data)-ENTRY.size)
+            self.assertEqual(data[row[-2]:row[-2]+4], b'FAT1')
+            self.assertEqual(data[row[-2]+8+len(name)], 255)
+            if sys.platform == 'darwin':
+                exe = folder/'texture'
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_texture_check.cpp'),
+                                '-o', exe], check=True)
+                subprocess.run([exe, pack, '--atlas', r'Data\Global\Fonts\Test.DDS'], check=True)
+            pack.write_bytes(data[:row[-2]] + b'X' + data[row[-2]+1:])
+            with self.assertRaises(ValueError):
+                check(pack)
 
     def test_texture_path_lookup(self):
         def archive(blob):

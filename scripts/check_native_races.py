@@ -153,7 +153,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
-             profile=False, profile_cap=60, profile_size="960x540", trace_content=False,
+             profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
@@ -226,6 +226,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             if audit_graphics in ('player', 'registers'):
                 # Player runs keep lazy program creation even for Box4.
                 env.pop('FO2_VERIFY_MATERIALS', None)
+        if cold_surfaces:
+            env['FO2_STARTUP_SURFACE_CACHE_DIR'] = str(root/'cold-surfaces')
         if trace_content:
             env['FO2_CONTENT_TRACE'] = '1'
         if verify_content:
@@ -552,6 +554,7 @@ def main():
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
+    parser.add_argument('--cold-surfaces', action='store_true', help='Use an empty startup surface cache per case')
     parser.add_argument('--trace-content', action='store_true', help='Log content reads without enabling reference comparisons')
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
     parser.add_argument('--buffers', choices=('baseline', 'pooled'), help='Measure geometry uploads per race frame')
@@ -610,7 +613,7 @@ def main():
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
                         profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
-                        trace_content=args.trace_content,
+                        trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,
                         index_baseline=args.index_baseline,

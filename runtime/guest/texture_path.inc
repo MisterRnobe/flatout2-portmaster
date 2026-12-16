@@ -11,7 +11,9 @@ extern "C" void* fo2_texture_open(uint32_t name,uint32_t desc) {
         // Probe only the preferred variant. A missing or invalid chain returns
         // to the original DDS loader, which can decode to RGBA on any backend.
         const auto route=policy.select(true,true);
-        if (route!=fo2render::TexturePath::RGBA)
+        if (route==fo2render::TexturePath::BC)
+            chain=fo2content::readFontAtlas(fo2content::assets(),std::string(path,length));
+        if (!chain && route!=fo2render::TexturePath::RGBA)
             chain=fo2content::readBlockPath(fo2content::assets(),std::string(path,length),
                     std::getenv("FO2_ASSET_ROOT"),route==fo2render::TexturePath::ASTC4x4);
     }
@@ -73,8 +75,9 @@ extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
         cmd.obj=upload.release();
         rt::push(cmd);
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 %s] %ux%u mode=%u levels=%u path=FTX2\n",
-                         chain->astc.empty() ? "BC" : "ASTC",shadow->width,shadow->height,shadow->mode(),shadow->levels);
+            std::fprintf(stderr,"[FO2 %s] %ux%u mode=%u levels=%u path=%s\n",
+                         chain->astc.empty() ? "BC" : "ASTC",shadow->width,shadow->height,shadow->mode(),shadow->levels,
+                         chain->fontAtlas ? "FAT1" : "FTX2");
         return;
     }
     for (unsigned i=0;i<shadow->levels;++i) {

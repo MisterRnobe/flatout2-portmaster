@@ -3,7 +3,7 @@ import argparse
 import track_geometry
 from pathlib import Path
 import struct
-from prepare_content import ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
+from prepare_content import FONT_ATLAS, is_font, ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -120,6 +120,13 @@ def check(path):
             elif kind in (VERTICES, INDICES):
                 layouts = ((2, 0),) if kind == INDICES else ((12, 2), (32, 0x112), (36, 0x152))
                 require((a, b) in layouts and len(data) == a*c and digest(data) == source, 'stream')
+            elif kind == FONT_ATLAS:
+                require(a == b == c == 0 and len(data) >= 8, 'atlas key')
+                tag, length = struct.unpack_from('<4sI', data)
+                name = data[8:8+length]
+                require(tag == b'FAT1' and 0 < length <= 1023 and len(data) == 8+length+2048**2
+                        and is_font(name) and name == name.lower() and b'\\' not in name
+                        and b'\0' not in name and digest(name) == source, 'BC3 font atlas')
             elif kind == BLOCK_PATH:
                 require(a == b == c == 0 and len(data) >= 76, 'BC path')
                 tag, mode, w, h, n, length, size, flags, offset, stored, raw, _ = struct.unpack_from(

@@ -85,3 +85,33 @@ decode time require separate measurements.
 4. **14.5 — Compatibility cleanup.** Investigate remaining misses and exercise
    overrides and unsupported formats before retiring redundant loader paths.
    Keep mobile performance validation pending until device testing resumes.
+
+## Stage 14.2 — startup font atlases
+
+The cooker now writes five FAT1 records. Each contains the tag, a little-endian
+32-bit path length, the normalized path and one 2048×2048 BC3 level. The FAC1
+directory stores the path key and payload checksum. Only oversized
+non-power-of-two square DXT5 fonts get this treatment. The expanded BFS input
+budget applies only to font DDS entries. The converter uses the same triangle
+filter, encoder and floating-point contraction setting as the player.
+
+Use the smallest available mip at least 2048 wide. For TradeGothic 16 this
+means 2944 rather than 5888. The other four sources have one level. On the
+Mac test data all five outputs matched the existing native resize cache
+byte for byte. The pack grew from 272,312,404 to 293,284,688 bytes and now
+indexes all 3,722 DDS names. The path count includes device-specific routes.
+
+The BC route uploads blocks directly and retains the compressed shadow for
+CPU access. A missing or corrupt record, an older pack or a backend requiring
+RGBA or ASTC uses the existing loader. No new ASTC font variant is included.
+
+```sh
+export SDL_AUDIODRIVER=dummy
+python3 scripts/check_native_races.py --cold-surfaces --verify-content --case rocket --case stunt
+python3 scripts/check_native_races.py --disable-bc --verify-content --case stunt
+```
+
+With a fresh surface cache, Rocket and Stunt each logged five FAT1 uploads,
+zero named texture misses and three remaining 1024×1024 BC1 software decodes.
+Cumulative decoded output fell from 92 to 12 MiB. Peak memory and startup latency need separate measurements.
+The Stunt run with BC disabled passed with zero FAT1 uploads.

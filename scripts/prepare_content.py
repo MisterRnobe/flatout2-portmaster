@@ -16,7 +16,7 @@ import track_geometry
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4 = range(1, 15)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4, FONT_ATLAS = range(1, 16)
 
 
 def digest(data):
@@ -45,7 +45,38 @@ def read_directory(f):
     return entries
 
 
-def archive_entries(path, *, stored=False):
+def is_font(path):
+    return path.startswith(b'data/global/fonts/') and path.endswith(b'.dds')
+
+
+def font_atlas(blob, path, decoder):
+    if not is_font(path) or len(blob) < 128 or blob[:8] != struct.pack('<4sI', b'DDS ', 124):
+        return None
+    h, w, _, depth, mips = struct.unpack_from('<5I', blob, 12)
+    if (w != h or not 4096 < w <= 8192 or w % 4 or not (w & (w-1)) or
+            depth > 1 or mips > w.bit_length() or blob[84:88] != b'DXT5' or
+            any(blob[112:116]) or len(blob) < 128+w*w):
+        return None
+    # Match the guest: start from the smallest available mip still >= 2048.
+    # TradeGothic 16 uses 2944, while the other atlases have a single level.
+    offset = 128
+    for _ in range(mips-1):
+        if w//2 < 2048:
+            break
+        offset += w*w
+        w //= 2
+        if w % 4 or len(blob) < offset+w*w:
+            return None
+    decoder.stdin.write(struct.pack('<4I', 0, w, 2048, w*w))
+    decoder.stdin.write(memoryview(blob)[offset:offset+w*w])
+    decoder.stdin.flush()
+    blocks = decoder.stdout.read(2048*2048)
+    if len(blocks) != 2048*2048:
+        raise ValueError('Short BC3 atlas output')
+    return struct.pack('<4sI', b'FAT1', len(path)) + path + blocks
+
+
+def archive_entries(path, *, stored=False, names=None):
     size = path.stat().st_size
     with path.open('rb') as f:
         magic, _, data, count, _, table = struct.unpack('<6I', f.read(24))
@@ -55,7 +86,8 @@ def archive_entries(path, *, stored=False):
         f.seek(table)
         entries = f.read(count*24)
         for flags, offset, raw, packed, _, key in struct.iter_unpack('<6I', entries):
-            if raw < 12 or raw > 32 << 20 or not packed or packed > 32 << 20:
+            limit = (86 if names and is_font(names.get(key, b'')) else 32) << 20
+            if raw < 12 or raw > limit or not packed or packed > limit:
                 continue
             if offset < data or offset+packed > size:
                 raise ValueError('Bad asset extent')
@@ -362,14 +394,14 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*15
+    counts = [0]*(FONT_ATLAS+1)
     tracks = {}
     textures = {}
     paths = {}
     archives = mounted_archives(game)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         helper = Path(tmp)/'decode'
-        subprocess.run(['clang++', '-std=c++17', '-O2', ROOT/'scripts/asset_decode.cpp',
+        subprocess.run(['clang++', '-std=c++17', '-O2', '-ffp-contract=off', ROOT/'scripts/asset_decode.cpp',
                         '-o', helper], check=True)
         temp_pack = Path(tmp)/'content'
         with temp_pack.open('wb') as out, subprocess.Popen([helper], stdin=subprocess.PIPE,
@@ -392,7 +424,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
                     paths.pop(path, None)
                     textures.pop(path, None)
                     tracks.pop(path, None)
-                for archive_key, blob, packed, extent in archive_entries(game/name, stored=True):
+                for archive_key, blob, packed, extent in archive_entries(game/name, stored=True, names=names if max_side else None):
                     if blob.startswith(b'//'):
                         sha = digest(blob)
                         if sha in programs:
@@ -407,6 +439,10 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
                         chain = list(levels(blob, max_side))
                         if archive_key in names and max_side:
                             path = names[archive_key]
+                            atlas = font_atlas(blob, path, decoder)
+                            if atlas:
+                                textures.setdefault(path, (FONT_ATLAS, atlas))
+                                continue
                             texture = texture_path(blob, path, chain) if chain else None
                             if texture:
                                 textures.setdefault(path, (TEXTURE_PATH, texture))
@@ -466,7 +502,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {counts[FONT_ATLAS]} font atlases, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128, *, astc=False):

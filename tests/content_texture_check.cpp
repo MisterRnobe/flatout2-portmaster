@@ -14,6 +14,17 @@ int main(int argc,char** argv) {
         assert(argc==4 && !readTexturePath(pack,argv[3]));
         return 0;
     }
+    if (std::string(argv[2])=="--atlas") {
+        assert(argc==4);
+        auto chain=readFontAtlas(pack,argv[3]);
+        assert(chain && chain->fontAtlas && chain->mode==5 && chain->width==2048 &&
+               chain->height==2048 && chain->levels.size()==1);
+        const auto& level=chain->levels.front();
+        assert(level.pixels.empty() && level.blocks.size()==2048*2048);
+        auto pixels=decodeDXT(5,2048,2048,level.blocks.data(),level.blocks.size());
+        assert(pixels.size()==2048*2048*4 && pixels[3]==255 && pixels.back()==255);
+        return 0;
+    }
     unsigned levels=0;
     for (int i=2;i<argc;++i) {
         auto chain=readTexturePath(pack,argv[i]);

@@ -7,7 +7,7 @@ import re
 import struct
 
 from bfs_names import archive_paths
-from prepare_content import BLOCK_PATH, MODEL_PATH, TEXTURE_PATH, digest, mounted_archives, read_directory
+from prepare_content import FONT_ATLAS, BLOCK_PATH, MODEL_PATH, TEXTURE_PATH, digest, mounted_archives, read_directory
 
 
 def inventory(game, pack):
@@ -21,7 +21,7 @@ def inventory(game, pack):
         for (kind, _, _, _, key), (offset, size, checksum) in entries.items():
             counts[kind] += 1
             sizes[kind] += size
-            if kind not in (BLOCK_PATH, MODEL_PATH, TEXTURE_PATH):
+            if kind not in (FONT_ATLAS, BLOCK_PATH, MODEL_PATH, TEXTURE_PATH):
                 continue
             f.seek(offset)
             data = f.read(size)
@@ -35,6 +35,11 @@ def inventory(game, pack):
                 if flags:
                     compressed_paths += 1
                     compressed[sha] = raw-128
+            elif kind == FONT_ATLAS:
+                tag, length = struct.unpack_from('<4sI', data)
+                if tag != b'FAT1' or len(data) != 8+length+2048**2:
+                    raise ValueError('Bad font atlas')
+                path = data[8:8+length]
             elif kind == TEXTURE_PATH:
                 length, = struct.unpack_from('<I', data, 20)
                 path = data[24:24+length]
@@ -76,6 +81,7 @@ def trace(text):
     tracks = re.findall(r'\[FO2 TRACK\] format=FTG1 found=(\d+) surfaces=(\d+) eligible=(\d+) native=(\d+)', text)
     decoded = re.findall(r'\[FO2 DXT DECODE\] width=(\d+) height=(\d+)', text)
     return dict(bfs=totals, groups=groups, unique_paths=len(paths), misses=misses,
+                atlas_uploads=text.count(' path=FAT1'),
                 direct=text.count('[FO2 TEXTURE PATH] '),
                 decoded_mips=len(decoded),
                 decoded_sizes=Counter(f'{w}x{h}' for w, h in decoded),

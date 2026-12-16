@@ -9,6 +9,7 @@ struct TextureLevel { Bytes blocks,pixels; };
 struct TextureChain {
     uint32_t mode,width,height;
     std::vector<TextureLevel> levels;
+    bool fontAtlas=false;
     std::vector<Bytes> astc{}; // GPU-only variant. levels keeps the original DXT.
 };
 
@@ -19,6 +20,23 @@ inline bool normalizeTexturePath(std::string& path) {
         else if (ch>='A' && ch<='Z') ch+='a'-'A';
     }
     return true;
+}
+
+// FAT1 is one 2048-square BC3 level in the same layout as the resize cache.
+inline std::optional<TextureChain> readFontAtlas(Pack& pack,std::string path) {
+    if (!normalizeTexturePath(path) || path.compare(0,18,"data/global/fonts/")!=0) return {};
+    const auto id=pack.fingerprint(path.data(),path.size());
+    const size_t size=8+path.size()+2048*2048;
+    auto data=pack.read({FontAtlas,0,0,0,id},size);
+    if (data.size()!=size || std::memcmp(data.data(),"FAT1",4)) return {};
+    uint32_t length;
+    std::memcpy(&length,data.data()+4,sizeof length);
+    if (length!=path.size() || std::memcmp(data.data()+8,path.data(),length)) return {};
+    data.erase(data.begin(),data.begin()+8+length);
+    TextureChain result{5,2048,2048,{}};
+    result.fontAtlas=true;
+    result.levels.push_back({std::move(data),{}});
+    return result;
 }
 
 inline std::optional<TextureChain> readTexturePath(Pack& pack,std::string path) {
