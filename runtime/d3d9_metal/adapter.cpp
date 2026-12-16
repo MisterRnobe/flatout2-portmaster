@@ -283,7 +283,7 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
            !mappings[face*image->levels+level];
   }
   bool uploadBlocks() override {
-    if (!renderer || !renderer->supportsBC() || !guestDXT || guestDXT->faces!=1 ||
+    if (!renderer || !renderer->texturePolicy().bc123 || !guestDXT || guestDXT->faces!=1 ||
         image->faces!=1 || guestDXT->levels!=image->levels || guestDXT->width!=image->width ||
         guestDXT->height!=image->height || format!=D3DFMT_A8B8G8R8) return false;
     for (unsigned i=0;i<image->levels;++i)
@@ -3617,9 +3617,9 @@ void backendApplyState(fo2render::CommandContext* context,const fo2render::State
   static_cast<fo2metal::RenderContext*>(context)->apply(u);
 }
 
-bool backendSupportsBC(DeviceHandle* device) {
+fo2render::TexturePolicy backendTexturePolicy(DeviceHandle* device) {
   auto& r=static_cast<fo2metal::Device*>(device)->renderer;
-  return r && r->supportsBC() && !fo2render::reflectionRTEnabled();
+  return r ? r->texturePolicy() : fo2render::TexturePolicy{};
 }
 HRESULT backendCreateTexture(DeviceHandle* device,UINT w,UINT h,UINT l,DWORD u,
                              D3DFORMAT f,D3DPOOL p,ImageHandle** out,TextureInit init) {
@@ -3998,7 +3998,7 @@ int fo2CheckMetalAdapter() {
       throw std::runtime_error("Materialized texture update failed");
     std::puts("[Metal check] Lazy decoded texture, readback and subsequent update passed");
   }
-  if (device->renderer->supportsBC()) {
+  if (device->renderer->texturePolicy().bc123) {
     auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer,
                                          TextureInit::BlockChain);
     if (!t->raw[0].empty() || !t->image->rgba[0].empty())

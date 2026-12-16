@@ -45,7 +45,9 @@ constexpr MaterialInputs materialInputs(LitMaterial lit) {
 constexpr MaterialInputs materialInputs(VehiclePass pass) {
     switch (pass) {
         case VehiclePass::FadedPaint: return {15,10,10};
-        case VehiclePass::Window: return {3,2,2};
+        // Reflective panes can omit the base map. Keep the environment cube
+        // mandatory and reject unresolved handles in bindMaterialInputs.
+        case VehiclePass::Window: return {3,2,2,0,1};
         case VehiclePass::Glass: return {2,2,2};
         case VehiclePass::ShadowProjection: return {15,0,15,15};
         case VehiclePass::DriverMask:

@@ -35,4 +35,14 @@ int main() {
     assert(second.effects[20]==1 && second.effects[21]==-1);
     assert(!state.pipeline.alphaTest() && first.effects[0]==1);
     assert(first.textures[0] && first.samplers[0].lodBias==-0.25f && first.textureSrgbMask==1);
+    const auto window=materialInputs(VehiclePass::Window);
+    assert(!bindMaterialInputs(state,second,window));
+    state.sampled[1].image=std::make_shared<Image>();
+    state.sampled[1].image->faces=6;
+    second.textures[0]=first.textures[0];
+    assert(bindMaterialInputs(state,second,window));
+    assert(!second.textures[0] && second.textures[1]==state.sampled[1].image);
+    assert(!bindMaterialInputs(state,second,materialInputs(LitMaterial::Window)));
+    state.sampled[0].unresolved=true;
+    assert(!bindMaterialInputs(state,second,window));
 }

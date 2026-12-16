@@ -22,6 +22,15 @@ CASES = {
 }
 
 
+def check_gpu(text, disable_bc):
+    rows = re.findall(r'\[FO2 GPU\] bc123=([01]) astc4x4=([01]) rt_api=[01] unified=[01] '
+                      r'max_buffer=([1-9]\d*) use_bc=([01]) allow_astc=([01])', text)
+    # These scenarios use standard reflections, so no CPU material inspection.
+    valid = bool(rows) and all(int(use) == (int(bc) and not disable_bc) and astc == allow
+                               for bc, astc, _, use, allow in rows)
+    return valid, valid and rows[-1][3] == '1'
+
+
 def check_submissions(text):
     return {
         'strict draws': '[FO2 STRICT DROP]' not in text and not re.search(r'\[FO2 STRICT\].*?dropped=[1-9]', text),
@@ -204,7 +213,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
     text = log.read_text(errors='replace')
     windows = re.findall(r'\[FO2 STRICT\] frame=(\d+) frames=120 dropped=(\d+)', text)
     reports = text.count('[FO2 STRICT DROP]')
+    gpu_valid, bc_enabled = check_gpu(text, disable_bc)
     checks = {
+        'GPU texture policy': gpu_valid,
         'silent audio': 'SDL audio driver: dummy' in text and 'SDL2 stereo float audio started:' in text,
         'scenario': completed and process.returncode == 0,
         **check_submissions(text),
@@ -298,7 +309,6 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         bc = text.count(' path=FTX2')
         sampled = text.count('[FO2 METAL BC] ')
         checks['texture paths'] = 0 < paths <= direct + bc and direct <= hits
-        bc_enabled = '[FO2 METAL] BC supported=1 enabled=1' in text
         checks['block uploads'] = (bc > 0 and sampled > 0) if bc_enabled else (bc == sampled == 0)
         print(f'{name}: {bc} BC chains, {sampled} Metal BC levels', flush=True)
         print(f'{name}: {paths} direct texture requests, {direct} FTX1 uploads', flush=True)

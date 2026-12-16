@@ -1,0 +1,27 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from check_native_races import check_gpu
+
+
+class CapabilitiesTest(unittest.TestCase):
+    def test_texture_selection(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / 'capabilities'
+            source = Path(__file__).with_name('render_capabilities_check.cpp')
+            subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
+            subprocess.run([exe], check=True)
+
+    def test_device_log(self):
+        line = '[FO2 GPU] bc123=1 astc4x4=1 rt_api=1 unified=1 max_buffer=4096 use_bc=1 allow_astc=1'
+        disabled = line.replace('use_bc=1', 'use_bc=0')
+        self.assertEqual(check_gpu(line, False), (True, True))
+        self.assertEqual(check_gpu(disabled, True), (True, False))
+        self.assertEqual(check_gpu(disabled.replace('bc123=1', 'bc123=0'), False), (True, False))
+        for log in ('', disabled, line.replace('allow_astc=1', 'allow_astc=0'), line.replace('bc123=1', 'bc123=0')):
+            self.assertEqual(check_gpu(log, False), (False, False))
+        self.assertEqual(check_gpu(line, True), (False, False))

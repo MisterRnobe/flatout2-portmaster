@@ -2196,7 +2196,7 @@ material access. The regular file path remains available on other devices,
 for missing or changed archive data, and with `FO2_DISABLE_BC=1`.
 The sampled image shares the compressed shadow. A CPU lock, copy or mip
 generation restores writable RGBA storage. Render targets stay uncompressed.
-With `FO2_CONTENT_TRACE=1`, look for `[FO2 METAL] BC supported=` at startup,
+Look for `[FO2 GPU]` at startup. With `FO2_CONTENT_TRACE=1`, look for
 `[FO2 BC]` per queued chain and `[FO2 METAL BC]` for actual Metal uploads.
 
 Run `--metal-check` for sampling, alpha and CPU readback. The standalone

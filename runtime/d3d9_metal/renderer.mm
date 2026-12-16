@@ -349,6 +349,8 @@ struct Renderer::Impl {
   std::chrono::steady_clock::time_point lastReport =
       std::chrono::steady_clock::now();
   id<MTLDevice> device;
+  DeviceCapabilities caps;
+  TexturePolicy textures;
   id<MTLCommandQueue> queue;
   id<MTLCommandBuffer> command;
   id<MTLRenderCommandEncoder> encoder;
@@ -565,6 +567,15 @@ struct Renderer::Impl {
     device = MTLCreateSystemDefaultDevice();
     if (!device)
       throw error("Metal device unavailable");
+    caps.bc123=device.supportsBCTextureCompression;
+    caps.astcLdr4x4=[device supportsFamily:MTLGPUFamilyApple2];
+    caps.rayTracing=device.supportsRaytracing;
+    caps.unifiedMemory=device.hasUnifiedMemory;
+    caps.maxBufferBytes=device.maxBufferLength;
+    textures=fo2render::texturePolicy(caps,std::getenv("FO2_DISABLE_BC")!=nullptr,reflectionRTEnabled());
+    std::fprintf(stderr,"[FO2 GPU] bc123=%d astc4x4=%d rt_api=%d unified=%d max_buffer=%llu use_bc=%d allow_astc=%d\n",
+                 caps.bc123,caps.astcLdr4x4,caps.rayTracing,caps.unifiedMemory,
+                 (unsigned long long)caps.maxBufferBytes,textures.bc123,textures.astcLdr4x4);
     queue = [device newCommandQueue];
     if (!queue)
       throw error("Metal command queue unavailable");
@@ -708,8 +719,9 @@ struct Renderer::Impl {
       case Image::Blocks::BC1: return srgb ? MTLPixelFormatBC1_RGBA_sRGB : MTLPixelFormatBC1_RGBA;
       case Image::Blocks::BC2: return srgb ? MTLPixelFormatBC2_RGBA_sRGB : MTLPixelFormatBC2_RGBA;
       case Image::Blocks::BC3: return srgb ? MTLPixelFormatBC3_RGBA_sRGB : MTLPixelFormatBC3_RGBA;
+      case Image::Blocks::ASTC4x4: return srgb ? MTLPixelFormatASTC_4x4_sRGB : MTLPixelFormatASTC_4x4_LDR;
     }
-    throw error("Invalid BC format");
+    throw error("Invalid compressed texture format");
   }
   id<MTLTexture> image(const std::shared_ptr<Image> &image) {
     if (!image)
@@ -747,6 +759,8 @@ struct Renderer::Impl {
       d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
                 MTLTextureUsagePixelFormatView;
       if (image->blocks) {
+        if (image->faces!=1 || image->depth || !caps.supports(image->blockFormat))
+          throw error("Unsupported compressed texture");
         d.pixelFormat=blockPixelFormat(image->blockFormat,false);
         d.usage=MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
       }
@@ -764,11 +778,12 @@ struct Renderer::Impl {
             if (image->blocks) {
               const auto& blocks=image->blocks->at(i);
               const size_t pitch=((w+3)/4)*(image->blockFormat==Image::Blocks::BC1 ? 8 : 16);
-              if (blocks.size()!=pitch*((h+3)/4)) throw error("Bad BC mip size");
+              if (blocks.size()!=pitch*((h+3)/4)) throw error("Bad compressed mip size");
               [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip
                             withBytes:blocks.data() bytesPerRow:pitch];
               if (std::getenv("FO2_CONTENT_TRACE"))
-                std::fprintf(stderr,"[FO2 METAL BC] format=%u mip=%u bytes=%zu\n",
+                std::fprintf(stderr,"[FO2 METAL %s] format=%u mip=%u bytes=%zu\n",
+                             image->blockFormat==Image::Blocks::ASTC4x4 ? "ASTC" : "BC",
                              unsigned(d.pixelFormat),mip,blocks.size());
             } else if (i < image->rgba.size() &&
                 image->rgba[i].size() >= size_t(w) * h * 4)
@@ -1072,17 +1087,12 @@ std::shared_ptr<Renderer> Renderer::open(void *window) {
   return renderer;
 }
 
-bool Renderer::supportsBC() const {
-  static const bool disabled=std::getenv("FO2_DISABLE_BC")!=nullptr;
-  return !disabled && impl->device.supportsBCTextureCompression;
-}
+const DeviceCapabilities& Renderer::capabilities() const { return impl->caps; }
+TexturePolicy Renderer::texturePolicy() const { return impl->textures; }
 
 Renderer::Renderer() {
   FO2_GPU_ACTIVITY;
   impl=std::make_unique<Impl>();
-  if (std::getenv("FO2_CONTENT_TRACE"))
-    std::fprintf(stderr,"[FO2 METAL] BC supported=%d enabled=%d\n",
-                 int(impl->device.supportsBCTextureCompression),int(supportsBC()));
 #ifdef FO2_IOS
   appRenderers.insert(this);
 #endif

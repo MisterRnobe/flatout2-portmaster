@@ -1,6 +1,7 @@
 #pragma once
 #include "graphics_handles.h"
 #include "../render/backend.h"
+#include "../render/capabilities.h"
 fo2render::CommandContext* backendCommandContext(fo2guest::gfx::GraphicsObject*);
 fo2render::StateSnapshot* backendSnapshot(fo2guest::gfx::GraphicsObject*);
 #ifdef FO2_METAL
@@ -24,7 +25,7 @@ fo2guest::gfx::GraphicsObject* backendAcquirePipeline(const std::shared_ptr<Back
 fo2guest::gfx::TextureHandle* backendAcquireTexture(const std::shared_ptr<BackendTexture>&);
 BackendSurface* backendSurface(fo2guest::gfx::GraphicsObject*);
 fo2render::PixelTarget backendPixelTarget(fo2guest::gfx::GraphicsObject*);
-bool backendSupportsBC(fo2guest::gfx::DeviceHandle*);
+fo2render::TexturePolicy backendTexturePolicy(fo2guest::gfx::DeviceHandle*);
 enum class TextureInit { Full, DecodedDXT, BlockChain };
 fo2guest::gfx::HRESULT backendCreateTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::ImageHandle**,TextureInit init=TextureInit::Full);
 fo2guest::gfx::HRESULT backendCreateCubeTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::CubeHandle**);

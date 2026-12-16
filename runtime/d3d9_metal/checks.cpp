@@ -1148,6 +1148,9 @@ static void checkVehiclePasses(Renderer& renderer) {
     window.textures[1]->rgba.assign(6,Bytes{20,60,100,128});
     renderer.draw(window);
     nearPixel(renderer.read(window.color),8,8,{80,90,89,128},"Window tint, reflection and highlight");
+    window.textures[0].reset();
+    renderer.draw(window);
+    nearPixel(renderer.read(window.color),8,8,{10,30,178,255},"Unbound window base with reflection and highlight");
     std::puts("[Metal check] Vehicle glass, textured window, mask and projected shadow passed");
 }
 static void checkLitMaterials(Renderer& renderer) {
@@ -1391,7 +1394,21 @@ int checkMetalRenderer() {
   cpuChecks();
 #endif
   Renderer renderer;
-  if (renderer.supportsBC()) {
+  const auto& caps=renderer.capabilities();
+  require(caps.maxBufferBytes>0,"Missing GPU buffer limit");
+  if (caps.astcLdr4x4) {
+    auto source=image(4,4);
+    source->levels=3;
+    source->blockFormat=Image::Blocks::ASTC4x4;
+    // LDR void-extent block with constant UNORM16 color, including alpha.
+    Bytes block={0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,
+                 0xff,0xff,0x33,0x33,0,0,0x88,0x88};
+    source->blocks=std::make_shared<std::vector<Bytes>>(3,block);
+    auto pixels=renderer.read(source);
+    nearPixel(pixels,0,0,{255,51,0,136},"ASTC sampling");
+    std::puts("[Metal check] ASTC 4x4 LDR sampling and alpha passed");
+  }
+  if (renderer.texturePolicy().bc123) {
     for (auto type:{Image::Blocks::BC1,Image::Blocks::BC2,Image::Blocks::BC3}) {
       auto source=image(4,4);
       source->levels=3;

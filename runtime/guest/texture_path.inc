@@ -7,7 +7,7 @@ extern "C" void* fo2_texture_open(uint32_t name,uint32_t desc) {
     if (!length || length==260) return nullptr;
     auto chain=fo2content::readTexturePath(fo2content::assets(),std::string(path,length));
     if (!chain && rt::deviceHandle && rt::rememberDevice(rt::deviceHandle) &&
-        backendSupportsBC(static_cast<DeviceHandle*>(rt::deviceNative)))
+        backendTexturePolicy(static_cast<DeviceHandle*>(rt::deviceNative)).select(true,false)==fo2render::TexturePath::BC)
         chain=fo2content::readBlockPath(fo2content::assets(),std::string(path,length),std::getenv("FO2_ASSET_ROOT"));
     if (!chain) return nullptr;
     if (fo2content::verify() && !chain->levels.front().pixels.empty()) {

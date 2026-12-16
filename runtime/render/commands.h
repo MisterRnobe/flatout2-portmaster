@@ -1,6 +1,7 @@
 #pragma once
 // The Metal implementation consumes these owned types, never guest pointers or
 // COM interfaces.
+#include "capabilities.h"
 #include "debug_view.h"
 #include "material.h"
 #include <array>
@@ -25,9 +26,10 @@ struct Image {
   bool depth = false, stencil = false;
   uint64_t version = 1;
   std::vector<Bytes> rgba;
-  // BC1/2/3 are read-only sampled images. Keep the underlying blocks
+  // Compressed blocks are read-only sampled images. Keep the underlying blocks
   // alive even when only a scene image remains.
-  enum class Blocks { BC1, BC2, BC3 } blockFormat=Blocks::BC1;
+  using Blocks = BlockFormat;
+  Blocks blockFormat=Blocks::BC1;
   std::shared_ptr<const std::vector<Bytes>> blocks;
   std::shared_ptr<void> gpu;
 };
@@ -189,7 +191,8 @@ public:
   Renderer();
   ~Renderer();
   Renderer(const Renderer &) = delete;
-  bool supportsBC() const;
+  const DeviceCapabilities& capabilities() const;
+  TexturePolicy texturePolicy() const;
   void attach(void *sdlWindow);
   void resize(uint32_t, uint32_t);
   void overlay(const std::shared_ptr<Image> &, const char *);

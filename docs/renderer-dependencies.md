@@ -261,6 +261,39 @@ decode on the Mac. Device memory and frame times require separate tests.
 | Rocket, BC | 233.83 → 195.38 | 1208.38 → 1145.11 |
 | Water Derby, BC disabled | 548.73 → 370.71 | 1530.45 → 1397.05 |
 
+## Device capabilities and texture selection (13.3)
+
+Each renderer records device features once when opening its device.
+Backends populate `DeviceCapabilities` in `runtime/render/capabilities.h`
+without exposing API objects or GPU family identifiers to the loader.
+The Metal implementation queries BC support directly and uses Apple GPU
+family 2 or later for ASTC LDR per the [Metal feature tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf).
+The startup line `[FO2 GPU]` also reports the buffer size limit in bytes,
+unified memory and availability of the ray tracing API. The latter does
+not change the selected reflection mode.
+
+The texture policy is independent of hardware detection. CPU inspection
+requires decoded pixels. Otherwise prefer the original BC chain, then
+an available ASTC 4×4 variant, then RGBA. Explicit FTX1 entries still take
+precedence. FTX2 contains BC only. The Metal check exercises a synthetic
+ASTC block with known color and alpha. Shipping ASTC variants still need a
+cooker, a content entry and a way to restore CPU pixels for guest reads.
+
+Run the same level twice to compare the selected policy with queued FTX2
+chains and actual Metal uploads. Both runs also verify prepared content.
+
+```sh
+python3 scripts/check_native_races.py --case rocket --verify-content --audit-graphics verified
+python3 scripts/check_native_races.py --case rocket --verify-content --audit-graphics verified --disable-bc
+```
+
+During Rocket reset the window program (group 19) can have an unbound
+base map while retaining the reflection cube. Only this window variant
+allows an empty slot 0. Metal supplies opaque black so the cube reflection
+and highlight remain visible. Missing cubes and unresolved handles still
+fail validation. The draw-state test covers these cases and the Metal
+check reads back the resulting pixel independently of race timing.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
