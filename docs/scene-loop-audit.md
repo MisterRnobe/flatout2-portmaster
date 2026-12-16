@@ -353,3 +353,37 @@ as faded drivers with blending and no depth writes. Both require alpha
 testing off. A forced Rocket run exercised 6,232 fallback groups in
 1,200 frames with zero strict draw rejections. This diagnostic intentionally
 uses the original pass and is separate from the direct group totals.
+
+## Stage 15.8 — native geometry ownership
+
+The synchronous and asynchronous player paths create vertex and index
+storage through `backendAllocateGeometry`. Its inputs are byte size, index
+width (0, 2 or 4) and dynamic usage. The bridge stores each handle's
+serial and guest reference count. Its lookup key is the storage address.
+Querying the same binding returns the live descriptor
+again, or publishes a new descriptor for the same retained storage after
+the previous handle expires. These paths no longer acquire a Metal
+VertexBuffer or IndexBuffer compatibility object.
+
+The final guest release invalidates the descriptor and retires its mirror.
+In threaded mode it moves the strong storage reference into the command
+arena. OpRelease destroys that reference after earlier commands have used
+their borrowed pointers. Stream and index bindings retain independent
+references. Synchronous retirement drops the handle's reference directly.
+The separate Metal compatibility API still supports its own legacy queries.
+Texture and surface ownership are unchanged.
+
+A new dynamic buffer does not allocate guest bytes until a lock requests
+them. The first lock sees zeros for fresh or discarded storage. A first
+read after direct writes obtains the ordered revision. The memory checks
+cover a 32-bit index buffer, invalid format and size, a first read after a
+direct update, and weak references before and after consuming queued
+vertex and 16-bit index writes. The GPU check exercises live identity and
+reacquisition after guest release.
+
+Rocket, Stunt, Impact and Derby on macOS covered 4,200 camera frames,
+381,920 directly submitted groups and 3,116,886 sorted records. There
+were no audited declines or pass fallbacks. Rocket and Stunt also passed
+with `--small-fifo` (1,024 commands) over 2,160 additional camera frames.
+The CPU memory check passed both with default settings and with
+`NFSU2_ASYNC_BUFFERS=0`. These checks do not measure peak memory or FPS.

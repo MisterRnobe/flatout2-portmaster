@@ -64,9 +64,8 @@ constexpr uint32_t methodBase=0x7e000000;
 enum class Kind:uint32_t {D3D9=1,Device=2,Texture=3,Cube=4,Surface=5,VertexBuffer=6,IndexBuffer=7,
     VertexShader=8,PixelShader=9,Declaration=10,StateBlock=11,Query=12,SwapChain=13,VolumeTexture=14,Volume=15};
 struct Object {GraphicsObject* native;Kind kind;uint32_t references=1;CompressedView compressed;uint32_t parent=0;uint32_t children=0;
-#ifdef FO2_METAL
-    BackendGeometry* geometry=nullptr; // owned by native, retired in FIFO order
-#endif
+    // Geometry has no guest interface owner. The last reference moves to the FIFO.
+    std::shared_ptr<BackendGeometry> geometry;
     fo2render::StateSnapshot* snapshot=nullptr;
     BackendPipelineResource* pipeline=nullptr;
     BackendSurface* surface=nullptr; // borrowed until the ordered guest release
@@ -83,37 +82,37 @@ std::unordered_map<uint32_t,Object> objects;
 // game creates and releases dynamic buffers every frame; each bump used to empty every cache).
 std::atomic<uint64_t> handlesRetiredEpoch{0};
 uint32_t nextObjectSerial=1;            // under objectsMutex
-std::map<GraphicsObject*,uint32_t> addresses;
+std::map<const void*,uint32_t> addresses;
 void* guestBase;
 uint32_t (*allocateGuest)(uint32_t);
 void (*freeGuest)(uint32_t);
 std::atomic<ANativeWindow*> hostWindow{nullptr};
 void* pointer(uint32_t address){return address?static_cast<uint8_t*>(guestBase)+address:nullptr;}
 void write(uint32_t address,uint32_t value){if(!address)throw std::runtime_error("Null D3D9 output");std::memcpy(pointer(address),&value,4);}
-uint32_t wrap(GraphicsObject* native,Kind kind){
-    if(!native)return 0;
+uint32_t wrap(GraphicsObject* native,Kind kind,std::shared_ptr<BackendGeometry> geometry={}){
+    const void* identity=geometry ? static_cast<const void*>(geometry.get()) : native;
+    if(!identity)return 0;
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
     // Create/Get return an owned reference. Keep one per
     // live handle even when the game acquires the same interface again.
-    auto previous=addresses.find(native);
+    auto previous=addresses.find(identity);
     if(previous!=addresses.end()){
         const auto handle=previous->second;
         ++objects.at(handle).references;
-        native->release();
+        if (native) native->release();
         return handle;
     }
     const auto guestObject=allocateGuest(sizeof(uint32_t));
     if (!guestObject) {
-        native->release();
+        if (native) native->release();
         throw std::bad_alloc();
     }
     Object& created=objects.emplace(guestObject,Object{native,kind}).first->second;
     created.serial=nextObjectSerial++;
     created.descriptor=fo2_descriptor(uint32_t(kind),created.serial);
     write(guestObject,created.descriptor);
+    created.geometry=std::move(geometry);
 #ifdef FO2_METAL
-    if (kind==Kind::VertexBuffer || kind==Kind::IndexBuffer)
-        created.geometry=backendGeometry(native);
     if (kind==Kind::Texture || kind==Kind::Cube) {
         created.texture=backendTexture(native);
         if (created.texture) created.compressed.texture=created.texture->guestDXT;
@@ -129,7 +128,17 @@ uint32_t wrap(GraphicsObject* native,Kind kind){
 #endif
     if (fo2scene::tracking() && (kind==Kind::VertexBuffer || kind==Kind::IndexBuffer))
         fo2scene::resources.retire(guestObject);
-    addresses.emplace(native,guestObject);return guestObject;
+    addresses.emplace(identity,guestObject);return guestObject;
+}
+static uint32_t publishGeometry(std::shared_ptr<BackendGeometry> storage) {
+    if (!storage) return 0;
+    const auto kind=storage->indexBytes ? Kind::IndexBuffer : Kind::VertexBuffer;
+    return wrap(nullptr,kind,std::move(storage));
+}
+static uint32_t createGeometryHandle(bool index,uint32_t bytes,uint32_t usage,uint32_t format) {
+    if (index && format!=D3DFMT_INDEX16 && format!=D3DFMT_INDEX32) return 0;
+    const unsigned width=index ? (format==D3DFMT_INDEX16 ? 2 : 4) : 0;
+    return publishGeometry(backendAllocateGeometry(bytes,width,(usage&D3DUSAGE_DYNAMIC)!=0));
 }
 // Validate the handle kind before downcasting its host object.
 template<class T>bool kindMatches(Kind kind){
@@ -169,6 +178,7 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
     if(found->second.references || found->second.children)return;
     const auto parent=found->second.parent;
     auto* native=found->second.native;
+    auto geometry=std::move(found->second.geometry);
 #if defined(NFS_R36S)
     if(found->second.kind==Kind::VertexBuffer||found->second.kind==Kind::IndexBuffer)::rt::forgetBufferShadow(address);
     if(found->second.kind==Kind::Texture)::rt::forgetTextureLocks(address);
@@ -177,14 +187,17 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
         found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer)
         fo2scene::resources.retire(address);
     if(found->second.staging.guest)freeGuest(found->second.staging.guest);
-    freeGuest(address);addresses.erase(found->second.native);objects.erase(found);handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
+    freeGuest(address);
+    addresses.erase(geometry ? static_cast<const void*>(geometry.get()) : native);
+    objects.erase(found);
+    handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
     bool lastChild=false;
     if(parent){
         auto& owner=objects.at(parent);
         lastChild=!--owner.children && !owner.references;
     }
     lock.unlock();
-    release(native);
+    release(native,std::move(geometry));
     if(lastChild)retireGuestObject(parent,release);
 }
 void attachTextureSurface(uint32_t texture,uint32_t surface){
@@ -262,10 +275,17 @@ static void shutdownD3D9BridgeNow(){
     for(auto& lock:resourceLocks)freeGuest(lock.second.guest);resourceLocks.clear();
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
-        auto object=it->second;object.native->release();
+        auto& object=it->second;
+        addresses.erase(object.geometry ? static_cast<const void*>(object.geometry.get()) : object.native);
+#if defined(NFS_R36S)
+        if (object.geometry) rt::forgetBufferShadow(it->first);
+#endif
+        if (object.native) object.native->release();
         if(object.staging.guest)freeGuest(object.staging.guest);
-        freeGuest(it->first);addresses.erase(object.native);it=objects.erase(it);
+        freeGuest(it->first);
+        it=objects.erase(it);
     }
+    handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
 }
 void setD3D9HostWindow(ANativeWindow* window){
     hostWindow=window;
@@ -464,7 +484,7 @@ static uint32_t releaseGuest(uint32_t handle) {
         throw std::runtime_error("Release without owned guest reference");
     }
     const auto remaining=--object.references;
-    if (!remaining) retireGuestObject(handle,[](GraphicsObject* p){p->release();});
+    if (!remaining) retireGuestObject(handle,[](GraphicsObject* p,auto){if (p) p->release();});
     return remaining;
 }
 
@@ -496,7 +516,7 @@ static fo2scene::Snapshot trackGeometry(uint32_t handle,BackendGeometry* storage
 // The synchronous ABI uses private staging too. Never publish a pointer
 // into render storage or change its revision until a write is committed.
 static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const uint32_t* args) {
-    auto* storage=object.geometry;
+    auto* storage=object.geometry.get();
     auto& span=object.staging;
     if (!storage) return D3DERR_INVALIDCALL;
     if (method==11) {
@@ -578,7 +598,7 @@ bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,u
     auto* obj=rt::cachedObject(handle);
     if (!obj || !obj->geometry || obj->staging.guest ||
         (obj->kind!=Kind::VertexBuffer && obj->kind!=Kind::IndexBuffer)) return false;
-    auto* storage=obj->geometry;
+    auto* storage=obj->geometry.get();
     if (offset>storage->size || bytes>storage->size-offset) return false;
     auto& mirror=rt::bufferShadows[handle];
     if (mirror.locked || mirror.temp) return false;
@@ -753,8 +773,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             throw std::runtime_error("Queued material prefix ordering failed");
         std::puts("[Metal check] Material payload lifetime, prefix order and recording barrier passed");
     }
-    auto* buffer=backendCreateGeometry(false,64,D3DUSAGE_DYNAMIC,0,D3DPOOL_DEFAULT);
-    auto vb=wrap(buffer,Kind::VertexBuffer);
+    auto vb=createGeometryHandle(false,64,D3DUSAGE_DYNAMIC,0);
     {
         auto& object=objects.at(vb);
         uint32_t args[]={vb,4,4,out,D3DLOCK_DISCARD};
@@ -783,24 +802,24 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
        objects.at(vb).references!=2 || call(2,64,handle,16,out)!=uint32_t(D3DERR_INVALIDCALL) ||
        guest[out/4]!=0)
         throw std::runtime_error("Native stream query ownership or bounds failed");
-    auto* vertexStorage=objects.at(vb).geometry;
+    auto* vertexStorage=objects.at(vb).geometry.get();
     releaseGuest(vb);
     releaseGuest(vb);
     const auto reads=rt::stateStats.reads;
     if (!rt::tryDeferImpl(2,101,query,&words,&status) || status ||
-        objects.at(guest[out/4]).geometry!=vertexStorage || guest[offset/4]!=4 || guest[stride/4]!=16)
+        objects.at(guest[out/4]).geometry.get()!=vertexStorage || guest[offset/4]!=4 || guest[stride/4]!=16)
         throw std::runtime_error("Native stream query lost storage after guest retirement");
     releaseGuest(guest[out/4]);
     bind[2]=bind[3]=bind[4]=0;
     if (!rt::tryDeferImpl(2,100,bind,&bindWords,&bindStatus) || bindStatus)
         throw std::runtime_error("Native stream unbind failed");
-    auto ib=wrap(backendCreateGeometry(true,32,0,D3DFMT_INDEX16,D3DPOOL_DEFAULT),Kind::IndexBuffer);
-    auto* indexStorage=objects.at(ib).geometry;
+    auto ib=createGeometryHandle(true,32,0,D3DFMT_INDEX16);
+    auto* indexStorage=objects.at(ib).geometry.get();
     call(2,104,handle,ib);
     --objects.at(ib).references;
     rt::retireQueued(ib);
     consume();
-    if (call(2,105,handle,out) || objects.at(guest[out/4]).geometry!=indexStorage ||
+    if (call(2,105,handle,out) || objects.at(guest[out/4]).geometry.get()!=indexStorage ||
         rt::stateStats.reads!=reads)
         throw std::runtime_error("Native buffer query required a synchronous read");
     releaseGuest(guest[out/4]);
@@ -1129,7 +1148,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
     }
     backendApplyState(rt::commandContext,{fo2render::StateField::Raster,0,D3DRS_CULLMODE,previous});
     --objects.at(handle).references;
-    retireGuestObject(handle,[](GraphicsObject* p){p->release();});
+    retireGuestObject(handle,[](GraphicsObject* p,auto){if (p) p->release();});
     delete[] rt::queue;rt::queue=nullptr;rt::head=0;rt::tail=0;
     rt::resetBindings();
     rt::commandContext=nullptr;rt::deviceNative=nullptr;rt::deviceHandle=rt::deviceDescriptor=rt::deviceSerial=0;rt::forgetShadow();
@@ -1218,14 +1237,48 @@ int fo2CheckMetalBridgeResetCPU(){
         if(releaseGuest(parentHandle)!=0 || releaseGuest(parentHandle)!=0 ||
            rt::head.load() || !objects.count(parentHandle) || parent->refs!=2)
             throw std::runtime_error("Live child lost its parent handle");
+        if (createGeometryHandle(true,16,0,0) || createGeometryHandle(false,0,0,0))
+            throw std::runtime_error("Invalid geometry descriptor accepted");
+        if (rt::asyncBuffersOn()) {
+            const auto out=allocateGuest(4);
+            uint32_t args[7]={0,16,D3DUSAGE_DYNAMIC,D3DFMT_INDEX32,D3DPOOL_DEFAULT,out,0};
+            uint32_t words=0,status=0;
+            if (!rt::createBufferAsync(nullptr,27,args,&words,&status) || words!=7 || status)
+                throw std::runtime_error("Native index buffer creation failed");
+            const auto handle=*static_cast<uint32_t*>(pointer(out));
+            const auto& object=objects.at(handle);
+            std::weak_ptr<BackendGeometry> lifetime=object.geometry;
+            if (object.native || !object.geometry || object.geometry->indexBytes!=4 ||
+                rt::bufferShadows.at(handle).guest)
+                throw std::runtime_error("Premature dynamic buffer mirror");
+            const uint32_t src=0x12345678;
+            rt::enabled=true;
+            if (!fo2UploadGroupGeometry(handle,4,&src,4,false) || rt::bufferShadows.at(handle).guest)
+                throw std::runtime_error("Direct update allocated a guest mirror");
+            while (rt::tail.load()!=rt::head.load()) {
+                auto i=rt::tail.load();rt::exec(rt::queue[i&(rt::queueSize-1)]);rt::tail=i+1;
+            }
+            // No worker runs in this test. Read the ordered revision inline.
+            rt::enabled=false;
+            uint32_t lockArgs[]={handle,4,4,out,D3DLOCK_READONLY};
+            if (!rt::lockBufferAsync(7,lockArgs,&words,&status) || status ||
+                std::memcmp(pointer(*static_cast<uint32_t*>(pointer(out))),&src,4) ||
+                !rt::unlockBufferAsync(7,lockArgs,&words,&status) || status)
+                throw std::runtime_error("First read missed the native buffer update");
+            releaseGuest(handle);
+            if (!lifetime.expired() || rt::bufferShadows.count(handle))
+                throw std::runtime_error("Dynamic buffer retained after final release");
+            freeGuest(out);
+            rt::enabled=savedEnabled;
+        }
         // The guest may overwrite the source and retire a handle before
         // rendering begins. Only the FIFO owns the wrapper at that point.
         for (bool index:{false,true}) {
-            auto* native=backendCreateGeometry(index,16,D3DUSAGE_DYNAMIC,index ? D3DFMT_INDEX16 : 0,D3DPOOL_DEFAULT);
-            auto handle=wrap(native,index ? Kind::IndexBuffer : Kind::VertexBuffer);
+            auto handle=createGeometryHandle(index,16,D3DUSAGE_DYNAMIC,index ? D3DFMT_INDEX16 : 0);
             auto& o=objects.at(handle);
-            if(!o.geometry || o.geometry->indexBytes!=(index ? 2u : 0u))
+            if(o.native || !o.geometry || o.geometry->indexBytes!=(index ? 2u : 0u))
                 throw std::runtime_error("Missing native geometry binding");
+            std::weak_ptr<BackendGeometry> lifetime=o.geometry;
             auto storage=o.geometry->data;
             uint8_t bytes[]={1,2,3,4};
             rt::enabled=true;
@@ -1247,12 +1300,13 @@ int fo2CheckMetalBridgeResetCPU(){
             checkRefs(handle);
             --o.references;
             rt::retireQueued(handle);
-            if (fo2ResourceRef(handle,false)) throw std::runtime_error("Retired buffer accepted AddRef");
+            if (lifetime.expired() || fo2ResourceRef(handle,false))
+                throw std::runtime_error("Invalid queued geometry lifetime");
             rt::enabled=savedEnabled;
             while(rt::tail.load()!=rt::head.load()){
                 auto i=rt::tail.load();rt::exec(rt::queue[i&(rt::queueSize-1)]);rt::tail=i+1;
             }
-            if(storage->version!=3 || storage->bytes[4]!=1 || storage->bytes[8]!=9 ||
+            if(!lifetime.expired() || storage->version!=3 || storage->bytes[4]!=1 || storage->bytes[8]!=9 ||
                storage->bytes[3] || storage->bytes[12] || storage.use_count()!=1)
                 throw std::runtime_error("Queued geometry lost data or retained a retired handle");
         }
@@ -1502,8 +1556,8 @@ static uint32_t finishResource(uint32_t kind,uint32_t method,const uint32_t* arg
             return bufferAccess(kind,method,obj,args);
         if (kind==2 && (method==26 || method==27)) {
             if (!args[5] || args[6]) return D3DERR_INVALIDCALL;
-            auto* buffer=backendCreateGeometry(method==27,args[1],args[2],args[3],D3DPOOL(args[4]));
-            write(args[5],buffer ? wrap(buffer,method==26 ? Kind::VertexBuffer : Kind::IndexBuffer) : 0);
+            const auto buffer=createGeometryHandle(method==27,args[1],args[2],args[3]);
+            write(args[5],buffer);
             return buffer ? D3D_OK : D3DERR_INVALIDCALL;
         }
         throw std::logic_error("Unexpected ordered resource operation");

@@ -20,6 +20,8 @@ struct BackendPipelineResource {
 struct BackendGeometry : fo2render::GeometryStorage {
     using GeometryStorage::GeometryStorage;
 };
+// indexBytes is zero for a vertex stream, two or four for an index stream.
+std::shared_ptr<BackendGeometry> backendAllocateGeometry(uint32_t bytes,unsigned indexBytes,bool dynamic);
 struct CompressedTexture;
 struct BackendTexture : fo2render::PixelStorage {
     // The guest may read the original DXT blocks after the handle retires.

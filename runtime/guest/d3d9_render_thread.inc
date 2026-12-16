@@ -262,9 +262,18 @@ void push(const Cmd& c,bool urgent=false) {
 }
 // Transfer the handle's single owner to the FIFO after its last use.
 void retireQueued(uint32_t handle){
-    retireGuestObject(handle,[](GraphicsObject* native){
-        Cmd c{};c.op=OpRelease;c.obj=native;
-        c.retire=[](void* object){static_cast<GraphicsObject*>(object)->release();};
+    retireGuestObject(handle,[](GraphicsObject* native,std::shared_ptr<BackendGeometry> storage){
+        Cmd c{};c.op=OpRelease;
+        if (storage) {
+            // Previous commands borrow the storage. The arena outlives this
+            // command, including a drain on arena rollover.
+            using Owner=std::shared_ptr<BackendGeometry>;
+            c.obj=new(allocateData(sizeof(Owner))) Owner(std::move(storage));
+            c.retire=[](void* owner){static_cast<Owner*>(owner)->~Owner();};
+        } else {
+            c.obj=native;
+            c.retire=[](void* object){static_cast<GraphicsObject*>(object)->release();};
+        }
         push(c);
     });
 }
@@ -566,7 +575,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
         BufferShadow sh;sh.size=size;sh.dynamic=o->geometry->dynamic && size && size<=(4u<<20);
         if(sh.dynamic){
             sh.guest=allocateGuest(size);if(!sh.guest)return false;
-            readBufferShadow(o->geometry,pointer(sh.guest),size);
+            readBufferShadow(o->geometry.get(),pointer(sh.guest),size);
             sh.written.include(0,size);
         }
         it=bufferShadows.emplace(args[0],sh).first;
@@ -589,7 +598,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
         if(!off&&relocks&&sh.touched&&!sh.locked&&!sh.temp&&sh.size&&sh.size<=(4u<<20)&&args[3]){
             sh.guest=allocateGuest(sh.size);
             if(sh.guest){
-                readBufferShadow(o->geometry,pointer(sh.guest),sh.size);
+                readBufferShadow(o->geometry.get(),pointer(sh.guest),sh.size);
                 sh.written.include(0,sh.size);
                 sh.dynamic=true;
                 return lockBufferAsync(kind,args,count,result);
@@ -609,6 +618,19 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
     uint32_t offset=args[1],size=args[2];
     if(offset>sh.size||(size&&size>sh.size-offset)){*result=D3DERR_INVALIDCALL;return true;}
     if(!size)size=sh.size-offset;
+    if (!sh.guest) {
+        sh.guest=allocateGuest(sh.size);
+        if (!sh.guest) {
+            // Ordered staging will own this lock/unlock pair. A subsequent
+            // lock must read back the resulting revision.
+            bufferShadows.erase(it);
+            return false;
+        }
+        if (sh.touched && !(args[4]&D3DLOCK_DISCARD)) {
+            readBufferShadow(o->geometry.get(),pointer(sh.guest),sh.size);
+            sh.written.include(0,sh.size);
+        } else std::memset(pointer(sh.guest),0,sh.size);
+    }
     // DISCARD invalidates the whole vertex/index buffer, not just the lock
     // interval. Otherwise the permanent guest mirror re-uploads stale slots.
     if(args[4]&D3DLOCK_DISCARD) {
@@ -644,8 +666,8 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
         Object* o=cachedObject(args[0]);
         if(o) {
             auto* src=pointer(sh.temp);
-            auto pin=trackGeometry(args[0],o->geometry,sh.offset,src,sh.lockSize,sh.flags&D3DLOCK_DISCARD);
-            queueBufferUpload(o->geometry,sh,src,std::move(pin));
+            auto pin=trackGeometry(args[0],o->geometry.get(),sh.offset,src,sh.lockSize,sh.flags&D3DLOCK_DISCARD);
+            queueBufferUpload(o->geometry.get(),sh,src,std::move(pin));
         }
         freeGuest(sh.temp);sh.temp=0;return true;
     }
@@ -656,7 +678,7 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
     Object* o=cachedObject(args[0]);if(!o)return true;
     if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,sh.size,sh.offset,
         pointer(sh.guest+sh.offset),sh.lockSize,sh.flags&D3DLOCK_DISCARD,true);
-    queueBufferUpload(o->geometry,sh,pointer(sh.guest+sh.offset));return true;
+    queueBufferUpload(o->geometry.get(),sh,pointer(sh.guest+sh.offset));return true;
 }
 // Texture uploads (streamed world textures while driving): LockRect/UnlockRect of a whole level that was
 // never locked before (or is locked with DISCARD) no longer wait for the render thread. Lock hands out a
@@ -819,15 +841,15 @@ static bool asyncBuffersOn(){static const bool on=[]{const char* e=std::getenv("
 bool createBufferAsync(GraphicsObject* deviceObject,uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
     if(!asyncBuffersOn()||!args[5]||args[6]||!args[1]||args[1]>(16u<<20))return false;
     (void)deviceObject;
-    auto* native=backendCreateGeometry(method==27,args[1],args[2],args[3],static_cast<D3DPOOL>(args[4]));
-    if(!native)return false;
-    const uint32_t handle=wrap(native,method==26?Kind::VertexBuffer:Kind::IndexBuffer);
+    const auto handle=createGeometryHandle(method==27,args[1],args[2],args[3]);
+    if (!handle) return false;
     write(args[5],handle);
-    // A new buffer's contents are zeros: give dynamic ones their lock shadow now, so the first Lock does not
-    // read the contents back through the render thread (lockBufferAsync).
-    BufferShadow sh;sh.size=args[1];sh.dynamic=(args[2]&D3DUSAGE_DYNAMIC)&&sh.size<=(4u<<20);
-    if(sh.dynamic){sh.guest=allocateGuest(sh.size);if(sh.guest)std::memset(pointer(sh.guest),0,sh.size);else sh.dynamic=false;}
-    if(sh.dynamic)bufferShadows[handle]=sh;
+    // Only a guest Lock needs a mirror. A fresh stream is known to be zero.
+    if ((args[2]&D3DUSAGE_DYNAMIC) && args[1]<=(4u<<20)) {
+        auto& sh=bufferShadows[handle];
+        sh.size=args[1];
+        sh.dynamic=true;
+    }
     *count=7;*result=D3D_OK;++statAsyncCreates;return true;
 }
 // ---- Textures created without waiting for the render thread ----
@@ -1016,7 +1038,7 @@ inline bool submitGeometry(bool index,uint32_t slot,uint32_t handle,uint32_t off
     auto* entry=cachedObject(handle);
     if (handle && (!entry || !entry->geometry ||
         entry->kind!=(index ? Kind::IndexBuffer : Kind::VertexBuffer))) return false;
-    auto storage=backendRetain(entry ? entry->geometry : nullptr);
+    auto storage=entry ? entry->geometry : nullptr;
     if (!recordingBlock && (index ? bindings.redundantIndices(storage)
                                  : bindings.redundantStream(slot,storage,offset,stride))) {
         ++filtered;
@@ -1283,7 +1305,7 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
         }
         if (read.field==F::Texture) write(out,wrapTexture(backendAcquireTexture(binding.texture)));
         else if (pipeline) write(out,wrap(backendAcquirePipeline(binding.pipeline),kind));
-        else write(out,wrap(backendAcquireGeometry(binding.geometry),kind));
+        else write(out,publishGeometry(std::move(binding.geometry)));
         return true;
     }
     if(cached){

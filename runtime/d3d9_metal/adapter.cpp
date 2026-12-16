@@ -3445,6 +3445,11 @@ BackendGeometry* backendGeometry(GraphicsObject* object) {
   if (auto* ib=dynamic_cast<fo2metal::IndexBuffer*>(object)) return ib->storage.get();
   return nullptr;
 }
+std::shared_ptr<BackendGeometry> backendAllocateGeometry(uint32_t bytes,unsigned indexBytes,bool dynamic) {
+  if (!bytes || (indexBytes && indexBytes!=2 && indexBytes!=4)) return {};
+  const auto format=indexBytes==4 ? D3DFMT_INDEX32 : indexBytes==2 ? D3DFMT_INDEX16 : D3DFMT_VERTEXDATA;
+  return std::make_shared<fo2metal::BufferStorage>(bytes,dynamic ? D3DUSAGE_DYNAMIC : 0,0,format,D3DPOOL_DEFAULT);
+}
 GraphicsObject* backendCreateGeometry(bool index,UINT bytes,DWORD usage,DWORD formatOrFVF,D3DPOOL pool) {
   if (!index) return new fo2metal::VertexBuffer(bytes,usage,formatOrFVF,D3DFMT_VERTEXDATA,pool);
   if (formatOrFVF!=D3DFMT_INDEX16 && formatOrFVF!=D3DFMT_INDEX32) return nullptr;
