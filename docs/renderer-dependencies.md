@@ -811,3 +811,33 @@ See the [stage 15.1 scene loop audit](scene-loop-audit.md) for original CPU loop
 - Menu rendering, loading, diagnostics and the offline effect compiler
   exercise different interfaces. Keep their coverage separate from strict
   race checks when removing method tokens or guest object layouts.
+
+## Stage 16.2 — common render state and program selection
+
+- `runtime/render/render_state.h` owns the live and recording copies,
+  register ranges, transform multiplication and compiled snapshot edits.
+  StateRecorder takes a concrete state so resource rebinding keeps its
+  original ownership and view refresh rules.
+- `runtime/guest/graphics_state.h` translates the lifted game's numeric
+  raster and sampler keys and maps shader constants to material properties.
+  The original values remain available for queries.
+- `runtime/render/material_selector.h` validates the nominated program
+  against current bindings. Its independent bytecode classifier is still
+  available for comparison. Race and frontend selections use the same
+  texture input contract and Metal program binder.
+- The Metal adapter still owns concrete storage references, device lifetime,
+  binding of native resources, shader construction, diagnostic hooks and
+  draw submission. The guest still produces individual state changes.
+  The next packet work can reuse the selector without calling Metal.
+
+The standalone `tests/render_common_check.cpp` fixture builds with C++17
+without the guest or Metal headers. `tests/guest_graphics_state_check.cpp`
+covers the ABI translation separately. Both run in test_render_capabilities.
+The four race checks after the selector extraction covered 4,320 primary
+camera frames with zero program mismatches or declined ranges. After moving
+the numeric key decoder, CPU and Metal checks and the garage scenario passed.
+Rocket passed another 1,200 camera frames including pause and resume.
+The garage exercised car selection but recorded no glass draws.
+
+See [open renderer review items](renderer-defects.md) for reproduction
+criteria independent of this extraction.

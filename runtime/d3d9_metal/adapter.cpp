@@ -1,3 +1,4 @@
+#include "../render/material_selector.h"
 #include "../scene/coverage.h"
 #include <sys/resource.h>
 #include "../scene/strict.h"
@@ -14,8 +15,7 @@
 #include "../render/draw_state.h"
 #include "../render/frame_graph.h"
 #include "../guest/material_parameters.h"
-#include "../guest/shader_registers.h"
-#include "../guest/material_update.h"
+#include "../guest/graphics_state.h"
 #include <functional>
 #include <tuple>
 #include "../render/material_geometry.h"
@@ -146,11 +146,6 @@ template <class T> std::shared_ptr<T> adopt(T *p) {
     if (q)
       q->release();
   });
-}
-static float asFloat(DWORD value) {
-  float f;
-  std::memcpy(&f, &value, 4);
-  return f;
 }
 static bool compressed(D3DFORMAT f) {
   return f >= D3DFMT_DXT1 && f <= D3DFMT_DXT5;
@@ -832,9 +827,7 @@ public:
     return D3D_OK;
   }
 };
-struct State : DrawState, fo2guest::ShaderRegisters {
-  MaterialState properties;
-  const MaterialState& materials() const { return properties; }
+struct State : fo2guest::gfx::GraphicsState {
   void vertexSlot(std::shared_ptr<ShaderStorage> owner) {
     auto* program=owner.get();
     vertexProgram=program ? ProgramId{program->codeHash,program->bytecode.size()} : ProgramId{};
@@ -850,41 +843,20 @@ struct State : DrawState, fo2guest::ShaderRegisters {
   void indexSlot(std::shared_ptr<BufferStorage> owner);
   void surfaceSlot(bool isDepth,std::shared_ptr<SurfaceStorage> owner);
   void streamRate(unsigned slot,UINT frequency);
-  void renderValue(uint32_t key,DWORD value);
-  void samplerValue(uint32_t slot,uint32_t key,DWORD value);
-  std::array<DWORD, 256> rs{};
-  std::array<std::array<DWORD, 16>, 16> ss{};
-  std::array<std::array<DWORD, 33>, 8> tss{};
   std::array<std::shared_ptr<TextureData>, 16> textures;
   std::array<std::shared_ptr<BufferStorage>, 16> streams;
-  std::array<UINT, 16> frequencies{};
   std::shared_ptr<BufferStorage> indices;
   std::shared_ptr<ShaderStorage> vs;
   std::shared_ptr<ShaderStorage> ps;
   std::shared_ptr<DeclarationStorage> declaration;
   std::shared_ptr<SurfaceStorage> target, depth;
-  DWORD fvf = 0;
-  std::map<uint32_t,TransformMatrix> transforms;
-  SurfaceMaterial material{};
-};
-struct Mask {
-  std::bitset<256> rs, vf, pf;
-  std::array<std::bitset<16>, 16> ss;
-  std::array<std::bitset<33>, 8> tss;
-  std::bitset<16> textures, streams, frequencies, vi, pi, vb, pb;
-  bool vs = false, ps = false, decl = false, fvf = false, viewport = false,
-       scissor = false, indices = false, material = false;
-  std::set<uint32_t> transforms;
 };
 static std::shared_ptr<Image> surfaceImage(SurfaceHandle *);
 class Device;
-struct RecordedState : StateSnapshot {
+struct RecordedState : StateSnapshot, StateEdits<State> {
   Device* device;
-  // Compile the selection once on capture. Only selected bindings stay alive.
-  std::vector<std::function<void(State&,bool)>> edits;
   explicit RecordedState(Device*);
   ~RecordedState();
-  void initialize(const State&,Mask);
   HRESULT capture();
   HRESULT apply();
 };
@@ -896,32 +868,11 @@ public:
   HRESULT Apply() override { return snapshot.apply(); }
 };
 class Adapter;
-struct RenderContext : CommandContext {
+struct RenderContext : CommandContext, StateRecorder<State> {
   std::shared_ptr<Renderer> renderer;
-  State state,recordState;
-  Mask recordMask;
-  bool recording=false;
   explicit RenderContext(std::shared_ptr<Renderer> owner) : renderer(std::move(owner)) {}
-  State &target() { return recording ? recordState : state; }
-  HRESULT beginRecording() {
-    if (recording)
-      return D3DERR_INVALIDCALL;
-    recording = true;
-    recordState = state;
-    recordMask = {};
-    return D3D_OK;
-  }
-  Mask allMask(StateScope);
+  HRESULT beginRecording() { return begin() ? D3D_OK : D3DERR_INVALIDCALL; }
   HRESULT apply(const StateUpdate&);
-  HRESULT multiplyValue(uint32_t,const TransformMatrix&);
-  HRESULT textureStage(uint32_t s,uint32_t t,uint32_t v) {
-    if (s >= 8 || t >= 33)
-      return D3DERR_INVALIDCALL;
-    target().tss[s][t] = v;
-    if (recording)
-      recordMask.tss[s][t] = true;
-    return D3D_OK;
-  }
   HRESULT declarationValue(DeclarationStorage* declaration) {
     target().layout=declaration ? declaration->layout : VertexLayout{};
     target().declaration=declaration ? declaration->shared_from_this() : nullptr;
@@ -943,30 +894,6 @@ struct RenderContext : CommandContext {
       recordMask.decl = true;
       recordMask.fvf = true;
     }
-    return D3D_OK;
-  }
-  HRESULT viewportValue(const Viewport& value) {
-    target().viewport=value;
-    if (recording)
-      recordMask.viewport = true;
-    return D3D_OK;
-  }
-  HRESULT scissorValue(const Scissor& value) {
-    target().scissor=value;
-    if (recording)
-      recordMask.scissor = true;
-    return D3D_OK;
-  }
-  HRESULT transformValue(uint32_t t,const TransformMatrix& value) {
-    target().transforms[t]=value;
-    if (recording)
-      recordMask.transforms.insert(t);
-    return D3D_OK;
-  }
-  HRESULT materialValue(const SurfaceMaterial& value) {
-    target().material=value;
-    if (recording)
-      recordMask.material = true;
     return D3D_OK;
   }
 };
@@ -1728,132 +1655,14 @@ HRESULT Device::GetRenderTargetData(SurfaceHandle *src,SurfaceHandle *dst) {
   return backendTransfer({SurfaceTransfer::Kind::Readback},backendSurface(src),backendSurface(dst)) ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
-HRESULT RenderContext::multiplyValue(uint32_t t,const TransformMatrix& value) {
-  const auto& a=target().transforms[t];
-  TransformMatrix r{};
-  for (unsigned i = 0; i < 4; ++i)
-    for (unsigned j = 0; j < 4; ++j)
-      for (unsigned k = 0; k < 4; ++k)
-        r.m[i][j] += a.m[i][k] * value.m[k][j];
-  return transformValue(t,r);
-}
-Mask RenderContext::allMask(StateScope type) {
-  Mask m;
-  m.rs.set();
-  m.textures.set();
-  for (auto &b : m.ss)
-    b.set();
-  for (auto &b : m.tss)
-    b.set();
-  if (type != StateScope::Pixel) {
-    m.vs = m.decl = m.fvf = m.viewport = m.scissor = m.indices = m.material =
-        true;
-    m.streams.set();
-    m.frequencies.set();
-    m.vf.set();
-    m.vi.set();
-    m.vb.set();
-    for (auto &t : state.transforms)
-      m.transforms.insert(t.first);
-  }
-  if (type != StateScope::Vertex) {
-    m.ps = true;
-    m.pf.set();
-    m.pi.set();
-    m.pb.set();
-  }
-  return m;
-}
 RecordedState::RecordedState(Device *d) : device(d) { d->retain(); }
-void RecordedState::initialize(const State& s,Mask fields) {
-  decltype(edits) next;
-  const auto& m=fields;
-  auto add=[&](auto edit) { next.emplace_back(std::move(edit)); };
-  // Compile the selection once. Recapture only refreshes the stored
-  // values, keeping the same slots, references and register storage.
-  auto bind=[&](auto get,auto set) {
-    add([get,set,value=get(s)](State& state,bool capture) mutable {
-      if (capture) value=get(state);
-      else set(state,value);
-    });
-  };
-  auto memberSlot=[&](auto member) {
-    bind([member](const State& src){ return src.*member; },
-         [member](State& dst,const auto& value){ dst.*member=value; });
-  };
-  auto constants=[&](const auto& selected,auto member,unsigned width) {
-    const auto& bank=s.*member;
-    using T=typename std::decay_t<decltype(bank)>::value_type;
-    for (unsigned i=0;i<selected.size();) {
-      if (!selected[i]) { ++i; continue; }
-      const unsigned first=i;
-      while (i<selected.size() && selected[i]) ++i;
-      std::vector<T> rows(bank.begin()+first*width,bank.begin()+i*width);
-      add([member,first,width,rows=std::move(rows)](State& dst,bool capture) mutable {
-        auto& target=dst.*member;
-        auto* start=target.data()+first*width;
-        if (capture) {
-          std::copy_n(start,rows.size(),rows.begin());
-          return;
-        }
-        std::copy(rows.begin(),rows.end(),start);
-        if constexpr (std::is_same_v<T,float>)
-          fo2guest::updateMaterial(dst.properties,&target==&dst.vsF,first,rows.data(),rows.size()/4);
-      });
-    }
-  };
-  constants(m.vf,&State::vsF,4);
-  constants(m.pf,&State::psF,4);
-  constants(m.vi,&State::vsI,4);
-  constants(m.pi,&State::psI,4);
-  constants(m.vb,&State::vsB,1);
-  constants(m.pb,&State::psB,1);
-  for (unsigned i=0;i<m.rs.size();++i)
-    if (m.rs[i]) bind([i](const State& d){ return d.rs[i]; },
-                      [i](State& d,DWORD v){ if (d.rs[i]!=v) d.renderValue(i,v); });
-  for (unsigned i=0;i<16;++i) {
-    for (unsigned j=0;j<16;++j)
-      if (m.ss[i][j]) bind([i,j](const State& d){ return d.ss[i][j]; },
-                           [i,j](State& d,DWORD v){ if (d.ss[i][j]!=v) d.samplerValue(i,j,v); });
-    // Refresh derived image and buffer views even when the owner is unchanged.
-    if (m.textures[i]) bind([i](const State& d){ return d.textures[i]; },
-                            [i](State& d,const auto& v){ d.textureSlot(i,v); });
-    if (m.streams[i]) bind([i](const State& d){
-      return std::make_tuple(d.streams[i],d.offsets[i],d.strides[i]);
-    },[i](State& d,const auto& v){
-      d.streamSlot(i,std::get<0>(v),std::get<1>(v),std::get<2>(v));
-    });
-    if (m.frequencies[i]) bind([i](const State& d){ return d.frequencies[i]; },
-                               [i](State& d,UINT v){ d.streamRate(i,v); });
-  }
-  for (unsigned i=0;i<8;++i)
-    for (unsigned j=0;j<33;++j)
-      if (m.tss[i][j]) bind([i,j](const State& d){ return d.tss[i][j]; },
-                            [i,j](State& d,DWORD v){ d.tss[i][j]=v; });
-  if (m.vs) bind([](const State& d){ return d.vs; },
-                 [](State& d,const auto& v){ if (d.vs!=v) d.vertexSlot(v); });
-  if (m.ps) bind([](const State& d){ return d.ps; },
-                 [](State& d,const auto& v){ if (d.ps!=v) d.pixelSlot(v); });
-  if (m.decl || m.fvf) memberSlot(&State::layout);
-  if (m.decl) memberSlot(&State::declaration);
-  if (m.fvf) memberSlot(&State::fvf);
-  if (m.indices) bind([](const State& d){ return d.indices; },
-                      [](State& d,const auto& v){ d.indexSlot(v); });
-  if (m.viewport) memberSlot(&State::viewport);
-  if (m.scissor) memberSlot(&State::scissor);
-  if (m.material) memberSlot(&State::material);
-  for (auto k:m.transforms)
-    bind([k](const State& d){ return d.transforms.at(k); },
-         [k](State& d,const auto& v){ d.transforms[k]=v; });
-  edits.swap(next);
-}
 RecordedState::~RecordedState() { device->release(); }
 HRESULT RecordedState::capture() {
-  for (const auto& edit:edits) edit(device->state,true);
+  captureFrom(device->state);
   return D3D_OK;
 }
 HRESULT RecordedState::apply() {
-  for (const auto& edit:edits) edit(device->state,false);
+  applyTo(device->state);
   return D3D_OK;
 }
 HRESULT Device::EndStateBlock(BlockHandle **out) {
@@ -2078,41 +1887,15 @@ static std::shared_ptr<Shader> fixedPixel(const State &state,
   return shader;
 }
 #endif
-static Blend blendValue(DWORD v) {
-  switch (v) {
-  case D3DBLEND_ZERO:
-    return Blend::Zero;
-  case D3DBLEND_ONE:
-    return Blend::One;
-  case D3DBLEND_SRCCOLOR:
-    return Blend::SrcColor;
-  case D3DBLEND_INVSRCCOLOR:
-    return Blend::InvSrcColor;
-  case D3DBLEND_SRCALPHA:
-    return Blend::SrcAlpha;
-  case D3DBLEND_INVSRCALPHA:
-    return Blend::InvSrcAlpha;
-  case D3DBLEND_DESTALPHA:
-    return Blend::DstAlpha;
-  case D3DBLEND_INVDESTALPHA:
-    return Blend::InvDstAlpha;
-  case D3DBLEND_DESTCOLOR:
-    return Blend::DstColor;
-  case D3DBLEND_INVDESTCOLOR:
-    return Blend::InvDstColor;
-  case D3DBLEND_SRCALPHASAT:
-    return Blend::SrcAlphaSat;
-  case D3DBLEND_BLENDFACTOR:
-    return Blend::Constant;
-  case D3DBLEND_INVBLENDFACTOR:
-    return Blend::InvConstant;
-  default:
-    throw std::runtime_error("Unsupported Metal blend factor");
-  }
+static bool spriteSupport() {
+  static const bool enabled=[] {
+    auto flag=std::getenv("FO2_SCENE_SPRITES");
+    return (!flag || std::strcmp(flag,"0")) && reflectionMode()!=ReflectionMode::RT;
+  }();
+  return enabled && fo2scene::live();
 }
 #include "scene_sprites.inc"
 #include "scene_lit_material.inc"
-#include "scene_vehicle_pass.inc"
 #include "scene_overlay.inc"
 
 template<class Parameters> static void bindLighting(Draw& d,fo2scene::LitMaterial kind,const Parameters& params) {
@@ -2141,84 +1924,6 @@ static std::vector<D3DVERTEXELEMENT9> vertexElements(const State& state) {
 #endif
 // Preserve raw guest values for Get* and partial state blocks. Translate
 // changed fields here so both draw paths consume the same native state.
-void State::samplerValue(uint32_t slot,uint32_t key,DWORD v) {
-  ss[slot][key]=v;
-  auto& sm=pipeline.samplers[slot];
-  switch (key) {
-  case D3DSAMP_MINFILTER: sm.minLinear = v != D3DTEXF_POINT; break;
-  case D3DSAMP_MAGFILTER: sm.magLinear = v != D3DTEXF_POINT; break;
-  case D3DSAMP_ADDRESSU: sm.address[0]=v; break;
-  case D3DSAMP_ADDRESSV: sm.address[1]=v; break;
-  case D3DSAMP_ADDRESSW: sm.address[2]=v; break;
-  case D3DSAMP_MIPFILTER:
-    sm.mipLinear=v==D3DTEXF_LINEAR;
-    sm.mipEnabled=v!=D3DTEXF_NONE;
-    break;
-  case D3DSAMP_MAXMIPLEVEL: sm.minLod = v; break;
-  case D3DSAMP_MAXANISOTROPY: sm.maxAnisotropy = v; break;
-  case D3DSAMP_MIPMAPLODBIAS: sm.lodBias = asFloat(v); break;
-  case D3DSAMP_SRGBTEXTURE:
-    if (v) pipeline.srgbMask|=1u<<slot;
-    else pipeline.srgbMask&=~(1u<<slot);
-    break;
-  }
-}
-void State::renderValue(uint32_t key,DWORD v) {
-  rs[key]=v;
-  auto& r=pipeline.raster;
-  switch (key) {
-  case D3DRS_SRGBWRITEENABLE: pipeline.colorSrgb = v; break;
-  case D3DRS_ZENABLE: r.depthOn = v; break;
-  case D3DRS_ZWRITEENABLE: r.depthWrite = v; break;
-  case D3DRS_ZFUNC: r.depthCompare = Compare(std::max(1u, v) - 1); break;
-  case D3DRS_FILLMODE: r.fill = v != D3DFILL_SOLID; break;
-  case D3DRS_COLORWRITEENABLE: r.colorMask = v; break;
-  case D3DRS_ALPHABLENDENABLE: r.blendOn = v; break;
-  case D3DRS_SRCBLEND: r.src = blendValue(v); break;
-  case D3DRS_DESTBLEND: r.dst = blendValue(v); break;
-  case D3DRS_BLENDOP: r.blend = BlendOp(std::max(1u, v) - 1); break;
-  case D3DRS_SCISSORTESTENABLE: r.scissorOn = v; break;
-  case D3DRS_STENCILENABLE: r.stencilOn = v; break;
-  case D3DRS_STENCILFUNC: r.stencilCompare = Compare(std::max(1u, v) - 1); break;
-  case D3DRS_STENCILFAIL: r.stencilFail = StencilOp(std::max(1u, v) - 1); break;
-  case D3DRS_STENCILZFAIL: r.stencilDepthFail = StencilOp(std::max(1u, v) - 1); break;
-  case D3DRS_STENCILPASS: r.stencilPass = StencilOp(std::max(1u, v) - 1); break;
-  case D3DRS_TWOSIDEDSTENCILMODE: r.twoSidedStencil = v; break;
-  case D3DRS_CCW_STENCILFUNC: r.backStencilCompare = Compare(std::max(1u, v) - 1); break;
-  case D3DRS_CCW_STENCILFAIL: r.backStencilFail = StencilOp(std::max(1u, v) - 1); break;
-  case D3DRS_CCW_STENCILZFAIL: r.backStencilDepthFail = StencilOp(std::max(1u, v) - 1); break;
-  case D3DRS_CCW_STENCILPASS: r.backStencilPass = StencilOp(std::max(1u, v) - 1); break;
-  case D3DRS_STENCILMASK: r.stencilRead = v; break;
-  case D3DRS_STENCILWRITEMASK: r.stencilWrite = v; break;
-  case D3DRS_STENCILREF: r.stencilRef = v; break;
-  case D3DRS_DEPTHBIAS: r.depthBias = asFloat(v); break;
-  case D3DRS_SLOPESCALEDEPTHBIAS: r.slopeBias = asFloat(v); break;
-  case D3DRS_ALPHATESTENABLE: pipeline.alphaFog[0] = v; break;
-  case D3DRS_ALPHAFUNC: pipeline.alphaFog[1] = v; break;
-  case D3DRS_ALPHAREF: pipeline.alphaFog[2] = float(v & 255) / 255; break;
-  case D3DRS_FOGENABLE: pipeline.alphaFog[3] = v; break;
-  case D3DRS_FOGTABLEMODE: pipeline.alphaFog[4] = v; break;
-  case D3DRS_FOGSTART: pipeline.alphaFog[5] = asFloat(v); break;
-  case D3DRS_FOGEND: pipeline.alphaFog[6] = asFloat(v); break;
-  case D3DRS_FOGDENSITY: pipeline.alphaFog[7] = asFloat(v); break;
-  case D3DRS_CULLMODE: r.cull=v==D3DCULL_CW ? 1 : v==D3DCULL_CCW ? 2 : 0; break;
-  case D3DRS_SEPARATEALPHABLENDENABLE: pipeline.separateAlpha=v; break;
-  case D3DRS_SRCBLENDALPHA: r.srcAlpha=blendValue(v); break;
-  case D3DRS_DESTBLENDALPHA: r.dstAlpha=blendValue(v); break;
-  case D3DRS_BLENDOPALPHA: r.blendAlpha=BlendOp(std::max(1u,v)-1); break;
-  case D3DRS_BLENDFACTOR:
-    r.blendColor[0]=float((v>>16)&255)/255;
-    r.blendColor[1]=float((v>>8)&255)/255;
-    r.blendColor[2]=float(v&255)/255;
-    r.blendColor[3]=float(v>>24)/255;
-    break;
-  case D3DRS_FOGCOLOR:
-    pipeline.alphaFog[8]=float((v>>16)&255)/255;
-    pipeline.alphaFog[9]=float((v>>8)&255)/255;
-    pipeline.alphaFog[10]=float(v&255)/255;
-    break;
-  }
-}
 static void identifyHud(const DrawState& state,Draw& d,const float* clip,bool orthographicModulate=false) {
   const auto& r=d.raster;
   const auto& vp=state.viewport;
@@ -2270,7 +1975,7 @@ Draw Device::prepare() {
     state.pipeline.bindSampler(d,i);
   }
   state.bindGeometry(d);
-  const auto sprite=sceneSprite(state,state.materials().clip());
+  const auto sprite=sceneSprite(state,state.materials().clip(),spriteSupport());
   if (sprite!=fo2scene::Sprite::None) {
     bindSprite(d,sprite,state.materials().sprite(sprite));
     if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.static2x;
@@ -2656,6 +2361,41 @@ static void logRejectedDraw(const DrawState& state,const char* reason,unsigned g
 
 #include "scene_water.inc"
 
+static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const MaterialState& params) {
+  using Pass=fo2scene::VehiclePass;
+  using O=fo2scene::Overlay;
+  using Sprite=fo2scene::Sprite;
+  const auto [sprite,lit,pass,screen,water]=selected;
+  if (water) bindWater(d,params.water());
+  else if (screen!=O::None) {
+    switch (screen) {
+      case O::Modulate:
+        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+        bindSprite(d,Sprite::Modulate,params.sprite(Sprite::Modulate));
+        break;
+      case O::Color: bindOverlay<O::Color>(d,params.overlay(screen)); break;
+      case O::Masked: bindOverlay<O::Masked>(d,params.overlay(screen)); break;
+      case O::Flare: bindOverlay<O::Flare>(d,params.overlay(screen)); break;
+      case O::AlphaVisibility: bindOverlay<O::AlphaVisibility>(d,params.overlay(screen)); break;
+      case O::Visibility: bindOverlay<O::Visibility>(d,params.overlay(screen)); break;
+      case O::Filter: bindOverlay<O::Filter>(d,params.overlay(screen)); break;
+      case O::None: break;
+    }
+  } else if (pass==Pass::Glass) vehiclePass::glass(d,params.vehicle(fo2render::VehicleSurface::Glass));
+  else if (pass==Pass::Window) vehiclePass::window(d,params.vehicle(fo2render::VehicleSurface::Window));
+  else if (pass==Pass::DriverMask) vehiclePass::driverMask(d,params.driver(),params.driverIntensity());
+  else if (pass==Pass::FadedPaint) vehiclePass::fadedPaint(d,params.vehicle(fo2render::VehicleSurface::FadedPaint),params.modulation());
+  else if (pass==Pass::ShadowMask) vehiclePass::mask(d,params.mask());
+  else if (pass==Pass::ShadowProjection) vehiclePass::projection(d,params.projection(),params.weight());
+  else if (lit!=fo2scene::LitMaterial::None) {
+    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
+    bindLighting(d,lit,params);
+  } else {
+    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+    bindSprite(d,sprite,params.sprite(sprite));
+  }
+}
+
 static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatch& batch) {
   const DrawState& state=device.state;
   const auto& params=device.state.materials();
@@ -2676,91 +2416,25 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
   using G=fo2scene::GroupProgram;
   using Sprite=fo2scene::Sprite;
   using Lit=fo2scene::LitMaterial;
-  struct Selection {
-    Sprite sprite=Sprite::None;
-    Lit lit=Lit::None;
-    Pass pass=Pass::None;
-    O screen=O::None;
-    bool water=false;
-    bool empty() const { return !water && sprite==Sprite::None && lit==Lit::None && pass==Pass::None && screen==O::None; }
-  };
-  auto identify=[&] {
-    Selection id;
-    if (state.vertexProgram.hash==0x5c031aebd2289a26ull &&
-        worldWaterBytecode(state.pixelProgram.hash,state.pixelProgram.bytes) && sceneWater(state)) {
-      id.water=true;
-      return id;
-    }
-    if (routes.sprites) id.sprite=sceneSprite(state,params.clip());
-    if (routes.lit) id.lit=sceneLitMaterial(state);
-    if (id.empty()) id.pass=sceneVehiclePass(state,batch,d);
-    if (id.empty() && routes.overlays && (batch.indexed || state.strides[0]==24))
-      id.screen=sceneOverlay(state,params.clip(),d);
-    return id;
-  };
-  Selection selected;
-  auto overlayPass=[&](O kind) {
-    if (routes.overlays && (batch.indexed || state.strides[0]==24))
-      selected.screen=sceneOverlay(state,params.clip(),d,kind);
-  };
-  auto vehiclePass=[&](Pass kind) {
-    selected.pass=sceneVehiclePass(state,batch,d,kind);
-  };
-  switch (batch.program) {
-    case G::DefaultStatic:
-      overlayPass(O::Modulate);
-      if (selected.empty() && routes.sprites) selected.sprite=sceneSprite(state,params.clip(),Sprite::Modulate);
-      break;
-    case G::Color: overlayPass(O::Color); break;
-    case G::Masked: overlayPass(O::Masked); break;
-    case G::Flare: overlayPass(O::Flare); break;
-    case G::Visibility: overlayPass(O::Visibility); break;
-    case G::AlphaVisibility: overlayPass(O::AlphaVisibility); break;
-    case G::Filter: overlayPass(O::Filter); break;
-    case G::Tinted2x:
-      if (routes.sprites) selected.sprite=sceneSprite(state,params.clip(),Sprite::Tinted2x);
-      break;
-    case G::Static2x:
-    case G::Modulate:
-      if (routes.sprites) selected.sprite=sceneSprite(state,params.clip(),
-          batch.program==G::Static2x ? Sprite::Static2x : Sprite::Modulate);
-      break;
-    case G::Water: selected.water=sceneWater(state); break;
-    case G::Texture: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Texture); break;
-    case G::Sheared: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Sheared); break;
-    case G::Diffuse: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Diffuse); break;
-    case G::Specular: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Specular); break;
-    case G::Lamp: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Lamp); break;
-    case G::Directional: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Directional); break;
-    case G::FadedPaint: vehiclePass(Pass::FadedPaint); break;
-    case G::Scaled: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Scaled); break;
-    case G::Driver: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Driver); break;
-    case G::Glass: vehiclePass(Pass::Glass); break;
-    case G::Window: vehiclePass(Pass::Window); break;
-    case G::LitWindow: if (routes.lit) selected.lit=sceneLitMaterial(state,Lit::Window); break;
-    case G::DriverMask: vehiclePass(Pass::DriverMask); break;
-    case G::ShadowMask: vehiclePass(Pass::ShadowMask); break;
-    case G::ShadowProjection: vehiclePass(Pass::ShadowProjection); break;
-    case G::Unknown: break;
-  }
+  const MaterialSelector selector(state,batch,d,params.clip(),routes,reflectionRTEnabled(),
+                                  fo2scene::directBodies(),fo2MetalRaceActive(),spriteSupport());
+  auto selected=selector.select();
   const bool fromGroup=!selected.empty();
   if (!fromGroup && strict)
     return reject(batch.program==G::Unknown ? "unknown-program" : "program-state");
-  if (!fromGroup) selected=identify();
+  if (!fromGroup) selected=selector.identify();
   if (selected.empty()) return reject("unidentified");
   const auto [sprite,lit,pass,screen,water]=selected;
   if (fromGroup && fo2scene::coverage::inventory()) {
     // Comparison mode is diagnostic only. Normal grouped draws use no bytecode IDs.
-    const auto reference=identify();
+    const auto reference=selector.identify();
     if (reference.sprite!=sprite || reference.lit!=lit || reference.pass!=pass || reference.screen!=screen || reference.water!=water)
       ++particleCounters.programMismatches;
   }
   const bool mask=pass==Pass::ShadowMask || pass==Pass::DriverMask;
   if (!d.depth && !mask && screen==O::None) return reject("depth-target");
   if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return true;
-  auto inputs=water ? fo2scene::waterInputs : screen!=O::None ? materialInputs(screen) :
-              pass!=Pass::None ? materialInputs(pass) :
-              lit!=fo2scene::LitMaterial::None ? materialInputs(lit) : materialInputs(sprite);
+  const auto inputs=selected.inputs();
   if (!bindMaterialInputs(state,d,inputs)) {
     if (strict && fo2scene::coverage::inventory()) {
       static unsigned reports=0;
@@ -2792,35 +2466,8 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
     }
   }
   if (!geometry.bind(d,batch,rebased)) return reject("geometry-range");
-  if (water) bindWater(d,params.water());
-  else if (screen!=O::None) {
-    switch (screen) {
-      case O::Modulate:
-        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
-        bindSprite(d,Sprite::Modulate,params.sprite(Sprite::Modulate));
-        identifyHud(state,d,params.clip(),true);
-        break;
-      case O::Color: bindOverlay<O::Color>(d,params.overlay(screen)); break;
-      case O::Masked: bindOverlay<O::Masked>(d,params.overlay(screen)); break;
-      case O::Flare: bindOverlay<O::Flare>(d,params.overlay(screen)); break;
-      case O::AlphaVisibility: bindOverlay<O::AlphaVisibility>(d,params.overlay(screen)); break;
-      case O::Visibility: bindOverlay<O::Visibility>(d,params.overlay(screen)); break;
-      case O::Filter: bindOverlay<O::Filter>(d,params.overlay(screen)); break;
-      case O::None: return reject("overlay");
-    }
-  } else if (pass==Pass::Glass) vehiclePass::glass(d,params.vehicle(fo2render::VehicleSurface::Glass));
-  else if (pass==Pass::Window) vehiclePass::window(d,params.vehicle(fo2render::VehicleSurface::Window));
-  else if (pass==Pass::DriverMask) vehiclePass::driverMask(d,params.driver(),params.driverIntensity());
-  else if (pass==Pass::FadedPaint) vehiclePass::fadedPaint(d,params.vehicle(fo2render::VehicleSurface::FadedPaint),params.modulation());
-  else if (pass==Pass::ShadowMask) vehiclePass::mask(d,params.mask());
-  else if (pass==Pass::ShadowProjection) vehiclePass::projection(d,params.projection(),params.weight());
-  else if (lit!=fo2scene::LitMaterial::None) {
-    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
-    bindLighting(d,lit,params);
-  } else {
-    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
-    bindSprite(d,sprite,params.sprite(sprite));
-  }
+  bindSelectedProgram(d,selected,params);
+  if (screen==O::Modulate) identifyHud(state,d,params.clip(),true);
   if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) return reject("sampler-mask");
   if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
   bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
@@ -2881,41 +2528,18 @@ static bool drawFrontend(RenderContext& device,const DrawRange& range) {
   Draw d;
   auto pass=fo2scene::prepareFrontend(device.state,params.clip(),range,d);
   const bool inventory=fo2scene::coverage::inventory();
-  switch (pass) {
-  case P::None:
-    if (inventory) ++frontendStats.other;
-    return false;
-  case P::Modulate:
-    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
-    bindSprite(d,fo2scene::Sprite::Modulate,params.sprite(fo2scene::Sprite::Modulate));
-    if (inventory) ++frontendStats.textured;
-    break;
-  case P::Color:
-    bindOverlay<fo2scene::Overlay::Color>(d,params.overlay(fo2scene::Overlay::Color));
-    if (inventory) ++frontendStats.color;
-    break;
-  case P::Flare:
-    bindOverlay<fo2scene::Overlay::Flare>(d,params.overlay(fo2scene::Overlay::Flare));
-    if (inventory) ++frontendStats.textured;
-    break;
-  case P::Masked:
-    bindOverlay<fo2scene::Overlay::Masked>(d,params.overlay(fo2scene::Overlay::Masked));
-    if (inventory) ++frontendStats.textured;
-    break;
-  case P::Glass:
-    vehiclePass::glass(d,params.vehicle(fo2render::VehicleSurface::Glass));
-    if (inventory) ++frontendStats.glass;
-    break;
-  case P::Paint:
-    vehiclePass::fadedPaint(d,params.vehicle(fo2render::VehicleSurface::FadedPaint),params.modulation());
-    if (inventory) ++frontendStats.paint;
-    break;
-  case P::Diffuse:
-    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
-    bindLighting(d,fo2scene::LitMaterial::Diffuse,params);
-    if (inventory) ++frontendStats.diffuse;
-    break;
+  if (inventory) {
+    switch (pass) {
+    case P::None: ++frontendStats.other; break;
+    case P::Color: ++frontendStats.color; break;
+    case P::Modulate: case P::Flare: case P::Masked: ++frontendStats.textured; break;
+    case P::Glass: ++frontendStats.glass; break;
+    case P::Paint: ++frontendStats.paint; break;
+    case P::Diffuse: ++frontendStats.diffuse; break;
+    }
   }
+  if (pass==P::None) return false;
+  bindSelectedProgram(d,fo2scene::frontendMaterial(pass),params);
   if (pass==P::Color || pass==P::Modulate) traceHudDraw(device.state,d);
   device.renderer->setDebugCapture(false,false,false);
   device.renderer->draw(d);
@@ -3268,10 +2892,7 @@ void backendStateBlock(fo2render::CommandContext* device,fo2render::StateSnapsho
     if (FAILED(d->beginRecording())) throw std::runtime_error("Nested state recording");
     break;
   case A::Finish:
-    if (!d->recording) throw std::runtime_error("No active state recording");
-    block->initialize(d->recordState,std::move(d->recordMask));
-    d->recordState={};
-    d->recording=false;
+    if (!d->finish(*block)) throw std::runtime_error("No active state recording");
     break;
   case A::Snapshot:
     block->initialize(d->state,d->allMask(scope));
@@ -3433,12 +3054,6 @@ GraphicsObject* backendCreateGeometry(bool index,UINT bytes,DWORD usage,DWORD fo
   if (formatOrFVF!=D3DFMT_INDEX16 && formatOrFVF!=D3DFMT_INDEX32) return nullptr;
   return new fo2metal::IndexBuffer(bytes,usage,0,static_cast<D3DFORMAT>(formatOrFVF),pool);
 }
-template<class T,size_t N,class Source,size_t Registers>
-static HRESULT writeConstants(std::array<T,N>& dst,UINT first,const Source* src,UINT count,
-                              bool recording,std::bitset<Registers>& mask) {
-  return fo2guest::ShaderRegisters::write(dst,first,src,count,recording ? &mask : nullptr)
-      ? D3D_OK : D3DERR_INVALIDCALL;
-}
 HRESULT backendCreateVertexShader(const DWORD* p,VertexShaderHandle** out) {
   if (!out) return E_POINTER;
   *out=new fo2metal::VertexShader(p,true);
@@ -3524,18 +3139,6 @@ static HRESULT setStreamRate(fo2metal::RenderContext* d,UINT n,UINT f) {
   if (d->recording) d->recordMask.frequencies[n]=true;
   return D3D_OK;
 }
-static HRESULT setRasterState(fo2metal::RenderContext* d,uint32_t key,DWORD value) {
-  if (key>=d->state.rs.size()) return D3DERR_INVALIDCALL;
-  d->target().renderValue(key,value);
-  if (d->recording) d->recordMask.rs[key]=true;
-  return D3D_OK;
-}
-static HRESULT setSamplerState(fo2metal::RenderContext* d,uint32_t slot,uint32_t key,DWORD value) {
-  if (slot>=d->state.ss.size() || key>=d->state.ss[slot].size()) return D3DERR_INVALIDCALL;
-  d->target().samplerValue(slot,key,value);
-  if (d->recording) d->recordMask.ss[slot][key]=true;
-  return D3D_OK;
-}
 // The lifted evaluator still computes animated values. Consume its material
 // writes directly on the native context, without Device setters or recording.
 void backendMaterialPass(fo2render::CommandContext* raw,fo2render::MaterialRun pass) {
@@ -3564,7 +3167,7 @@ void backendMaterialPass(fo2render::CommandContext* raw,fo2render::MaterialRun p
       const bool vertex=u.field==F::VertexFloat;
       auto& shadow=vertex ? state.vsF : state.psF;
       std::memcpy(shadow.data()+4*u.slot,u.data,16*u.value);
-      fo2guest::updateMaterial(state.properties,vertex,u.slot,static_cast<const float*>(u.data),u.value);
+      state.updateProperties(vertex,u.slot,static_cast<const float*>(u.data),u.value);
       break;
     }
     case F::Raster: state.renderValue(u.key,u.value); break;
@@ -3579,43 +3182,16 @@ HRESULT fo2metal::RenderContext::apply(const StateUpdate& u) {
   switch (u.field) {
   case F::ColorTarget: return bindSurfaceStorage(this,false,u.slot,static_cast<BackendSurface*>(u.resource));
   case F::DepthTarget: return bindSurfaceStorage(this,true,0,static_cast<BackendSurface*>(u.resource));
-  case F::Transform: return transformValue(u.key,readPayload<TransformMatrix>(u.data));
-  case F::MultiplyTransform: return multiplyValue(u.key,readPayload<TransformMatrix>(u.data));
-  case F::Viewport: return viewportValue(readPayload<Viewport>(u.data));
-  case F::Material: return materialValue(readPayload<SurfaceMaterial>(u.data));
-  case F::Raster: return setRasterState(this,u.key,u.value);
   case F::Texture: return bindTextureStorage(this,u.slot,static_cast<BackendTexture*>(u.resource));
-  case F::TextureStage: return textureStage(u.slot,u.key,u.value);
-  case F::Sampler: return setSamplerState(this,u.slot,u.key,u.value);
-  case F::Scissor: return scissorValue(readPayload<Scissor>(u.data));
   case F::Declaration: case F::VertexProgram: case F::PixelProgram:
     return bindPipelineResource(this,u.field,static_cast<BackendPipelineResource*>(u.resource));
   case F::VertexFormat: return fvfValue(u.value);
   case F::Stream: return bindGeometry(this,static_cast<BackendGeometry*>(u.resource),false,u.slot,u.key,u.value);
   case F::StreamRate: return setStreamRate(this,u.slot,u.value);
   case F::Indices: return bindGeometry(this,static_cast<BackendGeometry*>(u.resource),true);
-  case F::VertexFloat: case F::PixelFloat: {
-    const bool vertex=u.field==F::VertexFloat;
-    auto* data=static_cast<const float*>(u.data);
-    auto& dst=target();
-    auto result=writeConstants(vertex ? dst.vsF : dst.psF,u.slot,data,u.value,recording,
-                               vertex ? recordMask.vf : recordMask.pf);
-    if (SUCCEEDED(result)) fo2guest::updateMaterial(dst.properties,vertex,u.slot,data,u.value);
-    return result;
-  }
-  case F::VertexInt: case F::PixelInt: {
-    const bool vertex=u.field==F::VertexInt;
-    return writeConstants(vertex ? target().vsI : target().psI,u.slot,static_cast<const int32_t*>(u.data),
-                          u.value,recording,vertex ? recordMask.vi : recordMask.pi);
-  }
-  case F::VertexBool: case F::PixelBool: {
-    const bool vertex=u.field==F::VertexBool;
-    return writeConstants(vertex ? target().vsB : target().psB,u.slot,static_cast<const int32_t*>(u.data),
-                          u.value,recording,vertex ? recordMask.vb : recordMask.pb);
-  }
   case F::None: throw std::logic_error("Missing native state field");
+  default: return applyValue(u) ? D3D_OK : D3DERR_INVALIDCALL;
   }
-  return D3DERR_INVALIDCALL;
 }
 
 void backendApplyState(fo2render::CommandContext* context,const fo2render::StateUpdate& u) {

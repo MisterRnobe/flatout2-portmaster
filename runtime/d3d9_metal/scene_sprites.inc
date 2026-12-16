@@ -1,32 +1,3 @@
-// Included in the Metal adapter. The game still streams these batches through
-// the device. Select a native program before any bytecode translation, keeping
-// the original draw order, index range, texture sampling and blend state.
-static fo2scene::Sprite sceneSprite(const DrawState& state,const float* clip,
-                                     fo2scene::Sprite candidate=fo2scene::Sprite::None) {
-    using Sprite=fo2scene::Sprite;
-    static const bool enabled=[] {
-        auto flag=std::getenv("FO2_SCENE_SPRITES");
-        return (!flag || std::strcmp(flag,"0")) && reflectionMode()!=ReflectionMode::RT;
-    }();
-    if (!enabled || !fo2scene::live() || state.strides[0]!=24 || state.layout.size()!=3) return Sprite::None;
-    const auto& vb=state.vertices[0];
-    const auto& tex=state.sampled[0];
-    if (!vb.data || !tex.image || tex.image->faces!=1) return Sprite::None;
-    if (!state.layout.matches(0,0,Element::Float3,VertexSemantic::Position) ||
-        !state.layout.matches(1,12,Element::Color,VertexSemantic::Color) ||
-        !state.layout.matches(2,16,Element::Float2,VertexSemantic::TexCoord)) return Sprite::None;
-    const auto& r=state.pipeline.raster;
-    if (candidate!=Sprite::None)
-        return fo2scene::validateSprite(candidate,clip,state.strides[0],
-            r.depthOn,r.depthWrite,r.blendOn,
-            state.pipeline.alphaTest(),vb.dynamic,tex.renderTarget || tex.depthStencil);
-    const auto vs=state.vertexProgram,ps=state.pixelProgram;
-    return fo2scene::spriteProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,
-        clip,state.strides[0],r.depthOn,r.depthWrite,
-        r.blendOn,state.pipeline.alphaTest(),vb.dynamic,
-        tex.renderTarget || tex.depthStencil);
-}
-
 static void bindSprite(Draw& draw,fo2scene::Sprite kind,const SpriteParameters& parameters) {
     static thread_local auto vertex=[] {
         auto shader=std::make_shared<Shader>();

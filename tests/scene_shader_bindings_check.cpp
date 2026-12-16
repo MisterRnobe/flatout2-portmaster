@@ -1,18 +1,18 @@
-#include "../runtime/guest/shader_registers.h"
+#include "../runtime/render/shader_registers.h"
 #include "../runtime/guest/material_parameters.h"
 #include <cassert>
 
 int main() {
     using namespace fo2render;
     using Kind=fo2scene::LitMaterial;
-    fo2guest::ShaderRegisters state;
+    fo2render::ShaderRegisters state;
     std::bitset<256> touched;
     const float values[]={1,2,3,4,5,6,7,8};
-    assert(fo2guest::ShaderRegisters::write(state.vsF,254,values,2,&touched));
-    assert(!fo2guest::ShaderRegisters::write(state.vsF,255,values,2,&touched));
-    assert(!fo2guest::ShaderRegisters::write(state.vsF,0,values,UINT32_MAX,&touched));
-    assert(!fo2guest::ShaderRegisters::write(state.vsF,UINT32_MAX,values,1,&touched));
-    assert(!fo2guest::ShaderRegisters::write(state.vsF,0,static_cast<const float*>(nullptr),1,&touched));
+    assert(fo2render::ShaderRegisters::write(state.vsF,254,values,2,&touched));
+    assert(!fo2render::ShaderRegisters::write(state.vsF,255,values,2,&touched));
+    assert(!fo2render::ShaderRegisters::write(state.vsF,0,values,UINT32_MAX,&touched));
+    assert(!fo2render::ShaderRegisters::write(state.vsF,UINT32_MAX,values,1,&touched));
+    assert(!fo2render::ShaderRegisters::write(state.vsF,0,static_cast<const float*>(nullptr),1,&touched));
     assert(touched.count()==2 && touched[254] && touched[255]);
     assert(state.vsF.back()==8 && state.vsF[1020]==5 && state.psF.back()==0);
 

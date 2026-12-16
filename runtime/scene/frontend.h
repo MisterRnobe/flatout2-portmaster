@@ -1,11 +1,27 @@
 #pragma once
 #include "material_bindings.h"
+#include "../render/material_selector.h"
 #include "../render/frame_commands.h"
 
 namespace fo2scene {
 // Movie frames, menu atlases and loading screens share the same 2D
 // programs. Classify by input contract, never by asset or screen size.
 enum class FrontendPass { None, Color, Modulate, Paint, Diffuse, Flare, Masked, Glass };
+
+inline fo2render::MaterialSelection frontendMaterial(FrontendPass pass) {
+    fo2render::MaterialSelection result;
+    switch (pass) {
+    case FrontendPass::None: break;
+    case FrontendPass::Modulate: result.screen=Overlay::Modulate; break;
+    case FrontendPass::Color: result.screen=Overlay::Color; break;
+    case FrontendPass::Masked: result.screen=Overlay::Masked; break;
+    case FrontendPass::Flare: result.screen=Overlay::Flare; break;
+    case FrontendPass::Glass: result.pass=VehiclePass::Glass; break;
+    case FrontendPass::Paint: result.pass=VehiclePass::FadedPaint; break;
+    case FrontendPass::Diffuse: result.lit=LitMaterial::Diffuse; break;
+    }
+    return result;
+}
 
 inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip) {
     using namespace fo2render;
@@ -64,12 +80,7 @@ inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* c
     } else if (end>capacity) return FrontendPass::None;
 
     s.bindTargets(draw);
-    const auto inputs=pass==FrontendPass::Paint ? materialInputs(VehiclePass::FadedPaint) :
-                      pass==FrontendPass::Glass ? materialInputs(VehiclePass::Glass) :
-                      pass==FrontendPass::Diffuse ? materialInputs(LitMaterial::Diffuse) :
-                      pass==FrontendPass::Flare ? materialInputs(Overlay::Flare) :
-                      pass==FrontendPass::Masked ? materialInputs(Overlay::Masked) :
-                      materialInputs(pass==FrontendPass::Color ? Overlay::Color : Overlay::Modulate);
+    const auto inputs=frontendMaterial(pass).inputs();
     if (!bindMaterialInputs(s,draw,inputs)) return FrontendPass::None;
     s.bindRaster(draw);
     draw.origin=Draw::Origin::Scene;

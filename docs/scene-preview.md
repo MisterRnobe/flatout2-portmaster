@@ -794,7 +794,7 @@ Run `--metal-check-memory` for ownership, mip and surface checks and
 `runtime/render/shader_bindings.h` stores the active vertex and pixel
 program identities. The adapter resolves each identity (hash and byte
 count) at bind time. Only the compatibility state inherits the register
-banks in `runtime/guest/shader_registers.h`. The shared `DrawState` has
+banks in `runtime/render/shader_registers.h`. The shared `DrawState` has
 no shader registers. At draw time the adapter reads the selected material
 after partial writes and state-block restores. The draw owns the resulting
 parameter bytes, so later writes cannot affect queued work.

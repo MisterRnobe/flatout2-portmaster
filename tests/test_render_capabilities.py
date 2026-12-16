@@ -9,6 +9,16 @@ from check_native_races import buffer_windows, check_gpu
 
 
 class CapabilitiesTest(unittest.TestCase):
+    def test_common_render_state_and_materials(self):
+        with tempfile.TemporaryDirectory() as work:
+            for name in ('render_common_check', 'guest_graphics_state_check',
+                         'scene_shader_bindings_check', 'scene_frontend_check'):
+                with self.subTest(name=name):
+                    exe = Path(work) / name
+                    source = Path(__file__).with_name(name + '.cpp')
+                    subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
+                    subprocess.run([exe], check=True)
+
     def test_upload_ranges(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / 'ranges'

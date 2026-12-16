@@ -1,35 +1,3 @@
-// Consume the current pass in order. The guest binds a different light map
-// as lights switch on, brake or break. Never cache textures per car.
-static fo2scene::LitMaterial sceneLitMaterial(const DrawState& state,
-                                               fo2scene::LitMaterial candidate=fo2scene::LitMaterial::None) {
-    using Kind=fo2scene::LitMaterial;
-    const auto& rs=state.pipeline.raster;
-    static const bool rt=reflectionRTEnabled();
-    if (rt || !rs.depthOn) return Kind::None;
-    Kind kind;
-    if (candidate!=Kind::None) {
-        kind=fo2scene::validateLighting(candidate,rs.depthWrite,
-            rs.blendOn,state.pipeline.alphaTest());
-    } else {
-        const auto vs=state.vertexProgram,ps=state.pixelProgram;
-        kind=fo2scene::litProgram(vs.hash,vs.bytes,ps.hash,ps.bytes,
-            rs.depthWrite,rs.blendOn,state.pipeline.alphaTest());
-    }
-    if (kind==Kind::None) return kind;
-    const bool driver=kind==Kind::Driver;
-
-    if (kind==Kind::Texture)
-        return state.strides[0]==20 && state.layout.size()==2 &&
-               state.layout.matches(0,0,Element::Float3,VertexSemantic::Position) &&
-               state.layout.matches(1,12,Element::Float2,VertexSemantic::TexCoord) ? kind : Kind::None;
-    if (state.strides[0]!=(driver ? 36u : 32u) || state.layout.size()!=(driver ? 4u : 3u)) return Kind::None;
-    if (!state.layout.matches(0,0,Element::Float3,VertexSemantic::Position) ||
-        !state.layout.matches(1,12,Element::Float3,VertexSemantic::Normal) ||
-        (driver && !state.layout.matches(2,24,Element::Color,VertexSemantic::Color)) ||
-        !state.layout.matches(driver ? 3 : 2,driver ? 28 : 24,Element::Float2,VertexSemantic::TexCoord)) return Kind::None;
-    return kind;
-}
-
 static void bindLitTexture(Draw& d,const SpriteParameters& parameters) {
     static thread_local auto plain=sceneProgram::program(true,"textureVS",std::string(sceneProgram::transform)+R"MSL(
 struct In { float3 p [[attribute(0)]]; float2 uv [[attribute(3)]]; };

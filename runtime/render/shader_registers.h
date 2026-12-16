@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace fo2guest {
+namespace fo2render {
 struct ShaderRegisters {
   std::array<float,1024> vsF{}, psF{};
   std::array<int32_t,64> vsI{}, psI{};

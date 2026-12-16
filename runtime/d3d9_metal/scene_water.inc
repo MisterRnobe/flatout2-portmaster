@@ -1,15 +1,3 @@
-// The pool mesh spans a frustum patch. The game supplies its four basis
-// vectors and the two independent scrolling wave layers for each pass.
-static bool sceneWater(const DrawState& state) {
-    const auto& r=state.pipeline.raster;
-    return state.strides[0]==16 && state.layout.size()==2 &&
-        state.layout.matches(0,0,Element::Float3,VertexSemantic::Position) &&
-        state.layout.matches(1,12,Element::Color,VertexSemantic::Color) &&
-        r.depthOn && !r.depthWrite && !state.pipeline.alphaTest() && !r.stencilOn &&
-        r.blendOn && r.src==Blend::One && r.dst==Blend::InvSrcAlpha &&
-        r.blend==BlendOp::Add && r.depthCompare==Compare::LessEqual;
-}
-
 static void bindWater(Draw& d,const WaterParameters& parameters) {
     static thread_local auto vs=sceneProgram::program(true,"poolVS",std::string(sceneProgram::transform)+R"MSL(
 struct In { float3 p [[attribute(0)]]; };
