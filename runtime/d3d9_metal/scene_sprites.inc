@@ -38,16 +38,31 @@ using namespace metal;
 struct Vertex { float3 p [[attribute(0)]]; float4 bgra [[attribute(2)]]; float2 uv [[attribute(3)]]; };
 struct Sprite { float4 position [[position]]; float4 color [[user(color0)]]; float2 uv [[user(texcoord0)]]; };
 struct SpriteParameters { float4 clip[4]; float4 tint; };
-vertex Sprite sceneSpriteVS(Vertex v [[stage_in]],constant SpriteParameters& material [[buffer(0)]],
-                            constant float* fx [[buffer(30)]]) {
+inline Sprite transformSprite(Vertex v,constant SpriteParameters& material,constant float* fx) {
     float4 p=float4(v.p,1);
     constant float4* m=material.clip;
     float4 q=float4(dot(p,m[0]),dot(p,m[1]),dot(p,m[2]),dot(p,m[3]));
     q.xy+=float2(fx[20],fx[21])*q.w;
     return {q,v.bgra.zyxw*material.tint,v.uv};
 }
+vertex Sprite sceneSpriteVS(Vertex v [[stage_in]],constant SpriteParameters& material [[buffer(0)]],
+                            constant float* fx [[buffer(30)]]) {
+    return transformSprite(v,material,fx);
+}
+struct SpriteQuad { packed_float3 p[4]; uint bgra; packed_float2 uv[2]; };
+vertex Sprite sceneQuadVS(uint id [[vertex_id]],device const SpriteQuad* quads [[buffer(1)]],
+                          constant SpriteParameters& material [[buffer(0)]],constant float* fx [[buffer(30)]]) {
+    device const SpriteQuad& q=quads[id>>2];
+    uint corner=id&3;
+    float2 uv=float2(q.uv[uint(corner==1 || corner==2)].x,q.uv[corner>>1].y);
+    Vertex v={float3(q.p[corner]),float4(as_type<uchar4>(q.bgra))/255.0f,uv};
+    return transformSprite(v,material,fx);
+}
 )MSL";
         shader->hash=shaderHash(shader->source.data(),shader->source.size());
+        shader->quadVariant=std::make_shared<Shader>(*shader);
+        shader->quadVariant->entry="sceneQuadVS";
+        shader->quadVariant->inputs.clear();
         return shader;
     }();
     auto fragment=[](bool twice) {

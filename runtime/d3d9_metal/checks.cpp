@@ -1302,6 +1302,39 @@ static void checkSprites(Renderer& renderer) {
     d.textures[0].reset();
     nearPixel(run(Sprite::Modulate),8,8,{0,0,0,128},"Unbound overlay preserves vertex alpha");
     std::puts("[Metal check] Static2x, additive sprites and unbound overlay passed");
+
+    // Exercise nonzero base, all four UV corners and the last packed quad.
+    d.origin=Draw::Origin::Scene;
+    d.streamKind=Draw::StreamKind::Sprites;
+    d.textures[0]=image(2,2);
+    d.textures[0]->rgba[0]={255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255};
+    d.baseVertex=1;
+    d.indices=std::make_shared<Buffer>();
+    std::vector<Vertex> quads(1);
+    for (uint16_t i=0;i<64;i++) {
+        const float x=i==63 ? -1.f : 3.f;
+        quads.insert(quads.end(),{{x,-1,.5f,color,0,0},{x+2,-1,.5f,color,1,0},
+                                  {x+2,1,.5f,color,1,1},{x,1,.5f,color,0,1}});
+        for (auto corner:{0,1,2,2,3,0}) {
+            d.indices->bytes.push_back(uint8_t(i*4+corner));
+            d.indices->bytes.push_back(0);
+        }
+    }
+    d.count=64*6;
+    d.streams[0]=std::make_shared<Buffer>();
+    auto& data=d.streams[0]->bytes;
+    data.resize(sizeof(Vertex)*quads.size());
+    std::memcpy(data.data(),quads.data(),data.size());
+    auto original=run(Sprite::Static2x);
+    d.streams[0]->streamed=true;
+    require(run(Sprite::Static2x)==original,"Compact sprite corners changed pixels");
+    quads.back().color=0;
+    std::memcpy(data.data(),quads.data(),data.size());
+    ++d.streams[0]->version;
+    auto gradient=run(Sprite::Static2x);
+    d.streams[0]->streamed=false;
+    require(gradient!=original && run(Sprite::Static2x)==gradient,"Sprite gradient fallback changed pixels");
+    std::puts("[Metal check] Indexed sprite corners and gradient fallback passed");
 }
 static void checkUnlitScene(Renderer& renderer) {
     fo2scene::Packet packet{};

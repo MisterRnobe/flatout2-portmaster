@@ -695,6 +695,42 @@ bindings also let the shadow pass group them into 83 calls versus 103.
 Moving runs vary in view and visible objects. Use their within-run net
 copy counters for comparisons. These runs do not establish an FPS gain.
 
+## Streamed sprite geometry (13.15)
+
+The material adapter labels world sprites separately from screen overlays,
+including those that share the same shader. In the Rocket control, sprites
+accounted for 399.90 of 423.83 KiB/frame of non-scene stream uploads.
+The category includes textured scenery and effects. The overlay category
+also includes screen effects and is not an isolated HUD measurement.
+
+Large indexed triangle batches with the 24-byte sprite layout can pack
+each four vertices into 68 bytes instead of 96. This retains four float3
+positions, one common BGRA value and two opposite float2 UV corners.
+Every quad must pass exact color and UV bit checks. Gradients, rotated UV
+layouts that fail those checks, strips, overlays, negative base vertices
+and ranges under 4096 bytes keep the regular path. The Metal vertex function
+reconstructs the original attributes from the rebased vertex ID. It uses
+the original index stream and draw order. Trace capture sees the original
+layout. Consecutive passes can reuse the same packed slice by source,
+revision and exact byte range until command submission.
+
+Use the 13.14 race command with and without `--quad-baseline`. The table
+shows Mac averages over complete race windows, in KiB/frame. Saved counts
+28 bytes per packed quad on actual uploads. Repeated passes are counted
+separately as range reuse. Total covers the four non-scene stream categories.
+
+| Scene | Frames | Sprite vertices | Overlay vertices | Other vertices | Indices | Total | Saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stone Skipping control | 960 | 280.69 | 33.09 | 4.95 | 0.21 | 318.93 | 0 |
+| Stone Skipping | 960 | 200.95 | 33.09 | 4.95 | 0.21 | 239.19 | 82.09 |
+| Rocket control | 1080 | 399.90 | 7.71 | 12.23 | 3.99 | 423.83 | 0 |
+| Rocket | 1080 | 292.40 | 7.89 | 12.36 | 3.92 | 316.58 | 100.36 |
+| Impact | 960 | 131.60 | 8.98 | 9.69 | 1.16 | 151.42 | 48.99 |
+
+Visible batches vary across runs. Use the saved column for the effect of
+packing within each run. Packing adds a CPU validation pass and changes
+GPU vertex reads. These byte counters do not establish a frame time gain.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

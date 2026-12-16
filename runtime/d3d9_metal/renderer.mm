@@ -23,6 +23,7 @@
 #include "../render/validate.h"
 #include "../render/upload_ranges.h"
 #include "../render/resident_streams.h"
+#include "../render/sprite_quad.h"
 #include "debug_views.h"
 #include "car_probe.h"
 #include "vehicle_finish.h"
@@ -551,14 +552,60 @@ struct Renderer::Impl {
   struct StreamStats {
     uint64_t scene=0,other=0,served=0,uploaded=0,creates=0,hits=0;
   } streams;
+  const bool compactSprites=streamGeometry && !std::getenv("FO2_QUAD_BASELINE");
+  struct QuadStats {
+    uint64_t sprites=0,overlay=0,other=0,indices=0,packed=0,saved=0,reused=0;
+  } quads;
+  struct LastQuad {
+    std::weak_ptr<Buffer> owner;
+    uint64_t version=0;
+    size_t start=0,end=0;
+    UniformSlice slice{};
+  } lastQuad;
+
+  UniformSlice compactQuad(const Draw& d,size_t end) {
+    size_t start;
+    if (!compactSprites || !spriteQuadRange(d,end,start)) return {};
+    const auto& source=d.streams[0];
+    const size_t size=end-start;
+    if (lastQuad.start==start && lastQuad.end==end && lastQuad.version==source->version &&
+        lastQuad.owner.lock()==source) {
+        if (measureBuffers) {
+            ++uploads.hits;
+            uploads.saved+=size;
+            ++quads.reused;
+        }
+        return lastQuad.slice;
+    }
+    const auto* src=source->bytes.data()+start;
+    if (!SpriteQuad::compatible(src,size)) return {};
+    const size_t bytes=size/SpriteQuad::inputBytes*sizeof(SpriteQuad);
+    auto slice=allocateUniforms(bytes);
+    SpriteQuad::pack(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,src,size);
+    lastQuad={source,source->version,start,end,slice};
+    if (measureBuffers) {
+        uploads.bytes+=bytes;
+        streams.other+=bytes;
+        quads.sprites+=bytes;
+        ++quads.packed;
+        quads.saved+=size-bytes;
+    }
+    return slice;
+  }
 
   template<class T>
   UniformSlice stream(const std::shared_ptr<T>& owner,uint64_t version,const Bytes& bytes,
-                      size_t offset,size_t size,bool scene=false) {
+                      size_t offset,size_t size,bool scene=false,Draw::StreamKind kind=Draw::StreamKind::Other,bool index=false) {
     if (offset>bytes.size() || size>bytes.size()-offset || !size)
       throw error("Invalid geometry upload range");
     auto copy=[&] {
       if (measureBuffers) (scene ? streams.scene : streams.other)+=size;
+      if (measureBuffers && !scene) {
+          if (index) quads.indices+=size;
+          else if (kind==Draw::StreamKind::Sprites) quads.sprites+=size;
+          else if (kind==Draw::StreamKind::Overlay) quads.overlay+=size;
+          else quads.other+=size;
+      }
       if (scene && keepStreams && owner && version) {
         // Only versioned scene snapshots are eligible. Never overwrite a
         // buffer already referenced by motion replay or a pending command.
@@ -596,6 +643,11 @@ struct Renderer::Impl {
   std::shared_ptr<UniformPool> uniformPool = std::make_shared<UniformPool>();
   std::vector<std::shared_ptr<UniformPage>> uniformPages;
   UniformSlice uniforms(const void *bytes, size_t size) {
+    auto slice=allocateUniforms(size);
+    std::memcpy(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,bytes,size);
+    return slice;
+  }
+  UniformSlice allocateUniforms(size_t size) {
     begin();
     const size_t aligned = (size + 255) & ~size_t(255);
     if (uniformPages.empty() || uniformPages.back()->used + aligned >
@@ -629,8 +681,6 @@ struct Renderer::Impl {
     }
     auto &page = uniformPages.back();
     auto offset = page->used;
-    std::memcpy(static_cast<uint8_t *>(page->buffer.contents) + offset, bytes,
-                size);
     page->used += aligned;
     return {page->buffer, offset};
   }
@@ -722,6 +772,7 @@ struct Renderer::Impl {
     auto sem = slots;
     auto stats = metrics;
     ranges.clear();
+    lastQuad={};
     auto pages = std::move(uniformPages);
     uniformPages.clear();
     // A readback can split a frame before motion replay. Never recycle
@@ -988,10 +1039,10 @@ struct Renderer::Impl {
     }
     return [device newDepthStencilStateWithDescriptor:d];
   }
-  id<MTLRenderPipelineState> pipeline(const Draw &draw,const std::shared_ptr<Shader>& pixelShader,const std::shared_ptr<Image>& materialTarget,bool body=false,bool linear=false) {
+  id<MTLRenderPipelineState> pipeline(const Draw &draw,const std::shared_ptr<Shader>& pixelShader,const std::shared_ptr<Image>& materialTarget,bool body=false,bool linear=false,bool compact=false) {
     auto color = linear ? hdrLayer : formatImage(draw.color, draw.colorSrgb),
          depth = image(draw.depth);
-    const auto& vs=body ? bodyVS : draw.vs;
+    const auto& vs=body ? bodyVS : compact ? draw.vs->quadVariant : draw.vs;
     const auto& ps=*pixelShader;
     const uint32_t colorFormat=color.pixelFormat,depthFormat=depth ? depth.pixelFormat : 0;
     const uint32_t materialFormat=materialTarget ? image(materialTarget).pixelFormat : 0;
@@ -1006,15 +1057,15 @@ struct Renderer::Impl {
           key.value(stencil);
         },
         [&](const std::string& key) {
-          return createPipeline(draw,pixelShader,materialTarget,body,linear,color,depth,key);
+          return createPipeline(draw,pixelShader,materialTarget,body,linear,color,depth,key,vs,compact);
         });
   }
   id<MTLRenderPipelineState> createPipeline(const Draw& draw,const std::shared_ptr<Shader>& pixelShader,
       const std::shared_ptr<Image>& materialTarget,bool body,bool linear,id<MTLTexture> color,
-      id<MTLTexture> depth,const std::string& key) {
+      id<MTLTexture> depth,const std::string& key,const std::shared_ptr<Shader>& vs,bool compact) {
     MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
     auto pipelineStart=std::chrono::steady_clock::now();
-    p.vertexFunction = shader(body ? bodyVS : draw.vs);
+    p.vertexFunction = shader(vs);
     p.fragmentFunction = shader(pixelShader);
     auto a = p.colorAttachments[0];
     a.pixelFormat = color.pixelFormat;
@@ -1053,7 +1104,7 @@ struct Renderer::Impl {
         v.layouts[x.stream + 1].stepRate = 0;
       }
     }
-    p.vertexDescriptor = v;
+    if (!compact) p.vertexDescriptor = v;
     if(materialTarget){p.colorAttachments[1].pixelFormat=image(materialTarget).pixelFormat;
       p.colorAttachments[1].blendingEnabled=NO;p.colorAttachments[1].writeMask=MTLColorWriteMaskAll;}
     NSError *e = nil;
@@ -1442,7 +1493,8 @@ void Renderer::draw(const Draw &input) {
       pixelShader=linear;
       ++impl->linearDraws;
     }
-    auto pipeline = impl->pipeline(d,pixelShader,materialTarget,body,bool(linear));
+    auto quad=body ? Impl::UniformSlice{} : impl->compactQuad(d,streamEnd);
+    auto pipeline = impl->pipeline(d,pixelShader,materialTarget,body,bool(linear),quad.buffer!=nil);
     auto e = impl->pass(linear ? impl->hdrLayer : impl->formatImage(d.color, d.colorSrgb),
                         linear ? impl->sceneDepth(impl->image(d.depth)) : impl->image(d.depth), d.depth && d.depth->stencil,impl->image(materialTarget));
     impl->setPipeline(pipeline);
@@ -1507,7 +1559,10 @@ void Renderer::draw(const Draw &input) {
     for (unsigned i = 0; i < 16; ++i) {
       if (streams & (1u << i)) {
         const auto& source=d.streams[i];
-        if (source->transient || (impl->streamGeometry && source->streamed)) {
+        if (quad.buffer) {
+          [e setVertexBuffer:quad.buffer offset:quad.offset atIndex:1];
+          baseVertex=0;
+        } else if (source->transient || (impl->streamGeometry && source->streamed)) {
           size_t start=0,end=source->bytes.size(),binding=d.offsets[i];
           // Single-stream scene materials use stage-in attributes. Rebase
           // only these draws; preserve IDs and rates for arbitrary programs.
@@ -1520,7 +1575,7 @@ void Renderer::draw(const Draw &input) {
             if (d.indices) baseVertex=std::min(0,d.baseVertex);
             else vertexStart=0;
           }
-          auto slice=impl->stream(source,source->version,source->bytes,start,end-start);
+          auto slice=impl->stream(source,source->version,source->bytes,start,end-start,false,d.streamKind);
           [e setVertexBuffer:slice.buffer offset:slice.offset+binding atIndex:i+1];
         } else
           [e setVertexBuffer:impl->buffer(d.streams[i])
@@ -1557,7 +1612,7 @@ void Renderer::draw(const Draw &input) {
       const auto& source=d.indices;
       const size_t offset=size_t(d.indexStart)*d.indexSize;
       auto slice=impl->streamGeometry && (source->streamed || source->transient)
-          ? impl->stream(source,source->version,source->bytes,offset,size_t(d.count)*d.indexSize)
+          ? impl->stream(source,source->version,source->bytes,offset,size_t(d.count)*d.indexSize,false,d.streamKind,true)
           : Impl::UniformSlice{impl->buffer(source),offset};
       [e drawIndexedPrimitives:primitive
                     indexCount:d.count
@@ -2425,6 +2480,10 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
           impl->frames,int(fo2MetalRaceActive()),int(impl->keepStreams),r.scene,r.other,
           r.served,r.uploaded,r.creates,r.hits,impl->residentStreams.residentBytes());
       impl->streams={};
+      const auto& q=impl->quads;
+      std::fprintf(stderr,"[FO2 QUAD] frame=%llu racing=%d enabled=%d sprites=%llu overlay=%llu other=%llu indices=%llu packed=%llu saved=%llu reused=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->compactSprites),q.sprites,q.overlay,q.other,q.indices,q.packed,q.saved,q.reused);
+      impl->quads={};
       const auto& b=impl->batches;
       std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu joined=%llu runs=%llu indexBytes=%llu indexHits=%llu indexSaved=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips,b.joined,b.runs,b.indexBytes,b.indexHits,b.indexSaved);

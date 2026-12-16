@@ -154,7 +154,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
              batch_baseline=False, cull_baseline=False, static_baseline=False,
-             index_baseline=False, stream_baseline=False,
+             index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
@@ -193,6 +193,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env['FO2_GATHER_BASELINE'] = '1'
             if cull_baseline:
                 env['FO2_CULL_BASELINE'] = '1'
+            if quad_baseline:
+                env['FO2_QUAD_BASELINE'] = '1'
             if stream_baseline:
                 env['FO2_STREAM_BASELINE'] = '1'
             if index_baseline:
@@ -308,6 +310,20 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                               for key in ('scene', 'other', 'served', 'uploaded'))
             peak = max(r['resident'] for r in streams)
             print(f'{name}: streams KiB/frame {fields} sampledResidentMax={peak/1024:.2f} KiB', flush=True)
+        quads = geometry_windows(text, 'QUAD')
+        compact = buffers == 'pooled' and not quad_baseline
+        checks['sprite uploads'] = bool(quads) and len(quads) == len(streams) and all(
+            row.keys() >= {'enabled', 'sprites', 'overlay', 'other', 'indices', 'packed', 'saved', 'reused'} and
+            row['enabled'] == int(compact) and
+            row['sprites'] + row['overlay'] + row['other'] + row['indices'] == stream['other'] and
+            bool(row['packed']) == bool(row['saved']) and row['saved'] % 28 == 0 and
+            row['saved'] // 28 * 68 <= row['sprites'] and
+            (compact or not (row['packed'] or row['reused']))
+            for row, stream in zip(quads, streams))
+        if checks['sprite uploads']:
+            fields = ' '.join(f'{key}={sum(r[key] for r in quads)/frames_gpu/1024:.2f}'
+                              for key in ('sprites', 'overlay', 'other', 'indices', 'saved'))
+            print(f'{name}: draw uploads KiB/frame {fields}', flush=True)
         batches = geometry_windows(text, 'BATCH')
         checks['draw batches'] = bool(batches) and len(batches) == len(windows_gpu) and all(
             row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved'} and
@@ -521,6 +537,7 @@ def main():
     parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
     parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
+    parser.add_argument('--quad-baseline', action='store_true', help='Keep original sprite vertex layout')
     parser.add_argument('--stream-baseline', action='store_true', help='Disable cross-frame scene stream reuse')
     parser.add_argument('--index-baseline', action='store_true', help='Rebuild joined indices every frame')
     parser.add_argument('--static-baseline', action='store_true', help='Disable static index joining only')
@@ -539,6 +556,8 @@ def main():
         parser.error('--gather-baseline requires --buffers')
     if args.cull_baseline and not args.buffers:
         parser.error('--cull-baseline requires --buffers')
+    if args.quad_baseline and args.buffers != 'pooled':
+        parser.error('--quad-baseline requires --buffers pooled')
     if args.stream_baseline and args.buffers != 'pooled':
         parser.error('--stream-baseline requires --buffers pooled')
     if args.index_baseline and not args.buffers:
@@ -563,7 +582,8 @@ def main():
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
-                        stream_baseline=args.stream_baseline, index_baseline=args.index_baseline,
+                        quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,
+                        index_baseline=args.index_baseline,
                         static_baseline=args.static_baseline, gather_baseline=args.gather_baseline,
                         material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline,
                         small_fifo=args.small_fifo,

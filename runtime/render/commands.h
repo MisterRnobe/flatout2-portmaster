@@ -72,7 +72,7 @@ struct Shader {
   uint32_t samplerMask = 0, cubeSamplerMask = 0;
   uint64_t hash = 0;
   std::shared_ptr<void> gpu;
-  std::shared_ptr<Shader> materialVariant,waterVariant;
+  std::shared_ptr<Shader> materialVariant,waterVariant,quadVariant;
   uint32_t capturedMaterialCues=0;
 };
 // One Metal library may expose several functions with identical source hashes.
@@ -159,6 +159,8 @@ struct Draw {
   bool captureMaterial=false,waterBasisValid=false,hudBoundary=false;
   enum class Origin { Device, Scene, Renderer };
   Origin origin=Origin::Device;
+  enum class StreamKind { Other, Sprites, Overlay };
+  StreamKind streamKind=StreamKind::Other;
   bool rayOnly=false;
   bool rayOnlyDetached=false;
   uint32_t physicalWaterAsset=0; // Semantic collision identity captured with this draw.

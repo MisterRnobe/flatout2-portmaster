@@ -2786,6 +2786,8 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
   fo2scene::coverage::Timer timer(fo2scene::coverage::window.native);
   d.captureMaterial=!mask && screen==O::None;
   d.origin=Draw::Origin::Scene;
+  d.streamKind=screen!=O::None ? Draw::StreamKind::Overlay :
+      sprite!=fo2scene::Sprite::None ? Draw::StreamKind::Sprites : Draw::StreamKind::Other;
   auto geometry=state.materialGeometry(batch.indexed);
   if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
   bool rebased=false;
