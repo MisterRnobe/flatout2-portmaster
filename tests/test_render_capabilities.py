@@ -47,7 +47,8 @@ class CapabilitiesTest(unittest.TestCase):
 
     def test_material_reuse(self):
         with tempfile.TemporaryDirectory() as work:
-            for name in ('scene_environment_check', 'state_keys_check', 'render_material_fifo_check'):
+            for name in ('scene_environment_check', 'state_keys_check', 'render_material_fifo_check',
+                         'scene_command_queue_check'):
                 with self.subTest(name=name):
                     exe = Path(work) / name
                     source = Path(__file__).with_name(name + '.cpp')

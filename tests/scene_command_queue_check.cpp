@@ -31,11 +31,13 @@ int main() {
     assert(command.snapshot==&snapshot && BlockAction(command.detail)==BlockAction::Capture);
 
     fo2scene::MaterialBatch batch{1,1,7,9,-2,3,14,fo2scene::GroupProgram::Glass};
-    command.store(DrawPacket(batch));
-    auto packet=command.load<DrawPacket>();
-    assert(packet.route==DrawPacket::Route::Material && packet.batch().program==batch.program);
-    assert(packet.batch().minimum==3 && packet.batch().vertices==14);
-    auto range=packet.geometry();
+    command.op=OpScene;
+    command.detail=BoundScene;
+    command.store(batch);
+    auto material=command.load<fo2scene::MaterialBatch>();
+    assert(material.program==batch.program && material.minimum==3 && material.vertices==14);
+    auto range=materialRange(material);
+    command.op=OpDraw;
     assert(range.primitive==Primitive::TriangleStrip && range.indexed && range.count==11);
     assert(!range.stride && range.base==-2 && range.start==7);
     command.store(DrawPacket(range));
@@ -44,7 +46,7 @@ int main() {
     range.vertexBytes=336;
     range.indexBytes=22;
     command.store(DrawPacket(range));
-    packet=command.load<DrawPacket>();
+    auto packet=command.load<DrawPacket>();
     assert(packet.route==DrawPacket::Route::Inline && packet.geometry().stride==24);
     assert(packet.geometry().vertexBytes==336 && packet.geometry().indexBytes==22);
 }

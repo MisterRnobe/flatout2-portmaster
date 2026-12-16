@@ -1,3 +1,4 @@
+#include "../render/group_packet.h"
 #include "../render/material_selector.h"
 #include "../scene/coverage.h"
 #include <sys/resource.h>
@@ -2396,9 +2397,9 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   }
 }
 
-static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatch& batch) {
-  const DrawState& state=device.state;
-  const auto& params=device.state.materials();
+static bool drawMaterialBatch(RenderContext& device,const State& source,const fo2scene::MaterialBatch& batch) {
+  const DrawState& state=source;
+  const auto& params=source.materials();
   const bool strict=strictRace();
   auto reject=[&](const char* reason) {
     if (strict) logRejectedDraw(state,reason,unsigned(batch.program),batch.indexed);
@@ -2458,7 +2459,7 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
   if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
   bool rebased=false;
   if (sprite!=fo2scene::Sprite::None) {
-    auto repaired=particleStream(device.state,batch.strip,batch.start,batch.count(),batch.indexed);
+    auto repaired=particleStream(source,batch.strip,batch.start,batch.count(),batch.indexed);
     if (repaired) {
       geometry.vertices=std::move(repaired);
       geometry.offset=0;
@@ -2472,7 +2473,7 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
   if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
   bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
   device.renderer->setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
-  if (screen!=O::None) traceHudDraw(device.state,d);
+  if (screen!=O::None) traceHudDraw(source,d);
   device.renderer->draw(d);
   if (pass==Pass::FadedPaint && !particleCounters.fadedPaint && fo2scene::coverage::inventory()) {
     std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",unsigned(presentCount),int(fromGroup));
@@ -2697,7 +2698,6 @@ void backendSubmit(fo2render::CommandContext* raw,const fo2render::DrawPacket& p
                    const void* vertices,const void* indices) {
   using Route=fo2render::DrawPacket::Route;
   auto& context=*static_cast<fo2metal::RenderContext*>(raw);
-  if (packet.route==Route::Material && fo2metal::drawMaterialBatch(context,packet.batch())) return;
   const auto range=packet.geometry();
 #ifdef FO2_NATIVE_ONLY
   if (packet.route==Route::Inline) fo2metal::submitInline(context,range,vertices,indices);
@@ -2867,8 +2867,7 @@ bool backendVerifyMaterialPrograms(const fo2render::MaterialBindings* saved,cons
   return matches(saved->vertex,vertex,true) && matches(saved->pixel,pixel,false);
 }
 void backendDestroyMaterialBindings(fo2render::MaterialBindings* saved) { delete saved; }
-void backendMaterialBindings(fo2render::CommandContext* context,fo2render::MaterialBindings* saved,bool restore) {
-  auto& state=static_cast<fo2metal::RenderContext*>(context)->state;
+static void materialBoundary(fo2metal::State& state,fo2render::MaterialBindings* saved,bool restore) {
   for (unsigned i=0;i<saved->slots.size();++i) {
     auto& slot=saved->slots[i];
     if (!restore) {
@@ -2880,6 +2879,10 @@ void backendMaterialBindings(fo2render::CommandContext* context,fo2render::Mater
       state.textureSlot(i,std::move(slot.texture));
     }
   }
+}
+
+void backendMaterialBindings(fo2render::CommandContext* context,fo2render::MaterialBindings* saved,bool restore) {
+  materialBoundary(static_cast<fo2metal::RenderContext*>(context)->state,saved,restore);
 }
 
 void backendStateBlock(fo2render::CommandContext* device,fo2render::StateSnapshot* raw,
@@ -4414,7 +4417,7 @@ std::shared_ptr<fo2render::Image> backendSceneImage(GraphicsObject* object,bool 
     return data->image;
 }
 
-bool fo2DrawScene(fo2render::CommandContext* raw,const fo2scene::Submission& packet) {
+static bool drawMeshes(fo2render::CommandContext* raw,const fo2scene::Submission& packet) {
     auto device=static_cast<fo2metal::RenderContext*>(raw);
     if (!device) return false;
     auto& state=device->state;
@@ -4438,4 +4441,94 @@ bool fo2DrawScene(fo2render::CommandContext* raw,const fo2scene::Submission& pac
     if (packet.aliases(color)) return reject("scene-feedback");
     return device->renderer->drawScene(packet,color,depth)
         || reject("scene-packet");
+}
+
+namespace fo2metal {
+// Material and geometry references were resolved before publication. Keep the
+// live device untouched until the packet's final compatibility state is known.
+static void objectMaterial(State& state,const ObjectMaterial& material) {
+    material.pipeline.resolve(state.pipeline);
+    for (auto k:material.raster) state.rs[k.key]=k.value;
+    for (auto k:material.samplers) state.ss[k.slot][k.key]=k.value;
+    for (unsigned i=0;i<material.textures.size();++i) if (material.textures[i]) {
+        auto* t=static_cast<TextureData*>(*material.textures[i]);
+        state.textureSlot(i,t ? t->shared_from_this() : nullptr);
+    }
+    if (material.layout) {
+        auto* decl=static_cast<DeclarationStorage*>(*material.layout);
+        state.layout=decl ? decl->layout : VertexLayout{};
+        state.declaration=decl ? decl->shared_from_this() : nullptr;
+        state.fvf=0;
+    }
+    if (material.vertex) {
+        auto* shader=static_cast<ShaderStorage*>(*material.vertex);
+        state.vertexSlot(shader ? shader->shared_from_this() : nullptr);
+    }
+    if (material.pixel) {
+        auto* shader=static_cast<ShaderStorage*>(*material.pixel);
+        state.pixelSlot(shader ? shader->shared_from_this() : nullptr);
+    }
+}
+
+static void objectGeometry(State& state,const ObjectGeometry& geometry) {
+    if (geometry.vertices) {
+        auto& stream=*geometry.vertices;
+        auto* buffer=static_cast<BufferStorage*>(stream.buffer);
+        state.streamSlot(0,buffer ? buffer->shared_from_this() : nullptr,stream.offset,stream.stride);
+    }
+    if (geometry.indices) {
+        auto* buffer=static_cast<BufferStorage*>(*geometry.indices);
+        state.indexSlot(buffer ? buffer->shared_from_this() : nullptr);
+    }
+}
+
+static void drawObject(RenderContext& context,State& state,const fo2scene::MaterialBatch& batch) {
+    if (drawMaterialBatch(context,state,batch)) return;
+    // Diagnostic players can still request the original unclassified draw.
+    const bool staged=&state!=&context.state;
+    if (staged) std::swap(context.state,state);
+    const auto range=materialRange(batch);
+#ifdef FO2_NATIVE_ONLY
+    submitRange(context,range);
+#else
+    static_cast<Device&>(context).draw(range);
+#endif
+    if (staged) std::swap(context.state,state);
+}
+
+static void drawObjects(RenderContext& context,const GroupPacket& group) {
+    State state=context.state;
+    unsigned upload=0,material=UINT32_MAX,first=UINT32_MAX,end=0;
+    for (const auto& item:group.objects) {
+        while (upload<item.endUpload) group.uploads[upload++].apply();
+        if (item.material!=material) {
+            material=item.material;
+            objectMaterial(state,group.materials[material]);
+        }
+        if (first!=item.firstSpan || end!=item.endSpan) {
+            first=item.firstSpan;
+            end=item.endSpan;
+            for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(state.properties);
+            for (auto i=first;i<end;++i) {
+                const auto& span=group.parameters[i];
+                auto& bank=span.vertex ? state.vsF : state.psF;
+                std::memcpy(bank.data()+4*span.first,span.rows,16*span.count);
+            }
+        }
+        objectGeometry(state,item.geometry);
+        if (item.range.triangles) drawObject(context,state,item.range);
+        if (item.boundary.bindings)
+            materialBoundary(state,item.boundary.bindings,item.boundary.restore);
+    }
+    context.state=std::move(state);
+}
+}
+
+bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& packet) {
+    if (!raw) return false;
+    auto& context=*static_cast<fo2metal::RenderContext*>(raw);
+    if (auto* mesh=std::get_if<const fo2scene::Submission*>(&packet)) return drawMeshes(raw,**mesh);
+    if (auto* group=std::get_if<const fo2render::GroupPacket*>(&packet)) fo2metal::drawObjects(context,**group);
+    else fo2metal::drawObject(context,context.state,std::get<fo2scene::MaterialBatch>(packet));
+    return true;
 }

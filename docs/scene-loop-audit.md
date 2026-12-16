@@ -469,3 +469,39 @@ For a queue traffic comparison, the 16.2 Stunt capture used 2,090 ring
 slots per frame. The first 16.3 run without pause used 418 with the same
 56.84 KiB of material fields per frame. This comparison does not measure
 total memory, frame time or iOS performance.
+
+## Stage 16.4 — scene objects and shared submission
+
+OpScene now carries mesh submissions, compiled object groups and single
+material batches with existing bindings. This supersedes the stage 16.3
+OpGroup command. GroupBuilder on the producer folds repeated keys and
+overlapping parameter writes into per-object geometry, shared material
+descriptions and native MaterialState slices. It distinguishes an explicit
+texture unbind from inheritance across all 16 slots. Uploads and binding
+capture/restore boundaries stay ordered, including boundaries without draws.
+
+Metal resolves the objects against a private copy of the incoming pass state
+and publishes the resulting state once per group. Numeric mirrors remain for
+compatibility reads and restores. Targets and unspecified values still come
+from the pass. Mesh shading remains specialized, individual bound batches
+still use current bindings and OpDraw handles ordinary compatibility geometry.
+This stage does not make all objects independently reorderable.
+
+The player audit compares compiled objects with nonempty geometry against
+submitted group draws in every complete FIFO window. It also checks for mesh
+and bound batch traffic. Counts below cover whole race windows of 120 presents
+each, independently of the camera audit.
+
+| macOS run | Camera frames | Race presents | Mesh packets | Compiled draws | Bound batches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket, pause | 1200 | 1200 | 89250 | 237141 | 115865 |
+| Stunt, pause | 960 | 960 | 63324 | 1414080 | 61001 |
+| Impact, small FIFO | 960 | 720 | 35526 | 21112 | 60068 |
+| Derby, pause | 960 | 960 | 39019 | 26034 | 71294 |
+
+All four runs above passed with zero program mismatches. An additional
+Impact run with pause missed the projection input floor, tracked in
+[R7](renderer-defects.md#r7--impact-projection-input-count).
+The Metal memory and GPU checks passed, including cube texture restoration
+in slot 14. The standalone material test passed under ASan and UBSan.
+No device performance measurements were taken.

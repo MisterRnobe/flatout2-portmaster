@@ -19,7 +19,7 @@
 
 #include "backend_compat.h"
 #include "../render/command_queue.h"
-#include "../render/group_packet.h"
+#include "group_builder.h"
 #include "../render/resource_bindings.h"
 #include "../render/row_upload.h"
 #include "../render/command_payload.h"
@@ -941,7 +941,8 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             barrier.store(fo2render::StateUpdate{Field::Raster,0,D3DRS_CULLMODE,D3DCULL_CW});
             rt::push(barrier);
             rt::endGroup();
-            if (rt::head!=first+2 || rt::queue[first].op!=rt::OpGroup ||
+            if (rt::head!=first+2 || rt::queue[first].op!=rt::OpScene ||
+                rt::queue[first].detail!=rt::ObjectScene ||
                 rt::queue[first+1].op!=rt::OpStateUpdate)
                 throw std::runtime_error("Group overtaken by a standalone command");
         }
@@ -2032,14 +2033,15 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
         auto sparks=std::getenv("FO2_SPARKS");
         if (sparks && *sparks=='0') return 0;
     }
-    if (rt::appendGroup(rt::commandContext,fo2render::DrawPacket(batch))) {
+    if (rt::appendGroup(rt::commandContext,batch)) {
         ++rt::groupStats.draws;
         return rt::deviceDescriptor;
     }
     rt::Cmd cmd{};
-    cmd.op=rt::OpDraw;
+    cmd.op=rt::OpScene;
+    cmd.detail=rt::BoundScene;
     cmd.context=rt::commandContext;
-    cmd.store(fo2render::DrawPacket(batch));
+    cmd.store(batch);
     rt::push(cmd);
     return rt::deviceDescriptor;
 }
@@ -2084,6 +2086,7 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
     groups.push_back({std::move(*submission),&gate});
     rt::Cmd command{};
     command.op=rt::OpScene;
+    command.detail=rt::MeshScene;
     command.context=rt::commandContext;
     command.p0=&groups.back();
     rt::push(command);

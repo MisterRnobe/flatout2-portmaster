@@ -70,6 +70,12 @@ def race_windows(text, *, audit=False):
     if '[FO2 GROUP FIFO]' in text:
         fields.extend(('GROUP FIFO', key) for key in ('groups', 'groupPackets', 'groupSteps',
                                                      'groupDraws', 'groupUploads', 'groupMaterials'))
+    if '[FO2 SCENE FIFO]' in text:
+        fields.extend(('SCENE FIFO', key) for key in ('meshes', 'objects', 'bound'))
+        compiled = re.findall(r'\[FO2 SCENE FIFO\].*?\bobjects=(\d+)', text)
+        submitted = re.findall(r'\[FO2 GROUP FIFO\].*?\bgroupDraws=(\d+)', text)
+        if compiled != submitted:
+            raise ValueError('SCENE FIFO object count differs from submitted material draws')
     for tag, field in fields:
         values = re.findall(r'\[FO2 ' + tag + r'\].*?\b' + field + r'=(\d+)', text)
         # A log may end during the next Present. Never align missing rows by guesswork.

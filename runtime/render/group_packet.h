@@ -1,72 +1,112 @@
 #pragma once
 #include "backend.h"
+#include "material_state.h"
+#include "pipeline_state.h"
+#include "../scene/material_batch.h"
 #include "geometry_metrics.h"
+#include <optional>
 #include <stdexcept>
 #include <variant>
 
 namespace fo2render {
-// Borrow native storage through the same ordered retirement as individual
-// draws. All variable-length inputs have already been copied or pinned.
-// A packet inherits the pass targets and state at its position in the FIFO.
 struct GroupBindings {
-    MaterialBindings* bindings;
-    bool restore;
+    MaterialBindings* bindings=nullptr;
+    bool restore=false;
 };
 struct GroupUpload {
     BackendGeometry* geometry;
     const void* data;
     uint32_t offset,bytes;
     bool discard;
-};
-using GroupStep=std::variant<StateUpdate,MaterialRun,GroupBindings,GroupUpload,DrawPacket>;
-static_assert(std::is_trivially_destructible_v<GroupStep>);
 
-// All backends can consume the same stream. A backend can also supply
-// a specialized sink without changing the producer or the ring format.
-struct ExecuteGroup {
-    CommandContext* context;
-    void operator()(const StateUpdate& u) const { backendApplyState(context,u); }
-    void operator()(MaterialRun run) const { backendMaterialPass(context,run); }
-    void operator()(GroupBindings b) const { backendMaterialBindings(context,b.bindings,b.restore); }
-    void operator()(const DrawPacket& draw) const { backendSubmit(context,draw); }
-    void operator()(const GroupUpload& u) const {
-        if (auto* s=geometryMetrics()) s->storage+=u.bytes;
-        if (!u.geometry->upload(u.offset,u.data,u.bytes,u.discard))
+    void apply() const {
+        if (auto* s=geometryMetrics()) s->storage+=bytes;
+        if (!geometry->upload(offset,data,bytes,discard))
             throw std::runtime_error("Invalid queued geometry upload");
     }
 };
 
+// A material describes overrides relative to the pass at entry. An absent
+// binding inherits the pass, whereas a present null binding explicitly clears it.
+struct ObjectPipeline {
+    std::optional<Blend> source,destination;
+    std::optional<bool> blend,depthWrite;
+    std::optional<Compare> depthCompare;
+    std::optional<uint32_t> cull;
+    std::array<std::optional<float>,3> alpha;
+    struct Sampling {
+        std::array<std::optional<uint32_t>,3> address;
+        std::optional<bool> minLinear,magLinear,mipLinear,mipEnabled;
+    };
+    std::array<Sampling,4> sampling;
+
+    void resolve(PipelineState& p) const {
+        auto& r=p.raster;
+        if (source) r.src=*source;
+        if (destination) r.dst=*destination;
+        if (blend) r.blendOn=*blend;
+        if (depthWrite) r.depthWrite=*depthWrite;
+        if (depthCompare) r.depthCompare=*depthCompare;
+        if (cull) r.cull=*cull;
+        for (unsigned i=0;i<alpha.size();++i) if (alpha[i]) p.alphaFog[i]=*alpha[i];
+        for (unsigned i=0;i<sampling.size();++i) {
+            const auto& s=sampling[i];
+            auto& out=p.samplers[i];
+            for (unsigned k=0;k<3;++k) if (s.address[k]) out.address[k]=*s.address[k];
+            if (s.minLinear) out.minLinear=*s.minLinear;
+            if (s.magLinear) out.magLinear=*s.magLinear;
+            if (s.mipLinear) out.mipLinear=*s.mipLinear;
+            if (s.mipEnabled) out.mipEnabled=*s.mipEnabled;
+        }
+    }
+};
+
+struct ObjectMaterial {
+    ObjectPipeline pipeline;
+    // Original values only for compatibility queries and saved bindings.
+    struct Key { uint32_t slot,key,value; };
+    std::vector<Key> raster,samplers;
+    std::array<std::optional<BackendTexture*>,16> textures{};
+    std::optional<BackendPipelineResource*> vertex,pixel,layout;
+};
+struct ObjectGeometry {
+    struct Stream { BackendGeometry* buffer; uint32_t offset,stride; };
+    std::optional<Stream> vertices;
+    std::optional<BackendGeometry*> indices;
+};
+struct ParameterSpan {
+    bool vertex;
+    unsigned first,count;
+    const float* rows;
+};
+// Byte ranges in the native material structure, including independent
+// destinations when a shader constant serves multiple material properties.
+struct MaterialSlice {
+    unsigned offset,bytes;
+    const float* source;
+    void apply(MaterialState& material) const {
+        std::memcpy(reinterpret_cast<unsigned char*>(&material)+offset,source,bytes);
+    }
+};
+struct SceneObject {
+    fo2scene::MaterialBatch range;
+    ObjectGeometry geometry;
+    unsigned material,firstSpan,endSpan,firstSlice,endSlice,endUpload;
+    // A pass boundary may have only compatibility output and no geometry.
+    GroupBindings boundary;
+};
 struct GroupPacket {
-    const GroupStep* steps;
-    uint32_t count;
-
-    template<class Sink> void execute(Sink&& sink) const {
-        for (uint32_t i=0;i<count;++i) std::visit(sink,steps[i]);
-    }
+    std::vector<ObjectMaterial> materials;
+    std::vector<ParameterSpan> parameters;
+    std::vector<MaterialSlice> slices;
+    std::vector<GroupUpload> uploads;
+    std::vector<SceneObject> objects;
+    unsigned inputs=0;
 };
 
-// One producer, one page set per in-flight frame. Sealing publishes only
-// the initialized span. Growing the page directory never relocates steps.
-class GroupPages {
-    static constexpr unsigned capacity=1024;
-    std::vector<std::unique_ptr<GroupStep[]>> pages;
-    unsigned page=0,first=0,used=0;
-public:
-    bool empty() const { return first==used; }
-    bool full() const { return used==capacity; }
-    template<class T> void append(const T& step) {
-        if (full()) throw std::logic_error("Seal group before advancing its page");
-        if (page==pages.size()) pages.push_back(std::make_unique<GroupStep[]>(capacity));
-        pages[page][used++]=step;
-    }
-    GroupPacket seal() {
-        if (empty()) return {};
-        GroupPacket packet{pages[page].get()+first,used-first};
-        first=used;
-        if (full()) { ++page; first=used=0; }
-        return packet;
-    }
-    // Only after drain or the frame's Present fence.
-    void reset() { page=first=used=0; }
-};
+// Both mesh submissions and material objects reach the same scene endpoint.
+// Frame storage owns the payloads until the Present fence.
+using ScenePacket=std::variant<const fo2scene::Submission*,const GroupPacket*,fo2scene::MaterialBatch>;
 }
+
+bool fo2DrawScene(fo2render::CommandContext*,const fo2render::ScenePacket&);

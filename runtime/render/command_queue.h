@@ -15,8 +15,9 @@ enum Op:uint16_t {
 #ifdef FO2_IOS
     OpCarProbeCamera,
 #endif
-    OpMaterialPass,OpBlockChain,OpMaterialBindings,OpGroup,OpCount
+    OpMaterialPass,OpBlockChain,OpMaterialBindings,OpCount
 };
+enum SceneKind : uint16_t { MeshScene, ObjectScene, BoundScene };
 struct SyncSlot {
     std::exception_ptr error;
     std::function<void()> fn;

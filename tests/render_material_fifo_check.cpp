@@ -1,5 +1,5 @@
 #include "../runtime/render/command_queue.h"
-#include "../runtime/render/group_packet.h"
+#include "../runtime/guest/group_builder.h"
 #include <cassert>
 #include <vector>
 
@@ -7,55 +7,69 @@ using namespace fo2render;
 using namespace fo2render::fifo;
 
 static void checkGroupPackets() {
-    GroupPages pages;
-    assert(!pages.seal().count);
-    StateUpdate value{StateField::Raster,0,27,1};
+    fo2guest::GroupBuilder builder;
+    assert(!builder.seal());
+    using F=StateField;
+    using namespace fo2guest::gfx;
+    auto* saved=reinterpret_cast<MaterialBindings*>(&builder); // identity only
+    builder.append(GroupBindings{saved,false});
+    StateUpdate keys[]={{F::Raster,0,D3DRS_ZWRITEENABLE,1},
+                        {F::Raster,0,D3DRS_ZWRITEENABLE,0},
+                        {F::Sampler,1,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP},
+                        {F::Texture,14,0,0,nullptr}};
+    builder.append(MaterialRun{keys,4});
     unsigned char vertices[]={1,2,3};
-    pages.append(GroupBindings{nullptr,false});
-    pages.append(MaterialRun{&value,1});
-    pages.append(GroupUpload{nullptr,vertices,4,3,true});
-    // A depth prepass traverses back to front, then color reverses it.
+    builder.append(GroupUpload{nullptr,vertices,4,3,true});
+    const float matrix[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    const float row[4]={30,31,32,33};
+    builder.append(StateUpdate{F::VertexFloat,0,0,4,nullptr,matrix});
+    fo2scene::MaterialBatch batch{};
+    batch.program=fo2scene::GroupProgram::Glass;
+    batch.triangles=1;
     for (unsigned index:{2,1,0,0,1,2}) {
-        if (index==0) pages.append(StateUpdate{StateField::Raster,0,14,index});
-        fo2scene::MaterialBatch batch{};
+        if (index==1) builder.append(StateUpdate{F::VertexFloat,1,0,1,nullptr,row});
         batch.start=index;
-        batch.program=fo2scene::GroupProgram::Glass;
-        pages.append(DrawPacket(batch));
+        builder.append(batch);
     }
-    pages.append(GroupBindings{nullptr,true});
-    Cmd command{};
-    command.op=OpGroup;
-    const auto first=pages.seal();
-    command.store(first);
-    assert(first.count==12 && !pages.seal().count);
-    std::vector<GroupPacket> more;
-    for (unsigned i=0;i<10000;++i) {
-        pages.append(StateUpdate{StateField::Raster,0,14,i});
-        if (pages.full() || i%37==0) more.push_back(pages.seal());
-    }
-    if (auto tail=pages.seal();tail.count) more.push_back(tail);
-    auto packet=command.load<GroupPacket>();
-    assert(!std::get<GroupBindings>(packet.steps[0]).restore);
-    assert(std::get<MaterialRun>(packet.steps[1]).fields->value==1);
-    auto upload=std::get<GroupUpload>(packet.steps[2]);
-    assert(upload.data==vertices && upload.bytes==3 && upload.offset==4 && upload.discard);
-    assert(std::get<GroupBindings>(packet.steps[11]).restore);
+    builder.append(GroupBindings{saved,true});
+    const auto* packet=builder.seal();
+    assert(packet && !builder.seal() && packet->objects.size()==7);
+    assert(packet->objects.front().boundary.bindings==saved && !packet->objects.front().range.triangles);
+    assert(packet->objects.back().boundary.restore);
+    assert(packet->uploads.size()==1 && packet->uploads[0].data==vertices);
+    assert(packet->objects[1].endUpload==1);
+    auto& style=packet->materials.at(packet->objects[1].material);
+    assert(style.raster.size()==1 && style.textures[14] && !*style.textures[14] && !style.textures[0]);
+    PipelineState pipe;
+    pipe.raster.depthWrite=true;
+    style.pipeline.resolve(pipe);
+    assert(!pipe.raster.depthWrite && pipe.samplers[1].address[0]==D3DTADDRESS_CLAMP);
     std::vector<unsigned> order;
-    packet.execute([&](const auto& step) {
-        if constexpr (std::is_same_v<std::decay_t<decltype(step)>,DrawPacket>) {
-            assert(step.batch().program==fo2scene::GroupProgram::Glass);
-            order.push_back(step.start);
-        }
-    });
+    for (const auto& object:packet->objects) if (object.range.triangles) {
+        order.push_back(object.range.start);
+        assert(object.range.program==batch.program);
+        assert(object.material==packet->objects[1].material);
+        MaterialState properties{};
+        for (auto k=object.firstSlice;k<object.endSlice;++k) packet->slices[k].apply(properties);
+        assert(properties.clip()[0]==1 && properties.clip()[15]==16);
+        assert(properties.clip()[4]==(order.size()==1 ? 5 : 30));
+        unsigned rows=0;
+        for (auto k=object.firstSpan;k<object.endSpan;++k) rows+=packet->parameters[k].count;
+        assert(rows==4);
+    }
     assert((order==std::vector<unsigned>{2,1,0,0,1,2}));
-    unsigned next=0;
-    for (auto part:more)
-        for (unsigned i=0;i<part.count;++i)
-            assert(std::get<StateUpdate>(part.steps[i]).value==next++);
-    assert(next==10000);
-    pages.reset();
-    pages.append(value);
-    assert(pages.seal().steps==first.steps);
+    for (unsigned i=0;i<10000;++i) {
+        builder.append(StateUpdate{F::Raster,0,D3DRS_ALPHAREF,i});
+        if (i%37==0 || i==9999) {
+            auto* p=builder.seal();
+            assert(p->objects.size()==1 && !p->objects[0].range.triangles);
+            assert(p->materials[0].raster.size()==1 && p->materials[0].raster[0].value==i);
+        }
+    }
+    assert(packet->objects.size()==7 && packet->uploads[0].data==vertices);
+    builder.reset();
+    builder.append(batch);
+    assert(builder.seal()==packet && packet->objects.size()==1 && packet->parameters.empty());
 }
 
 int main() {

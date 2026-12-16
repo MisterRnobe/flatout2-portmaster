@@ -27,3 +27,16 @@ seeded with the color target, lighting validity, camera and the first
 successful scene seed in scene_live.inc. Verify every bypassed frame has
 a native seed and no guest post is restored during the race. Keep the
 strict draw, native post and graphics dispatch checks enabled.
+
+## R7 — Impact projection input count
+
+The stage 16.4 Impact pause run had 7,619 and 7,655 projection inputs
+over 960 camera frames. Both program counts matched their inputs and
+the native route count was 15,274. The audit requires at least 7,680
+inputs per program. An earlier small-FIFO run also fell short with 7,607
+and 7,661. The final small-FIFO run passed with 7,680 each.
+
+Keep both input coverage and exact output checks. Trace scope 4 by vehicle
+and frame before culling and at submission, including pause and respawn.
+Determine whether fewer vehicles legitimately contribute or the producer
+misses a projection before the audited groups. The cause remains open.

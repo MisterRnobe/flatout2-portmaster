@@ -52,6 +52,12 @@ class InventoryTest(unittest.TestCase):
         _, counters = race_windows(grouped, audit=True)
         self.assertEqual((counters['groupPackets'], counters['groupMaterials']), (13, 18))
         self.assertEqual(counters['packets'], totals['packets'])
+        scene = '[FO2 SCENE FIFO] meshes=30 objects=20 bound=12'
+        combined = grouped.replace('[FO2 FIFO]', scene + '\n[FO2 FIFO]')
+        _, counters = race_windows(combined, audit=True)
+        self.assertEqual((counters['meshes'], counters['objects'], counters['bound']), (30, 20, 12))
+        with self.assertRaisesRegex(ValueError, 'SCENE FIFO'):
+            race_windows(combined.replace('objects=20', 'objects=19', 1), audit=True)
         with self.assertRaisesRegex(ValueError, 'GROUP FIFO'):
             race_windows(grouped.replace(' groupSteps=72', '', 1), audit=True)
         with self.assertRaisesRegex(ValueError, 'FIFO'):

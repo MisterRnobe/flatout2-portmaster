@@ -225,27 +225,30 @@ fo2render::MaterialRun sealMaterialWrites(bool barrier) {
 // A scope is opened only after PackedGroup::prepare. Any other FIFO
 // operation is a barrier: the consumer must observe the group's prefix
 // before synchronous reads, retirement, or recycling the frame arena.
-fo2render::GroupPages groupPages[2];
+fo2guest::GroupBuilder groupPages[2];
 fo2render::CommandContext* groupContext=nullptr;
 uint8_t groupRayOnly=0;
 struct GroupStats {
     unsigned groups=0,packets=0,steps=0,draws=0,uploads=0,materials=0;
+    unsigned objects=0,meshes=0,bound=0;
 } groupStats;
 void sealGroup() {
     auto packet=groupPages[arenaIndex].seal();
-    if (!packet.count) return;
+    if (!packet) return;
     Cmd c{};
-    c.op=OpGroup;
+    c.op=OpScene;
+    c.detail=ObjectScene;
     c.context=groupContext;
-    c.store(packet);
+    c.p0=packet;
     publish(c,false,groupRayOnly);
     ++groupStats.packets;
-    groupStats.steps+=packet.count;
+    groupStats.steps+=packet->inputs;
+    if (fo2scene::coverage::inventory())
+        for (const auto& object:packet->objects) groupStats.objects+=object.range.triangles!=0;
 }
 template<class T> void addGroupStep(const T& step) {
     auto& pages=groupPages[arenaIndex];
     pages.append(step);
-    if (pages.full()) sealGroup();
 }
 bool inGroup(fo2render::CommandContext* context,uint8_t rayOnly) {
     return groupContext && groupContext==context && groupRayOnly==rayOnly && !recordingBlock;
@@ -299,6 +302,10 @@ void prepareMaterialWrites(fo2render::CommandContext* context) {
 }
 void push(const Cmd& c,bool urgent=false) {
     if (groupContext) groupBarrier();
+    if (c.op==OpScene) {
+        if (c.detail==MeshScene) ++groupStats.meshes;
+        if (c.detail==BoundScene) ++groupStats.bound;
+    }
     const auto rayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
     if (pendingPass.pass) {
         if (compactMaterials && !urgent && !recordingBlock &&
@@ -447,9 +454,6 @@ void exec(const Cmd& c){
         if (!backendCopyTexture(static_cast<BackendTexture*>(c.obj),static_cast<BackendTexture*>(c.obj2)))
             throw std::runtime_error("Invalid queued texture copy");
         break;
-    case OpGroup:
-        c.load<fo2render::GroupPacket>().execute(fo2render::ExecuteGroup{c.context});
-        break;
     case OpDraw:
         backendSubmit(c.context,c.load<fo2render::DrawPacket>(),c.p0,c.p1);
         break;
@@ -458,17 +462,21 @@ void exec(const Cmd& c){
         break;
     }
     case OpScene: {
-        auto& group=*static_cast<const SceneGroup*>(c.p0);
+        const SceneGroup* mesh=c.detail==MeshScene ? static_cast<const SceneGroup*>(c.p0) : nullptr;
+        fo2render::ScenePacket scene;
+        if (mesh) scene=&mesh->submission;
+        else if (c.detail==ObjectScene) scene=static_cast<const fo2render::GroupPacket*>(c.p0);
+        else scene=c.load<fo2scene::MaterialBatch>();
         fo2scene::seededPost=false;
-        if (fo2DrawScene(c.context,group.submission)) {
-            if (fo2scene::seededPost) group.post->seeded=true;
+        if (fo2DrawScene(c.context,scene)) {
+            if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
         } else if (!fo2scene::unavailable.exchange(true))
             std::fprintf(stderr,"[FO2 NATIVE] Incompatible render target, restoring guest pass loop\n");
         break;
     }
     case OpRelease:c.retire(c.obj);break;
     case OpBufferUpdate:
-        fo2render::ExecuteGroup{nullptr}(fo2render::GroupUpload{static_cast<BackendGeometry*>(c.obj),c.p0,c.a[0],c.a[1],c.detail!=0});
+        fo2render::GroupUpload{static_cast<BackendGeometry*>(c.obj),c.p0,c.a[0],c.a[1],c.detail!=0}.apply();
         break;
     case OpBlockChain: {
         std::unique_ptr<BlockUpload> upload(static_cast<BlockUpload*>(c.obj));
@@ -1544,6 +1552,8 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 GROUP FIFO] groups=%u groupPackets=%u groupSteps=%u groupDraws=%u groupUploads=%u groupMaterials=%u\n",
                      groupStats.groups,groupStats.packets,groupStats.steps,groupStats.draws,groupStats.uploads,groupStats.materials);
         const auto fused=passStats.draw+passStats.scene+passStats.state+groupStats.materials;
+        std::fprintf(stderr,"[FO2 SCENE FIFO] meshes=%u objects=%u bound=%u\n",
+                     groupStats.meshes,groupStats.objects,groupStats.bound);
         groupStats={};
         std::fprintf(stderr,"[FO2 FIFO] compact=%u slots=%u standalone=%u drawPrefix=%u scenePrefix=%u statePrefix=%u materialBytes=%zu fixedBytes=%zu\n",
                      unsigned(compactMaterials),published-lastHead,passStats.packets-fused,passStats.draw,passStats.scene,passStats.state,
