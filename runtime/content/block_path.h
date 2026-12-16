@@ -1,5 +1,7 @@
 #pragma once
 #include "texture_path.h"
+#include <chrono>
+#include <cstdio>
 #include <zlib.h>
 
 namespace fo2content {
@@ -43,21 +45,36 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
             start+=n;
         }
     }
+    using Clock=std::chrono::steady_clock;
+    static const bool trace=std::getenv("FO2_CONTENT_TRACE")!=nullptr;
+    auto stamp=[] { return trace ? Clock::now() : Clock::time_point{}; };
+    const auto start=stamp();
     Bytes bytes(stored);
     if (!pack.readArchive(std::string(root)+"/"+name,offset,bytes)) return {};
+    const auto loaded=stamp();
     if (flags) {
         Bytes decoded(raw);
         uLongf dst=raw,src=stored;
         if (uncompress2(decoded.data(),&dst,bytes.data(),&src)!=Z_OK || dst!=raw || src!=stored) return {};
         bytes.swap(decoded);
     }
+    const auto inflated=stamp();
     const auto sha=pack.fingerprint(bytes.data(),bytes.size());
     if (std::memcmp(data.data()+44,sha.data(),sha.size())) return {};
+    const auto verified=stamp();
     size_t pos=128;
     for (unsigned i=0;i<count;++i) {
         size_t size=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);
         result.levels.push_back({Bytes(bytes.begin()+pos,bytes.begin()+pos+size),{}});
         pos+=size;
+    }
+    if (trace) {
+        auto us=[](Clock::duration d) -> long long {
+            return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+        };
+        std::fprintf(stderr,"[FO2 BFS TEXTURE] stored=%u raw=%u compressed=%u read_us=%lld inflate_us=%lld sha_us=%lld split_us=%lld path=%s\n",
+                     stored,raw,flags,us(loaded-start),flags ? us(inflated-loaded) : 0LL,
+                     us(verified-inflated),us(stamp()-verified),path.c_str());
     }
     return result;
 }

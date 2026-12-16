@@ -791,6 +791,10 @@ high-cap runs with physics logging also had isolated slow frames of
 53.34 and 26.41 ms. The report retains the slowest matched frame and
 counts intervals over 25 ms to expose spikes outside p95.
 
+## Content preparation (14.1)
+
+See the [content audit](content-audit.md) for FAC1 coverage, archive timings and remaining runtime conversions.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

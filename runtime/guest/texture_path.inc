@@ -15,7 +15,11 @@ extern "C" void* fo2_texture_open(uint32_t name,uint32_t desc) {
             chain=fo2content::readBlockPath(fo2content::assets(),std::string(path,length),
                     std::getenv("FO2_ASSET_ROOT"),route==fo2render::TexturePath::ASTC4x4);
     }
-    if (!chain) return nullptr;
+    if (!chain) {
+        if (std::getenv("FO2_CONTENT_TRACE"))
+            std::fprintf(stderr,"[FO2 TEXTURE MISS] %.*s\n",int(length),path);
+        return nullptr;
+    }
     if (fo2content::verify() && !chain->levels.front().pixels.empty()) {
         auto w=chain->width,h=chain->height;
         for (const auto& level:chain->levels) {

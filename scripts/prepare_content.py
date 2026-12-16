@@ -337,6 +337,20 @@ def material_programs():
     return programs
 
 
+def mounted_archives(game):
+    manifest = game/'filesystem'
+    archives = ('data.bfs', 'zoom_platform.bfs')
+    if manifest.is_file():
+        archives = [line.strip() for line in manifest.read_text(encoding='utf-8-sig').splitlines()
+                    if line.strip()]
+        for name in archives:
+            if Path(name).name != name or '\\' in name or ':' in name or not name.lower().endswith('.bfs'):
+                raise ValueError(f'Bad archive name: {name!r}')
+            if not (game/name).is_file():
+                raise FileNotFoundError(game/name)
+    return [name for name in archives if (game/name).exists()]
+
+
 def build(game, output, max_side=128, catalog=None, *, astc=False):
     if not 0 <= max_side <= 2048:
         raise ValueError('Texture bound must be in 0..2048')
@@ -352,16 +366,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
     tracks = {}
     textures = {}
     paths = {}
-    manifest = game/'filesystem'
-    archives = ('data.bfs', 'zoom_platform.bfs')
-    if manifest.is_file():
-        archives = [line.strip() for line in manifest.read_text(encoding='utf-8-sig').splitlines()
-                    if line.strip()]
-        for name in archives:
-            if Path(name).name != name or '\\' in name or ':' in name or not name.lower().endswith('.bfs'):
-                raise ValueError(f'Bad archive name: {name!r}')
-            if not (game/name).is_file():
-                raise FileNotFoundError(game/name)
+    archives = mounted_archives(game)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         helper = Path(tmp)/'decode'
         subprocess.run(['clang++', '-std=c++17', '-O2', ROOT/'scripts/asset_decode.cpp',
@@ -380,8 +385,6 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
                 counts[key[0]] += 1
 
             for name in archives:
-                if not (game/name).exists():
-                    continue
                 names = archive_paths(game/name)
                 # Zoom searches the last mounted archive first, even when
                 # an overriding entry cannot be cooked as a model.

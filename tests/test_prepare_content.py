@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from prepare_content import levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, MODEL_TABLES, object_table
 from check_content import check
+from audit_content import inventory, trace
 from bfs_names import archive_paths
 
 
@@ -71,6 +72,22 @@ class AssetsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(folder, pack, 0, pack)
 
+    def test_texture_trace(self):
+        timing = ('[FO2 BFS TEXTURE] stored=24 raw=128 compressed=1 read_us=2 '
+                  'inflate_us=3 sha_us=4 split_us=1 path=data/cars/car a.dds\n')
+        report = trace(timing * 2 + '[FO2 TEXTURE MISS] hud.dds\n'
+                       '[FO2 DXT DECODE] width=4 height=8 mode=5 bytes=32\n')
+        self.assertEqual(report['groups']['cars']['requests'], 2)
+        self.assertEqual(report['bfs']['inflate_us'], 6)
+        self.assertEqual(report['unique_paths'], 1)
+        self.assertEqual(report['decoded_rgba_bytes'], 128)
+        self.assertEqual(report['misses'], {'hud.dds': 1})
+        self.assertFalse(trace('[FO2 TEXTURE PATH] hud.dds')['bfs'])
+        with self.assertRaises(ValueError):
+            trace(timing.replace('read_us', 'other_us'))
+        with self.assertRaises(ValueError):
+            trace('')
+
     def test_block_path(self):
         names = struct.pack('<5I2I2H3H2B', 40, 20, 28, 32, 38, 0, 1, 1, 1,
                             2, 0x8042, 0x8041, 0, 1)
@@ -92,6 +109,9 @@ class AssetsTest(unittest.TestCase):
                 archive.write_bytes(data)
                 build(folder, pack)
                 self.assertEqual(check(pack), (1, 0))
+                report = inventory(folder, pack)
+                self.assertEqual(report['compressed_paths'], flag)
+                self.assertEqual(report['unique_compressed_block_bytes'], flag * 1024)
                 if exe.exists():
                     subprocess.run([exe, pack, folder, 'A\\B'], check=True)
                     subprocess.run([exe, pack, folder, '--no-astc', 'a/b'], check=True)
