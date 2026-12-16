@@ -152,7 +152,9 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False, static_baseline=False, index_baseline=False,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
+             batch_baseline=False, cull_baseline=False, static_baseline=False,
+             index_baseline=False, stream_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
@@ -191,6 +193,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env['FO2_GATHER_BASELINE'] = '1'
             if cull_baseline:
                 env['FO2_CULL_BASELINE'] = '1'
+            if stream_baseline:
+                env['FO2_STREAM_BASELINE'] = '1'
             if index_baseline:
                 env['FO2_INDEX_BASELINE'] = '1'
             if static_baseline:
@@ -289,6 +293,21 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             print(f'{name}: {buffers} per frame ({frames_gpu} frames) buffers={creates:.2f} pages={pages:.2f} '
                   f'reused={reused:.2f} geometry={copied/1024:.2f} KiB hits={hits:.2f} saved={saved/1024:.2f} KiB',
                   flush=True)
+        streams = geometry_windows(text, 'STREAM')
+        enabled = buffers == 'pooled' and not stream_baseline
+        checks['stream residency'] = bool(streams) and len(streams) == len(windows_gpu) and all(
+            row.keys() >= {'enabled', 'scene', 'other', 'served', 'uploaded', 'creates', 'hits', 'resident'} and
+            row['enabled'] == int(enabled) and row['resident'] <= (8 << 20) and
+            row['creates'] <= row['hits'] and row['served'] <= row['scene'] and
+            bool(row['creates']) == bool(row['uploaded']) and bool(row['hits']) == bool(row['served']) and
+            row['scene'] + row['other'] - row['served'] + row['uploaded'] <= gpu[3] and
+            (enabled or not (row['served'] or row['uploaded'] or row['resident']))
+            for row, gpu in zip(streams, windows_gpu))
+        if checks['stream residency']:
+            fields = ' '.join(f'{key}={sum(r[key] for r in streams)/frames_gpu/1024:.2f}'
+                              for key in ('scene', 'other', 'served', 'uploaded'))
+            peak = max(r['resident'] for r in streams)
+            print(f'{name}: streams KiB/frame {fields} sampledResidentMax={peak/1024:.2f} KiB', flush=True)
         batches = geometry_windows(text, 'BATCH')
         checks['draw batches'] = bool(batches) and len(batches) == len(windows_gpu) and all(
             row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved'} and
@@ -502,6 +521,7 @@ def main():
     parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
     parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
+    parser.add_argument('--stream-baseline', action='store_true', help='Disable cross-frame scene stream reuse')
     parser.add_argument('--index-baseline', action='store_true', help='Rebuild joined indices every frame')
     parser.add_argument('--static-baseline', action='store_true', help='Disable static index joining only')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
@@ -519,6 +539,8 @@ def main():
         parser.error('--gather-baseline requires --buffers')
     if args.cull_baseline and not args.buffers:
         parser.error('--cull-baseline requires --buffers')
+    if args.stream_baseline and args.buffers != 'pooled':
+        parser.error('--stream-baseline requires --buffers pooled')
     if args.index_baseline and not args.buffers:
         parser.error('--index-baseline requires --buffers')
     if args.static_baseline and not args.buffers:
@@ -539,8 +561,12 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
-                        index_baseline=args.index_baseline, static_baseline=args.static_baseline, gather_baseline=args.gather_baseline, material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline, small_fifo=args.small_fifo,
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
+                        buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
+                        stream_baseline=args.stream_baseline, index_baseline=args.index_baseline,
+                        static_baseline=args.static_baseline, gather_baseline=args.gather_baseline,
+                        material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline,
+                        small_fifo=args.small_fifo,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

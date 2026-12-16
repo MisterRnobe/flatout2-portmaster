@@ -22,6 +22,7 @@
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
 #include "../render/upload_ranges.h"
+#include "../render/resident_streams.h"
 #include "debug_views.h"
 #include "car_probe.h"
 #include "vehicle_finish.h"
@@ -545,6 +546,11 @@ struct Renderer::Impl {
     uint64_t creates=0,bytes=0,pages=0,reused=0,hits=0,saved=0;
   } uploads;
   UploadRanges<UniformSlice> ranges;
+  const bool keepStreams=streamGeometry && !std::getenv("FO2_STREAM_BASELINE");
+  ResidentStreams<id<MTLBuffer>> residentStreams;
+  struct StreamStats {
+    uint64_t scene=0,other=0,served=0,uploaded=0,creates=0,hits=0;
+  } streams;
 
   template<class T>
   UniformSlice stream(const std::shared_ptr<T>& owner,uint64_t version,const Bytes& bytes,
@@ -552,6 +558,31 @@ struct Renderer::Impl {
     if (offset>bytes.size() || size>bytes.size()-offset || !size)
       throw error("Invalid geometry upload range");
     auto copy=[&] {
+      if (measureBuffers) (scene ? streams.scene : streams.other)+=size;
+      if (scene && keepStreams && owner && version) {
+        // Only versioned scene snapshots are eligible. Never overwrite a
+        // buffer already referenced by motion replay or a pending command.
+        auto resident=residentStreams.bind(owner,version,frames,bytes.size(),offset,size,
+            [&](size_t shift,size_t length) {
+                auto buffer=[device newBufferWithBytes:bytes.data()+shift length:length
+                                               options:MTLResourceStorageModeShared];
+                if (buffer) {
+                    ++nativeCreates;
+                    nativeBytes+=length;
+                    if (measureBuffers) {
+                        ++uploads.creates;
+                        uploads.bytes+=length;
+                        ++streams.creates;
+                        streams.uploaded+=length;
+                    }
+                }
+                return buffer;
+            });
+        if (resident) {
+            if (measureBuffers) { ++streams.hits; streams.served+=size; }
+            return UniformSlice{resident,offset-(offset&2)};
+        }
+      }
       if (scene) nativeBytes+=size;
       if (measureBuffers) uploads.bytes+=size;
       return uniforms(bytes.data()+offset,size);
@@ -2389,6 +2420,11 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       std::fprintf(stderr,"[FO2 BUFFERS] frame=%llu racing=%d pooled=%d creates=%llu pages=%llu reused=%llu bytes=%llu hits=%llu saved=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->streamGeometry),
           s.creates,s.pages,s.reused,s.bytes,s.hits,s.saved);
+      const auto& r=impl->streams;
+      std::fprintf(stderr,"[FO2 STREAM] frame=%llu racing=%d enabled=%d scene=%llu other=%llu served=%llu uploaded=%llu creates=%llu hits=%llu resident=%zu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->keepStreams),r.scene,r.other,
+          r.served,r.uploaded,r.creates,r.hits,impl->residentStreams.residentBytes());
+      impl->streams={};
       const auto& b=impl->batches;
       std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu joined=%llu runs=%llu indexBytes=%llu indexHits=%llu indexSaved=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips,b.joined,b.runs,b.indexBytes,b.indexHits,b.indexSaved);
@@ -2406,6 +2442,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
     if (fo2scene::live()) {
       if (!(impl->frames%60)) {
         impl->staticCache.prune();
+        impl->residentStreams.prune(impl->frames);
         auto& buffers=impl->nativeBuffers;
         for(auto it=buffers.begin();it!=buffers.end();)
           if(it->second.owner.expired()) it=buffers.erase(it); else ++it;

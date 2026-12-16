@@ -657,6 +657,44 @@ The first partial window includes warm-up and is excluded. Rocket and
 Impact use counters from moving scenes without paired control runs.
 These results do not measure frame time.
 
+## Versioned scene stream reuse (13.14)
+
+A Rocket trace showed duplicate copies of matching vertex ranges in the
+sun and color passes. The command-local range cache only remembers the most
+recent slice for each owner. Other meshes in the same buffer can displace it.
+
+After a range miss, the renderer counts demand for each versioned scene
+snapshot. A later frame may upload a complete immutable binding once the
+previous requests have cost at least that many bytes. Draws starting two
+bytes into a word get a separate binding starting at byte two, keeping the
+Metal index offset aligned. A revision or ownership change invalidates the
+binding. Already encoded draws retain their buffers. Unowned geometry,
+unversioned poses and generic draw streams continue using the frame pool.
+
+The cache accepts sources up to 512 KiB, with up to 256 owners per alignment
+and 8 MiB of payload across both tables. Expired owners and entries idle for
+120 frames are pruned every 60 frames. Allocation failure, capacity pressure
+and first use all retain the normal range upload path.
+
+Run `python3 scripts/check_native_races.py --case stunt --case rocket --case impact --audit-graphics player --buffers pooled`.
+Use `--stream-baseline` for the control. The Mac measurements below average
+complete 120-frame racing windows in KiB/frame. Scene demand counts requests
+after command-local hits. Served includes the request that creates each
+binding. Net copies avoided subtract the full uploads from bytes served.
+
+| Scene | Frames | Scene demand | Served | Full uploads | Net copies avoided | Total geometry uploads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stone Skipping control | 960 | 210.12 | 0 | 0 | 0 | 533.54 |
+| Stone Skipping | 960 | 210.12 | 160.37 | 0 | 160.37 | 371.49 |
+| Rocket control | 1080 | 890.74 | 0 | 0 | 0 | 1395.80 |
+| Rocket | 1080 | 842.31 | 560.24 | 2.80 | 557.44 | 771.69 |
+| Impact | 960 | 243.01 | 99.21 | 0 | 99.21 | 314.58 |
+
+Stone Skipping kept 542 scene calls and 182 shadow instances. Shared
+bindings also let the shadow pass group them into 83 calls versus 103.
+Moving runs vary in view and visible objects. Use their within-run net
+copy counters for comparisons. These runs do not establish an FPS gain.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
