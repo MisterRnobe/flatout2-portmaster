@@ -3465,6 +3465,24 @@ void requestMetalDiagnosticMark(){
   if(mark)std::printf("[FO2 MARK] requested id=%llu frame=%u elapsed-ms=%.1f\n",(unsigned long long)mark->id,mark->requestedFrame,mark->requestedElapsedMs);
   else std::puts("[FO2 MARK] request coalesced: a capture is already pending");
 }
+std::shared_ptr<BackendTexture> backendRetain(BackendTexture* resource) {
+  return resource ? static_cast<fo2metal::TextureData*>(resource)->shared_from_this() : nullptr;
+}
+std::shared_ptr<BackendGeometry> backendRetain(BackendGeometry* resource) {
+  return resource ? static_cast<fo2metal::BufferStorage*>(resource)->shared_from_this() : nullptr;
+}
+std::shared_ptr<BackendSurface> backendRetain(BackendSurface* resource) {
+  return resource ? static_cast<fo2metal::SurfaceStorage*>(resource)->shared_from_this() : nullptr;
+}
+SurfaceHandle* backendAcquireSurface(const std::shared_ptr<BackendSurface>& storage) {
+  SurfaceHandle* result=nullptr;
+  fo2metal::outputSurface(std::static_pointer_cast<fo2metal::SurfaceStorage>(storage),&result);
+  return result;
+}
+GraphicsObject* backendAcquireGeometry(const std::shared_ptr<BackendGeometry>& storage) {
+  return fo2metal::acquireBuffer(std::static_pointer_cast<fo2metal::BufferStorage>(storage));
+}
+
 BackendGeometry* backendGeometry(GraphicsObject* object) {
   if (auto* vb=dynamic_cast<fo2metal::VertexBuffer*>(object)) return vb->storage.get();
   if (auto* ib=dynamic_cast<fo2metal::IndexBuffer*>(object)) return ib->storage.get();

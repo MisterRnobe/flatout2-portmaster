@@ -18,6 +18,8 @@ fo2guest::gfx::HRESULT backendCreateDeclaration(const fo2guest::gfx::D3DVERTEXEL
 BackendGeometry* backendGeometry(fo2guest::gfx::GraphicsObject*);
 fo2guest::gfx::GraphicsObject* backendCreateGeometry(bool index,fo2guest::gfx::UINT bytes,fo2guest::gfx::DWORD usage,fo2guest::gfx::DWORD formatOrFVF,fo2guest::gfx::D3DPOOL pool);
 BackendTexture* backendTexture(fo2guest::gfx::GraphicsObject*);
+fo2guest::gfx::SurfaceHandle* backendAcquireSurface(const std::shared_ptr<BackendSurface>&);
+fo2guest::gfx::GraphicsObject* backendAcquireGeometry(const std::shared_ptr<BackendGeometry>&);
 BackendSurface* backendSurface(fo2guest::gfx::GraphicsObject*);
 fo2render::PixelTarget backendPixelTarget(fo2guest::gfx::GraphicsObject*);
 bool backendSupportsBC(fo2guest::gfx::DeviceHandle*);

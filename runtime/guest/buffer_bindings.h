@@ -1,34 +1,37 @@
 #pragma once
+#include <array>
 #include <cstdint>
+#include <memory>
 
+struct BackendGeometry;
 namespace fo2guest {
-// Both the lifted producer and device calls update this guest-thread cache.
-// A retired handle can be reused with the same numeric value.
+// A live binding retains storage independently of any guest wrapper.
+// The layout is also used for material routing after a synchronous call.
 struct BufferBindings {
     struct Stream {
-        uint32_t handle,offset,stride;
-        uint64_t epoch;
-        bool valid;
-    } streams[4];
-    uint32_t indices;
-    uint64_t indexEpoch;
-    bool indexValid;
+        std::shared_ptr<BackendGeometry> storage;
+        uint32_t offset=0,stride=0;
+        bool valid=false;
+    };
+    std::array<Stream,16> streams{};
+    std::shared_ptr<BackendGeometry> indices;
+    bool indexValid=false;
 
     void invalidate() {
-        for (auto& stream:streams) stream.valid=false;
+        for (auto& s:streams) s.valid=false;
         indexValid=false;
     }
-    bool redundantStream(uint32_t slot,uint32_t handle,uint32_t offset,uint32_t stride,uint64_t epoch) {
-        if (slot>=4) return false;
+    bool redundantStream(uint32_t slot,const std::shared_ptr<BackendGeometry>& storage,
+                         uint32_t offset,uint32_t stride) {
+        if (slot>=streams.size()) return false;
         auto& s=streams[slot];
-        if (s.valid && s.handle==handle && s.offset==offset && s.stride==stride && s.epoch==epoch) return true;
-        s={handle,offset,stride,epoch,true};
+        if (s.valid && s.storage==storage && s.offset==offset && s.stride==stride) return true;
+        s={storage,offset,stride,true};
         return false;
     }
-    bool redundantIndices(uint32_t handle,uint64_t epoch) {
-        if (indexValid && indices==handle && indexEpoch==epoch) return true;
-        indices=handle;
-        indexEpoch=epoch;
+    bool redundantIndices(const std::shared_ptr<BackendGeometry>& storage) {
+        if (indexValid && indices==storage) return true;
+        indices=storage;
         indexValid=true;
         return false;
     }

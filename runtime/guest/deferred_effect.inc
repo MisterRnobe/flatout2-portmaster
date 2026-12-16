@@ -6,7 +6,7 @@ struct GameMaterial {
         bindings{nullptr,fo2ReleaseMaterialBindings};
     uint8_t textures=0;
     bool active=false;
-    std::array<uint32_t,4> bound{};
+    fo2render::MaterialTextures bound{};
     fo2guest::PackedPrograms programs;
     fo2scene::GroupProgram program=fo2scene::GroupProgram::Unknown;
 };

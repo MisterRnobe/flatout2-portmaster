@@ -1,10 +1,7 @@
 // The guest wrapper calls the same small loader interface, but a resolved
 // program pair never needs a guest effect, technique or parameter object.
 static void releasePackedMaterial(GameMaterial& material) {
-    for (auto& texture:material.bound) {
-        packedReference(texture,true);
-        texture=0;
-    }
+    for (auto& texture:material.bound) fo2SetMaterialTexture(texture,0);
     material.bindings.reset();
     material.active=false;
 }
@@ -20,18 +17,12 @@ static void preparePackedMaterial(uint32_t proxy,GameMaterial& material) {
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","native object=%x textures=%u",proxy,programs.textures);
 }
 
-// The lifted game has already resolved texture objects to device handles.
-// Keep the references independently of the wrapper cache (also after reset).
+// Resolve the guest arguments once. Subsequent selections borrow native storage.
 extern "C" void fo2_material_textures(uint32_t proxy,uint32_t t0,uint32_t t1,uint32_t t2,uint32_t t3) {
     auto& material=gameMaterials.at(proxy);
     const uint32_t values[]={t0,t1,t2,t3};
-    for (unsigned i=0;i<4;++i) {
-        auto& current=material.bound[i];
-        if (!(material.textures&(1u<<i)) || values[i]==current) continue;
-        packedReference(values[i],false);
-        packedReference(current,true);
-        current=values[i];
-    }
+    for (unsigned i=0;i<4;++i)
+        if (material.textures&(1u<<i)) fo2SetMaterialTexture(material.bound[i],values[i]);
 }
 
 // Capture at the original wrapper boundary. Game constants can change

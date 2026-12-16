@@ -29,6 +29,9 @@ struct BackendSurface {
     const std::shared_ptr<fo2render::Image> view;
 };
 
+std::shared_ptr<BackendTexture> backendRetain(BackendTexture*);
+std::shared_ptr<BackendGeometry> backendRetain(BackendGeometry*);
+std::shared_ptr<BackendSurface> backendRetain(BackendSurface*);
 void backendApplyState(fo2render::CommandContext*,const fo2render::StateUpdate&);
 void backendPresent(fo2render::CommandContext*);
 void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);

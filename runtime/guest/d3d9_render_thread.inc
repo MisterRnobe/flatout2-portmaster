@@ -39,6 +39,7 @@ struct SceneGroup {
 };
 std::deque<SceneGroup> sceneGroups[2];
 std::vector<fo2scene::Snapshot> uploadPins[2];
+std::vector<std::shared_ptr<BackendTexture>> texturePins[2];
 fo2scene::PostGate postGates[2];
 bool postFailed=false;
 
@@ -51,16 +52,26 @@ struct Shadow {
     uint32_t rs[256];bool rsValid[256];
     uint32_t ss[16][16];bool ssValid[16][16];
     uint32_t tss[8][33];bool tssValid[8][33];
-    uint32_t tex[16];uint64_t texEpoch[16];bool texValid[16];
+    void* tex[16];uint64_t texEpoch[16];bool texValid[16];
     void *vs,*ps;uint32_t decl,fvf;uint64_t vsE,psE,declE;bool vsValid,psValid,declValid,fvfValid;
     fo2guest::BufferBindings buffers;
     float vsc[256][4];bool vscValid[256];
     float psc[32][4];bool pscValid[32];
 };
 Shadow* shadow=nullptr;
+struct AttachmentBinding {
+    std::shared_ptr<BackendSurface> storage;
+    bool known=false;
+};
+AttachmentBinding colorBinding,depthBinding;
+void resetBindings() {
+    colorBinding={};
+    depthBinding={};
+    if (shadow) shadow->buffers={};
+}
 // Only the validity flags are cleared (~1KB): this runs at every synchronous call (buffer locks, ...).
 void forgetShadow(){
-    if(!shadow){shadow=new Shadow;std::memset(shadow,0,sizeof(Shadow));return;}
+    if(!shadow){shadow=new Shadow{};return;}
     Shadow& s=*shadow;
     std::memset(s.rsValid,0,sizeof s.rsValid);std::memset(s.ssValid,0,sizeof s.ssValid);std::memset(s.tssValid,0,sizeof s.tssValid);
     std::memset(s.texValid,0,sizeof s.texValid);s.buffers.invalidate();
@@ -452,6 +463,8 @@ void stop(){
     if(worker.joinable())worker.join();
     for(auto& groups:sceneGroups)groups.clear();
     for(auto& pins:uploadPins)pins.clear();
+    for(auto& pins:texturePins)pins.clear();
+    resetBindings();
 }
 
 // Handle -> native lookups for SetTexture/SetStreamSource/... (thousands per frame): a direct-mapped cache on the
@@ -747,8 +760,6 @@ inline bool filterState(uint32_t method,const uint32_t* args,uint32_t* count){
     case 87:*count=2;if(sh.declValid&&sh.decl==args[1]&&sh.declE==handlesRetiredEpoch)return true;
         sh.decl=args[1];sh.declE=handlesRetiredEpoch;sh.declValid=true;sh.fvfValid=false;return false;
     case 89:*count=2;if(sh.fvfValid&&sh.fvf==args[1])return true;sh.fvf=args[1];sh.fvfValid=true;sh.declValid=false;return false;
-    case 100:*count=5;return sh.buffers.redundantStream(args[1],args[2],args[3],args[4],handlesRetiredEpoch);
-    case 104:*count=2;return sh.buffers.redundantIndices(args[1],handlesRetiredEpoch);
     }
     return false;
 }
@@ -801,59 +812,32 @@ uint32_t deviceDescriptor=0,deviceSerial=0;
 fo2render::CommandContext* commandContext=nullptr;
 uint32_t deviceHandle=0;GraphicsObject* deviceNative=nullptr;uint64_t deviceHandleEpoch=~0ull;
 // ---- Render target and depth surface queries without waiting (FlatOut 2) ----
-// A race frame asks GetRenderTarget ~2x and GetDepthStencilSurface ~1x (its post effects), each a synchronous call
-// that waited for the render thread to finish the queued frame (~4.5 ms each). The surfaces bound are known on
-// this side: what the game set through the queue, and before that what a first synchronous query returned
-// (noteSurfaceQuery). The answer is that guest surface with one more reference, as D3D does. Reset forgets
-// them. FO2_ASYNC_TARGETS=0: synchronous as before.
-uint32_t knownTarget[4]={};bool targetKnown[4]={};uint32_t knownDepth=0;bool depthKnown=false;
+// A known null attachment differs from a binding we have not queried.
+// Keep the storage, never an extra guest reference. Recreate a wrapper
+// only if the lifted game explicitly asks for one.
 static bool asyncTargetsOn(){static const bool on=[]{const char* e=std::getenv("FO2_ASYNC_TARGETS");return !(e&&e[0]=='0');}();return on;}
-// The game Releases what it got at once; its count then fell to zero, the wrapper was retired and the next query
-// went synchronous again to make a new one. A surface learnt from a query keeps one reference of the bridge
-// (a "hold", with its native AddRef queued like any other) until Reset.
-std::vector<uint32_t> heldSurfaces;
-// An allocator can reuse a retired guest address for a different surface.
-void forgetTarget(uint32_t address) {
-    for (unsigned i=0;i<4;++i)
-        if (knownTarget[i]==address) targetKnown[i]=false;
-    if (knownDepth==address) depthKnown=false;
+void noteSurfaceQuery(uint32_t method,const uint32_t* args) {
+    const bool depth=method==40;
+    const auto out=args[depth ? 1 : 2];
+    if (!out || (!depth && args[1])) return;
+    uint32_t h=0;
+    std::memcpy(&h,pointer(out),4);
+    auto* entry=cachedObject(h);
+    if (h && (!entry || !entry->surface)) return;
+    (depth ? depthBinding : colorBinding)={backendRetain(entry ? entry->surface : nullptr),true};
 }
-void holdSurface(uint32_t h){
-    Object* o=cachedObject(h);if(!o||o->kind!=Kind::Surface)return;
-    for(uint32_t held:heldSurfaces)if(held==h)return;
-    ++o->references;heldSurfaces.push_back(h);
-}
-void releaseHeldSurfaces(){
-    for(uint32_t h:heldSurfaces){
-        auto* o=cachedObject(h);
-        if(o && !--o->references)retireQueued(h);
-    }
-    heldSurfaces.clear();
-}
-void noteSurfaceQuery(uint32_t method,const uint32_t* args){
-    auto at=[](uint32_t address){uint32_t v;std::memcpy(&v,pointer(address),4);return v;};
-    if(method==38&&args[1]<4&&args[2]){knownTarget[args[1]]=at(args[2]);targetKnown[args[1]]=true;holdSurface(knownTarget[args[1]]);}
-    if(method==40&&args[1]){knownDepth=at(args[1]);depthKnown=true;holdSurface(knownDepth);}
-}
-// The guest surface h handed out with one more reference; false if it is no longer a live surface.
-bool handOutSurface(uint32_t h,uint32_t out){
-    Object* o=cachedObject(h);if(!o||o->kind!=Kind::Surface)return false;
-    ++o->references;write(out,h);return true;
-}
-uint32_t streamBind[4][3]={};   // SetStreamSource as the game issued it: buffer handle, offset, stride
 // FO2_SPARKS=0: FlatOut 2's particle strips (sparks, dust: 24-byte vertices, triangle strips from a big dynamic
 // buffer) are not drawn at all (otherwise the Metal adapter repairs incomplete strips).
 // The HUD is drawn the same way from the same buffer but flat on the
 // screen (c3, the clip w row, is 0,0,0,1): only perspective draws count, and with c3 unknown here (the
 // constant shadow is forgotten at synchronous calls) the draw is left alone.
 bool particleStrip(uint32_t type,uint32_t vertices){
-    const uint32_t handle=streamBind[0][0],stride=streamBind[0][2];
-    if(type!=D3DPT_TRIANGLESTRIP||stride!=24||!handle||vertices<4)return false;
-    if(!shadow||!shadow->vscValid[3])return false;
+    if(!shadow || !shadow->vscValid[3] || type!=D3DPT_TRIANGLESTRIP || vertices<4) return false;
+    const auto& stream=shadow->buffers.streams[0];
+    if (stream.stride!=24 || !stream.storage) return false;
     const float* w=shadow->vsc[3];
     if(std::fabs(w[0])+std::fabs(w[1])+std::fabs(w[2])<1e-6f)return false;
-    auto it=bufferShadows.find(handle);
-    return it!=bufferShadows.end()&&it->second.dynamic&&it->second.size>=(512u<<10);
+    return stream.storage->dynamic && stream.storage->size>=(512u<<10) && stream.storage->size<=(4u<<20);
 }
 // Only the guest boundary depends on these binary layouts.
 static_assert(sizeof(D3DVIEWPORT9)==sizeof(fo2render::Viewport));
@@ -905,7 +889,7 @@ inline bool queueParameters(bool vertex,uint32_t first,uint32_t rows,const void*
 }
 
 // Shared by the packed material writer and the remaining guest setters.
-inline bool redundantBinding(const fo2render::StateUpdate& u,uint32_t handle) {
+inline bool redundantBinding(const fo2render::StateUpdate& u) {
     using F=fo2render::StateField;
     auto& sh=*shadow;
     auto same=[&](auto& previous,uint64_t& epoch,bool& valid,auto value) {
@@ -918,7 +902,7 @@ inline bool redundantBinding(const fo2render::StateUpdate& u,uint32_t handle) {
     };
     switch (u.field) {
     case F::Texture:
-        return u.slot<16 && same(sh.tex[u.slot],sh.texEpoch[u.slot],sh.texValid[u.slot],handle);
+        return u.slot<16 && same(sh.tex[u.slot],sh.texEpoch[u.slot],sh.texValid[u.slot],u.resource);
     case F::VertexProgram: return same(sh.vs,sh.vsE,sh.vsValid,u.resource);
     case F::PixelProgram: return same(sh.ps,sh.psE,sh.psValid,u.resource);
     case F::Sampler:
@@ -952,12 +936,32 @@ inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
         backendApplyState(device,u);
         return true;
     }
-    if (!recordingBlock && redundantBinding(u,handle)) { ++filtered;return true; }
+    if (!recordingBlock && redundantBinding(u)) { ++filtered;return true; }
     if (u.field==F::Texture) ++stateStats.texture;
     else if (u.field==F::Sampler) ++stateStats.pipeline;
     else ++stateStats.program;
     prepareMaterialWrites(device);
     return publishState(u,device);
+}
+
+inline bool submitGeometry(bool index,uint32_t slot,uint32_t handle,uint32_t offset,uint32_t stride,
+                           fo2render::CommandContext* device,bool direct) {
+    auto& bindings=shadow->buffers;
+    if (slot>=bindings.streams.size()) return false;
+    auto* entry=cachedObject(handle);
+    if (handle && (!entry || !entry->geometry ||
+        entry->kind!=(index ? Kind::IndexBuffer : Kind::VertexBuffer))) return false;
+    auto storage=backendRetain(entry ? entry->geometry : nullptr);
+    if (!recordingBlock && (index ? bindings.redundantIndices(storage)
+                                 : bindings.redundantStream(slot,storage,offset,stride))) {
+        ++filtered;
+        if (direct) ++bindingStats.elided;
+        return true;
+    }
+    if (direct) ++(index ? bindingStats.indices : bindingStats.vertices);
+    else ++stateStats.pipeline;
+    using F=fo2render::StateField;
+    return publishState({index ? F::Indices : F::Stream,slot,offset,stride,storage.get()},device);
 }
 
 inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t* args,
@@ -993,21 +997,8 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
             surface=object->surface;
         }
     }
-    BackendGeometry* geometry=nullptr;
-    if (spec.field==F::Stream || spec.field==F::Indices) {
-        const bool index=spec.field==F::Indices;
-        const auto handle=args[index ? 1 : 2];
-        if (handle) {
-            auto* buffer=cachedObject(handle);
-            if (!buffer || buffer->kind!=(index ? Kind::IndexBuffer : Kind::VertexBuffer) ||
-                !buffer->geometry) return false;
-            geometry=buffer->geometry;
-        }
-    }
-    if (!recordingBlock && spec.field==F::Stream && args[1]<4) {
-        auto& stream=streamBind[args[1]];
-        stream[0]=args[2];stream[1]=args[3];stream[2]=args[4];
-    }
+    if (spec.field==F::Stream) return submitGeometry(false,args[1],args[2],args[3],args[4],device,false);
+    if (spec.field==F::Indices) return submitGeometry(true,0,args[1],0,0,device,false);
     if (!recordingBlock && filterState(method,args,count)) { ++filtered;return true; }
     if (spec.field==F::Raster) prepareMaterialWrites(device);
     fo2render::StateUpdate u{spec.field};
@@ -1025,7 +1016,7 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     case F::ColorTarget:
         u.slot=args[1];u.resource=surface;
         if (!u.slot) {
-            knownTarget[0]=args[2];targetKnown[0]=true;
+            colorBinding={backendRetain(surface),true};
             viewportKnown=surface!=nullptr;
             if (surface)
                 viewportShadow={0,0,surface->view->width,surface->view->height,0.f,1.f};
@@ -1033,7 +1024,7 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
         break;
     case F::DepthTarget:
         u.resource=surface;
-        knownDepth=args[1];depthKnown=true;break;
+        depthBinding={backendRetain(surface),true};break;
     case F::Viewport:
         if (!args[1]) return false;
         u.data=copyData(pointer(args[1]),sizeof(fo2render::Viewport));
@@ -1054,11 +1045,8 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     case F::VertexFormat: u.value=args[1];break;
     case F::Raster: u.key=args[1];u.value=args[2];break;
     case F::TextureStage: u.slot=args[1];u.key=args[2];u.value=args[3];break;
-    case F::Stream:
-        u.slot=args[1];u.resource=geometry;
-        u.key=args[3];u.value=args[4];break;
     case F::StreamRate: u.slot=args[1];u.value=args[2];break;
-    case F::Indices: u.resource=geometry;break;
+    case F::Stream: case F::Indices:
     case F::None: return false;
     }
     if (!(spec.field>=F::VertexFloat && spec.field<=F::PixelBool)) ++stateStats.pipeline;
@@ -1119,9 +1107,11 @@ inline bool queueDeviceCall(uint32_t method,const uint32_t* args,uint32_t* count
             if (!data || (indexed && !args[5]) ||
                 !fo2guest::inlineGeometry(range,args[indexed ? 8 : 4],vertices,indexSize)) return false;
             copyPair(c,pointer(data),range.vertexBytes,indexed ? pointer(args[5]) : nullptr,range.indexBytes);
-            streamBind[0][0]=0;
-            shadow->buffers.streams[0].valid=false;
-            if (indexed) shadow->buffers.indexValid=false;
+            shadow->buffers.streams[0]={};
+            if (indexed) {
+                shadow->buffers.indices.reset();
+                shadow->buffers.indexValid=false;
+            }
         } else if (!indexed) {
             static const bool sparks=[]{const char* e=std::getenv("FO2_SPARKS");return !(e&&e[0]=='0');}();
             if (!sparks && particleStrip(args[1],range.count)) return true;
@@ -1195,6 +1185,21 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
     }
     if(!out)return false;
     invalidateReplay();
+    if (read.field==F::Stream && read.slot<sh.buffers.streams.size()) {
+        const auto& stream=sh.buffers.streams[read.slot];
+        if (stream.valid) {
+            write(args[3],stream.offset);
+            write(args[4],stream.stride);
+            write(out,wrap(backendAcquireGeometry(stream.storage),kind));
+            ++stateStats.cached;
+            return true;
+        }
+    }
+    if (read.field==F::Indices && sh.buffers.indexValid) {
+        write(out,wrap(backendAcquireGeometry(sh.buffers.indices),kind));
+        ++stateStats.cached;
+        return true;
+    }
     if(cached){
         std::memcpy(pointer(out),cached,bytes);
         ++stateStats.cached;
@@ -1320,19 +1325,17 @@ bool queueSurfaceDevice(uint32_t method,const uint32_t* args,uint32_t* count,uin
         return queueSurfaceTransfer(method,args,count,result);
     }
     if(method==34)return queueSurfaceTransfer(method,args,count,result);
-    if(asyncTargetsOn()){
-        if(method==38&&args[1]<4&&args[2]&&targetKnown[args[1]]){
-            const uint32_t h=knownTarget[args[1]];*count=3;
-            if(!h){write(args[2],0);*result=D3DERR_NOTFOUND;return true;}
-            if(handOutSurface(h,args[2])){*result=D3D_OK;return true;}
-            targetKnown[args[1]]=false;return false;
-        }
-        if(method==40&&args[1]&&depthKnown){
-            const uint32_t h=knownDepth;*count=2;
-            if(!h){write(args[1],0);*result=D3DERR_NOTFOUND;return true;}
-            if(handOutSurface(h,args[1])){*result=D3D_OK;return true;}
-            depthKnown=false;return false;
-        }
+    if (asyncTargetsOn() && ((method==38 && args[1]==0) || method==40)) {
+        const bool depth=method==40;
+        const auto& binding=depth ? depthBinding : colorBinding;
+        const auto out=args[depth ? 1 : 2];
+        if (!binding.known || !out) return false;
+        *count=depth ? 2 : 3;
+        const auto handle=wrap(backendAcquireSurface(binding.storage),Kind::Surface);
+        write(out,handle);
+        if (depth) retainInitialDepthDescriptor(out,handle);
+        *result=handle ? D3D_OK : D3DERR_NOTFOUND;
+        return true;
     }
     return false;
 }
@@ -1399,6 +1402,7 @@ void queuePresent(bool direct) {
     arenaIndex^=1;arenas[arenaIndex].used=0;
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
+    texturePins[arenaIndex].clear();
     const bool retainPost=postGates[arenaIndex].needsGuestPost(postFailed);
     if (retainPost!=postFailed) {
         postFailed=retainPost;
@@ -1435,6 +1439,7 @@ bool rememberDevice(uint32_t handle) {
     if(handle!=deviceHandle||deviceHandleEpoch!=curEpoch){
         std::lock_guard<std::recursive_mutex> lock(objectsMutex);
         auto found=objects.find(handle);if(found==objects.end()||found->second.kind!=Kind::Device)return false;
+        if (deviceSerial!=found->second.serial) resetBindings();
         deviceDescriptor=found->second.descriptor;
         deviceSerial=found->second.serial;
         commandContext=backendCommandContext(found->second.native);
@@ -1472,17 +1477,16 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
         if(method>=59 && method<=61)return queueBlock(method,args,count,result);
         if(readState(method,args,count,result))return true;
         if(method==16){
-            for(auto& k:targetKnown)k=false;
-            depthKnown=false;
-            releaseHeldSurfaces();
+            resetBindings();
+            viewportKnown=false;
         }
         if(method==30 || method==32 || method==34 || method==36 || method==38 || method==40)
             return queueSurfaceDevice(method,args,count,result);
         if(method!=17){
             const bool queued=queueDeviceCall(method,args,count,commandContext);
             // queueState updates the cache only for supported target slots.
-            if (!queued && method==37 && args[1]<4) targetKnown[args[1]]=false;
-            if (!queued && method==39) depthKnown=false;
+            if (!queued && method==37 && !args[1]) colorBinding={};
+            if (!queued && method==39) depthBinding={};
             return queued;
         }
         if (args[4] || deviceResetPending || !hostWindow.load()) return false;

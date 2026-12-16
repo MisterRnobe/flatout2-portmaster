@@ -22,23 +22,23 @@ struct PackedPrograms {
     explicit operator bool() const { return (nullVertex || !vertex.empty()) && !pixel.empty(); }
 
     // Values borrow the compiled rows only for the duration of emit().
-    // Keep guest handles separate from the backend resource pointer.
+    // Texture and shader storage have already been resolved.
     template<class Emit>
-    void emit(const std::array<uint32_t,4>& bound,fo2render::ProgramPair pair,Emit write) const {
+    void emit(const fo2render::MaterialTextures& bound,fo2render::ProgramPair pair,Emit write) const {
         using F=fo2render::StateField;
         for (const auto& w:writes) {
             switch (w.kind) {
-            case Write::Texture: write({F::Texture,w.slot},bound.at(w.value));break;
-            case Write::Sampler: write({F::Sampler,w.slot,w.key,w.value},0);break;
+            case Write::Texture: write({F::Texture,w.slot,0,0,bound.at(w.value).get()});break;
+            case Write::Sampler: write({F::Sampler,w.slot,w.key,w.value});break;
             case Write::VertexRow: case Write::PixelRow:
                 write({w.kind==Write::VertexRow ? F::VertexFloat : F::PixelFloat,
-                       w.slot,0,1,nullptr,w.row.data()},0);
+                       w.slot,0,1,nullptr,w.row.data()});
                 break;
             }
         }
         // A null vertex program explicitly unbinds the previous one.
-        write({F::VertexProgram,0,0,0,pair.vertex},0);
-        write({F::PixelProgram,0,0,0,pair.pixel},0);
+        write({F::VertexProgram,0,0,0,pair.vertex});
+        write({F::PixelProgram,0,0,0,pair.pixel});
     }
 
     // Box4 uses sampler_state expressions and an inline PS with a CTAB

@@ -1,10 +1,14 @@
 #pragma once
+#include <array>
+#include <memory>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
 
 struct BackendPipelineResource;
+struct BackendTexture;
 namespace fo2render {
+using MaterialTextures=std::array<std::shared_ptr<BackendTexture>,4>;
 struct ProgramPair {
     BackendPipelineResource* vertex=nullptr;
     BackendPipelineResource* pixel=nullptr;

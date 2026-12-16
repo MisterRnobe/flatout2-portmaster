@@ -1309,12 +1309,13 @@ through LockRect.
 ### Vertex and index bindings
 
 Direct hooks and ordinary state setters submit the same stream and index
-updates. Their resource field points to buffer storage. The ordered guest
-release keeps this pointer valid until the update executes. Live state and
-recorded state blocks then hold shared references to storage. Draws retain
+updates. The producer tracks native storage for 16 streams and one index
+buffer. Stream comparisons include offset and stride. Ordered guest release
+protects queued writes. Live state and recorded blocks share storage. Draws retain
 the underlying bytes through their own buffer references.
 
-GetStreamSource and GetIndices return the existing guest interface while
+A valid producer entry answers GetStreamSource and GetIndices without
+a queue barrier. A query returns the existing guest interface while
 it is live. A query after final release recreates the interface over the
 same storage, including the original buffer description. The Metal check
 records both bindings, retires their interfaces, restores the block and
@@ -1344,9 +1345,11 @@ view dimensions. Changing depth alone preserves the viewport.
 Texture storage keeps weak references to child views. A target query can
 recreate both the surface interface and its texture container after guest
 release. Queries through either interface share the same live surface.
-Retiring a guest surface invalidates cached target handles before its
-address can be reused. Reset replaces the default attachments and can
-disable or recreate depth/stencil without creating guest interfaces.
+The producer retains the native views for color slot zero and depth.
+It distinguishes an explicitly disabled attachment from an unknown one.
+Guest interfaces can retire independently of the cached views.
+Reset replaces the default attachments and can disable or recreate
+depth/stencil without creating guest interfaces.
 
 ### Shader and vertex declaration bindings
 
@@ -2249,9 +2252,9 @@ and physical device builds use the bundled assets directly.
 The game still calls its original loader import. The adapter hashes the
 source, selects the prepared record and exposes the technique, parameter
 names and stream format through the existing game interface. A single
-material holds its guest texture references and owns its native program
-pair. Device loss and release drop them. Program creation waits for first
-use unless material verification explicitly exercises Box4.
+material owns its native texture storage and program pair. Device loss and
+release drop them. Program creation waits for first use unless material
+verification explicitly exercises Box4.
 
 The T0 converter accepts explicit texture assignments, clamp, point and
 linear filtering and literal float4 constants. A parameter may feed
@@ -2267,7 +2270,9 @@ SHA-256 before replacement. The shared lift stays unchanged.
 The loader table retains metadata, device reset and release methods only.
 
 The texture producer at 005AD305 sends four resolved handles in one call.
-The material retains changed references, including transitions to null.
+The adapter resolves the used slots to native storage at this boundary.
+When a slot changes or clears, the frame arena holds the old storage
+until pending and queued writes can no longer reference it.
 Three wrapper entries capture texture and sampler state and report one
 pass. Selection at 005B1650 submits the ordered writes and shaders after
 game-side constants are ready. Repeated selection resubmits the writes.
@@ -2276,9 +2281,9 @@ bindings once, leaving shaders bound. No virtual pass or texture setter
 is installed.
 
 Selection walks the prepared writes in order. Each write supplies a
-typed renderer field and a separate resource handle when needed. The
-producer resolves the handle before queueing. Constant rows are copied
-directly from the prepared material into the frame arena. Synchronous
+typed renderer field with a native resource pointer when needed.
+Constant rows go directly from the prepared material into the frame
+arena. Synchronous
 selection consumes the same rows while the material is live. Both paths
 bind the vertex and pixel programs last, including explicit nulls.
 The loader proxy ends at its format string. Its old scratch row and the

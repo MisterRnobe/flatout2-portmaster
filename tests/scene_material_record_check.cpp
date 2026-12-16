@@ -22,20 +22,27 @@ int main() {
     program.writes.push_back({W::VertexRow,22,0,0,{0,1,2,3}});
     using F=fo2render::StateField;
     BackendPipelineResource pixel{F::PixelProgram};
-    for (auto texture:{42u,0u}) {
+    struct Texture final : BackendTexture {
+        bool uploadLevel(uint32_t,uint32_t,const fo2render::PixelUpload&) override { return false; }
+        bool uploadRGBA(uint32_t,uint32_t,uint32_t,const uint8_t*,size_t) override { return false; }
+        bool readLevel(uint32_t,uint32_t,void*,size_t,uint32_t) override { return false; }
+    };
+    fo2render::MaterialTextures bound{};
+    bound[0]=std::make_shared<Texture>();
+    for (bool present:{true,false}) {
+        bound[2]=present ? std::make_shared<Texture>() : nullptr;
         unsigned n=0;
-        program.emit({5,6,texture,8},{nullptr,&pixel},[&](const fo2render::StateUpdate& u,uint32_t handle) {
-            assert(!handle || u.field==F::Texture);
-            if (u.field!=F::PixelProgram) assert(!u.resource);
+        program.emit(bound,{nullptr,&pixel},[&](const fo2render::StateUpdate& u) {
+            if (u.field!=F::PixelProgram && u.field!=F::Texture) assert(!u.resource);
             switch (n++) {
-            case 0: assert(u.field==F::Texture && u.slot==0 && handle==texture);break;
-            case 1: assert(u.field==F::Sampler && !u.slot && u.key==5 && u.value==2 && !handle);break;
-            case 2: assert(u.field==F::PixelFloat && u.slot==3 && u.value==1 && !handle);
+            case 0: assert(u.field==F::Texture && u.slot==0 && u.resource==bound[2].get());break;
+            case 1: assert(u.field==F::Sampler && !u.slot && u.key==5 && u.value==2);break;
+            case 2: assert(u.field==F::PixelFloat && u.slot==3 && u.value==1);
                     assert(!std::memcmp(u.data,r.programs.writes[2].row.data(),16));break;
-            case 3: assert(u.field==F::VertexFloat && u.slot==22 && u.value==1 && !handle);
+            case 3: assert(u.field==F::VertexFloat && u.slot==22 && u.value==1);
                     assert(!std::memcmp(u.data,program.writes[3].row.data(),16));break;
-            case 4: assert(u.field==F::VertexProgram && !handle);break;
-            case 5: assert(u.field==F::PixelProgram && u.resource==&pixel && !handle);break;
+            case 4: assert(u.field==F::VertexProgram);break;
+            case 5: assert(u.field==F::PixelProgram && u.resource==&pixel);break;
             default: assert(false);
             }
         });

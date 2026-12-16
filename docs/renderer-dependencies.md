@@ -133,16 +133,33 @@ runs covered 4369 race frames with no indirect dispatches or strict drops.
 The original shader tokens are still needed for program identity and
 guest queries.
 
+## Native textures, geometry and attachments
+
+Prepared materials resolve texture handles when the game supplies them.
+Pass selection borrows native texture pointers. The producer also owns
+the current stream and index storage and the color and depth views.
+Explicit game queries reuse or recreate compatible interfaces on demand.
+
+The macOS audit covered Stunt, Rocket, Derby and Impact with zero indirect
+dispatches and zero strict drops. After narrowing texture retention to
+pending or queued work, player runs covered another 1223 Rocket frames
+and 1056 Stunt frames. In a steady 120-frame Stunt window, surface
+retirements rose from 360 to 600 as color and depth interfaces became
+short-lived. Both runs reported 600 surface references, 240 target
+requests, zero slow surface calls and 0.0 queue synchronizations per
+frame. These counters measure guest activity, not GPU allocations or FPS.
+The Metal check verifies native view identity across guest release.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
   Unhandled cases can still execute the original loop. Compare capture
   attempts, queued draws and strict drops before retiring each loop.
-- The material producer still resolves guest texture handles and submits individual fields.
-  Move each input into the scene submission that consumes it. Verify draw
+- The material producer still submits individual fields. Move each input
+  into the scene submission that consumes it. Verify draw
   ordering, shader selection and visible results before removing its writer.
-- Dynamic buffer locks, texture uploads and target changes still depend
-  on guest resource identity and lifetime. Preserve data through GPU
+- Dynamic buffer lock mirrors, texture uploads, surface copies and explicit
+  resource queries still use guest handles. Preserve data through GPU
   completion and check offscreen passes and readbacks independently.
 - Menu rendering, loading, diagnostics and the offline effect compiler
   exercise different interfaces. Keep their coverage separate from strict

@@ -58,7 +58,7 @@ extern "C" void fo2MetalSetRenderSize(uint32_t width,uint32_t height);
 void setD3D9RenderSize(unsigned width,unsigned height){
     fo2MetalSetRenderSize(width,height);
 }
-namespace rt{void forgetBufferShadow(uint32_t address);void forgetTextureLocks(uint32_t address);void forgetTarget(uint32_t address);}  // d3d9_render_thread.inc (R36S)
+namespace rt{void forgetBufferShadow(uint32_t address);void forgetTextureLocks(uint32_t address);}  // d3d9_render_thread.inc (R36S)
 namespace {
 constexpr uint32_t methodBase=0x7e000000;
 enum class Kind:uint32_t {D3D9=1,Device=2,Texture=3,Cube=4,Surface=5,VertexBuffer=6,IndexBuffer=7,
@@ -172,7 +172,6 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
 #if defined(NFS_R36S)
     if(found->second.kind==Kind::VertexBuffer||found->second.kind==Kind::IndexBuffer)::rt::forgetBufferShadow(address);
     if(found->second.kind==Kind::Texture)::rt::forgetTextureLocks(address);
-    if(found->second.kind==Kind::Surface)::rt::forgetTarget(address);
 #endif
     if (found->second.kind==Kind::Texture || found->second.kind==Kind::Cube ||
         found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer)
@@ -572,6 +571,17 @@ void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
 }
 #endif
 #ifdef FO2_METAL
+void fo2SetMaterialTexture(std::shared_ptr<BackendTexture>& current,uint32_t handle) {
+    auto* entry=handle ? rt::cachedObject(handle) : nullptr;
+    auto* storage=entry ? entry->texture : nullptr;
+    if (handle && !storage) throw std::runtime_error("Invalid material texture");
+    if (storage==current.get()) return;
+    // Already submitted fields borrow the old texture through this arena.
+    if (current && (rt::pendingPass.pass || rt::head.load()!=rt::tail.load()))
+        rt::texturePins[rt::arenaIndex].push_back(std::move(current));
+    current=backendRetain(storage);
+}
+
 void fo2CheckMetalDXTUploadCPU(fo2render::PixelTarget target){
     const uint8_t red[]={0,248,0,0,0,0,0,0};
     auto shadow=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
@@ -713,9 +723,30 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
        objects.at(vb).references!=2 || call(2,64,handle,16,out)!=uint32_t(D3DERR_INVALIDCALL) ||
        guest[out/4]!=0)
         throw std::runtime_error("Native stream query ownership or bounds failed");
-    backendBindStream(device,2,nullptr,0,0);
+    auto* vertexStorage=objects.at(vb).geometry;
     releaseGuest(vb);
     releaseGuest(vb);
+    const auto reads=rt::stateStats.reads;
+    if (!rt::tryDeferImpl(2,101,query,&words,&status) || status ||
+        objects.at(guest[out/4]).geometry!=vertexStorage || guest[offset/4]!=4 || guest[stride/4]!=16)
+        throw std::runtime_error("Native stream query lost storage after guest retirement");
+    releaseGuest(guest[out/4]);
+    bind[2]=bind[3]=bind[4]=0;
+    if (!rt::tryDeferImpl(2,100,bind,&bindWords,&bindStatus) || bindStatus)
+        throw std::runtime_error("Native stream unbind failed");
+    auto ib=wrap(backendCreateGeometry(true,32,0,D3DFMT_INDEX16,D3DPOOL_DEFAULT),Kind::IndexBuffer);
+    auto* indexStorage=objects.at(ib).geometry;
+    call(2,104,handle,ib);
+    --objects.at(ib).references;
+    rt::retireQueued(ib);
+    consume();
+    if (call(2,105,handle,out) || objects.at(guest[out/4]).geometry!=indexStorage ||
+        rt::stateStats.reads!=reads)
+        throw std::runtime_error("Native buffer query required a synchronous read");
+    releaseGuest(guest[out/4]);
+    call(2,104,handle,0);
+    consume();
+    std::puts("[Metal check] Native stream and index queries survived guest retirement without a read barrier");
     {
         const DWORD vertex[]={0xfffe0200,0x0000ffff},pixel[]={0xffff0200,0x0000ffff};
         const D3DVERTEXELEMENT9 elements[]={
@@ -785,6 +816,10 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         const auto texture=wrapTexture(original);
         auto& object=objects.at(texture);
         auto* storage=object.texture;
+        std::shared_ptr<BackendTexture> selected;
+        fo2SetMaterialTexture(selected,texture);
+        if (selected.get()!=storage || object.references!=1)
+            throw std::runtime_error("Material retained a texture interface");
         setCompressedTexture(object,std::make_shared<CompressedTexture>(D3DFMT_DXT1,8,8,2,cube ? 6 : 1));
         const auto face=cube ? 5u : 0u;
         object.compressed.texture->bytes(face,1)[0]=73;
@@ -798,6 +833,19 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         consume();
         if (shadow.expired() || call(2,64,handle,15,out) || guest[out/4])
             throw std::runtime_error("Recording changed live texture or lost DXT data");
+        using Field=fo2render::StateField;
+        if (!rt::submitBinding({Field::Texture,14,0,0,selected.get()},0,rt::commandContext,true))
+            throw std::runtime_error("Native material texture submission failed");
+        fo2SetMaterialTexture(selected,0);
+        auto& pins=rt::texturePins[rt::arenaIndex];
+        if (selected || pins.empty() || pins.back().get()!=storage)
+            throw std::runtime_error("Replaced texture escaped its pending frame");
+        consume();
+        pins.clear();
+        if (call(2,64,handle,14,out) || objects.at(guest[out/4]).texture!=storage)
+            throw std::runtime_error("Texture identity changed after material replacement");
+        releaseGuest(guest[out/4]);
+        call(2,65,handle,14,0);
         call(11,5,saved);
         call(11,2,saved);
         consume();
@@ -836,15 +884,23 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         call(2,37,handle,0,colorHandle);
         call(2,39,handle,depthHandle);
         if (!rt::viewportKnown || rt::viewportShadow.Width!=8 || rt::viewportShadow.Height!=8 ||
-            !rt::targetKnown[0] || !rt::depthKnown)
+            !rt::colorBinding.known || !rt::depthBinding.known)
             throw std::runtime_error("Queued target viewport mismatch");
         for (auto h:{colorHandle,depthHandle}) {
             --objects.at(h).references;
             rt::retireQueued(h);
         }
-        if (rt::targetKnown[0] || rt::depthKnown)
-            throw std::runtime_error("Retired target still cached");
         consume();
+        if (rt::asyncTargetsOn()) {
+            for (const bool isDepth:{false,true}) {
+                const auto status=isDepth ? call(2,40,handle,out) : call(2,38,handle,0,out);
+                const auto h=guest[out/4];
+                if (status || !h || objects.at(h).surface!=(isDepth ? depthStorage : colorStorage) ||
+                    objects.at(h).references!=1)
+                    throw std::runtime_error("Native target query lost storage or retained a guest reference");
+                releaseGuest(h);
+            }
+        }
         SurfaceHandle *colorRead=nullptr,*depthRead=nullptr,*alias=nullptr;
         D3DVIEWPORT9 vp{};
         if (FAILED(device->GetRenderTarget(0,&colorRead)) || FAILED(device->GetDepthStencilSurface(&depthRead)) ||
@@ -867,6 +923,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         device->SetDepthStencilSurface(depth);
         back->release();
         depth->release();
+        rt::resetBindings();
         rt::viewportKnown=false;
         if (!colorView.expired() || !depthView.expired())
             throw std::runtime_error("Unbound target views retained");
@@ -990,14 +1047,15 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
     --objects.at(handle).references;
     retireGuestObject(handle,[](GraphicsObject* p){p->release();});
     delete[] rt::queue;rt::queue=nullptr;rt::head=0;rt::tail=0;
+    rt::resetBindings();
     rt::commandContext=nullptr;rt::deviceNative=nullptr;rt::deviceHandle=rt::deviceDescriptor=rt::deviceSerial=0;rt::forgetShadow();
     guestBase=nullptr;allocateGuest=nullptr;freeGuest=nullptr;
     std::puts("[Metal check] FIFO state recording, live reads, snapshot and early retirement passed");
 }
-// Exercise the real hold/retirement queue without creating a device.
+// Exercise ordered parent and child retirement without creating a device.
 // The mock models a surface owned by a binding and by its texture container.
 int fo2CheckMetalBridgeResetCPU(){
-    if(!objects.empty()||rt::running.load()||!rt::heldSurfaces.empty())
+    if(!objects.empty()||rt::running.load())
         throw std::runtime_error("Reset bridge CPU test requires an idle bridge");
     struct CounterObject : GraphicsObject {
         std::atomic<ULONG> refs{1};std::atomic<unsigned>& destroyed;GraphicsObject* parent;
@@ -1030,7 +1088,7 @@ int fo2CheckMetalBridgeResetCPU(){
         if(binding){binding=false;surface->release();}
         objects.clear();addresses.clear();handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
         rt::enabled=savedEnabled;
-        rt::heldSurfaces.clear();delete[] rt::queue;rt::queue=savedQueue;
+        delete[] rt::queue;rt::queue=savedQueue;
         rt::head=savedHead;rt::tail=savedTail;guestBase=savedBase;allocateGuest=savedAllocate;freeGuest=savedFree;
     };
     try{
@@ -1120,20 +1178,19 @@ int fo2CheckMetalBridgeResetCPU(){
             throw std::runtime_error("Reused surface address retained stale upload layout");
         freed.clear();
         std::puts("[Metal check] CPU surfaces: same guest/native address with new serial discards stale pixel shadow");
-        rt::holdSurface(surfaceHandle);
         --objects.at(surfaceHandle).references;
         if(!rt::cachedObject(surfaceHandle))throw std::runtime_error("Reset CPU surface lookup failed");
-        rt::releaseHeldSurfaces();
-        if(!objects.empty()||!addresses.empty()||!rt::heldSurfaces.empty()||
+        rt::retireQueued(surfaceHandle);
+        if(!objects.empty()||!addresses.empty()||
            freed.size()!=2||rt::cachedObject(surfaceHandle)||rt::head.load()!=2 || rt::queue[0].obj!=surface || rt::queue[1].obj!=parent)
             throw std::runtime_error("Reset retained a zero-reference surface/parent wrapper");
         rt::exec(rt::queue[0]);rt::tail=1;
         rt::exec(rt::queue[1]);rt::tail=2;
-        if(destroyed.load())throw std::runtime_error("Reset hold release destroyed a still-bound surface");
+        if(destroyed.load())throw std::runtime_error("Queued release destroyed a still-bound surface");
         binding=false;surface->release();
         if(destroyed.load()!=2)throw std::runtime_error("Reset binding/parent ownership did not retire cleanly");
         cleanup();
-        std::puts("[Metal check] CPU reset: held surfaces/parents retired, cached handles invalidated, binding ownership preserved");
+        std::puts("[Metal check] CPU reset: surfaces/parents retired, cached handles invalidated, binding ownership preserved");
         return 0;
     }catch(...){cleanup();throw;}
 }
@@ -1643,19 +1700,6 @@ void fo2ReleaseMaterialBindings(fo2render::MaterialBindings* saved) {
     rt::push(c);
 }
 
-void packedReference(uint32_t handle,bool release) {
-    if (!handle || fo2ResourceRef(handle,release)) return;
-    // Synchronous mode and disabled asynchronous texture retirement.
-    rt::runOnRenderThread([&]{
-        std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-        auto& object=objects.at(handle);
-        if (!object.references || (!release && object.references==UINT32_MAX))
-            throw std::runtime_error("Invalid material reference count");
-        if (release) releaseGuest(handle);
-        else ++object.references;
-    });
-}
-
 template<class Apply>
 static void applyMaterialSync(uint32_t device,Apply apply) {
     rt::runOnRenderThread([&]{
@@ -1668,15 +1712,15 @@ static void applyMaterialSync(uint32_t device,Apply apply) {
 }
 
 void fo2BindPackedMaterial(uint32_t device,const fo2guest::PackedPrograms& programs,
-                           const std::array<uint32_t,4>& bound,const fo2render::MaterialBindings* bindings) {
+                           const fo2render::MaterialTextures& bound,const fo2render::MaterialBindings* bindings) {
     const bool queued=sceneDeviceCurrent(device,true);
     auto bind=[&](fo2render::CommandContext* context) {
-        programs.emit(bound,backendMaterialPrograms(bindings),[&](const fo2render::StateUpdate& u,uint32_t handle) {
+        programs.emit(bound,backendMaterialPrograms(bindings),[&](const fo2render::StateUpdate& u) {
             using F=fo2render::StateField;
             if (u.field==F::VertexFloat || u.field==F::PixelFloat) {
                 if (queued) rt::queueParameters(u.field==F::VertexFloat,u.slot,u.value,u.data,context);
                 else backendApplyState(context,u);
-            } else if (!rt::submitBinding(u,handle,context,queued)) {
+            } else if (!rt::submitBinding(u,0,context,queued)) {
                 throw std::runtime_error("Invalid packed material resource");
             }
         });
@@ -1756,43 +1800,16 @@ uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,int direct) {
 
 uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint32_t stride) {
     if (!rt::deviceDescriptor || !sceneDeviceCurrent(device)) return 0;
-    auto* buffer=rt::cachedObject(handle);
-    if (handle && (!buffer || !buffer->geometry ||
-        buffer->kind!=(indices ? Kind::IndexBuffer : Kind::VertexBuffer))) return 0;
-
-    // Finish validation before updating either shadow. A declined hook runs
-    // the original call and must not suppress it as a duplicate.
-    auto& bindings=rt::shadow->buffers;
-    const auto epoch=handlesRetiredEpoch.load(std::memory_order_acquire);
-    if (!indices) {
-        rt::streamBind[0][0]=handle;
-        rt::streamBind[0][1]=0;
-        rt::streamBind[0][2]=stride;
-    }
-    if (indices ? bindings.redundantIndices(handle,epoch) : bindings.redundantStream(0,handle,0,stride,epoch)) {
-        ++rt::filtered;
-        ++rt::bindingStats.elided;
-        return rt::deviceDescriptor;
-    }
-    using F=fo2render::StateField;
-    rt::Cmd cmd{};
-    cmd.context=rt::commandContext;
-    cmd.op=rt::OpStateUpdate;
-    cmd.store(fo2render::StateUpdate{indices ? F::Indices : F::Stream,0,0,stride,
-                                    buffer ? buffer->geometry : nullptr});
-    if (indices) ++rt::bindingStats.indices;
-    else ++rt::bindingStats.vertices;
-    ++rt::statPushed;
-    rt::push(cmd);
-    return rt::deviceDescriptor;
+    return rt::submitGeometry(indices,0,handle,0,indices ? 0 : stride,rt::commandContext,true)
+        ? rt::deviceDescriptor : 0;
 }
 
 uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& batch) {
-    const auto stride=rt::streamBind[0][2];
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
+    const auto stride=rt::shadow->buffers.streams[0].stride;
     if (batch.program==fo2scene::GroupProgram::Water) {
         if (stride!=16) return 0;
     } else if (!fo2scene::materialRoutes().accepts(stride)) return 0;
-    if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
     // Silhouettes and overlays may be orthographic. The render thread
     // verifies program IDs, declaration and bound targets in queue order.
     if (stride!=12 && !(stride==36 && fo2scene::materialRoutes().shadows) &&

@@ -155,8 +155,8 @@ void fo2MaterialBindings(uint32_t,fo2render::MaterialBindings*,unsigned,bool);
 uint64_t fo2ResourceRef(uint32_t,bool);
 bool fo2QueueState(uint32_t,const uint32_t*);
 bool fo2QueueBlock(uint32_t,const uint32_t*);
-void packedReference(uint32_t,bool);
-void fo2BindPackedMaterial(uint32_t,const fo2guest::PackedPrograms&,const std::array<uint32_t,4>&,
+void fo2SetMaterialTexture(std::shared_ptr<BackendTexture>&,uint32_t);
+void fo2BindPackedMaterial(uint32_t,const fo2guest::PackedPrograms&,const fo2render::MaterialTextures&,
                            const fo2render::MaterialBindings*);
 namespace {
 std::atomic<uint32_t> displayWidth{1280},displayHeight{720};
