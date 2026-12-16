@@ -3,7 +3,7 @@ import argparse
 import track_geometry
 from pathlib import Path
 import struct
-from prepare_content import HOT_DDS, FONT_ATLAS, is_font, ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
+from prepare_content import TRACK_SPATIAL, HOT_DDS, FONT_ATLAS, is_font, ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -35,6 +35,8 @@ def check(path):
             data = read(key)
             if kind == TRACK:
                 track_geometry.validate(data, key[1:])
+            elif kind == TRACK_SPATIAL:
+                require(data == track_geometry.spatial(read((TRACK, *key[1:]))), 'track spatial order')
             elif kind == MESH:
                 n, draws, materials = struct.unpack_from('<3I', data)
                 require(0 < n <= 256 and 0 < draws <= 4096 and 0 < materials <= 1024 and

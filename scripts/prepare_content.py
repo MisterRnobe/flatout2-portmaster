@@ -16,7 +16,7 @@ import track_geometry
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4, FONT_ATLAS, HOT_DDS = range(1, 17)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4, FONT_ATLAS, HOT_DDS, TRACK_SPATIAL = range(1, 18)
 
 
 def digest(data):
@@ -426,7 +426,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False, hot_list=None
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*(HOT_DDS+1)
+    counts = [0]*(TRACK_SPATIAL+1)
     tracks = {}
     textures = {}
     paths = {}
@@ -523,6 +523,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False, hot_list=None
                     if ENTRY.unpack(index[(TRACK, *key)])[-3] != digest(table):
                         raise ValueError('Ambiguous track geometry')
                 add((TRACK, *key), table)
+                add((TRACK_SPATIAL, *key), track_geometry.spatial(table))
             decoder.stdin.close()
             if decoder.wait() or not 0 < len(index) <= 100000:
                 raise ValueError('Content build failed')
@@ -537,7 +538,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False, hot_list=None
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {counts[FONT_ATLAS]} font atlases, {counts[HOT_DDS]} hot DDS, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {counts[FONT_ATLAS]} font atlases, {counts[HOT_DDS]} hot DDS, {counts[TRACK_SPATIAL]} spatial tables, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128, *, astc=False):

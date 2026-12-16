@@ -44,6 +44,34 @@ class TrackTest(unittest.TestCase):
             blob = fixture(0xab123456)
             subprocess.run([exe, pack], input=struct.pack('<I', len(blob))+blob, check=True)
 
+    def test_spatial_order(self):
+        from prepare_content import HEADER, ENTRY, TRACK, TRACK_SPATIAL, digest
+        from check_content import check
+        key, data = tg.cook(fixture())
+        spatial = tg.spatial(data)
+        self.assertEqual(spatial, b'FSP1'+bytes(4))
+        with tempfile.TemporaryDirectory() as work:
+            pack = Path(work)/'track.bin'
+            for payload in (spatial, b'FSP1'+bytes([1, 0, 0, 0])):
+                offset = (48+len(data)+15) & ~15
+                directory = (ENTRY.pack(TRACK, *key, digest(data), 48, len(data)) +
+                             ENTRY.pack(TRACK_SPATIAL, *key, digest(payload), offset, len(payload)))
+                pack.write_bytes(HEADER.pack(b'FAC1', 2, digest(directory))+bytes(8)+data+
+                                 bytes(offset-48-len(data))+payload+directory)
+                if payload == spatial:
+                    self.assertEqual(check(pack), (2, 0))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'track spatial order'):
+                        check(pack)
+
+        # Split along Z, skip billboard rows, order heights independently.
+        rows = [tg.DRAW.pack(0, 0, 0, 3, 1, 0, 3, 0, 0, i, -i*10, 1, i+1, 1-i*10)
+                for i in range(12)]
+        rows[4] = bytes(tg.DRAW.size)
+        table = tg.HEADER.pack(b'FTG1', 0, len(rows), 1, 1)+b''.join(rows)
+        ids = [i for i in range(12) if i != 4]
+        self.assertEqual(tg.spatial(table), b'FSP1'+struct.pack('<22H', *reversed(ids), *ids))
+
     def test_bad_ranges(self):
         for bad in (fixture(last=4), fixture(last=0), fixture()[:-1]):
             with self.assertRaises(ValueError):

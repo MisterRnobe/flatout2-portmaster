@@ -4,6 +4,7 @@
 #include "../scene/foliage.h"
 #include <unordered_map>
 #include <algorithm>
+#include <chrono>
 
 namespace fo2guest {
 inline bool nativeTrees() {
@@ -70,6 +71,10 @@ struct Track {
         if (owner==track && base==h[3] && count==length && current()) return;
         *this={};
         owner=track; base=h[3]; count=length;
+        using Clock=std::chrono::steady_clock;
+        const bool trace=pack && std::getenv("FO2_CONTENT_TRACE");
+        auto stamp=[&] { return trace ? Clock::now() : Clock::time_point{}; };
+        const auto start=stamp();
         TrackBindings cooked(pack,read,base,length,h[24]);
         unsigned native=0,compared=0;
         std::vector<bool> fixed(cooked && !verify ? 0 : length);
@@ -134,22 +139,36 @@ struct Track {
             if (tree) treeSlots[leaf].push_back(meshes.size());
             meshes.push_back({object,mat,leaf,tree,item.staticBox,std::move(item)});
         }
-        if (pack && std::getenv("FO2_CONTENT_TRACE"))
+        submitted.resize(meshes.size());
+        const auto bound=stamp();
+        const bool spatial=cooked && native==meshes.size() && shadowTree.restore(
+            meshes,length,cooked.spatial(),[&](const Entry& m) { return (m.object-base)/52; },ground,verify);
+        const auto restored=stamp();
+        if (!spatial || verify) {
+            fo2scene::ShadowTree reference;
+            (spatial ? reference : shadowTree).build(meshes);
+            // Reject isolated geometry below the track when placing fog.
+            std::vector<float> heights;
+            for (auto& m:meshes)
+                if (std::isfinite(m.box.lo[1])) heights.push_back(m.box.lo[1]);
+            if (!heights.empty()) {
+                auto low=heights.begin()+heights.size()/4;
+                std::nth_element(heights.begin(),low,heights.end());
+                if (spatial && ground!=*low) throw std::runtime_error("FSP1 ground mismatch");
+                ground=*low;
+            }
+        }
+        if (trace) {
+            auto us=[](Clock::duration d) -> long long {
+                return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+            };
             std::fprintf(stderr,"[FO2 TRACK] format=FTG1 found=%d surfaces=%u eligible=%zu native=%u compared=%u\n",
                          int(bool(cooked)),length,meshes.size(),native,compared);
-        shadowTree.build(meshes);
-        submitted.resize(meshes.size());
-        // A low percentile rejects isolated geometry below the level and
-        // avoids a moving fog bank when the camera climbs a hill.
-        std::vector<float> heights;
-        for (auto& m:meshes)
-            if (std::isfinite(m.box.lo[1])) heights.push_back(m.box.lo[1]);
-        if (!heights.empty()) {
-            auto low=heights.begin()+heights.size()/4;
-            std::nth_element(heights.begin(),low,heights.end());
-            ground=*low;
+            std::fprintf(stderr,"[FO2 TRACK INDEX] spatial=%d bind_us=%lld restore_us=%lld build_us=%lld ground=%.6f\n",
+                         int(spatial),us(bound-start),us(restored-bound),us(stamp()-restored),ground);
         }
     }
+
     template<class Read> bool trees(Read read,uint32_t begin,uint32_t end,uint32_t slot,
                                   uint32_t material,fo2scene::Packet& packet) {
         if (!begin || end<=begin || (end-begin)%16 || (end-begin)/16>8192 ||

@@ -2,6 +2,7 @@
 #include "live.h"
 #include <algorithm>
 #include <numeric>
+#include <stdexcept>
 
 namespace fo2scene {
 struct GatherStats {
@@ -17,6 +18,33 @@ class ShadowTree {
     };
     std::vector<Node> nodes;
     std::vector<uint32_t> order;
+    bool verifySkipped=false;
+
+    // Filtered runs may cross an offline partition boundary. Refit tight
+    // bounds bottom-up so a material change never hides a live shadow caster.
+    template<class Entries>
+    Bounds refit(const Entries& entries,uint32_t first,uint32_t count) {
+        size_t pos=nodes.size();
+        nodes.push_back({{},first,count,0});
+        Bounds box;
+        auto include=[&](const Bounds& b) {
+            for (unsigned j=0;j<3;++j) {
+                box.lo[j]=std::min(box.lo[j],b.lo[j]);
+                box.hi[j]=std::max(box.hi[j],b.hi[j]);
+            }
+        };
+        if (count>8) {
+            box=refit(entries,first,count/2);
+            include(refit(entries,first+count/2,count-count/2));
+        } else {
+            box=entries[order[first]].box;
+            for (auto k=first+1;k<first+count;++k) include(entries[order[k]].box);
+            for (unsigned j=0;j<3;++j) { box.lo[j]-=.125f; box.hi[j]+=.125f; }
+        }
+        nodes[pos].box=box;
+        nodes[pos].after=uint32_t(nodes.size());
+        return box;
+    }
 
     template<class Entries>
     void split(const Entries& entries,uint32_t first,uint32_t count) {
@@ -49,16 +77,65 @@ class ShadowTree {
         nodes[pos].after=uint32_t(nodes.size());
     }
 public:
+    template<class Entries> static bool eligible(const Entries& entries) {
+        if (entries.size()<=8) return false;
+        for (auto& entry:entries) {
+            if (entry.item.mesh.world!=identity) return false;
+            for (unsigned j=0;j<3;++j)
+                if (!(entry.box.lo[j]>=-1e6f && entry.box.hi[j]<=1e6f &&
+                      entry.box.lo[j]<=entry.box.hi[j])) return false;
+        }
+        return true;
+    }
+
+    // Row IDs only identify candidate surfaces. Resolve them against the
+    // exact runtime subset, rejecting duplicate or missing selected rows.
+    template<class Entries,class Row>
+    bool restore(const Entries& entries,uint32_t surfaces,const std::vector<uint16_t>& ids,
+                 Row row,float& ground,bool verify) {
+        if (ids.empty() || ids.size()%2 || ids.size()/2>surfaces || !eligible(entries)) return false;
+        std::vector<uint32_t> live(surfaces,UINT32_MAX);
+        for (uint32_t i=0;i<entries.size();++i) {
+            auto id=row(entries[i]);
+            if (id>=surfaces || live[id]!=UINT32_MAX) return false;
+            live[id]=i;
+        }
+        std::vector<uint32_t> selected;
+        selected.reserve(entries.size());
+        std::vector<uint8_t> seen(entries.size());
+        size_t heights=0;
+        float last=-1e6f,level=0;
+        for (size_t j=0;j<ids.size();++j) {
+            if (ids[j]>=surfaces) return false;
+            auto i=live[ids[j]];
+            if (i==UINT32_MAX) continue;
+            if (j<ids.size()/2) {
+                if (seen[i]) return false;
+                seen[i]=1;
+                selected.push_back(i);
+            } else {
+                float y=entries[i].box.lo[1];
+                if (!seen[i] || y<last) return false;
+                seen[i]=0;
+                last=y;
+                if (heights++==entries.size()/4) level=y;
+            }
+        }
+        if (selected.size()!=entries.size() || heights!=entries.size()) return false;
+        ground=level;
+        verifySkipped=verify;
+        order=std::move(selected);
+        nodes.clear();
+        nodes.reserve(order.size()/2+1);
+        refit(entries,0,uint32_t(order.size()));
+        return true;
+    }
+
     template<class Entries> void build(const Entries& entries) {
         nodes.clear();
         order.clear();
-        if (entries.size()<=8) return;
-        for (auto& entry:entries) {
-            if (entry.item.mesh.world!=identity) return;
-            for (unsigned j=0;j<3;++j)
-                if (!(entry.box.lo[j]>=-1e6f && entry.box.hi[j]<=1e6f &&
-                      entry.box.lo[j]<=entry.box.hi[j])) return;
-        }
+        verifySkipped=false;
+        if (!eligible(entries)) return;
         order.resize(entries.size());
         std::iota(order.begin(),order.end(),0u);
         split(entries,0,uint32_t(order.size()));
@@ -84,7 +161,11 @@ public:
             }
         }
         for (size_t i=0;i<entries.size();++i) {
-            if (!candidates.empty() && !candidates[i]) continue;
+            if (!candidates.empty() && !candidates[i]) {
+                if (verifySkipped && cascadeMask(entries[i].box,entries[i].item.mesh.world,projections))
+                    throw std::logic_error("FSP1 missed visible caster");
+                continue;
+            }
             const auto& entry=entries[i];
             auto mask=cascadeMask(entry.box,entry.item.mesh.world,projections);
             if (mask) visitEntry(entry,mask);

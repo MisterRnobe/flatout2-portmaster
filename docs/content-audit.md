@@ -169,3 +169,49 @@ These are single production sessions with identical request counts per
 case. Background work and filesystem caching can change timings for the
 remaining archive reads. Use the paired measurement above to isolate the
 effect on the selected set.
+
+## Stage 14.4 — spatial ordering and ground height
+
+FTG1 already contains static surface membership, draw ranges and local
+bounds. A companion FSP1 record under the same surface count, static count
+and anchor stores two arrays of little-endian 16-bit W32 row IDs. Both
+cover every indexed draw and omit billboard points. The first array is
+spatially partitioned along the widest axis down to runs of eight or fewer.
+The second is sorted by the lower Y coordinate for fog placement.
+
+At load time the game still selects the active material and tree subset.
+The player filters both arrays against that subset, selects the same
+quarter-height sample and refits node bounds from the leaves upwards.
+This avoids repeated median partitions. Node bounds depend on the live
+subset, so the player cannot safely reuse unfiltered leaf offsets. Shadow
+submission retains source order. Cars, moving props and deformation stay
+on their existing paths. Missing tables, incomplete bindings, inconsistent
+orders or transformed geometry use the previous runtime builder.
+
+The 48 tables added 469,084 bytes including alignment and directory entries.
+The temporary ID maps are released after track setup. The runtime still
+retains a shadow tree. No reduction in resident memory was established.
+
+The [independent W32 comparison](scene-preview.md) covered 116,036 indexed
+draws and excluded 342 billboard rows across all 48 tracks. For 16 camera
+positions per track it checked the ordered caster IDs and both cascade masks
+against the previous tree, and checked ground height against sorted bounds.
+All 768 views agreed. The live comparison also checks every culled surface
+against the two projections when running with `--verify-content`.
+
+```sh
+SDL_AUDIODRIVER=dummy python3 scripts/check_native_races.py --verify-content \
+    --case rocket --case stunt --case impact
+```
+
+Look for `[FO2 TRACK INDEX] spatial=1`. Here `restore_us` includes the FAC1
+read, validation, filtering and refit. In verification mode `build_us`
+times the reference tree and ground calculation on the same live entries.
+These single samples measure setup once per track. The separate `bind_us`
+includes geometry comparison work in verification mode.
+
+| Case | Active surfaces | Reference build, µs | FSP1 restore, µs |
+| --- | ---: | ---: | ---: |
+| Rocket | 2,773 | 411 | 86 |
+| Stunt | 786 | 111 | 53 |
+| Impact | 465 | 134 | 54 |

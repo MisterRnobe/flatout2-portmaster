@@ -112,3 +112,25 @@ def validate(data, key):
                 and ni >= 3 and start+ni <= streams[ib][1] and strip in (0, 1)
                 and (strip or not ni % 3) and (i or streams[ib][4] == key[3])
                 and all(map(math.isfinite, row[8:])) and all(row[j] <= row[j+3] for j in range(8, 11)))
+
+
+def spatial(table):
+    """Two permutations of non-billboard surface IDs, independent of live material selection."""
+    _, streams, surfaces, _, _ = HEADER.unpack_from(table)
+    start = HEADER.size + streams*STREAM.size
+    boxes = {i: row[8:] for i, row in enumerate(DRAW.iter_unpack(table[start:])) if row[3]}
+    require(0 < len(boxes) <= surfaces <= 65536)
+
+    def partition(ids):
+        if len(ids) <= 8:
+            return ids
+        def extent(axis):
+            return max(boxes[i][axis+3] for i in ids) - min(boxes[i][axis] for i in ids)
+        axis = max(range(3), key=extent)
+        ids.sort(key=lambda i: boxes[i][axis]+boxes[i][axis+3])
+        mid = len(ids)//2
+        return partition(ids[:mid]) + partition(ids[mid:])
+
+    order = partition(list(boxes))
+    heights = sorted(boxes, key=lambda i: boxes[i][1])
+    return b'FSP1' + struct.pack(f'<{2*len(boxes)}H', *order, *heights)

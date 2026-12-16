@@ -35,7 +35,38 @@ static void treeCheck() {
         });
         assert(expected==actual);
     };
+    // Include a filtered surface and non-contiguous source IDs.
+    std::vector<uint16_t> ids(track.size()+1);
+    std::iota(ids.begin(),ids.end(),0);
+    auto height=ids;
+    std::sort(ids.begin()+1,ids.end(),[&](auto a,auto b) {
+        return track[a-1].box.lo[0]<track[b-1].box.lo[0];
+    });
+    std::sort(height.begin()+1,height.end(),[&](auto a,auto b) {
+        return track[a-1].box.lo[1]<track[b-1].box.lo[1];
+    });
+    ids.insert(ids.end(),height.begin(),height.end());
+    auto row=[&](const Entry& entry) { return uint32_t(&entry-track.data()+1); };
+    float ground=0;
+    auto restore=[&](const auto& data) {
+        return tree.restore(track,uint32_t(height.size()),data,row,ground,true);
+    };
+    auto bad=ids;
+    bad[1]=bad[2];
+    assert(!restore(bad));
+    bad=ids;
+    std::swap(bad[height.size()+1],bad.back());
+    assert(!restore(bad));
+    bad=ids;
+    bad.back()=65535;
+    assert(!restore(bad));
     for (int i=0;i<500;++i) {
+        if (i==250) {
+            assert(stats.skipped>stats.surfaces/2);
+            stats={};
+            assert(restore(ids));
+            assert(ground==track[height[1+track.size()/4]-1].box.lo[1]);
+        }
         Matrix camera=identity;
         camera[12]=uniform(rng)*600;
         camera[14]=uniform(rng)*600;
@@ -46,9 +77,10 @@ static void treeCheck() {
         for (auto& x:n) x/=len;
         compare(camera,light);
     }
-    assert(stats.skipped>stats.surfaces/2);
+    assert(stats.skipped>0);
     // A transformed entry disables the identity-only broad phase.
     track.back().item.mesh.world[12]=12;
+    assert(!restore(ids));
     tree.build(track);
     stats={};
     compare(identity,Lighting{{0,1,0}});

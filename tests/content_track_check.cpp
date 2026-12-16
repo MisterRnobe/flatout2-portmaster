@@ -1,11 +1,12 @@
 // Feed little-endian uint32 length + uncompressed W32 bytes per track.
 #include "../runtime/content/apple_assets.h"
 #include "../runtime/guest/track_bindings.h"
+#include "../runtime/scene/shadow_gather.h"
 #include <cassert>
 #include <cstdio>
 
 using namespace fo2content;
-static unsigned draws=0,billboards=0;
+static unsigned draws=0,billboards=0,views=0;
 
 static void compare(Pack& pack,const Bytes& data) {
     size_t pos=0;
@@ -86,6 +87,8 @@ static void compare(Pack& pack,const Bytes& data) {
     };
     fo2guest::TrackBindings binding(&pack,mapped,0,count,fixed);
     assert(binding);
+    struct Entry { unsigned id; fo2scene::Bounds box; fo2scene::Item item; };
+    std::vector<Entry> entries;
     for (unsigned i=0;i<count;++i) {
         const auto& h=rows[i].h;
         if (!h[4]) continue;
@@ -94,6 +97,35 @@ static void compare(Pack& pack,const Bytes& data) {
         const auto box=fo2scene::bounds(item);
         assert(!std::memcmp(&item.staticBox,&box,sizeof box));
         ++draws;
+        entries.push_back({i,box,std::move(item)});
+    }
+    if (entries.size()>8) {
+        using namespace fo2scene;
+        ShadowTree reference,restored;
+        reference.build(entries);
+        float ground=0;
+        assert(restored.restore(entries,count,binding.spatial(),[](const Entry& e){return e.id;},ground,true));
+        std::vector<float> heights;
+        for (auto& e:entries) heights.push_back(e.box.lo[1]);
+        std::sort(heights.begin(),heights.end());
+        assert(ground==heights[heights.size()/4]);
+        for (unsigned j=0;j<16;++j) {
+            Matrix camera=identity;
+            auto& box=entries[j*entries.size()/16].box;
+            for (unsigned a=0;a<3;++a) camera[12+a]=(box.lo[a]+box.hi[a])*0.5f;
+            Lighting sun{{0.6f,0.8f,0}};
+            std::array<Matrix,2> projections{sunProjection(camera,sun),sunProjection(camera,sun,farShadowSpan)};
+            auto visible=[&](const ShadowTree& tree) {
+                GatherStats stats;
+                std::vector<std::pair<unsigned,unsigned>> hits;
+                tree.visit(entries,projections,true,stats,[&](const Entry& e,unsigned mask) {
+                    hits.emplace_back(e.id,mask);
+                });
+                return hits;
+            };
+            assert(visible(reference)==visible(restored));
+            ++views;
+        }
     }
     for (unsigned i=0;i<streams;++i) fo2scene::resources.retire(i+1);
 }
@@ -111,5 +143,5 @@ int main(int argc,char** argv) {
         ++count;
     }
     assert(count && std::feof(stdin));
-    std::printf("Compared %u tracks, %u indexed draws, skipped %u billboard rows\n",count,draws,billboards);
+    std::printf("Compared %u tracks, %u indexed draws, skipped %u billboard rows, %u shadow views\n",count,draws,billboards,views);
 }

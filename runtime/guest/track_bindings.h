@@ -12,6 +12,7 @@ class TrackBindings {
         fo2scene::Snapshot snapshot;
     };
     std::vector<Stream> bound;
+    fo2content::Key spatialKey{};
 
     fo2scene::Snapshot resolve(unsigned slot,uint32_t handle) {
         auto& current=bound[slot];
@@ -40,9 +41,20 @@ public:
         auto snapshot=fo2scene::resources.get(handle,true);
         if (!snapshot || snapshot->dynamic) return;
         auto& bytes=snapshot->bytes;
-        table=fo2content::readTrack(*pack,count,fixed,pack->fingerprint(bytes.data(),bytes.size()));
+        auto anchor=pack->fingerprint(bytes.data(),bytes.size());
+        spatialKey={fo2content::TrackSpatial,count,fixed,0,anchor};
+        table=fo2content::readTrack(*pack,count,fixed,anchor);
         if (table) bound.resize(table->streams.size());
     }
+    std::vector<uint16_t> spatial() const {
+        if (!table) return {};
+        auto bytes=pack->read(spatialKey,4+4*table->draws.size());
+        if (bytes.size()<8 || bytes.size()%4 || std::memcmp(bytes.data(),"FSP1",4)) return {};
+        std::vector<uint16_t> result((bytes.size()-4)/2);
+        std::memcpy(result.data(),bytes.data()+4,bytes.size()-4);
+        return result;
+    }
+
     explicit operator bool() const { return bool(table); }
 
     template<class Read>
