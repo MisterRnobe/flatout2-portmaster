@@ -1,6 +1,6 @@
 #pragma once
 #include "track_bindings.h"
-#include "../scene/live.h"
+#include "../scene/shadow_gather.h"
 #include "../scene/foliage.h"
 #include <unordered_map>
 #include <algorithm>
@@ -43,6 +43,7 @@ struct Track {
     };
     uint32_t owner=0,base=0,count=0;
     std::vector<Entry> meshes;
+    fo2scene::ShadowTree shadowTree;
     float ground=0;
     std::array<std::vector<size_t>,3> treeSlots;
     std::vector<uint32_t> submitted;
@@ -136,6 +137,7 @@ struct Track {
         if (pack && std::getenv("FO2_CONTENT_TRACE"))
             std::fprintf(stderr,"[FO2 TRACK] format=FTG1 found=%d surfaces=%u eligible=%zu native=%u compared=%u\n",
                          int(bool(cooked)),length,meshes.size(),native,compared);
+        shadowTree.build(meshes);
         submitted.resize(meshes.size());
         // A low percentile rejects isolated geometry below the level and
         // avoids a moving fog bank when the camera climbs a hill.

@@ -33,12 +33,32 @@ int main() {
     std::memcpy(mem+768,indices,sizeof indices);
     auto view=gather();
     assert(view && view->items.size()==1);
+    ShadowChecks checks;
+    auto compare=[&] {
+        auto full=gather();
+        auto early=fo2guest::shadowView(read,64,camera,light,0,0,nullptr,nullptr,nullptr,nullptr,&checks);
+        assert(bool(full)==bool(early));
+        if (!full) return;
+        assert(full->draws==early->draws && full->cutouts==early->cutouts);
+        assert(full->items.size()==early->items.size());
+        for (size_t i=0;i<full->items.size();++i) {
+            assert(full->items[i].vertices()==early->items[i].vertices());
+            assert(full->items[i].indices()==early->items[i].indices());
+            assert(early->items[i].valid());
+        }
+    };
+    compare();
+    camera[12]=300;
+    compare();
+    camera[12]=1;
     mem[512]=1;
+    compare();
     assert(view->items[0].vertices()[0]==0 && gather()->items[0].vertices()[0]==1);
     mem[256+5]=1;
     assert(!gather());
     mem[256+5]=0;
     mem[768]=9;
+    compare();
     assert(!gather());
     assert(!fo2guest::shadowView(read,UINT32_MAX,camera,light));
 }

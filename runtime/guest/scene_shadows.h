@@ -33,7 +33,10 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         const fo2scene::Matrix& camera,const fo2scene::Lighting& light,
         uint32_t context=0,uint32_t cameraAddress=0,const Track* track=nullptr,
         std::unordered_map<uint32_t,uint8_t>* owners=nullptr,
-        fo2scene::Streams* streams=nullptr,const void* (*borrow)(uint32_t,size_t)=nullptr) {
+        fo2scene::Streams* streams=nullptr,const void* (*borrow)(uint32_t,size_t)=nullptr,
+        fo2scene::ShadowChecks* checks=nullptr,fo2scene::GatherStats* measurements=nullptr) {
+    fo2scene::GatherStats scratch;
+    auto& stats=measurements ? *measurements : scratch;
     if (!light.valid || !queues || queues>UINT32_MAX-319) return {};
     fo2scene::Packet casters;
     auto view=std::make_shared<fo2scene::ShadowView>();
@@ -51,14 +54,21 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         unsigned count=mesh.strip ? mesh.triangles+2 : mesh.triangles*3;
         if (count>indices) return;
         indices-=count;
-        if (!casters.add(std::move(mesh),nullptr,0,std::move(reuse.vertex),std::move(reuse.index))) return;
-        auto& item=casters.items.back();
-        // Preserve the local bounds of this exact frozen revision for
-        // receiver visibility without scanning its vertices a second time.
-        item.staticBox=fo2scene::bounds(item);
-        item.bounded=true;
-        auto mask=fo2scene::cascadeMask(item.staticBox,item.mesh.world,view->projections);
-        if (!mask) { casters.items.pop_back(); return; }
+        fo2scene::Item item{std::move(mesh),std::move(reuse.vertex),std::move(reuse.index)};
+        item.bindBuffers();
+        unsigned mask;
+        if (checks) {
+            mask=checks->select(object,item,view->projections,stats);
+        } else {
+            if (!item.valid()) return;
+            stats.vertices+=item.mesh.vertices;
+            stats.indices+=item.count();
+            item.staticBox=fo2scene::bounds(item);
+            item.bounded=true;
+            mask=fo2scene::cascadeMask(item.staticBox,item.mesh.world,view->projections);
+        }
+        if (!mask) return;
+        casters.items.push_back(std::move(item));
         for (unsigned i=0;i<2;++i)
             if (mask&(1u<<i)) view->draws[i].push_back(casters.items.size()-1);
         view->cutouts.push_back(0);
@@ -105,13 +115,13 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
             view->selectionFailed=true;
         }
     }
-    if (track) for (auto& m:track->meshes) {
-        auto mask=fo2scene::cascadeMask(m.box,m.item.mesh.world,view->projections);
-        if (!mask || m.item.count()>indices) continue;
+    if (track) track->shadowTree.visit(track->meshes,view->projections,checks!=nullptr,stats,
+                                       [&](const Track::Entry& m,unsigned mask) {
+        if (m.item.count()>indices) return;
         if (m.leaf) {
             auto& image=view->leafTextures[m.leaf-1];
             if (!image) image=fo2scene::resources.image(baseColor(read,m.material));
-            if (!image) continue;
+            if (!image) return;
             ++view->foliage;
         }
         indices-=m.item.count();
@@ -120,7 +130,7 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
             if (mask&(1u<<i)) view->draws[i].push_back(casters.items.size());
         casters.items.push_back(m.item);
         view->cutouts.push_back(m.leaf);
-    }
+    });
     if (casters.items.empty()) return {};
     for (auto& item:casters.items) item.detachBuffers();
     view->items=std::move(casters.items);

@@ -489,6 +489,42 @@ collisions vary between runs. Capture, validation and shadow gathering on
 the producer still occur. Measure CPU and GPU time on the target device
 before drawing conclusions about frame rate.
 
+## CPU shadow gathering (13.9)
+
+The producer builds a bounding volume hierarchy when the immutable track
+table changes. A node outside both sun cascades skips its descendants.
+The remaining surfaces pass the original cascade test in table order,
+preserving cutout texture selection and the index budget. A small or
+unsupported table falls back to the full scan.
+
+For other casters, check buffer ranges first. Reuse local bounds and index
+validation independently when the owner, revision, offsets, counts and
+layout match. A guest object address selects a cache slot only. The bounded
+cache holds weak references. A transform change always recomputes cascade
+membership, and an object outside both cascades skips the index scan.
+Unowned CPU geometry still gets fresh bounds. The camera-dependent receiver
+test remains in the renderer because a different projection can consume the
+same shadow view.
+
+Run `python3 scripts/check_native_races.py --case rocket --case impact --audit-graphics player --buffers pooled`
+with and without `--gather-baseline`. The control sets
+`FO2_GATHER_BASELINE=1` to scan all track entries and revalidate all meshes.
+Both modes retain the renderer visibility tests from 13.8.
+`[FO2 GATHER]` reports groups of 120 producer views. Timings cover gathering
+on the producer thread, including off-camera selection. They exclude track
+setup, Metal encoding and GPU work.
+
+| Mac run | Views (full / optimized) | Full ms/view | Optimized ms/view | Track surfaces skipped / total | Vertex scans reused / total | Index checks avoided / total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1200 / 1080 | 1.011 | 0.641 | 2517 / 2773 | 45882 / 53307 | 85164 / 94598 |
+| Impact | 960 / 1080 | 0.863 | 0.605 | 377 / 465 | 28360 / 54961 | 72656 / 101261 |
+
+Counts are averages per optimized view. Avoided index checks include cache
+hits and early cascade rejection. These are separate runs with different
+starting positions and collisions. The timings are indicative and do not
+measure a change in FPS. The CPU tests compare exact surface order and
+cascade masks against exhaustive selection for 500 camera and light pairs.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

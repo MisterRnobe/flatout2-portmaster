@@ -32,6 +32,9 @@ extern "C" void fo2_scene_observe(uint32_t va) {
     struct Capture {
         fo2scene::Frame frame;
         fo2guest::Track track;
+        fo2scene::ShadowChecks shadowChecks;
+        fo2scene::GatherStats gather;
+        uint64_t gatherNs=0,gatherCount=0;
         fo2scene::PuddleCache puddles;
         fo2scene::Lighting lighting;
         std::shared_ptr<const fo2scene::ShadowView> shadow;
@@ -341,9 +344,21 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                                 auto mode=std::getenv("FO2_SCENE_OFFCAMERA");
                                 return !mode || std::strcmp(mode,"0");
                             }();
+                            static const bool early=std::getenv("FO2_GATHER_BASELINE")==nullptr;
                             c.shadow=fo2guest::shadowView(read,c.queues,packet.camera,packet.lighting,
                                                            outside?c.context:0,c.camera,outside?&c.track:nullptr,&c.owners,
-                                                           &c.streams,viewSceneGuest);
+                                                           &c.streams,viewSceneGuest,early ? &c.shadowChecks : nullptr,&c.gather);
+                            if (fo2render::geometryMetrics()) {
+                                c.gatherNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now()-start).count();
+                                if (++c.gatherCount==120) {
+                                    const auto& g=c.gather;
+                                    std::fprintf(stderr,"[FO2 GATHER] enabled=%d views=120 surfaces=%llu skipped=%llu vertices=%llu reused=%llu indices=%llu indexHits=%llu early=%llu ns=%llu\n",
+                                        int(early),g.surfaces,g.skipped,g.vertices,g.reused,g.indices,g.indexHits,g.early,c.gatherNs);
+                                    c.gather={};
+                                    c.gatherCount=c.gatherNs=0;
+                                }
+                            }
                             if (c.number%120==0 && std::getenv("FO2_SCENE_STATS"))
                                 std::fprintf(stderr,"[FO2 SHADOW] casters=%zu near=%zu far=%zu offscreen=%u surfaces=%u indexed=%zu static=%u leaves=%u selection_failed=%d gather_ms=%.3f\n",
                                     c.shadow?c.shadow->items.size():0,

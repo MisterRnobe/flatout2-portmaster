@@ -153,6 +153,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False,
+             gather_baseline=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -180,6 +181,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
         if buffers:
             env['FO2_BUFFER_STATS'] = '1'
+            if gather_baseline:
+                env['FO2_GATHER_BASELINE'] = '1'
             if cull_baseline:
                 env['FO2_CULL_BASELINE'] = '1'
             if batch_baseline:
@@ -299,6 +302,22 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if checks['visibility counters']:
             fields = ' '.join(f'{key}={sum(r[key] for r in cull)/frames_gpu:.2f}' for key in keys)
             print(f'{name}: visibility per frame {fields}', flush=True)
+        gather = [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', line))
+                  for line in re.findall(r'\[FO2 GATHER\] ([^\n]+)', text)]
+        if gather or gather_baseline:
+            keys = ('surfaces', 'skipped', 'vertices', 'reused', 'indices', 'indexHits', 'early', 'ns')
+            checks['shadow gather'] = bool(gather) and all(
+                row.keys() >= set(keys) and row.get('views') == 120 and
+                row.get('enabled') == int(not gather_baseline) and
+                row['skipped'] <= row['surfaces'] and row['reused'] <= row['vertices'] and
+                row['indexHits'] + row['early'] <= row['indices'] and
+                (not gather_baseline or not any(row[k] for k in ('skipped', 'reused', 'indexHits', 'early')))
+                for row in gather)
+            if checks['shadow gather']:
+                views = 120*len(gather)
+                avg = {key: sum(row[key] for row in gather)/views for key in keys}
+                fields = ' '.join(f'{key}={avg[key]:.0f}' for key in keys[:-1])
+                print(f"{name}: gather per view ({views} views) {avg['ns']/1e6:.3f} ms {fields}", flush=True)
         cpu = geometry_windows(text)
         keys = ('arena', 'mesh', 'matched', 'pose', 'strip', 'repair')
         zeros = ('guestZero', 'storageZero', 'registryZero')
@@ -442,7 +461,10 @@ def main():
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
     parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
+    parser.add_argument('--gather-baseline', action='store_true', help='Scan all track surfaces and shadow geometry')
     args = parser.parse_args()
+    if args.gather_baseline and not args.buffers:
+        parser.error('--gather-baseline requires --buffers')
     if args.cull_baseline and not args.buffers:
         parser.error('--cull-baseline requires --buffers')
     if args.batch_baseline and not args.buffers:
@@ -462,6 +484,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
+                        gather_baseline=args.gather_baseline,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

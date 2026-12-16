@@ -221,11 +221,19 @@ struct Item {
         resolvedFirst=first();
         mesh.vb=mesh.ib=0;
     }
-    bool valid() const {
+    void bindBuffers() {
+        if (mesh.vb) vertex=resources.get(mesh.vb,false);
+        if (mesh.ib) index=resources.get(mesh.ib,true);
+    }
+    bool validRanges() const {
         if (!mesh.vertices || !mesh.triangles || mesh.vertices>65535 || mesh.triangles>65535 ||
             mesh.stride<12 || mesh.stride>256 || mesh.stride%4 || mesh.minimum>65535 ||
             mesh.base>65535 || (uint64_t(first())+mesh.vertices)*mesh.stride>vertices().size() ||
             (uint64_t(mesh.start)+count())*2>indices().size()) return false;
+        return true;
+    }
+    bool valid() const {
+        if (!validRanges()) return false;
         for (uint32_t i=0;i<count();++i) {
             uint16_t k;
             std::memcpy(&k,indices().data()+2ull*(mesh.start+i),2);
@@ -317,8 +325,7 @@ struct Packet {
     std::vector<Item> items;
     bool add(Mesh&& m, Streams* streams=nullptr,uint32_t object=0,Snapshot vertex={},Snapshot index={}) {
         Item item{std::move(m),std::move(vertex),std::move(index)};
-        if (item.mesh.vb) item.vertex=resources.get(item.mesh.vb,false);
-        if (item.mesh.ib) item.index=resources.get(item.mesh.ib,true);
+        item.bindBuffers();
         if (!item.valid()) return false;
         if (streams && object) {
             if (!item.vertex) item.vertex=streams->resolve(object,false,item.mesh.updatedVertices);
