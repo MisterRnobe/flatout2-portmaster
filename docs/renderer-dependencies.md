@@ -795,6 +795,8 @@ counts intervals over 25 ms to expose spikes outside p95.
 
 See the [content audit](content-audit.md) for FAC1 coverage, archive timings and remaining runtime conversions.
 
+See the [stage 15.1 scene loop audit](scene-loop-audit.md) for original CPU loops, range attribution and the four-race baseline.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

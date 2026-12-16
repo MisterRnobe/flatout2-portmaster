@@ -1,0 +1,61 @@
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'scripts'))
+from scene_loop_audit import summarize
+
+
+class LoopAuditTest(unittest.TestCase):
+    def test_producer_windows(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work)/'windows'
+            source = r'''
+#include "runtime/guest/scene_loop_audit.h"
+#include <cassert>
+int main() {
+    fo2guest::SceneLoopAudit audit;
+    for (unsigned i=0;i<241;++i) {
+        audit.boundary(); // inactive
+        audit.active=true;
+        ++audit.loops[{0x557060,7,10,7,7,"material"}];
+        ++audit.loops[{0x557060,1,3,1,0,"culled"}];
+        ++audit.loops[{0x557140,17,26,17,0,"queued"}];
+        auto outer=audit.exchange(0,0);
+        assert(audit.slot==20);
+        audit.slot=7;
+        auto inner=audit.exchange(0,8);
+        audit.slot=4;
+        assert((inner&0xffffu)==8);
+        audit.exchange(inner,2);
+        assert(audit.slot==7);
+        audit.ranges[{audit.slot,8,true}]+=4;
+        audit.exchange(outer,8);
+        assert(audit.slot==21);
+        ++audit.ranges[{audit.slot,6,false}];
+        audit.boundary();
+    }
+}
+'''
+            subprocess.run(['c++', '-std=c++17', '-I', ROOT, '-x', 'c++', '-', '-o', exe],
+                           input=source, text=True, check=True)
+            log = subprocess.run([exe], capture_output=True, check=True, text=True).stderr
+        result = summarize(log)
+        self.assertEqual(result['frames'], 240)
+        self.assertEqual(result['entries'], 720)
+        self.assertEqual(result['outcomes'], dict(guest=240, queued=240, culled=240))
+        self.assertEqual(result['guest'], {'material/7/10/7/7/material': 240})
+        self.assertEqual(result['loops']['driver'], {'queued': 240})
+        self.assertEqual(result['accepted_programs'], {8: 960})
+        self.assertEqual(result['accepted_scopes'], {7: 960})
+        self.assertEqual(result['programs_by_scope'], {7: {8: 960}})
+        self.assertEqual(result['declined'], 240)
+        self.assertEqual(result['ranges'], 1200)
+        for bad in (log.replace('calls=360', 'calls=361'), log.replace('ranges=600', 'ranges=5'),
+                    log.replace('id=2', 'id=4'), log.replace('00557140', '00557141'),
+                    log+'Capture disabled after read failure', ''):
+            with self.assertRaises(ValueError):
+                summarize(bad)

@@ -3004,6 +3004,8 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
     if (batch.program==fo2scene::GroupProgram::Unknown)
         batch.program=fo2guest::activeProgram(readSceneGuest);
     const auto table=fo2QueueMaterialBatch(device,batch);
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
+        ++audit->ranges[{audit->slot,uint32_t(batch.program),table!=0}];
     if (table) qpcStreak=0;
     return table;
 }

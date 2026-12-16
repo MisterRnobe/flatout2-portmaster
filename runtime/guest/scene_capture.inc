@@ -1,3 +1,4 @@
+#include "scene_loop_audit.h"
 // Runs on the producer only. Only bypass the guest pass loop after queue publication.
 extern "C" {
 int fo2_scene_capture=[] {
@@ -12,9 +13,13 @@ int fo2_scene_capture=[] {
 }
 static thread_local fo2scene::GroupProgram sceneGroupProgram=fo2scene::GroupProgram::Unknown;
 extern "C" uint32_t fo2_exchange_material(uint32_t key) {
-    auto previous=sceneGroupProgram;
+    auto previous=static_cast<uint32_t>(sceneGroupProgram);
+    if (auto* audit=fo2guest::sceneAudit()) {
+        previous=audit->exchange(key,previous);
+        key&=0xffffu;
+    }
     sceneGroupProgram=static_cast<fo2scene::GroupProgram>(key);
-    return static_cast<uint32_t>(previous);
+    return previous;
 }
 static const void* viewSceneGuest(uint32_t a,size_t n) {
     if (!a || !memory || !n || n-1>UINT32_MAX-a || !memory->readable(a,n)) return nullptr;
@@ -57,6 +62,8 @@ extern "C" void fo2_scene_observe(uint32_t va) {
     static thread_local Capture c;
     static const char* preview=std::getenv("FO2_SCENE_PREVIEW");
     sceneSubmitted=false;
+    auto* audit=fo2guest::sceneAudit();
+    if (audit && va==0x004C9DC0u) audit->boundary();
     if (c.disabled) return;
     auto read=readSceneGuest;
     auto arg=[&](uint32_t offset) {
@@ -64,6 +71,24 @@ extern "C" void fo2_scene_observe(uint32_t va) {
         if (g_esp<=UINT32_MAX-offset) read(g_esp+offset,&v,4);
         return v;
     };
+    // Account for early returns before the existing direct-packet counters.
+    struct Visit {
+        fo2guest::SceneLoopAudit* audit;
+        uint32_t va,slot=20,material=0;
+        const char* reason="context";
+        bool culled=false;
+        ~Visit() {
+            if (!audit || !audit->active || (va!=0x00557060u && va!=0x00557140u &&
+                va!=0x00555A60u && va!=0x00555B60u)) return;
+            uint32_t ids[2]={UINT32_MAX,UINT32_MAX},blend=UINT32_MAX;
+            if (material && material<=UINT32_MAX-147) {
+                readSceneGuest(material+140,ids,8);
+                readSceneGuest(material+20,&blend,4);
+            }
+            auto result=sceneSubmitted ? (culled ? "culled" : "queued") : reason;
+            ++audit->loops[{va,slot,ids[0],ids[1],blend,result}];
+        }
+    } visit{audit,va};
     try {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
@@ -130,6 +155,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             c.context=context;
             c.camera=camera;
             read(context+0x1b4,&c.queues,4);
+            if (audit) audit->active=c.queues!=0;
             if (fo2scene::live() && c.queues) {
 #if defined(FO2_METAL) && defined(__APPLE__)
                 c.track.prepare(read,context,&fo2content::assets(),fo2content::verify());
@@ -140,6 +166,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             }
 #if defined(FO2_METAL) && defined(NFS_R36S)
         } else if (va==0x00557140u) {
+            visit.slot=17; visit.material=g_eax;
             static const bool drivers=[] {
                 auto flag=std::getenv("FO2_SCENE_DRIVERS"),normals=std::getenv("FO2_SCENE_NORMALS");
                 return (!flag || std::strcmp(flag,"0")) && (!normals || std::strcmp(normals,"1"));
@@ -153,16 +180,20 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             packet.shadow=c.shadow;
             if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection)) return;
+            visit.reason="driver";
             sceneSubmitted=fo2guest::submitDrivers(read,
                 [](uint32_t a,size_t n){return memory->writable(a,n);},fo2QueueScene,
                 [](uint32_t a,uint32_t v){write32(a,v);},c.queues,g_eax,packet,c.remaining);
         } else if (va==0x00555A60u || va==0x00555B60u) {
             const uint32_t slot=g_ecx,q=c.queues;
+            visit.slot=slot; if (audit) visit.material=arg(4);
             if (!fo2scene::live() || fo2_rt_scene_enabled || !q || g_eax!=q ||
                 q>UINT32_MAX-0x14f || (va==0x00555A60u ? slot!=10 : slot!=11 && slot!=12)) return;
+            visit.reason="tree";
             uint32_t range[3],list=0;
             if (!read(q+slot*16,range,12) || range[1]>range[2] || !read(q+0x140,&list,4) ||
                 !memory->writable(q+slot*16+4,4) || !memory->writable(q+0x144,12)) return;
+            if (range[0]==range[1]) visit.reason="empty";
             fo2scene::Packet packet;
             packet.camera=c.frame.camera;
             packet.lighting=c.lighting;
@@ -181,6 +212,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             }();
             size_t extra=extend && packet.lighting.valid ? c.track.extendTrees(slot,arg(4),packet) : 0;
             size_t batches=packet.items.size()-draws;
+            visit.reason="enqueue";
             if (!fo2QueueScene(std::move(packet))) return;
             // Both specialized pass loops consume the queue and reset the cached world.
             sceneSubmitted=true;
@@ -193,6 +225,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
         } else if (va==0x00553CA0u) {
             c.slot=c.queues && arg(4)==c.queues ? arg(8) : 20;
         } else if (va==0x00557060u && c.queues && arg(4)==c.queues && g_eax) {
+            visit.material=g_eax; visit.reason="list";
             // Other sorters also call 557060. Derive their slot from the first record.
             uint32_t list=0,entry=0;
             if (c.queues>UINT32_MAX-0x147 || !read(c.queues+0x140,&list,4) || !read(list,&entry,4)) {
@@ -207,6 +240,8 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                 c.slot=0;
                 while (c.slot<20 && !owns(c.slot)) ++c.slot;
             }
+            if (audit) audit->slot=c.slot;
+            visit.slot=c.slot; visit.reason="group";
             if (!fo2guest::appendGroup(c.frame,read,c.queues,c.slot,g_eax)) {
                 ++c.rejected;
                 return;
@@ -215,6 +250,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             sceneGroupProgram=fo2guest::groupProgram(read,c.slot,g_eax);
             const bool snapshot=preview && *preview && c.number==59;
             bool direct=fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load();
+            visit.reason="policy";
             if (direct || snapshot) {
                 fo2scene::Packet packet;
                 static const bool normals=[] {
@@ -255,10 +291,11 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                         packet.material.surface.environment=fo2guest::environmentMaterial(read,g_eax,packet.material.detail!=0,
                             fo2render::materialReuseEnabled() ? &c.environments : nullptr);
                     }
+                    visit.reason="material";
                     direct=packet.material.baseColor!=0;
                     if (!direct && !snapshot) return;
                 }
-                if (direct) ++c.attempted;
+                if (direct) { ++c.attempted; visit.reason="projection"; }
                 packet.lighting=c.lighting;
                 packet.camera=c.frame.camera;
                 // 5A7130 builds the engine's perspective projection, including its off-axis terms.
@@ -268,6 +305,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     if (direct) ++c.projectionFailed;
                     return;
                 }
+                if (direct) visit.reason="mesh";
                 auto& group=c.frame.batches.back();
                 uint32_t shader=0;
                 const bool trackMaterial=direct && !normals && c.slot==1 && read(g_eax+140,&shader,4);
@@ -303,7 +341,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     c.remaining-=reuse.matched+mesh.updatedVertices.size()+mesh.updatedIndices.size();
                     if (!packet.add(std::move(mesh),direct?&c.streams:nullptr,c.frame.instances[i].object,
                                     std::move(reuse.vertex),std::move(reuse.index))) {
-                        if (direct) ++c.packetFailed;
+                        if (direct) { ++c.packetFailed; visit.reason="packet"; }
                         return;
                     }
                     if (fo2scene::isSpring(packet.material.part) &&
@@ -318,11 +356,13 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     }
                 }
                 if (direct && packet.material.puddle) {
+                    visit.reason="puddle";
                     for (auto& item:packet.items)
                         if (!c.puddles.prepare(item,c.frame.instances[item.mesh.instance].object)) return;
                 }
                 if (direct && packet.items.empty()) {
                     // A complete, validated static group outside the camera.
+                    visit.culled=true;
                     --c.attempted;
                     sceneSubmitted=true;
                     return;
@@ -383,6 +423,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     const auto packed=c.models.bind(packet,fo2content::verify());
 #endif
                     const auto unlitDraws=packet.material.unlit ? packet.items.size() : 0;
+                    visit.reason="enqueue";
                     sceneSubmitted=fo2QueueScene(std::move(packet));
                     if (sceneSubmitted && unlitDraws && c.number<=3 && std::getenv("FO2_SCENE_STATS"))
                         std::fprintf(stderr,"[FO2 SCENE] unlit_draws=%zu\n",unlitDraws);
@@ -397,6 +438,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
 #endif
         }
     } catch (...) {
+        visit.reason="exception";
         c.disabled=true;
         std::fprintf(stderr,"[FO2 SCENE] Capture disabled after read failure\n");
     }

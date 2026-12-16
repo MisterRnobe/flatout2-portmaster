@@ -152,7 +152,7 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
              profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
@@ -219,6 +219,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_CONTENT_PACK'] = str(content_pack.resolve())
         if disable_bc:
             env['FO2_DISABLE_BC'] = '1'
+        if audit_loops:
+            env['FO2_AUDIT_LOOPS'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
             if audit_graphics == 'registers':
@@ -425,6 +427,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
+    if audit_loops:
+        from scene_loop_audit import summarize as summarize_loops
+        loops = summarize_loops(text)
+        print(f"{name}: {loops['frames']} camera frames, loops={loops['entries']} "
+              f"queued={loops['outcomes']['queued']} culled={loops['outcomes']['culled']} "
+              f"guest={loops['outcomes']['guest']} ranges={loops['ranges']} declined={loops['declined']}",
+              flush=True)
     if audit_graphics and name == 'garage':
         from d3d9_inventory import summarize
         frames, calls, _ = summarize(text.splitlines())
@@ -552,6 +561,7 @@ def main():
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
+    parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
     parser.add_argument('--cold-surfaces', action='store_true', help='Use an empty startup surface cache per case')
@@ -601,7 +611,7 @@ def main():
         parser.error('Content pack does not exist')
     if args.require_astc and not args.verify_content:
         parser.error('--require-astc needs --verify-content')
-    if 'garage' in (args.case or []) and (args.buffers or args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
+    if 'garage' in (args.case or []) and (args.audit_loops or args.buffers or args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
         parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
@@ -611,7 +621,7 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
                         profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
