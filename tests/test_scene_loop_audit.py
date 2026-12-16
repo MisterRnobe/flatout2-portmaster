@@ -6,10 +6,23 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from scene_loop_audit import summarize, two_pass_ranges
+from scene_loop_audit import check_projections, summarize, two_pass_ranges
 
 
 class LoopAuditTest(unittest.TestCase):
+    def test_extra_projection_is_counted(self):
+        log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1000
+[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=6 result=queued count=960
+[FO2 GROUP ROUTE] slot=4 route=native count=1960
+[FO2 RANGE] scope=4 program=1 accepted=1 count=960
+[FO2 RANGE] scope=4 program=2 accepted=1 count=1000
+[FO2 LOOP WINDOW] id=1 frames=120 calls=1960 ranges=1960
+"""
+        report = summarize(log)
+        self.assertTrue(check_projections(report, 'rocket'))
+        report['programs_by_scope'][4][2] -= 1
+        self.assertFalse(check_projections(report, 'rocket'))
+
     def test_two_pass_slots(self):
         log = """[FO2 LOOP] va=00557320 slot=6 shader=0 family=0 blend=1 result=queued count=120
 [FO2 LOOP] va=00557320 slot=19 shader=0 family=0 blend=1 result=group count=2

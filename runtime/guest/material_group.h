@@ -10,11 +10,13 @@ template<bool TwoPass,class Read,class Write,class Sink>
 bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Sink& sink) {
     if (frame.batches.empty() || !queues || queues>UINT32_MAX-0x14f) return false;
     const auto batch=frame.batches.back();
-    if ((TwoPass ? (batch.bucket!=6 && batch.bucket!=19) : batch.bucket!=4) ||
+    if ((TwoPass ? (batch.bucket!=6 && batch.bucket!=19) :
+         (batch.bucket!=1 && batch.bucket!=2 && batch.bucket!=4 && batch.bucket!=5 &&
+          batch.bucket!=7 && batch.bucket!=8 && batch.bucket!=17)) ||
         !batch.count || batch.first>frame.instances.size() ||
         batch.count>frame.instances.size()-batch.first) return false;
     uint32_t world=0;
-    if (!read(queues+0x14c,&world,4)) return false;
+    if (batch.bucket!=17 && !read(queues+0x14c,&world,4)) return false;
     auto render=[&](bool reverse) {
         const auto passes=int32_t(sink.begin(batch.material));
         for (int32_t p=0;p<passes;++p) {
@@ -22,7 +24,7 @@ bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,W
             for (uint32_t i=0;i<batch.count;++i) {
                 const auto index=reverse ? batch.count-1-i : i;
                 const auto& item=frame.instances[batch.first+index];
-                if (world!=item.transformKey) {
+                if (batch.bucket!=17 && world!=item.transformKey) {
                     world=item.transformKey;
                     if (!reverse) write(queues+0x14c,world);
                     sink.world(world);

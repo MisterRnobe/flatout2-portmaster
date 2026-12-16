@@ -428,7 +428,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
     if audit_loops:
-        from scene_loop_audit import summarize as summarize_loops, two_pass_ranges
+        from scene_loop_audit import check_projections, summarize as summarize_loops, two_pass_ranges
         loops = summarize_loops(text)
         two_pass = loops['loops'].get('two_pass', {})
         programs = two_pass_ranges(loops)
@@ -439,7 +439,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             print(f"{name}: packed groups {dict(routes)}", flush=True)
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==
                                                  two_pass.get('queued', 0))
-            checks['packed projection groups'] = routes['4/native'] == loops['frames'] * (2 if name == 'stunt' else 16)
+            checks['packed projection groups'] = check_projections(loops, name)
+            checks['material and driver loops'] = all(not loops['loops'].get(loop, {}).get('guest')
+                                                      for loop in ('material', 'driver'))
+            if name == 'rocket':
+                checks['packed reset'] = (routes['2/native'] > 0 and routes['17/native'] > 0 and
+                                          loops['programs_by_scope'].get(17, {}).get(21, 0) > 0)
             checks['packed submissions'] = not loops['declined'] and all(k.endswith('/native') for k in routes)
             checks['two-pass groups'] = (two_pass.get('queued', 0) > 0 and
                                          not two_pass.get('guest') and bool(programs))

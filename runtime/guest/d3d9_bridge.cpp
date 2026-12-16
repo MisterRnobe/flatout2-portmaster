@@ -1707,6 +1707,11 @@ extern "C" void fo2_verify_material_registers(uint32_t cx,uint32_t dx,uint32_t a
     p={};
 }
 
+#include "driver_palette.h"
+bool fo2QueueDriverPalette(uint32_t device,const fo2guest::DriverPalette& palette) {
+    return sceneDeviceCurrent(device) && rt::queueParameters(true,32,palette.count,palette.rows.data(),rt::commandContext);
+}
+
 uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& bank,bool verify) {
     auto& stats=rt::registerStats;
     if (!sceneDeviceCurrent(device) || rt::deviceDescriptor<=1 || rt::registerProbe.device) {

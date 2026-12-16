@@ -26,6 +26,7 @@ struct GroupRing {
 struct GroupGeometry {
     uint32_t stream=0,stride=0,indices=0,tint=0;
     uint32_t vertexData=0,indexData=0,vertexBytes=0,indexBytes=0,format=0,object=0;
+    uint32_t update=0,updateOffset=0;
     fo2scene::MaterialBatch range{};
     template<class Read> bool prepare(uint32_t address,Read read) {
         *this={};
@@ -39,10 +40,17 @@ struct GroupGeometry {
             vertexBytes=(h[6]&65535)*stride;
             if (!vertexData || !vertexBytes || vertexData>UINT32_MAX-(vertexBytes-1)) return false;
         } else {
-            // A dirty resident buffer still needs the in-place update path.
-            if ((h[11] && (h[2]&0x4000)) || h[9]>UINT32_MAX-39 ||
+            if (h[9]>UINT32_MAX-39 ||
                 !read(h[9],vb,sizeof vb) || !vb[9] || vb[7]!=stride) return false;
             stream=vb[9];
+            if (h[11] && (h[2]&0x4000)) {
+                if (h[9]>UINT32_MAX-63) return false;
+                update=h[9];
+                updateOffset=((h[7]>>16)+(h[8]&65535))*stride;
+                vertexData=h[11];
+                vertexBytes=(h[6]&65535)*stride;
+                if (!vertexBytes || vertexData>UINT32_MAX-(vertexBytes-1)) return false;
+            }
         }
         const bool indexed=(h[7]&65535)!=0;
         if (indexed) {

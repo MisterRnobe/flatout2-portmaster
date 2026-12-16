@@ -6,6 +6,24 @@ struct PackedGroup {
     uint32_t textures[4]{};
     std::vector<fo2guest::GroupGeometry> geometry;
 
+    std::vector<fo2guest::DriverPalette> palettes;
+    // 5AD4DA updates a subrange of an existing mesh after a deformation.
+    // Repeated entries share the dirty bit, so only the first draw uploads.
+    void updateVertices(const fo2guest::GroupGeometry& g) {
+        const auto flags=read32(g.object+8);
+        if (!(flags&0x4000)) return;
+        const auto out=g.update+48;
+        const uint32_t args[12]={g.stream,g.updateOffset,g.vertexBytes,out,0};
+        const auto lock=fo2SubmitResource(0,11,args,true);
+        if (!lock || uint32_t(lock) || !read32(out)) throw GuestStop("Group update lock rejected");
+        std::memmove(ptr(read32(out),g.vertexBytes),ptr(g.vertexData,g.vertexBytes),g.vertexBytes);
+        const auto unlock=fo2SubmitResource(0,12,args,true);
+        if (!unlock || uint32_t(unlock)) throw GuestStop("Group update unlock rejected");
+        write32(out,0);
+        write32(out+12,g.vertexBytes);
+        *static_cast<uint8_t*>(ptr(g.update+32,1))=0;
+        write32(g.object+8,flags&~0x4000u);
+    }
     uint32_t vertexRing=0,indexRing=0;
     bool ringReady(uint32_t ring,bool index,uint32_t bytes) {
         const auto size=index ? 56u : 64u;
@@ -55,7 +73,13 @@ struct PackedGroup {
         const auto draw=read32(table+16);
         if (read32(table+8)!=0x5b1650 || read32(table+12)!=0x5b1090 ||
             !(((setup==0x5ace80 || setup==0x5b18e0) && draw==0x5acf00) ||
-              (setup==0x5b1040 && draw==0x5b10c0))) return "variant";
+              (setup==0x5b1040 && draw==0x5b10c0) ||
+              (setup==0x5b1610 && draw==0x5b1690))) return "variant";
+        if ((batch.bucket==17)!=(setup==0x5b1610)) return "palette";
+        if (batch.bucket==17) {
+            if (read32(m+140)!=26 || read32(m+144)!=17 || batch.count>128) return "driver";
+            palettes.resize(batch.count);
+        }
         if ((read32(wrapper+0x50)&0x70) || (read32(m+0x68)&0x80) || read32(m+20)>15)
             return "parameters";
         proxy=read32(wrapper+0x54);
@@ -70,7 +94,15 @@ struct PackedGroup {
         for (unsigned i=0;i<batch.count;++i) {
             auto& g=geometry[i];
             if (!g.prepare(frame.instances[batch.first+i].object,readSceneGuest)) return "geometry";
-            if (g.vertexData) {
+            if (batch.bucket==17 && (read32(g.object)!=m || !memory->writable(g.object+4,4) ||
+                !palettes[i].prepare(frame.instances[batch.first+i].transformKey,readSceneGuest))) return "pose";
+            if (g.update) {
+                if (!memory->writable(g.update,64) || read32(g.update)!=0x67dae8 ||
+                    (read32(g.update+40)&0x200) || read32(g.update+48) ||
+                    g.updateOffset+g.vertexBytes>read32(g.update+52) ||
+                    !memory->readable(g.vertexData,g.vertexBytes) || !memory->writable(g.object+8,4))
+                    return "update";
+            } else if (g.vertexData) {
                 const auto list=read32(0x8e5e10);
                 if (!list || !memory->readable(list,4)) return "stream";
                 vertexRing=read32(list);
@@ -125,7 +157,7 @@ struct PackedGroup {
             write32(0x8da7b8,decl);
             write32(0x8da7bc,read32(wrapper+0x88));
         }
-        if (setup!=0x5b1040 && submitGameRegisters(0,false)<=1)
+        if (setup!=0x5b1040 && setup!=0x5b1610 && submitGameRegisters(0,false)<=1)
             throw GuestStop("Group vector rejected");
         fo2_capture_material(proxy);
         if (setup==0x5b18e0) {
@@ -136,8 +168,12 @@ struct PackedGroup {
     }
     void draw(uint32_t index,const fo2scene::Instance& item) {
         auto& g=geometry[index];
-        if (setup==0x5b1040) {
-            if (g.tint) state(94,32,g.tint,1);
+        if (setup==0x5b1610) {
+            write32(g.object+4,item.transformKey);
+            if (!fo2QueueDriverPalette(device,palettes[index])) throw GuestStop("Driver palette rejected");
+        }
+        if (setup==0x5b1040 || setup==0x5b1610) {
+            if (setup==0x5b1040 && g.tint) state(94,32,g.tint,1);
             const auto key=item.flags&0xffff0000u;
             if (read32(0x8e5df8) || key!=read32(0x8e5dfc)) {
                 if (fo2_material_registers(key)<=1) throw GuestStop("Group lighting rejected");
@@ -155,7 +191,8 @@ struct PackedGroup {
         cached(0x8e5684,25,read32(0x8e56bc));
         cached(0x8e5680,23,read32(0x8e56b8));
         auto r=g.range;
-        if (g.vertexData) {
+        if (g.update) updateVertices(g);
+        else if (g.vertexData) {
             uint32_t base;
             upload(vertexRing,false,g.vertexData,g.vertexBytes,g.stride,g.format,g.stream,base);
             write32(g.object+8,read32(g.object+8)&~0x4000u);

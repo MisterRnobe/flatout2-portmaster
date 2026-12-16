@@ -231,3 +231,42 @@ the three program counts from 15.2. Captures showed the projected vehicle
 shadows and translucent Rocket after reset. The arena layout and timing
 vary between runs. This sample establishes routing and visual smoke
 coverage only, without device performance measurements.
+
+## Stage 15.5 — remaining vehicle groups and the faded driver
+
+The host now visits single-pass groups in slots 1, 2, 5, 7 and 8 when
+the direct scene classifier has no base color. Existing direct packets
+retain priority. The packed path resolves the active program per range,
+so a lamp can still switch between Lamp and Directional. Material variants
+outside the supported layouts retain the original body.
+
+For resident meshes with pending CPU changes, 5AD4DA updates a range
+starting at (base vertex + minimum vertex) × stride. Validate the entire
+group first. Lock only the changed range, upload it, unlock and clear the
+dirty bit. A repeated entry checks the live bit before copying again.
+Dynamic ring uploads retain their separate cursor logic.
+
+The normal driver continues to use the scene skinning path. For a faded
+driver (slot 17, shader 26, blend 2), 557140 provides a bone descriptor
+instead of a world transform. The host snapshots the palette before
+submission, transposes the view-projection and bones and sends the rows
+starting at c32. It mirrors the descriptor in the object without touching
+the queue's world transform cache. The existing Metal driver shader handles
+skinning. Scope 17 now identifies these ranges in the audit.
+
+The player audit checks for returns to both original material loops and
+the driver loop. Rocket also requires faded paint and driver coverage.
+A Rocket run produced 1,000 projection entries and 960 modulation entries
+in one 120-frame window. The projection check now matches each program to
+its observed input count and enforces the prior minimum per program.
+
+Across 4,200 complete macOS camera frames (1,200 Rocket, 960 Stunt,
+960 Impact, 1,080 Derby), the newly covered slots submitted 86,103 packed
+groups and 119,931 ranges. Rocket exercised 78,423 of these groups and
+Stunt 7,680. Impact and Derby exercised the existing paths. Rocket
+submitted 1,313 faded paint ranges and 101 faded driver ranges. Both
+Lamp and Directional occurred. No measured range was declined and there
+were no material or driver fallbacks. The remaining observed original
+entries were empty tree queues and one nonempty leaf loop in Rocket.
+Snapshots included the Rocket reset, Stunt start and arena collisions.
+These runs do not establish pixel equality or device performance.

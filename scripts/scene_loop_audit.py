@@ -88,11 +88,14 @@ def summarize(text, resolve=None):
             raise ValueError('Malformed loop audit record')
     if not loops or not windows:
         raise ValueError('No complete scene loop windows')
+    projections = Counter()
     outcomes, by_loop, guest = Counter(), {}, Counter()
     for (name, slot, shader, family, blend, result), count in loops.items():
         outcome = result if result in ('queued', 'culled') else 'guest'
         outcomes[outcome] += count
         by_loop.setdefault(name, Counter())[outcome] += count
+        if (name, slot, shader, family) == ('material', '4', '15', '0') and blend in ('5', '6'):
+            projections[2 if blend == '5' else 1] += count
         if outcome == 'guest':
             guest[f'{name}/{slot}/{shader}/{family}/{blend}/{result}'] += count
     programs, scopes, by_scope = Counter(), Counter(), {}
@@ -101,10 +104,20 @@ def summarize(text, resolve=None):
             programs[program] += count
             scopes[scope] += count
             by_scope.setdefault(scope, Counter())[program] += count
-    return dict(group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
+    return dict(projections=projections, group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)
+
+
+def check_projections(report, case):
+    # Rocket can add projected shadows mid-race. Check both programs against
+    # their actual inputs, retaining the baseline for each traversal.
+    expected = report['projections']
+    baseline = report['frames'] * (1 if case == 'stunt' else 8)
+    return (min(expected[1], expected[2]) >= baseline and
+            sum(expected.values()) == report['group_routes']['4/native'] and
+            expected == report['programs_by_scope'].get(4, {}))
 
 
 def two_pass_ranges(report):

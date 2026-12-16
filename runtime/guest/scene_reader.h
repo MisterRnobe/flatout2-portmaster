@@ -83,7 +83,8 @@ bool appendGroup(fo2scene::Frame& frame, Read read, uint32_t queues,
         fo2scene::Matrix world=fo2scene::identity;
         if (!read(p,&entry,4) || entry<lo || entry>=hi || (entry-lo)%16 ||
             !read(entry,words,16) || !words[0] ||
-            (words[1] && !transform(read,words[1],world))) {
+            // Slot 17 has a palette descriptor instead of a world matrix.
+            (slot!=17 && words[1] && !transform(read,words[1],world))) {
             frame.instances.resize(first);
             return false;
         }

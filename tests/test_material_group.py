@@ -11,6 +11,7 @@ class MaterialGroupTest(unittest.TestCase):
         source = r'''
 #include "runtime/guest/material_group.h"
 #include "runtime/guest/group_geometry.h"
+#include "runtime/guest/driver_palette.h"
 #include <cassert>
 #include <map>
 #include <cstring>
@@ -33,8 +34,10 @@ int main() {
            g.range.minimum==3 && g.range.vertices==6 && g.range.triangles==2);
     mesh[2]=0x4000;
     mesh[11]=4000;
-    assert(!g.prepare(1000,load));
+    assert(g.prepare(1000,load) && g.update==2000 && g.updateOffset==24*(8+3) &&
+           g.vertexBytes==144 && g.vertexData==4000 && g.stream==101);
     mesh[2]=0;
+    assert(g.prepare(1000,load) && !g.update && !g.vertexData);
     mesh[10]=0;
     assert(!g.prepare(1000,load));
     mesh[7]=8u<<16;
@@ -57,6 +60,24 @@ int main() {
     assert(ring.reserve(256,2,2,2) && ring.first==127);
     assert(!ring.reserve(256,2,2,257) && !ring.reserve(256,2,2,7));
     assert(!ring.reserve(256,2,0,2));
+    fo2guest::DriverPalette palette;
+    uint32_t descriptor[]={2,128};
+    auto bone=fo2scene::identity;
+    bone[12]=42;
+    auto readPose=[&](uint32_t a,void* out,size_t n) {
+        if (a==64 && n==8) std::memcpy(out,descriptor,8);
+        else if (a==192 && n==64) std::memcpy(out,bone.data(),64);
+        else if ((a==128 || a==0x8e5f00 || a==0x8e5f40) && n==64)
+            std::memcpy(out,fo2scene::identity.data(),64);
+        else return false;
+        return true;
+    };
+    assert(palette.prepare(64,readPose) && palette.count==13 && palette.rows[39]==42 &&
+           palette.rows[4]==1 && palette.rows[19]==1 && palette.rows[23]==0);
+    descriptor[0]=55;
+    assert(!palette.prepare(64,readPose));
+    descriptor[0]=0;
+    assert(!palette.prepare(64,readPose));
     fo2scene::Frame frame;
     frame.batches.push_back({4,55,0,3});
     frame.instances={{1,0,1,{},7},{2,0,0x10000,{},7},{3,0,0,{},0}};
@@ -140,6 +161,16 @@ int main() {
     }
     frame.batches.back().bucket=7;
     assert(!both());
+
+    // A palette descriptor must not reset or replace the cached world.
+    frame.batches.back()={17,55,0,2};
+    frame.instances[1].transformKey=99;
+    memory[0x114c]=1234;
+    passes=1;
+    trace.clear();
+    assert(run());
+    expected={{0x74,55},{0x7c,0},{0xc8,1,1},{0xc8,2,0x10000},{0x78}};
+    assert(trace==expected && memory[0x114c]==1234);
 }
 '''
         with tempfile.TemporaryDirectory() as work:

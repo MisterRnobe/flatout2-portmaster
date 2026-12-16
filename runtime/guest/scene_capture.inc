@@ -182,6 +182,19 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection)) return;
             visit.reason="driver";
+#if defined(__APPLE__)
+            uint32_t blend=0;
+            if (g_eax && g_eax<=UINT32_MAX-147 && read(g_eax+20,&blend,4) && blend==2) {
+                static thread_local fo2scene::Frame faded;
+                faded.clear();
+                if (!fo2guest::appendGroup(faded,read,c.queues,17,g_eax)) return;
+                const auto saved=fo2_exchange_material(0);
+                if (audit) audit->slot=17;
+                sceneSubmitted=submitNativeGroup(faded,c.queues,false,startedGroup);
+                fo2_exchange_material(saved);
+                return;
+            }
+#endif
             sceneSubmitted=fo2guest::submitDrivers(read,
                 [](uint32_t a,size_t n){return memory->writable(a,n);},fo2QueueScene,
                 [](uint32_t a,uint32_t v){write32(a,v);},c.queues,g_eax,packet,c.remaining);
@@ -328,7 +341,14 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     }
                     visit.reason="material";
                     direct=packet.material.baseColor!=0;
-                    if (!direct && !snapshot) return;
+                    if (!direct && !snapshot) {
+#if defined(__APPLE__)
+                        if ((c.slot==1 || c.slot==2 || c.slot==5 || c.slot==7 || c.slot==8) &&
+                            c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4))
+                            sceneSubmitted=submitNativeGroup(c.frame,c.queues,false,startedGroup);
+#endif
+                        return;
+                    }
                 }
                 if (direct) { ++c.attempted; visit.reason="projection"; }
                 packet.lighting=c.lighting;
