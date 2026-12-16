@@ -78,7 +78,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
         const char* reason="context";
         bool culled=false;
         ~Visit() {
-            if (!audit || !audit->active || (va!=0x00557060u && va!=0x00557140u &&
+            if (!audit || !audit->active || (va!=0x00557060u && va!=0x00557320u && va!=0x00557140u &&
                 va!=0x00555A60u && va!=0x00555B60u)) return;
             uint32_t ids[2]={UINT32_MAX,UINT32_MAX},blend=UINT32_MAX;
             if (material && material<=UINT32_MAX-147) {
@@ -89,7 +89,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             ++audit->loops[{va,slot,ids[0],ids[1],blend,result}];
         }
     } visit{audit,va};
-    bool startedProjection=false;
+    bool startedGroup=false;
     try {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
@@ -225,7 +225,8 @@ extern "C" void fo2_scene_observe(uint32_t va) {
 #endif
         } else if (va==0x00553CA0u) {
             c.slot=c.queues && arg(4)==c.queues ? arg(8) : 20;
-        } else if (va==0x00557060u && c.queues && arg(4)==c.queues && g_eax) {
+        } else if ((va==0x00557060u || va==0x00557320u) && c.queues && arg(4)==c.queues && g_eax) {
+            const bool twoPass=va==0x00557320u;
             visit.material=g_eax; visit.reason="list";
             // Other sorters also call 557060. Derive their slot from the first record.
             uint32_t list=0,entry=0;
@@ -243,31 +244,42 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             }
             if (audit) audit->slot=c.slot;
             visit.slot=c.slot; visit.reason="group";
-            if (!fo2guest::appendGroup(c.frame,read,c.queues,c.slot,g_eax)) {
+            // Keep the new path out of the primary frame's instance budget.
+            static thread_local fo2scene::Frame scratch;
+            auto& groupFrame=twoPass ? scratch : c.frame;
+            if (twoPass) scratch.clear();
+            if (!fo2guest::appendGroup(groupFrame,read,c.queues,c.slot,g_eax)) {
                 ++c.rejected;
                 return;
             }
 #if defined(FO2_METAL) && defined(NFS_R36S)
-            sceneGroupProgram=fo2guest::groupProgram(read,c.slot,g_eax);
+            if (!twoPass) sceneGroupProgram=fo2guest::groupProgram(read,c.slot,g_eax);
             const bool snapshot=preview && *preview && c.number==59;
             bool direct=fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load();
             visit.reason="policy";
-            if (direct && c.slot==4 && !snapshot &&
+            const bool projection=c.slot==4 &&
                 (sceneGroupProgram==fo2scene::GroupProgram::ShadowProjection ||
-                 sceneGroupProgram==fo2scene::GroupProgram::Modulate) &&
+                 sceneGroupProgram==fo2scene::GroupProgram::Modulate);
+            if (direct && (twoPass || (projection && !snapshot)) && c.queues<=UINT32_MAX-0x14f &&
                 memory->writable(c.queues+0x14c,4)) {
+                if (twoPass && (g_eax>UINT32_MAX-0x6b || !memory->writable(g_eax+0x14,8) ||
+                                !memory->writable(g_eax+0x68,4))) return;
+                visit.reason="renderer";
                 auto invoke=[&](uint32_t renderer,uint32_t method,const std::vector<uint32_t>& args) {
-                    startedProjection=true;
+                    startedGroup=true;
                     const auto saved=g_ecx;
                     g_ecx=renderer;
                     auto result=callGuest(method,args);
                     g_ecx=saved;
                     return result;
                 };
-                sceneSubmitted=fo2guest::projectionGroup(c.frame,c.queues,read,
-                    [](uint32_t a,uint32_t v){write32(a,v);},invoke);
+                auto write=[&](uint32_t a,uint32_t v){startedGroup=true; write32(a,v);};
+                sceneSubmitted=twoPass
+                    ? fo2guest::runMaterialGroup<true>(groupFrame,c.queues,read,write,invoke)
+                    : fo2guest::runMaterialGroup<false>(groupFrame,c.queues,read,write,invoke);
                 if (sceneSubmitted) return;
             }
+            if (twoPass) return;
             if (direct || snapshot) {
                 fo2scene::Packet packet;
                 static const bool normals=[] {
@@ -455,7 +467,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
 #endif
         }
     } catch (...) {
-        if (startedProjection) throw; // Never fall back after material side effects.
+        if (startedGroup) throw; // Never fall back after material side effects.
         visit.reason="exception";
         c.disabled=true;
         std::fprintf(stderr,"[FO2 SCENE] Capture disabled after read failure\n");

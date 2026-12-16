@@ -6,10 +6,22 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from scene_loop_audit import summarize
+from scene_loop_audit import summarize, two_pass_ranges
 
 
 class LoopAuditTest(unittest.TestCase):
+    def test_two_pass_slots(self):
+        log = """[FO2 LOOP] va=00557320 slot=6 shader=0 family=0 blend=1 result=queued count=120
+[FO2 LOOP] va=00557320 slot=19 shader=0 family=0 blend=1 result=group count=2
+[FO2 RANGE] scope=6 program=3 accepted=1 count=240
+[FO2 RANGE] scope=19 program=3 accepted=1 count=20
+[FO2 RANGE] scope=21 program=3 accepted=1 count=5
+[FO2 LOOP WINDOW] id=1 frames=120 calls=122 ranges=265
+"""
+        report = summarize(log)
+        self.assertEqual(report['loops']['two_pass'], {'queued': 120, 'guest': 2})
+        self.assertEqual(two_pass_ranges(report), {3: 260})
+
     def test_outside_callers(self):
         log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=120
 [FO2 CALLER] program=3 target=1 count=240 stack=123,456,0,0,0,0

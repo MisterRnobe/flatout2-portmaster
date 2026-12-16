@@ -17,7 +17,7 @@ struct SceneLoopAudit {
     std::map<std::tuple<unsigned,uintptr_t,Chain>,unsigned> callers;
     std::map<uintptr_t,unsigned> targets;
     // The host cleanup token lives only inside NFS_RT_SCOPE. Slot 20 means
-    // unresolved material, 21 means outside the 557060 scope. Save the
+    // unresolved material, 21 means outside both material loops. Save the
     // outer slot alongside the program so nested groups restore both.
     unsigned slot=21;
     uint32_t exchange(uint32_t token,uint32_t previous) {

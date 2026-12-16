@@ -21,7 +21,7 @@
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 #include "scene_shadows.h"
-#include "projection_group.h"
+#include "material_group.h"
 #include "scene_pose.h"
 #include "state_update.h"
 #include "../scene/puddle.h"

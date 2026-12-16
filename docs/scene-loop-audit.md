@@ -87,7 +87,7 @@ These checks cover routing. They cannot establish image parity or speedup.
   Program IDs in the range records are GroupProgram values, independent
   of the original shader IDs. They do not identify the calling object.
 
-## Next migration
+## Migration chosen after 15.1
 
 Start 15.2 by tracing the original callers of the three dominant outside
 programs in Stunt at the range submission sites. Group by caller and
@@ -122,7 +122,7 @@ these slots. 557320 changes material fields and traverses the list in
 reverse before another pass. Preserve both traversals and the state
 transitions when replacing it.
 
-For the two slot 4 variants, projection_group.h now owns iteration over
+For the two slot 4 variants, material_group.h now owns iteration over
 passes and validated frame instances. It updates the cached transform key
 before binding or resetting the world matrix. Effect setup, mesh draw and
 cleanup still use the renderer's original methods. A failure before the
@@ -139,3 +139,48 @@ body among the four monitored functions. Comparisons of the captured
 Stunt and arena views showed shadows under the cars. Race timing,
 vehicles and lighting vary between runs, especially in Rocket, so these
 are visual checks, not pixel-exact comparisons.
+
+## Two-pass groups (557320)
+
+The 554380 sorter still builds groups. For slots 6 and 19 the host now
+validates each sorted list using appendGroup in a separate reusable frame.
+This keeps its entries out of the main camera's instance budget. The two
+traversals share the pass and transform loop with slot 4 in
+`runtime/guest/material_group.h`. The original renderer callbacks still
+bind effects and submit geometry. The active effect determines the program
+at each range. No fixed shader is inferred from a queue slot.
+
+The material state setup at 5ACF70 maps +0x14 to blending, +0x18 to the
+alpha test reference and flag bits 0x40 and 0x02 at +0x68 to alpha testing
+and depth write suppression, respectively (states 27, 24, 15 and 14 in
+graphics_abi.h).
+
+| Traversal | Material state | Transform key in queue +0x14c |
+| --- | --- | --- |
+| Last to first | Disable blending, enable alpha test with reference 192, use the renderer's depth write setting | Publish the final key at the end of each pass |
+| First to last | Restore blend mode and reference, retain alpha test and disable depth writes | Publish each changed key before binding the matrix |
+
+The second traversal sets bit 0x02 on the current flags, including updates
+made by the first traversal's callbacks. Each traversal has its own effect
+pass count. Failure after the first write or callback propagates rather
+than replaying the group. Merging both traversals would change depth and
+blending semantics without an equivalent replacement.
+
+The audit now counts five entry points. Scope 21 excludes both 557060 and
+557320. Compare the old 557320 caller totals with the new slot 6 and 19
+range totals. Raw guest-entry counts across these versions have different
+denominators. The player audit checks that two-pass groups ran without
+fallback and verifies the stationary Stunt program counts per camera frame.
+
+| macOS player case | Camera frames | Host groups | Slot 6 ranges | Slot 19 ranges |
+| --- | ---: | ---: | ---: | ---: |
+| Stunt | 1,080 | 18,360 | 1,557,360 | 0 |
+| Rocket | 1,200 | 5,215 | 96,316 | 40,616 |
+| Impact | 1,080 | 3,124 | 13,196 | 0 |
+| Derby | 1,080 | 3,598 | 13,036 | 0 |
+
+All 30,297 groups ran on the host without entering the original loop.
+Stunt retained exactly 776 Static2x, 474 Diffuse and 192 Texture ranges
+per frame. No range was declined. Visual comparisons included the Rocket
+reset, the arena grids and the Stunt start. The runs are not frame-locked
+and the audit does not measure FPS gains.

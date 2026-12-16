@@ -428,8 +428,20 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
     if audit_loops:
-        from scene_loop_audit import summarize as summarize_loops
+        from scene_loop_audit import summarize as summarize_loops, two_pass_ranges
         loops = summarize_loops(text)
+        two_pass = loops['loops'].get('two_pass', {})
+        programs = two_pass_ranges(loops)
+        print(f"{name}: two-pass groups={two_pass.get('queued', 0)} "
+              f"guest={two_pass.get('guest', 0)} ranges={sum(programs.values())}", flush=True)
+        if audit_graphics == 'player':
+            checks['two-pass groups'] = (two_pass.get('queued', 0) > 0 and
+                                         not two_pass.get('guest') and bool(programs))
+            if name == 'stunt':
+                # The stationary start camera has a stable 15.2 reference.
+                checks['two-pass Stunt programs'] = programs == {
+                    key: n * loops['frames'] for key, n in ((3, 776), (6, 474), (25, 192))}
+
         print(f"{name}: {loops['frames']} camera frames, loops={loops['entries']} "
               f"queued={loops['outcomes']['queued']} culled={loops['outcomes']['culled']} "
               f"guest={loops['outcomes']['guest']} ranges={loops['ranges']} declined={loops['declined']}",

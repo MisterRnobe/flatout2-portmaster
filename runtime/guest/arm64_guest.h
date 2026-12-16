@@ -144,17 +144,17 @@ extern void fo2_rt_scene_enter(uint32_t);
 extern void fo2_rt_scene_leave(uint32_t);
 static inline void nfs_rt_scope_leave(uint32_t* va){if(*va)fo2_rt_scene_leave(*va);}
 #define NFS_RT_SCOPE(va) uint32_t _fo2_material_scope __attribute__((cleanup(fo2_material_leave))) = \
-    ((va)==0x00557060u && fo2_scene_capture) ? fo2_exchange_material(0) : UINT32_MAX; \
+    (((va)==0x00557060u || (va)==0x00557320u) && fo2_scene_capture) ? fo2_exchange_material(0) : UINT32_MAX; \
     uint32_t _fo2_rt_scope __attribute__((cleanup(nfs_rt_scope_leave))) = \
     ((va)==0x00553CA0u&&fo2_rt_scene_enabled)?(va):0;
 #define NFS_RT_ENTER(va) do { \
-    if (((va)==0x00557140u||(va)==0x004C9DC0u||(va)==0x004C9B80u||(va)==0x00553CA0u||(va)==0x00557060u|| \
+    if (((va)==0x00557140u||(va)==0x004C9DC0u||(va)==0x004C9B80u||(va)==0x00553CA0u||(va)==0x00557060u||(va)==0x00557320u|| \
          (va)==0x00555A60u||(va)==0x00555B60u) && fo2_scene_capture) { \
         RECOMP_REGS_OUT(); fo2_scene_observe(va); RECOMP_REGS_IN(); \
         /* Driver pass takes its arguments in registers and ends in a plain ret. */ \
         if ((va)==0x00557140u && fo2_scene_submitted()) { RECOMP_FLAGS_OUT(); esp+=4; RECOMP_RETURN(); } \
-        /* The other three replaced functions return with ret 4. */ \
-        if (((va)==0x00557060u||(va)==0x00555A60u||(va)==0x00555B60u) && fo2_scene_submitted()) { RECOMP_FLAGS_OUT(); esp+=8; RECOMP_RETURN(); } \
+        /* The other replaced functions return with ret 4. */ \
+        if (((va)==0x00557060u||(va)==0x00557320u||(va)==0x00555A60u||(va)==0x00555B60u) && fo2_scene_submitted()) { RECOMP_FLAGS_OUT(); esp+=8; RECOMP_RETURN(); } \
     } \
     if (((va)==0x004C9DC0u||(va)==0x004C9B80u|| \
          (va)==0x00553CA0u||(va)==0x005A6F20u||(va)==0x005A6EF0u) && fo2_rt_scene_enabled) { \

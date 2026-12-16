@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 import re
 
-LOOPS = {'00557060': 'material', '00557140': 'driver', '00555a60': 'trunk', '00555b60': 'leaves'}
+LOOPS = {'00557320': 'two_pass', '00557060': 'material', '00557140': 'driver',
+         '00555a60': 'trunk', '00555b60': 'leaves'}
 LOOP = re.compile(r'\[FO2 LOOP\] va=(\w+) slot=(\d+) shader=(\d+) family=(\d+) blend=(\d+) result=(\w+) count=(\d+)')
 RANGE = re.compile(r'\[FO2 RANGE\] scope=(\d+) program=(\d+) accepted=([01]) count=(\d+)')
 WINDOW = re.compile(r'\[FO2 LOOP WINDOW\] id=(\d+) frames=(\d+) calls=(\d+) ranges=(\d+)')
@@ -93,6 +94,14 @@ def summarize(text, resolve=None):
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)
+
+
+def two_pass_ranges(report):
+    """Program totals for the two slots consumed by the 554380 sorter."""
+    programs = Counter()
+    for slot in (6, 19):
+        programs.update(report['programs_by_scope'].get(slot, {}))
+    return programs
 
 
 if __name__ == '__main__':
