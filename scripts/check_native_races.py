@@ -484,6 +484,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
         if samples and 'slots' in totals:
             fused = sum(totals[key] for key in ('drawPrefix', 'scenePrefix', 'statePrefix'))
+            fused += totals.get('groupMaterials', 0)
+            if 'groupPackets' in totals:
+                packets, steps = totals['groupPackets'], totals['groupSteps']
+                checks['group FIFO'] = (
+                    not any(totals[k] for k in ('groups', 'groupPackets', 'groupSteps', 'groupDraws',
+                                                'groupUploads', 'groupMaterials')) if fifo_baseline else
+                    0 < totals['groups'] <= packets < steps and totals['groupDraws'] > 0 and
+                    totals['groupDraws'] + totals['groupUploads'] + totals['groupMaterials'] <= steps)
+                print(f"{name}: group FIFO packets={packets} steps={steps} draws={totals['groupDraws']}", flush=True)
+            elif audit_loops:
+                checks['group FIFO'] = False
             checks['FIFO accounting'] = (totals['compact'] == (0 if fifo_baseline else samples//120) and
                                          totals['packets'] == totals['standalone'] + fused and
                                          totals['materialBytes'] <= totals['fixedBytes'] and

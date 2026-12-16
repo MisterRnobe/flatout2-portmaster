@@ -427,3 +427,45 @@ and FO2_ASYNC_SURFACE_LOCKS, FO2_ASYNC_TARGETS, NFSU2_ASYNC_TEX and
 NFSU2_ASYNC_TEXTURES set to zero. CPU memory and Metal checks passed,
 including 2D and cube view identity, parent retirement and readback.
 These results do not establish an FPS or memory improvement on iOS.
+
+## Stage 16.3 — packed group submission
+
+After PackedGroup::prepare, the producer opens a scope for one sorted group.
+It writes typed raster, sampler, declaration and register updates directly.
+The shared GroupPacket holds ordered material runs, geometry uploads, buffer
+bindings, draw ranges and material capture/restore operations. Both traversals
+of a two-pass group share this scope. The consumer sees no guest addresses.
+
+Packets inherit the current render targets and prior state. They cannot be
+sorted independently. Guest-side cache updates still run in traversal order
+because other producers can observe them. The generic ExecuteGroup sink
+uses the existing backend functions. This changes CPU queue traffic without
+merging GPU draws.
+
+A full 1,024-step page, another FIFO operation or an arena drain seals the
+current span. The next span continues in order. Separate pages for the two
+frame arenas survive until the Present fence or a complete drain. Texture
+replacement pins borrowed storage even when the ring is empty and the only
+reader is a pending group. FO2_FIFO_BASELINE disables group collection as
+well as the existing material compaction.
+
+The player audit reports groupPackets, groupSteps, groupDraws, groupUploads
+and groupMaterials over whole 120-present race windows. The material run
+total includes standalone runs, command prefixes and in-group runs exactly
+once. Camera window counts are reported independently. Tests cover page
+growth, partial pages, two-pass order, cube texture retirement and ordering
+across a standalone command. The standalone FIFO test also passed with
+AddressSanitizer and UndefinedBehaviorSanitizer.
+
+Final silent macOS checks covered 4,080 camera frames. Rocket and Stunt
+opened and resumed the pause menu. Impact and Derby used --small-fifo.
+All four passed with zero program mismatches and no reported drops.
+Across 3,840 whole-window race presents, 147,026 groups produced 148,706
+packets with 1,512,394 draws and 99,414 geometry uploads. Stunt needed
+extra spans for long groups. The earlier intermittent Impact HDR failure
+is tracked in [R6](renderer-defects.md#r6--intermittent-hdr-handoff-in-impact).
+
+For a queue traffic comparison, the 16.2 Stunt capture used 2,090 ring
+slots per frame. The first 16.3 run without pause used 418 with the same
+56.84 KiB of material fields per frame. This comparison does not measure
+total memory, frame time or iOS performance.

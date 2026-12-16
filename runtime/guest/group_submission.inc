@@ -1,3 +1,6 @@
+bool fo2GroupState(uint32_t device,fo2render::StateUpdate update,uint32_t handle=0);
+bool fo2BeginGroupPacket(uint32_t device);
+void fo2EndGroupPacket();
 bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,uint32_t bytes,bool discard);
 // Producer-only bridge from a validated sorted group to the packed material
 // and buffer queues. Resolve the whole group before changing any live state.
@@ -111,13 +114,13 @@ struct PackedGroup {
         }
         return nullptr;
     }
-    void state(unsigned method,unsigned a,unsigned b=0,unsigned c=0) const {
-        const uint32_t args[]={device,a,b,c};
-        if (!fo2QueueState(method,args)) throw GuestStop("Group state rejected "+hex(method));
+    using Field=fo2render::StateField;
+    void state(fo2render::StateUpdate update,uint32_t handle=0) const {
+        if (!fo2GroupState(device,update,handle)) throw GuestStop("Group state rejected");
     }
     void cached(uint32_t address,unsigned index,uint32_t value) const {
         if (read32(address)==value) return;
-        state(57,index,value);
+        state({Field::Raster,0,index,value});
         write32(address,value);
     }
     uint32_t begin(uint32_t m) {
@@ -137,7 +140,7 @@ struct PackedGroup {
         const auto changed=read32(0x8e5688)^flags;
         for (unsigned i=0;i<4;++i) {
             const auto bit=4u<<i;
-            if (changed&bit) state(69,i/2,1+i%2,(flags&bit) ? 3 : 1);
+            if (changed&bit) state({Field::Sampler,i/2,1+i%2,(flags&bit) ? 3u : 1u});
         }
         write32(0x8e5688,flags);
         write32(0x8e569c,m);
@@ -146,7 +149,7 @@ struct PackedGroup {
         for (unsigned i=0;i<4;++i) write32(wrapper+0x58+4*i,textures[i]);
         const auto decl=read32(wrapper+0x84);
         if (read32(0x8da7b8)!=decl) {
-            state(87,decl);
+            state({Field::Declaration},decl);
             write32(0x8da7b8,decl);
             write32(0x8da7bc,read32(wrapper+0x88));
         }
@@ -155,7 +158,7 @@ struct PackedGroup {
         fo2_capture_material(proxy);
         if (setup==0x5b18e0) {
             std::memcpy(ptr(0x8e5b70,48),ptr(0x8e83e0,48),48);
-            state(94,64,0x8e5b70,3);
+            state({Field::VertexFloat,64,0,3,nullptr,ptr(0x8e5b70,48)});
         }
         return 1;
     }
@@ -166,7 +169,7 @@ struct PackedGroup {
             if (!fo2QueueDriverPalette(device,palettes[index])) throw GuestStop("Driver palette rejected");
         }
         if (setup==0x5b1040 || setup==0x5b1610) {
-            if (setup==0x5b1040 && g.tint) state(94,32,g.tint,1);
+            if (setup==0x5b1040 && g.tint) state({Field::VertexFloat,32,0,1,nullptr,ptr(g.tint,16)});
             const auto key=item.flags&0xffff0000u;
             if (read32(0x8e5df8) || key!=read32(0x8e5dfc)) {
                 if (fo2_material_registers(key)<=1) throw GuestStop("Group lighting rejected");
@@ -231,9 +234,18 @@ static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPa
     }
     auto write=[](uint32_t a,uint32_t v){write32(a,v);};
     started=true;
-    const bool submitted=twoPass
-        ? fo2guest::visitMaterialGroup<true>(frame,q,readSceneGuest,write,group)
-        : fo2guest::visitMaterialGroup<false>(frame,q,readSceneGuest,write,group);
+    const bool packet=fo2BeginGroupPacket(group.device);
+    bool submitted;
+    try {
+        submitted=twoPass
+            ? fo2guest::visitMaterialGroup<true>(frame,q,readSceneGuest,write,group)
+            : fo2guest::visitMaterialGroup<false>(frame,q,readSceneGuest,write,group);
+    } catch (...) {
+        // Already emitted writes cannot be replayed via the original loop.
+        if (packet) fo2EndGroupPacket();
+        throw;
+    }
+    if (packet) fo2EndGroupPacket();
     if (audit && audit->active) ++audit->submissions[{audit->slot,submitted ? "native" : "group"}];
     started=submitted;
     return submitted;

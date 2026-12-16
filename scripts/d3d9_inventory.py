@@ -67,6 +67,9 @@ def race_windows(text, *, audit=False):
     if '[FO2 FIFO]' in text:
         fields.extend(('FIFO', key) for key in ('compact', 'slots', 'standalone', 'drawPrefix',
                                                'scenePrefix', 'statePrefix', 'materialBytes', 'fixedBytes'))
+    if '[FO2 GROUP FIFO]' in text:
+        fields.extend(('GROUP FIFO', key) for key in ('groups', 'groupPackets', 'groupSteps',
+                                                     'groupDraws', 'groupUploads', 'groupMaterials'))
     for tag, field in fields:
         values = re.findall(r'\[FO2 ' + tag + r'\].*?\b' + field + r'=(\d+)', text)
         # A log may end during the next Present. Never align missing rows by guesswork.

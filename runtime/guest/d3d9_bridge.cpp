@@ -19,6 +19,7 @@
 
 #include "backend_compat.h"
 #include "../render/command_queue.h"
+#include "../render/group_packet.h"
 #include "../render/resource_bindings.h"
 #include "../render/row_upload.h"
 #include "../render/command_payload.h"
@@ -619,7 +620,9 @@ void fo2SetMaterialTexture(std::shared_ptr<BackendTexture>& current,uint32_t han
     if (handle && !storage) throw std::runtime_error("Invalid material texture");
     if (storage==current.get()) return;
     // Already submitted fields borrow the old texture through this arena.
-    if (current && (rt::pendingPass.pass || rt::head.load()!=rt::tail.load()))
+    // A group can already borrow the old texture while the ring is empty.
+    if (current && (rt::pendingPass.pass || !rt::groupPages[rt::arenaIndex].empty() ||
+                    rt::head.load()!=rt::tail.load()))
         rt::texturePins[rt::arenaIndex].push_back(std::move(current));
     current=backendRetain(storage);
 }
@@ -917,12 +920,31 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         if (shadow.expired() || call(2,64,handle,15,out) || guest[out/4])
             throw std::runtime_error("Recording changed live texture or lost DXT data");
         using Field=fo2render::StateField;
+        const bool grouped=cube && rt::compactMaterials;
+        if (grouped) rt::beginGroup(rt::commandContext);
         if (!rt::submitBinding({Field::Texture,14,0,0,selected.get()},0,rt::commandContext,true))
             throw std::runtime_error("Native material texture submission failed");
+        if (grouped) {
+            rt::flushMaterialWrites();
+            if (rt::pendingPass.pass || rt::head!=rt::tail || rt::groupPages[rt::arenaIndex].empty())
+                throw std::runtime_error("Expected unpublished group texture");
+        }
         fo2SetMaterialTexture(selected,0);
         auto& pins=rt::texturePins[rt::arenaIndex];
         if (selected || pins.empty() || pins.back().get()!=storage)
             throw std::runtime_error("Replaced texture escaped its pending frame");
+        if (grouped) {
+            const auto first=rt::head.load();
+            rt::Cmd barrier{};
+            barrier.op=rt::OpStateUpdate;
+            barrier.context=rt::commandContext;
+            barrier.store(fo2render::StateUpdate{Field::Raster,0,D3DRS_CULLMODE,D3DCULL_CW});
+            rt::push(barrier);
+            rt::endGroup();
+            if (rt::head!=first+2 || rt::queue[first].op!=rt::OpGroup ||
+                rt::queue[first+1].op!=rt::OpStateUpdate)
+                throw std::runtime_error("Group overtaken by a standalone command");
+        }
         consume();
         pins.clear();
         const auto textureReads=rt::stateStats.reads;
@@ -1423,6 +1445,29 @@ static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
     return device && device->kind==Kind::Device && device->native==rt::deviceNative && device->serial==rt::deviceSerial;
 }
 
+// PackedGroup already knows the field and has validated the source range.
+// Preserve the same producer mirrors as subsequent ungrouped commands.
+bool fo2GroupState(uint32_t device,fo2render::StateUpdate u,uint32_t handle) {
+    if (!sceneDeviceCurrent(device)) return false;
+    using F=fo2render::StateField;
+    switch (u.field) {
+    case F::VertexFloat:
+        return rt::queueParameters(true,u.slot,u.value,u.data,rt::commandContext);
+    case F::Declaration: case F::Sampler: case F::Raster:
+        return rt::submitBinding(u,handle,rt::commandContext,true);
+    default: return false;
+    }
+}
+
+bool fo2BeginGroupPacket(uint32_t device) {
+    if (!rt::compactMaterials || !sceneDeviceCurrent(device) || !rt::commandContext) return false;
+    rt::beginGroup(rt::commandContext);
+    return true;
+}
+void fo2EndGroupPacket() {
+    rt::endGroup();
+}
+
 // BeginScene and EndScene already succeed without queueing anything in
 // queueDeviceCall. Metal pass boundaries follow render targets and clears.
 // Preserve the lifted table register and leave capture paths untouched.
@@ -1905,6 +1950,7 @@ void fo2MaterialBindings(uint32_t device,fo2render::MaterialBindings* saved,unsi
         }
         ++rt::passStats.restores;
     } else ++rt::passStats.captures;
+    if (rt::appendGroup(rt::commandContext,fo2render::GroupBindings{saved,restore})) return;
     rt::Cmd c{};
     c.op=rt::OpMaterialBindings;
     c.context=rt::commandContext;
@@ -1985,6 +2031,10 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
     if (stride==24 && !batch.indexed && batch.strip) {
         auto sparks=std::getenv("FO2_SPARKS");
         if (sparks && *sparks=='0') return 0;
+    }
+    if (rt::appendGroup(rt::commandContext,fo2render::DrawPacket(batch))) {
+        ++rt::groupStats.draws;
+        return rt::deviceDescriptor;
     }
     rt::Cmd cmd{};
     cmd.op=rt::OpDraw;

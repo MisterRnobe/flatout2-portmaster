@@ -15,7 +15,7 @@ enum Op:uint16_t {
 #ifdef FO2_IOS
     OpCarProbeCamera,
 #endif
-    OpMaterialPass,OpBlockChain,OpMaterialBindings,OpCount
+    OpMaterialPass,OpBlockChain,OpMaterialBindings,OpGroup,OpCount
 };
 struct SyncSlot {
     std::exception_ptr error;

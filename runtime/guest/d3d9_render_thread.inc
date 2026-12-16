@@ -222,14 +222,69 @@ fo2render::MaterialRun sealMaterialWrites(bool barrier) {
     if (compactMaterials) return materialPages[arenaIndex].store(*pass);
     return {pass->fields.data(),pass->count};
 }
+// A scope is opened only after PackedGroup::prepare. Any other FIFO
+// operation is a barrier: the consumer must observe the group's prefix
+// before synchronous reads, retirement, or recycling the frame arena.
+fo2render::GroupPages groupPages[2];
+fo2render::CommandContext* groupContext=nullptr;
+uint8_t groupRayOnly=0;
+struct GroupStats {
+    unsigned groups=0,packets=0,steps=0,draws=0,uploads=0,materials=0;
+} groupStats;
+void sealGroup() {
+    auto packet=groupPages[arenaIndex].seal();
+    if (!packet.count) return;
+    Cmd c{};
+    c.op=OpGroup;
+    c.context=groupContext;
+    c.store(packet);
+    publish(c,false,groupRayOnly);
+    ++groupStats.packets;
+    groupStats.steps+=packet.count;
+}
+template<class T> void addGroupStep(const T& step) {
+    auto& pages=groupPages[arenaIndex];
+    pages.append(step);
+    if (pages.full()) sealGroup();
+}
+bool inGroup(fo2render::CommandContext* context,uint8_t rayOnly) {
+    return groupContext && groupContext==context && groupRayOnly==rayOnly && !recordingBlock;
+}
 void flushMaterialWrites(bool barrier=false) {
     auto p=pendingPass;
     auto run=sealMaterialWrites(barrier);
     if (!run.count) return;
+    if (inGroup(p.context,p.rayOnly)) {
+        addGroupStep(run);
+        ++groupStats.materials;
+        return;
+    }
+    if (groupContext) sealGroup();
     Cmd packet{};
     packet.context=p.context;
     packet.op=OpMaterialPass;
     publish(packet,false,p.rayOnly,run);
+}
+template<class T> bool appendGroup(fo2render::CommandContext* context,const T& step) {
+    if (!groupContext || !inGroup(context,uint8_t(fo2OffcameraRayOnlyDraw()))) return false;
+    if (pendingPass.pass) flushMaterialWrites(true);
+    addGroupStep(step);
+    return true;
+}
+void groupBarrier() {
+    if (pendingPass.pass) flushMaterialWrites(true);
+    if (groupContext) sealGroup();
+}
+void beginGroup(fo2render::CommandContext* context) {
+    if (groupContext) throw std::logic_error("Nested material group");
+    flushMaterialWrites(true);
+    groupContext=context;
+    groupRayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
+    ++groupStats.groups;
+}
+void endGroup() {
+    groupBarrier();
+    groupContext=nullptr;
 }
 void prepareMaterialWrites(fo2render::CommandContext* context) {
     if (!context || recordingBlock || !materialPacketsEnabled()) return;
@@ -243,6 +298,7 @@ void prepareMaterialWrites(fo2render::CommandContext* context) {
     pendingPass={pass,context,uint8_t(fo2OffcameraRayOnlyDraw())};
 }
 void push(const Cmd& c,bool urgent=false) {
+    if (groupContext) groupBarrier();
     const auto rayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
     if (pendingPass.pass) {
         if (compactMaterials && !urgent && !recordingBlock &&
@@ -278,12 +334,13 @@ void retireQueued(uint32_t handle){
     });
 }
 void drain(){
-    if (pendingPass.pass) flushMaterialWrites(true);
+    groupBarrier();
     uint32_t target=head.load(std::memory_order_relaxed);
     wake();
     waitDone([&]{return tail.load(std::memory_order_acquire)==target;},1);
     // Long loading sequences can drain the arena without presenting.
     materialPages[arenaIndex].reset();
+    groupPages[arenaIndex].reset();
 }
 // ---- DXT decoding on worker threads ----
 // The GPU samples no DXT format here, so every DXT level is decoded to RGBA on the CPU before it is uploaded. That
@@ -390,6 +447,9 @@ void exec(const Cmd& c){
         if (!backendCopyTexture(static_cast<BackendTexture*>(c.obj),static_cast<BackendTexture*>(c.obj2)))
             throw std::runtime_error("Invalid queued texture copy");
         break;
+    case OpGroup:
+        c.load<fo2render::GroupPacket>().execute(fo2render::ExecuteGroup{c.context});
+        break;
     case OpDraw:
         backendSubmit(c.context,c.load<fo2render::DrawPacket>(),c.p0,c.p1);
         break;
@@ -407,13 +467,9 @@ void exec(const Cmd& c){
         break;
     }
     case OpRelease:c.retire(c.obj);break;
-    case OpBufferUpdate: {
-        auto* geometry=static_cast<BackendGeometry*>(c.obj);
-        if (auto* s=fo2render::geometryMetrics()) s->storage+=c.a[1];
-        if (!geometry->upload(c.a[0],c.p0,c.a[1],c.detail!=0))
-            throw std::runtime_error("Invalid queued geometry upload");
+    case OpBufferUpdate:
+        fo2render::ExecuteGroup{nullptr}(fo2render::GroupUpload{static_cast<BackendGeometry*>(c.obj),c.p0,c.a[0],c.a[1],c.detail!=0});
         break;
-    }
     case OpBlockChain: {
         std::unique_ptr<BlockUpload> upload(static_cast<BlockUpload*>(c.obj));
         // Preserve the level allocations visible to concurrent size queries.
@@ -523,6 +579,7 @@ void stop(){
     if(worker.joinable())worker.join();
     for(auto& groups:sceneGroups)groups.clear();
     for(auto& pages:materialPages)pages={};
+    for(auto& pages:groupPages)pages={};
     for(auto& pins:uploadPins)pins.clear();
     for(auto& pins:texturePins)pins.clear();
     resetBindings();
@@ -654,6 +711,10 @@ void queueBufferUpload(BackendGeometry* geometry,const BufferShadow& sh,const vo
     } else {
         c.p0=copyData(source,sh.lockSize);
         if (auto* s=fo2render::geometryMetrics()) s->arena+=sh.lockSize;
+    }
+    if (appendGroup(groupContext,fo2render::GroupUpload{geometry,c.p0,sh.offset,sh.lockSize,c.detail!=0})) {
+        ++groupStats.uploads;
+        return;
     }
     push(c);
 }
@@ -922,6 +983,7 @@ inline bool publishState(const fo2render::StateUpdate& u,fo2render::CommandConte
         pendingPass.rayOnly==fo2OffcameraRayOnlyDraw() && pendingPass.pass->append(u)) {
         return true;
     }
+    if (appendGroup(device,u)) return true;
     Cmd c{};c.op=OpStateUpdate;c.context=device;
     c.store(u);
     push(c);
@@ -1024,9 +1086,9 @@ inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
     }
     if (!recordingBlock && redundantBinding(u)) { ++filtered;return true; }
     if (u.field==F::Texture) ++stateStats.texture;
-    else if (u.field==F::Sampler) ++stateStats.pipeline;
+    else if (u.field==F::Sampler || u.field==F::Raster || u.field==F::Declaration) ++stateStats.pipeline;
     else ++stateStats.program;
-    prepareMaterialWrites(device);
+    if (u.field!=F::Declaration) prepareMaterialWrites(device);
     return publishState(u,device);
 }
 
@@ -1479,7 +1541,10 @@ void queuePresent(bool direct) {
         materialRegisterStats={};
         static uint32_t lastHead=0;
         const auto published=head.load(std::memory_order_relaxed);
-        const auto fused=passStats.draw+passStats.scene+passStats.state;
+        std::fprintf(stderr,"[FO2 GROUP FIFO] groups=%u groupPackets=%u groupSteps=%u groupDraws=%u groupUploads=%u groupMaterials=%u\n",
+                     groupStats.groups,groupStats.packets,groupStats.steps,groupStats.draws,groupStats.uploads,groupStats.materials);
+        const auto fused=passStats.draw+passStats.scene+passStats.state+groupStats.materials;
+        groupStats={};
         std::fprintf(stderr,"[FO2 FIFO] compact=%u slots=%u standalone=%u drawPrefix=%u scenePrefix=%u statePrefix=%u materialBytes=%zu fixedBytes=%zu\n",
                      unsigned(compactMaterials),published-lastHead,passStats.packets-fused,passStats.draw,passStats.scene,passStats.state,
                      compactMaterials ? passStats.fields*sizeof(fo2render::StateUpdate) : passStats.packets*sizeof(fo2render::MaterialPass),
@@ -1516,6 +1581,7 @@ void queuePresent(bool direct) {
     d3d9BridgeWaitWithoutMachine([&]{nfsEmulatePace();waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
     arenaIndex^=1;arenas[arenaIndex].used=0;
     materialPages[arenaIndex].reset();
+    groupPages[arenaIndex].reset();
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();

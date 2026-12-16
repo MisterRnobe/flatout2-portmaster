@@ -10,3 +10,20 @@ hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
 | R3 | Priority to reproduce. guest/group_submission.inc may mutate guest state before a late material or buffer rejection. scene_capture.inc explicitly forbids replay once startedGroup is set. | Exercise PackedGroup::prepare with disabled routes, invalid bindings and orthographic constants. Compare eligibility with fo2QueueMaterialBatch and fo2QueueBufferBinding. Verify predictable refusals happen before writes and unexpected late failures never double-submit. |
 | R4 | Unconfirmed. Viewport cache consistency during recording, capture and apply. Direct and deferred setters have different entry conditions. | Record a viewport, change target 0 during recording, then capture and apply with different live viewports. Compare producer reads with render-thread state after each barrier for recorded, pixel, vertex and full blocks. |
 | R5 | Unconfirmed. TextureData::mappings uses ordinary counters. Establish whether conflicting operations on one face and mip can overlap across threads. | Run mixed lock, upload, readback and release tests under TSan with asynchronous surface locks on and off. Verify FIFO ownership or synchronize the entire conflicting operation if a race is observed. |
+
+## R6 — intermittent HDR handoff in Impact
+
+Observed both before and during 16.3. In a 1,024-slot FIFO run the log
+reported "Native HDR did not start" followed by "Native HDR resumed".
+Frame 1054 reported 13 dropped post candidates across 8 signatures.
+Frame marker 1055 recorded 12 deferred calls. The packed groups reported
+no declines in the sort audit. A prior Impact capture from December 16
+at 17:09 also recorded 13 post candidates with the same handoff.
+The final small-FIFO rerun passed. The root cause remains open.
+
+Reproduce with repeated Impact runs using --small-fifo --audit-loops
+--audit-graphics player. Correlate PostGate::scheduled, bypassed and
+seeded with the color target, lighting validity, camera and the first
+successful scene seed in scene_live.inc. Verify every bypassed frame has
+a native seed and no guest post is restored during the race. Keep the
+strict draw, native post and graphics dispatch checks enabled.

@@ -46,6 +46,14 @@ class InventoryTest(unittest.TestCase):
         measured = log.replace('[FO2 SURFACES]', fifo + '\n[FO2 SURFACES]')
         _, counters = race_windows(measured, audit=True)
         self.assertEqual((counters['slots'], counters['compact'], counters['drawPrefix']), (230, 1, 10))
+        group = ('[FO2 GROUP FIFO] groups=12 groupPackets=13 groupSteps=72 groupDraws=20 '
+                 'groupUploads=2 groupMaterials=18')
+        grouped = measured.replace('[FO2 FIFO]', group + '\n[FO2 FIFO]')
+        _, counters = race_windows(grouped, audit=True)
+        self.assertEqual((counters['groupPackets'], counters['groupMaterials']), (13, 18))
+        self.assertEqual(counters['packets'], totals['packets'])
+        with self.assertRaisesRegex(ValueError, 'GROUP FIFO'):
+            race_windows(grouped.replace(' groupSteps=72', '', 1), audit=True)
         with self.assertRaisesRegex(ValueError, 'FIFO'):
             race_windows(measured.replace(' statePrefix=4', '', 1), audit=True)
         with self.assertRaisesRegex(ValueError, 'FRAME'):
