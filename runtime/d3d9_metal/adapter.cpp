@@ -3553,7 +3553,7 @@ static HRESULT setSamplerState(fo2metal::RenderContext* d,uint32_t slot,uint32_t
 }
 // The lifted evaluator still computes animated values. Consume its material
 // writes directly on the native context, without Device setters or recording.
-void backendMaterialPass(fo2render::CommandContext* raw,const fo2render::MaterialPass& pass) {
+void backendMaterialPass(fo2render::CommandContext* raw,fo2render::MaterialRun pass) {
   using F=fo2render::StateField;
   auto& context=*static_cast<fo2metal::RenderContext*>(raw);
   if (context.recording) throw std::logic_error("Material pass inside state recording");
@@ -4161,7 +4161,7 @@ int fo2CheckMetalAdapter() {
     if (!pass.append({Field::VertexProgram,0,0,0,pair.vertex}) ||
         !pass.append({Field::PixelProgram,0,0,0,pair.pixel}))
       throw std::runtime_error("Prepared program pair rejected");
-    backendMaterialPass(backendCommandContext(raw),pass);
+    backendMaterialPass(backendCommandContext(raw),{pass.fields.data(),pass.count});
     saved.reset();
     if (v.expired() || pix.expired() || live.vs.get()!=pair.vertex || live.ps.get()!=pair.pixel ||
         live.vs->wrapper || live.ps->wrapper)

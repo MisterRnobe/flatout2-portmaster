@@ -692,7 +692,34 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         std::memset(pointer(data),0,sizeof row);
         call(2,109,handle,1,data,1);
         consume();
-        std::puts("[Metal check] Material pass payload lifetime and recording barrier passed");
+        // The next state must observe the material writes first. Reuse
+        // producer scratch before consuming either queued command.
+        auto* context=backendCommandContext(device);
+        const auto first=rt::head.load();
+        using F=fo2render::StateField;
+        for (unsigned i=0;i<2;++i) {
+            rt::prepareMaterialWrites(context);
+            rt::publishState({F::Raster,0,D3DRS_CULLMODE,i ? D3DCULL_CCW : D3DCULL_NONE},context);
+            rt::Cmd next{};
+            next.op=rt::OpStateUpdate;
+            next.context=context;
+            next.store(fo2render::StateUpdate{F::Raster,0,D3DRS_CULLMODE,D3DCULL_CW});
+            rt::push(next);
+        }
+        if (rt::head!=first+(rt::compactMaterials ? 2 : 4))
+            throw std::runtime_error("Wrong material FIFO publication count");
+        if (rt::compactMaterials) {
+            const auto& a=rt::queue[first];
+            const auto& b=rt::queue[first+1];
+            if (a.materialCount!=1 || b.materialCount!=1 || a.material[0].value!=D3DCULL_NONE ||
+                b.material[0].value!=D3DCULL_CCW)
+                throw std::runtime_error("Queued material fields changed before consumption");
+        }
+        consume();
+        DWORD result=0;
+        if (!backendReadState(context,{F::Raster,0,D3DRS_CULLMODE},&result) || result!=D3DCULL_CW)
+            throw std::runtime_error("Queued material prefix ordering failed");
+        std::puts("[Metal check] Material payload lifetime, prefix order and recording barrier passed");
     }
     auto* buffer=backendCreateGeometry(false,64,D3DUSAGE_DYNAMIC,0,D3DPOOL_DEFAULT);
     auto vb=wrap(buffer,Kind::VertexBuffer);

@@ -29,7 +29,10 @@ struct Cmd {
     const void* p1;
     union { void* obj=nullptr; fo2render::CommandContext* context; };
     union { void* obj2=nullptr; fo2render::StateSnapshot* snapshot; void (*retire)(void*); };
-    SyncSlot* sync;
+    // Only OpFunction borrows a synchronous slot. Material prefixes can
+    // accompany draws and state updates without growing the ring entry.
+    union { SyncSlot* sync=nullptr; const StateUpdate* material; };
+    uint8_t materialCount=0;
     uint8_t rayOnly=0;
     template<class T> void store(const T& value) {
         static_assert(std::is_trivially_copyable_v<T> && sizeof(T)<=sizeof a);
@@ -43,4 +46,8 @@ struct Cmd {
     }
 };
 static_assert(std::is_trivially_copyable_v<Cmd>);
+inline bool canPrefix(const Cmd& next,CommandContext* context,uint8_t rayOnly,uint8_t nextRayOnly) {
+    return (next.op==OpDraw || next.op==OpScene || next.op==OpStateUpdate) &&
+           !next.materialCount && context && context==next.context && rayOnly==nextRayOnly;
+}
 }

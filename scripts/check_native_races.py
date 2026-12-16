@@ -153,7 +153,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False,
-             gather_baseline=False, material_baseline=False,
+             gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -179,6 +179,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_TEST_PAUSE'] = '1'
         if intro:
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
+        if small_fifo:
+            env['FO2_QUEUE_BITS'] = '10'
+        if fifo_baseline:
+            env['FO2_FIFO_BASELINE'] = '1'
         if buffers:
             env['FO2_BUFFER_STATS'] = '1'
             if material_baseline:
@@ -363,6 +367,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         frames, calls, _ = summarize(text.splitlines())
         samples, totals = race_windows(text, audit=True)
         checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
+        if samples and 'slots' in totals:
+            fused = sum(totals[key] for key in ('drawPrefix', 'scenePrefix', 'statePrefix'))
+            checks['FIFO accounting'] = (totals['compact'] == (0 if fifo_baseline else samples//120) and
+                                         totals['packets'] == totals['standalone'] + fused and
+                                         totals['materialBytes'] <= totals['fixedBytes'] and
+                                         (not fifo_baseline or not fused))
+            print(f"{name}: FIFO per frame slots={totals['slots']/samples:.1f} fused={fused/samples:.1f} "
+                  f"standalone={totals['standalone']/samples:.1f} fields={totals['materialBytes']/samples/1024:.2f} "
+                  f"of {totals['fixedBytes']/samples/1024:.2f} KiB", flush=True)
+        else:
+            checks['FIFO accounting'] = False
         if audit_graphics in ('player', 'verified'):
             checks['no indirect graphics dispatches'] = check_dispatches(frames, calls)
             checks['no race state blocks'] = totals['blocks'] == totals['directBlocks'] == 0
@@ -378,7 +393,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             total = sum(n for (section, *_), n in calls.items() if section == phase)
             print(f'{name}: {phase} frames={count} dispatches={total}', flush=True)
         if samples:
-            rates = ' '.join(f'{key}={value/samples:.1f}' for key, value in totals.items())
+            rates = ' '.join(f'{key}={value/samples:.1f}' for key, value in totals.items()
+                             if key not in ('compact', 'slots', 'standalone', 'materialBytes', 'fixedBytes'))
             print(f'{name}: producer averages over {samples} race frames: {rates}', flush=True)
     if verify_content:
         files = text.count('[FO2 MODEL FILE] ')
@@ -478,7 +494,11 @@ def main():
     parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
     parser.add_argument('--gather-baseline', action='store_true', help='Scan all track surfaces and shadow geometry')
     parser.add_argument('--material-baseline', action='store_true', help='Disable material classification, state and constant reuse')
+    parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
+    parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
+    if args.fifo_baseline and (not args.audit_graphics or 'garage' in (args.case or [])):
+        parser.error('--fifo-baseline requires --audit-graphics and race cases')
     if args.material_baseline and not args.buffers:
         parser.error('--material-baseline requires --buffers')
     if args.gather_baseline and not args.buffers:
@@ -502,7 +522,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
-                        gather_baseline=args.gather_baseline, material_baseline=args.material_baseline,
+                        gather_baseline=args.gather_baseline, material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline, small_fifo=args.small_fifo,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

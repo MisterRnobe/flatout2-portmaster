@@ -30,6 +30,9 @@ bool enabled=false;
 
 struct Arena {std::vector<uint8_t> buf;size_t used=0;};
 Arena arenas[2];
+fo2render::MaterialPages materialPages[2];
+fo2render::MaterialPass materialScratch;
+const bool compactMaterials=std::getenv("FO2_FIFO_BASELINE")==nullptr;
 int arenaIndex=0;
 // Stable addresses while the previous frame is consumed. Release after the
 // existing Present fence, even for groups that never emitted a draw.
@@ -142,14 +145,19 @@ void wake(){if(sleeping.load(std::memory_order_acquire)){std::lock_guard<std::mu
 // Wake-ups are batched: one per 256 queued calls, or at once for calls the guest waits on (Present,
 // synchronous calls, drains). Waking the render thread for every call cost a futex syscall per call
 // (~1/3 of the game thread's CPU); a sleeping render thread also re-checks every millisecond.
-void publish(const Cmd& c,bool urgent,uint8_t rayOnly){
+void publish(const Cmd& c,bool urgent,uint8_t rayOnly,fo2render::MaterialRun prefix={}){
     uint32_t h=head.load(std::memory_order_relaxed);
     while(h-tail.load(std::memory_order_acquire)>=queueSize){wake();std::this_thread::yield();}
     // The ring (5 MB) is far larger than the caches, so every slot is a miss: the slots a few calls ahead are fetched for
     // writing now (push was 6% of the game thread in a race). The render thread does the same for reading (loop).
     {const char* ahead=reinterpret_cast<const char*>(&queue[(h+4)&(queueSize-1)]);__builtin_prefetch(ahead,1,3);__builtin_prefetch(ahead+64,1,3);}
-    queue[h&(queueSize-1)]=c;
-    queue[h&(queueSize-1)].rayOnly=rayOnly;
+    auto& dst=queue[h&(queueSize-1)];
+    dst=c;
+    dst.rayOnly=rayOnly;
+    if (prefix.count) {
+        dst.material=prefix.fields;
+        dst.materialCount=uint8_t(prefix.count);
+    }
     head.store(h+1,std::memory_order_release);
     if(urgent||((h+1)&255u)==0)wake();
 }
@@ -199,20 +207,29 @@ struct RegisterProbe {
     fo2guest::EffectRegisters bank{};
 };
 thread_local RegisterProbe registerProbe;
-struct PassStats { unsigned packets=0,fields=0,barriers=0,captures=0,restores=0,binds=0; };
+struct PassStats {
+    unsigned packets=0,fields=0,barriers=0,captures=0,restores=0,binds=0;
+    unsigned draw=0,scene=0,state=0;
+};
 PassStats passStats;
+fo2render::MaterialRun sealMaterialWrites(bool barrier) {
+    auto* pass=pendingPass.pass;
+    pendingPass={};
+    if (!pass || !pass->count) return {};
+    ++passStats.packets;
+    passStats.fields+=pass->count;
+    passStats.barriers+=barrier;
+    if (compactMaterials) return materialPages[arenaIndex].store(*pass);
+    return {pass->fields.data(),pass->count};
+}
 void flushMaterialWrites(bool barrier=false) {
     auto p=pendingPass;
-    pendingPass={};
-    if (!p.pass || !p.pass->count) return;
+    auto run=sealMaterialWrites(barrier);
+    if (!run.count) return;
     Cmd packet{};
     packet.context=p.context;
     packet.op=OpMaterialPass;
-    packet.p0=p.pass;
-    publish(packet,false,p.rayOnly);
-    ++passStats.packets;
-    passStats.fields+=p.pass->count;
-    passStats.barriers+=barrier;
+    publish(packet,false,p.rayOnly,run);
 }
 void prepareMaterialWrites(fo2render::CommandContext* context) {
     if (!context || recordingBlock || !materialPacketsEnabled()) return;
@@ -220,12 +237,28 @@ void prepareMaterialWrites(fo2render::CommandContext* context) {
         pendingPass.rayOnly==fo2OffcameraRayOnlyDraw() &&
         pendingPass.pass->count<pendingPass.pass->fields.size()) return;
     flushMaterialWrites();
-    auto* storage=allocateData(sizeof(fo2render::MaterialPass));
-    pendingPass={new(storage) fo2render::MaterialPass{},context,uint8_t(fo2OffcameraRayOnlyDraw())};
+    auto* pass=&materialScratch;
+    if (compactMaterials) pass->count=0;
+    else pass=new(allocateData(sizeof(fo2render::MaterialPass))) fo2render::MaterialPass{};
+    pendingPass={pass,context,uint8_t(fo2OffcameraRayOnlyDraw())};
 }
 void push(const Cmd& c,bool urgent=false) {
-    if (pendingPass.pass) flushMaterialWrites(true);
-    publish(c,urgent,uint8_t(fo2OffcameraRayOnlyDraw()));
+    const auto rayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
+    if (pendingPass.pass) {
+        if (compactMaterials && !urgent && !recordingBlock &&
+            canPrefix(c,pendingPass.context,pendingPass.rayOnly,rayOnly)) {
+            auto run=sealMaterialWrites(true);
+            if (run.count) {
+                if (c.op==OpDraw) ++passStats.draw;
+                else if (c.op==OpScene) ++passStats.scene;
+                else ++passStats.state;
+            }
+            publish(c,false,rayOnly,run);
+            return;
+        }
+        flushMaterialWrites(true);
+    }
+    publish(c,urgent,rayOnly);
 }
 // Transfer the handle's single owner to the FIFO after its last use.
 void retireQueued(uint32_t handle){
@@ -240,6 +273,8 @@ void drain(){
     uint32_t target=head.load(std::memory_order_relaxed);
     wake();
     waitDone([&]{return tail.load(std::memory_order_acquire)==target;},1);
+    // Long loading sequences can drain the arena without presenting.
+    materialPages[arenaIndex].reset();
 }
 // ---- DXT decoding on worker threads ----
 // The GPU samples no DXT format here, so every DXT level is decoded to RGBA on the CPU before it is uploaded. That
@@ -291,7 +326,7 @@ public:
     }
 };
 DecodePool decodePool;
-uint64_t statPushed=0,statSyncs=0;
+uint64_t statSyncs=0;
 struct BindingStats { unsigned vertices=0,indices=0,elided=0; };
 BindingStats bindingStats;
 struct StateStats { unsigned direct=0,noTable=0,noSlot=0,tableHits=0,tableMisses=0,otherHandles=0,texture=0,constants=0,program=0,pipeline=0,legacy=0,blocks=0,directBlocks=0,cached=0,reads=0; };
@@ -326,6 +361,7 @@ struct BlockUpload {
 };
 void exec(const Cmd& c){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
+    if (c.materialCount) backendMaterialPass(c.context,{c.material,c.materialCount});
     switch(c.op){
     case OpPresent:
         backendPresent(c.context);
@@ -402,7 +438,7 @@ void exec(const Cmd& c){
         break;
     }
     case OpMaterialPass:
-        backendMaterialPass(c.context,*static_cast<const fo2render::MaterialPass*>(c.p0));
+        // Standalone material writes were applied before dispatch.
         break;
     case OpMaterialBindings:
         backendMaterialBindings(c.context,static_cast<fo2render::MaterialBindings*>(c.obj2),c.detail!=0);
@@ -477,6 +513,7 @@ void stop(){
     drain();running=false;{std::lock_guard<std::mutex> l(wakeMutex);wakeCv.notify_all();}
     if(worker.joinable())worker.join();
     for(auto& groups:sceneGroups)groups.clear();
+    for(auto& pages:materialPages)pages={};
     for(auto& pins:uploadPins)pins.clear();
     for(auto& pins:texturePins)pins.clear();
     resetBindings();
@@ -862,12 +899,11 @@ static_assert(sizeof(WINBOOL)==sizeof(int32_t));
 inline bool publishState(const fo2render::StateUpdate& u,fo2render::CommandContext* device) {
     if (pendingPass.pass && pendingPass.context==device && !recordingBlock &&
         pendingPass.rayOnly==fo2OffcameraRayOnlyDraw() && pendingPass.pass->append(u)) {
-        if (pendingPass.pass->count==1) ++statPushed;
         return true;
     }
     Cmd c{};c.op=OpStateUpdate;c.context=device;
     c.store(u);
-    ++statPushed;push(c);
+    push(c);
     return true;
 }
 
@@ -1094,7 +1130,7 @@ bool queueClear(fo2render::CommandContext* device,const fo2render::ClearRegion& 
     Cmd c{};c.context=device;c.op=OpClear;c.store(region);
     if (region.count) c.p0=copyData(pointer(rects),size_t(region.count)*sizeof(fo2render::Scissor));
     ++(direct ? frameStats.clear : frameStats.oldClear);
-    ++statPushed;push(c);
+    push(c);
     return true;
 }
 
@@ -1147,7 +1183,7 @@ inline bool queueDeviceCall(uint32_t method,const uint32_t* args,uint32_t* count
         }
         c.op=OpDraw;c.store(fo2render::DrawPacket(range));
     }
-    ++statPushed;push(c);return true;
+    push(c);return true;
 }
 // Guest outputs and handle creation cannot be replayed as setters.
 void invalidateReplay(){
@@ -1420,6 +1456,14 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 MATERIAL REGISTERS] vs=%u ps=%u light=%u tint=%u declined=%u verified=%u mismatch=%u\n",
                      mr.vertex,mr.pixel,mr.lighting,mr.tint,mr.declined,mr.verified,mr.mismatch);
         materialRegisterStats={};
+        static uint32_t lastHead=0;
+        const auto published=head.load(std::memory_order_relaxed);
+        const auto fused=passStats.draw+passStats.scene+passStats.state;
+        std::fprintf(stderr,"[FO2 FIFO] compact=%u slots=%u standalone=%u drawPrefix=%u scenePrefix=%u statePrefix=%u materialBytes=%zu fixedBytes=%zu\n",
+                     unsigned(compactMaterials),published-lastHead,passStats.packets-fused,passStats.draw,passStats.scene,passStats.state,
+                     compactMaterials ? passStats.fields*sizeof(fo2render::StateUpdate) : passStats.packets*sizeof(fo2render::MaterialPass),
+                     passStats.packets*sizeof(fo2render::MaterialPass));
+        lastHead=published;
         passStats={};
         stateStats={};
         std::fprintf(stderr,"[FO2 REFS] added=%u released=%u shortcut=%u finalRelease=%u\n",
@@ -1434,14 +1478,17 @@ void queuePresent(bool direct) {
                      surfaceStats.targets,surfaceStats.transfers,surfaceStats.slow);
         surfaceStats={};
     }
-    if(frame%240==0){static uint64_t f0=0,p0=0,s0=0;
-        std::fprintf(stderr,"[D3D9 queue] per frame: queued=%.0f filtered=%.0f sync=%.1f\n",(statPushed-p0)/240.0,(filtered-f0)/240.0,(statSyncs-s0)/240.0);
-        f0=filtered;p0=statPushed;s0=statSyncs;
+    if(frame%240==0){static uint64_t f0=0,s0=0;
+        static uint32_t p0=0;
+        const auto published=head.load(std::memory_order_relaxed);
+        std::fprintf(stderr,"[D3D9 queue] per frame: queued=%.0f filtered=%.0f sync=%.1f\n",(published-p0)/240.0,(filtered-f0)/240.0,(statSyncs-s0)/240.0);
+        f0=filtered;p0=published;s0=statSyncs;
         std::fprintf(stderr," (async buffer creates %llu, releases %llu, texture creates %llu so far)\n",(unsigned long long)statAsyncCreates,(unsigned long long)statAsyncReleases,(unsigned long long)statAsyncTextureCreates);}
     // At most one frame in flight: wait for the previous Present, then reuse its arena.
     // The wait releases the guest machine so the game's other threads (sound) can run meanwhile.
     d3d9BridgeWaitWithoutMachine([&]{nfsEmulatePace();waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
     arenaIndex^=1;arenas[arenaIndex].used=0;
+    materialPages[arenaIndex].reset();
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();

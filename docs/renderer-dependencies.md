@@ -563,6 +563,39 @@ with full keys and 3.81 ms using recent entries. This isolates lookup time.
 Camera positions and collisions differ between race runs, so these figures
 cannot establish an FPS improvement.
 
+## Material commands in the render FIFO (13.11)
+
+The producer still groups up to 16 ordered writes in a logical material
+pass. It seals only the populated fields into stable pages owned by each
+frame. The render thread applies these fields before the attached draw,
+scene submission or state update in the same queue slot. Context and
+ray-only mode must match. Recording, synchronization, retirement, uploads,
+material binding snapshots and presentation keep standalone boundaries.
+The producer never patches an already published command. Constant payloads
+remain in the frame arena. Material pages reset after a completed drain or
+when the previous Present fence permits frame storage reuse.
+
+Run `python3 scripts/check_native_races.py --case stunt --audit-graphics player --buffers pooled`.
+Use `--fifo-baseline` for separate fixed-size passes or `--small-fifo` for
+a 1024-entry ring. The producer inventory reports logical passes as
+`packets` and actual published entries as `slots`. Each fused pass saves
+one slot. Field sizes compare populated StateUpdate bytes to the old
+fixed MaterialPass allocation. The figures exclude inline geometry,
+constant payloads, page slack and the ring allocation.
+
+| Mac run | Race frames | Logical passes | Fused | Standalone | Published slots | Slots saved | Material KiB/frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stone Skipping control | 960 | 843 | 0 | 843 | 2871 | 0% | 428.09 |
+| Stone Skipping | 840 | 843 | 781 | 62 | 2090 | 27.2% | 56.84 |
+| Stone Skipping (1024 slots) | 960 | 843 | 781 | 62 | 2090 | 27.2% | 56.84 |
+| Rocket | 1200 | 298.0 | 235.4 | 62.6 | 978.6 | 19.4% | 28.50 |
+| Impact | 960 | 149.6 | 89.4 | 60.3 | 555.1 | 13.9% | 12.59 |
+
+All counts after the frame column are per-frame averages. Stone Skipping
+uses the launch screen. Rocket and Impact savings use fused / (slots + fused)
+within each run. These figures measure queue traffic and imply no change
+to the number of GPU draws.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

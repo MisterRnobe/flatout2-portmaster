@@ -64,6 +64,9 @@ def race_windows(text, *, audit=False):
         fields.extend([('MATERIAL PASS', 'captures'), ('MATERIAL PASS', 'restores')])
     if re.search(r'\[FO2 MATERIAL PASS\].*?\bbinds=', text):
         fields.append(('MATERIAL PASS', 'binds'))
+    if '[FO2 FIFO]' in text:
+        fields.extend(('FIFO', key) for key in ('compact', 'slots', 'standalone', 'drawPrefix',
+                                               'scenePrefix', 'statePrefix', 'materialBytes', 'fixedBytes'))
     for tag, field in fields:
         values = re.findall(r'\[FO2 ' + tag + r'\].*?\b' + field + r'=(\d+)', text)
         # A log may end during the next Present. Never align missing rows by guesswork.
