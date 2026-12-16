@@ -110,6 +110,20 @@ def summarize(text, resolve=None):
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)
 
 
+def native_storage(text):
+    """Cumulative handle counts. Shader and state creation can be absent in prepared races."""
+    rows = re.findall(r'\[FO2 STORAGE\] ([^\n]+)', text)
+    if not rows:
+        return None
+    snapshots = [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', row)) for row in rows]
+    if any(row.get('legacy') != 0 for row in snapshots):
+        return None
+    final = snapshots[-1]
+    if not all(final.get(k, 0) > 0 for k in ('textures', 'cubes', 'surfaces', 'layouts', 'geometry')):
+        return None
+    return final
+
+
 def check_projections(report, case):
     # Rocket can add projected shadows mid-race. Check both programs against
     # their actual inputs, retaining the baseline for each traversal.

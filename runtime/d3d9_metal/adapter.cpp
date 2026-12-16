@@ -422,7 +422,7 @@ struct SurfaceStorage final : BackendSurface, std::enable_shared_from_this<Surfa
 static TextureHandle* acquireTexture(const std::shared_ptr<TextureData>&);
 // A mapping owns a subresource directly. It never acquires an extra
 // texture/surface wrapper and cancellation releases the transfer barrier.
-struct PixelMapping {
+struct PixelMapping final : GuestPixelMapping {
   const std::shared_ptr<TextureData> data;
   const uint32_t face,level;
   bool writeLock=false,locked=false;
@@ -457,7 +457,7 @@ struct PixelMapping {
         data->raw.at(face * data->image->levels + level).data() + offset;
     return D3D_OK;
   }
-  HRESULT finish() {
+  HRESULT finish() override {
     if (!locked)
       return D3DERR_INVALIDCALL;
     locked = false;
@@ -558,16 +558,8 @@ public:
     return data->desc(level, d);
   }
   HRESULT surface(uint32_t face, uint32_t level, SurfaceHandle **out) override {
-    if (!out || face >= data->image->faces || level >= data->image->levels)
-      return D3DERR_INVALIDCALL;
-    std::lock_guard<std::recursive_mutex> lock(data->surfaceMutex);
-    uint32_t id = face * data->image->levels + level;
-    auto& cached=data->surfaces[id];
-    auto storage=cached.lock();
-    if (!storage) {
-      storage=std::make_shared<SurfaceStorage>(data,face,level,true);
-      cached=storage;
-    }
+    auto storage=std::static_pointer_cast<SurfaceStorage>(backendMip(data.get(),face,level));
+    if (!out || !storage) return D3DERR_INVALIDCALL;
     return outputSurface(storage,out);
   }
   std::map<uint32_t,PixelMapping> mappings;
@@ -3403,21 +3395,12 @@ void requestMetalDiagnosticMark(){
   if(mark)std::printf("[FO2 MARK] requested id=%llu frame=%u elapsed-ms=%.1f\n",(unsigned long long)mark->id,mark->requestedFrame,mark->requestedElapsedMs);
   else std::puts("[FO2 MARK] request coalesced: a capture is already pending");
 }
+#include "guest_storage.inc"
 std::shared_ptr<BackendPipelineResource> backendRetain(BackendPipelineResource* resource) {
   if (!resource) return nullptr;
   if (resource->field==fo2render::StateField::Declaration)
     return static_cast<fo2metal::DeclarationStorage*>(resource)->shared_from_this();
   return static_cast<fo2metal::ShaderStorage*>(resource)->shared_from_this();
-}
-GraphicsObject* backendAcquirePipeline(const std::shared_ptr<BackendPipelineResource>& storage) {
-  using F=fo2render::StateField;
-  if (!storage) return nullptr;
-  if (storage->field==F::Declaration)
-    return fo2metal::acquirePipeline<fo2metal::Declaration>(
-        std::static_pointer_cast<fo2metal::DeclarationStorage>(storage));
-  auto shader=std::static_pointer_cast<fo2metal::ShaderStorage>(storage);
-  return storage->field==F::VertexProgram ? fo2metal::acquirePipeline<fo2metal::VertexShader>(shader)
-                                         : fo2metal::acquirePipeline<fo2metal::PixelShader>(shader);
 }
 TextureHandle* backendAcquireTexture(const std::shared_ptr<BackendTexture>& storage) {
   return fo2metal::acquireTexture(std::static_pointer_cast<fo2metal::TextureData>(storage));
@@ -3430,11 +3413,6 @@ std::shared_ptr<BackendGeometry> backendRetain(BackendGeometry* resource) {
 }
 std::shared_ptr<BackendSurface> backendRetain(BackendSurface* resource) {
   return resource ? static_cast<fo2metal::SurfaceStorage*>(resource)->shared_from_this() : nullptr;
-}
-SurfaceHandle* backendAcquireSurface(const std::shared_ptr<BackendSurface>& storage) {
-  SurfaceHandle* result=nullptr;
-  fo2metal::outputSurface(std::static_pointer_cast<fo2metal::SurfaceStorage>(storage),&result);
-  return result;
 }
 GraphicsObject* backendAcquireGeometry(const std::shared_ptr<BackendGeometry>& storage) {
   return fo2metal::acquireBuffer(std::static_pointer_cast<fo2metal::BufferStorage>(storage));

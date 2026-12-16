@@ -387,3 +387,43 @@ were no audited declines or pass fallbacks. Rocket and Stunt also passed
 with `--small-fifo` (1,024 commands) over 2,160 additional camera frames.
 The CPU memory check passed both with default settings and with
 `NFSU2_ASYNC_BUFFERS=0`. These checks do not measure peak memory or FPS.
+
+## Stage 15.9 — texture and cube ownership
+
+Guest texture IDs retain native image storage. A face and mip identify a
+view. A weak cache gives repeated requests for a live view the same identity.
+The view keeps its image alive after the texture ID is released. Pixel locks
+retain their mapping until unlock or teardown, including compressed uploads.
+
+## Stage 15.10 — attachments and readback
+
+Render targets, depth buffers and offscreen surfaces use native surface
+storage. Copies, locks and readback address the selected face and mip.
+The render FIFO retains the resource until its release command executes.
+
+## Stage 15.11 — programs, layouts and state
+
+The bridge creates native shader storage, vertex declarations and recorded
+state directly. Guest queries can retrieve the original shader bytes and
+declaration elements. Prepared race materials did not create guest shaders
+or state blocks in the four runs below. The Metal checks exercise these
+paths separately, including partial state restore and texture bindings.
+
+## Stage 15.12 — resource ownership audit
+
+The player graphics audit reads cumulative [FO2 STORAGE] reports. It requires
+zero legacy resource publications in every report and positive final counts
+for textures, cubes, surfaces, layouts and geometry. Adapter and device
+interfaces are excluded. Guest IDs and ABI conversions remain at the bridge.
+The counters measure issued handles. For example, Rocket issued 14,163
+surface handles, including reacquisitions after a previous ID expired.
+This count cannot be used to estimate GPU allocations.
+
+The macOS Rocket, Stunt, Impact and Derby runs covered 4,080 camera frames,
+3,184,861 sorted records and 426,152 directly submitted groups. All four
+passed the storage audit with zero legacy publications and no observed
+scene declines. Rocket also passed over 960 camera frames with a small FIFO
+and FO2_ASYNC_SURFACE_LOCKS, FO2_ASYNC_TARGETS, NFSU2_ASYNC_TEX and
+NFSU2_ASYNC_TEXTURES set to zero. CPU memory and Metal checks passed,
+including 2D and cube view identity, parent retirement and readback.
+These results do not establish an FPS or memory improvement on iOS.

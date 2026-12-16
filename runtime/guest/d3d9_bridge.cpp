@@ -64,14 +64,22 @@ constexpr uint32_t methodBase=0x7e000000;
 enum class Kind:uint32_t {D3D9=1,Device=2,Texture=3,Cube=4,Surface=5,VertexBuffer=6,IndexBuffer=7,
     VertexShader=8,PixelShader=9,Declaration=10,StateBlock=11,Query=12,SwapChain=13,VolumeTexture=14,Volume=15};
 struct Object {GraphicsObject* native;Kind kind;uint32_t references=1;CompressedView compressed;uint32_t parent=0;uint32_t children=0;
-    // Geometry has no guest interface owner. The last reference moves to the FIFO.
-    std::shared_ptr<BackendGeometry> geometry;
+    // Typed pointers borrow the single storage reference held for this handle.
+    std::shared_ptr<void> owner;
+    BackendGeometry* geometry=nullptr;
     fo2render::StateSnapshot* snapshot=nullptr;
     BackendPipelineResource* pipeline=nullptr;
-    BackendSurface* surface=nullptr; // borrowed until the ordered guest release
-    BackendTexture* texture=nullptr; // borrowed until the ordered guest release
+    BackendSurface* surface=nullptr;
+    BackendTexture* texture=nullptr;
     fo2render::PixelTarget pixels;
     struct { uint32_t guest=0,offset=0,size=0,flags=0; } staging;
+    const void* identity() const {
+        if (owner) return owner.get();
+        if (texture) return texture;
+        if (surface) return surface;
+        if (pipeline) return pipeline;
+        return native;
+    }
     uint32_t descriptor=0;
     uint32_t serial=0;  // unique per created guest object: a handle reused by a new object gets a new serial
 };
@@ -83,15 +91,31 @@ std::unordered_map<uint32_t,Object> objects;
 std::atomic<uint64_t> handlesRetiredEpoch{0};
 uint32_t nextObjectSerial=1;            // under objectsMutex
 std::map<const void*,uint32_t> addresses;
+// Updated under objectsMutex. The player audit counts newly published handles,
+// including reacquisition of still-bound resources after a previous release.
+struct StorageAudit {
+    unsigned textures=0,cubes=0,surfaces=0,programs=0,layouts=0,blocks=0,geometry=0,legacy=0;
+    void add(const Object& o) {
+        if (o.kind==Kind::D3D9 || o.kind==Kind::Device) return;
+        if (!o.owner) { ++legacy; return; }
+        if (o.geometry) ++geometry;
+        else if (o.texture) ++(o.kind==Kind::Cube ? cubes : textures);
+        else if (o.surface) ++surfaces;
+        else if (o.snapshot) ++blocks;
+        else if (o.pipeline) ++(o.kind==Kind::Declaration ? layouts : programs);
+    }
+} storageAudit;
 void* guestBase;
 uint32_t (*allocateGuest)(uint32_t);
 void (*freeGuest)(uint32_t);
 std::atomic<ANativeWindow*> hostWindow{nullptr};
 void* pointer(uint32_t address){return address?static_cast<uint8_t*>(guestBase)+address:nullptr;}
 void write(uint32_t address,uint32_t value){if(!address)throw std::runtime_error("Null D3D9 output");std::memcpy(pointer(address),&value,4);}
-uint32_t wrap(GraphicsObject* native,Kind kind,std::shared_ptr<BackendGeometry> geometry={}){
-    const void* identity=geometry ? static_cast<const void*>(geometry.get()) : native;
-    if(!identity)return 0;
+static uint32_t publish(Object object) {
+    auto* native=object.native;
+    const auto kind=object.kind;
+    const auto identity=object.identity();
+    if (!identity) return 0;
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
     // Create/Get return an owned reference. Keep one per
     // live handle even when the game acquires the same interface again.
@@ -107,69 +131,69 @@ uint32_t wrap(GraphicsObject* native,Kind kind,std::shared_ptr<BackendGeometry> 
         if (native) native->release();
         throw std::bad_alloc();
     }
-    Object& created=objects.emplace(guestObject,Object{native,kind}).first->second;
+    Object& created=objects.emplace(guestObject,std::move(object)).first->second;
     created.serial=nextObjectSerial++;
     created.descriptor=fo2_descriptor(uint32_t(kind),created.serial);
     write(guestObject,created.descriptor);
-    created.geometry=std::move(geometry);
-#ifdef FO2_METAL
-    if (kind==Kind::Texture || kind==Kind::Cube) {
-        created.texture=backendTexture(native);
-        if (created.texture) created.compressed.texture=created.texture->guestDXT;
-        const bool cube=kind==Kind::Cube;
-        fo2scene::resources.publishImage(guestObject,backendSceneImage(native,cube),cube);
+    if (created.texture) {
+        created.compressed.texture=created.texture->guestDXT;
+        created.pixels={backendRetain(created.texture),0,0};
+        auto image=backendImage(created.texture);
+        if (image && !image->depth) fo2scene::resources.publishImage(guestObject,image,kind==Kind::Cube);
     }
-    if (kind==Kind::VertexShader || kind==Kind::PixelShader || kind==Kind::Declaration)
-        created.pipeline=backendPipelineResource(native);
-    if (kind==Kind::StateBlock) created.snapshot=backendSnapshot(native);
-    if (kind==Kind::Surface) created.surface=backendSurface(native);
-    if (kind==Kind::Texture || kind==Kind::Surface)
-        created.pixels=backendPixelTarget(native);
-#endif
-    if (fo2scene::tracking() && (kind==Kind::VertexBuffer || kind==Kind::IndexBuffer))
-        fo2scene::resources.retire(guestObject);
-    addresses.emplace(identity,guestObject);return guestObject;
+    if (created.surface) created.pixels=backendSurfacePixels(created.surface);
+    if (fo2scene::tracking() && created.geometry) fo2scene::resources.retire(guestObject);
+    storageAudit.add(created);
+    addresses.emplace(identity,guestObject);
+    return guestObject;
+}
+static uint32_t wrap(GraphicsObject* native,Kind kind) {
+    if (!native) return 0;
+    Object object{native,kind};
+    if (kind==Kind::Texture || kind==Kind::Cube) object.texture=backendTexture(native);
+    if (kind==Kind::Surface) object.surface=backendSurface(native);
+    return publish(std::move(object));
 }
 static uint32_t publishGeometry(std::shared_ptr<BackendGeometry> storage) {
     if (!storage) return 0;
-    const auto kind=storage->indexBytes ? Kind::IndexBuffer : Kind::VertexBuffer;
-    return wrap(nullptr,kind,std::move(storage));
+    Object object{nullptr,storage->indexBytes ? Kind::IndexBuffer : Kind::VertexBuffer};
+    object.geometry=storage.get();
+    object.owner=std::move(storage);
+    return publish(std::move(object));
+}
+static uint32_t publishTexture(std::shared_ptr<BackendTexture> storage) {
+    if (!storage) return 0;
+    Object object{nullptr,backendImage(storage.get())->faces==6 ? Kind::Cube : Kind::Texture};
+    object.texture=storage.get();
+    object.owner=std::move(storage);
+    return publish(std::move(object));
+}
+static uint32_t publishSurface(std::shared_ptr<BackendSurface> storage) {
+    if (!storage) return 0;
+    Object object{nullptr,Kind::Surface};
+    object.surface=storage.get();
+    object.owner=std::move(storage);
+    return publish(std::move(object));
+}
+static uint32_t publishProgram(std::shared_ptr<BackendPipelineResource> storage) {
+    using F=fo2render::StateField;
+    if (!storage) return 0;
+    Object object{nullptr,storage->field==F::Declaration ? Kind::Declaration :
+                          storage->field==F::VertexProgram ? Kind::VertexShader : Kind::PixelShader};
+    object.pipeline=storage.get();
+    object.owner=std::move(storage);
+    return publish(std::move(object));
+}
+static uint32_t publishSnapshot(std::shared_ptr<fo2render::StateSnapshot> storage) {
+    Object object{nullptr,Kind::StateBlock};
+    object.snapshot=storage.get();
+    object.owner=std::move(storage);
+    return publish(std::move(object));
 }
 static uint32_t createGeometryHandle(bool index,uint32_t bytes,uint32_t usage,uint32_t format) {
     if (index && format!=D3DFMT_INDEX16 && format!=D3DFMT_INDEX32) return 0;
     const unsigned width=index ? (format==D3DFMT_INDEX16 ? 2 : 4) : 0;
     return publishGeometry(backendAllocateGeometry(bytes,width,(usage&D3DUSAGE_DYNAMIC)!=0));
-}
-// Validate the handle kind before downcasting its host object.
-template<class T>bool kindMatches(Kind kind){
-    if constexpr(std::is_same_v<T,SurfaceHandle>)return kind==Kind::Surface;
-    else if constexpr(std::is_same_v<T,TextureHandle>)return kind==Kind::Texture||kind==Kind::Cube||kind==Kind::VolumeTexture;
-    else if constexpr(std::is_same_v<T,ImageHandle>)return kind==Kind::Texture;
-    else if constexpr(std::is_same_v<T,CubeHandle>)return kind==Kind::Cube;
-    else if constexpr(std::is_same_v<T,VertexBufferHandle>)return kind==Kind::VertexBuffer;
-    else if constexpr(std::is_same_v<T,IndexBufferHandle>)return kind==Kind::IndexBuffer;
-    else if constexpr(std::is_same_v<T,VertexShaderHandle>)return kind==Kind::VertexShader;
-    else if constexpr(std::is_same_v<T,PixelShaderHandle>)return kind==Kind::PixelShader;
-    else if constexpr(std::is_same_v<T,DeclarationHandle>)return kind==Kind::Declaration;
-    else return false;
-}
-template<class T>T* nativeObject(uint32_t address){
-    if(!address)return nullptr;
-    std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-    auto found=objects.find(address);
-    if(found==objects.end()){
-        static uint32_t warned=0;
-        if(warned++<20)NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","nativeObject: handle %08x not found in D3D9 objects map",address);
-        return nullptr;
-    }
-    if(kindMatches<T>(found->second.kind))return static_cast<T*>(found->second.native);
-    auto native=dynamic_cast<T*>(found->second.native);
-    if(!native){
-        static uint32_t warnedMismatch=0;
-        if(warnedMismatch++<20)NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","nativeObject: interface mismatch for handle %08x kind %u",address,static_cast<uint32_t>(found->second.kind));
-        return nullptr;
-    }
-    return native;
 }
 uint32_t wrapTexture(TextureHandle* texture){if(!texture)return 0;switch(texture->GetType()){case D3DRTYPE_TEXTURE:return wrap(texture,Kind::Texture);case D3DRTYPE_CUBETEXTURE:return wrap(texture,Kind::Cube);case D3DRTYPE_VOLUMETEXTURE:return wrap(texture,Kind::VolumeTexture);default:throw std::runtime_error("Unknown D3D9 base texture type");}}
 template<class Release> void retireGuestObject(uint32_t address,Release release){
@@ -178,7 +202,8 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
     if(found->second.references || found->second.children)return;
     const auto parent=found->second.parent;
     auto* native=found->second.native;
-    auto geometry=std::move(found->second.geometry);
+    auto identity=found->second.identity();
+    auto owner=std::move(found->second.owner);
 #if defined(NFS_R36S)
     if(found->second.kind==Kind::VertexBuffer||found->second.kind==Kind::IndexBuffer)::rt::forgetBufferShadow(address);
     if(found->second.kind==Kind::Texture)::rt::forgetTextureLocks(address);
@@ -188,7 +213,7 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
         fo2scene::resources.retire(address);
     if(found->second.staging.guest)freeGuest(found->second.staging.guest);
     freeGuest(address);
-    addresses.erase(geometry ? static_cast<const void*>(geometry.get()) : native);
+    addresses.erase(identity);
     objects.erase(found);
     handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
     bool lastChild=false;
@@ -197,7 +222,7 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
         lastChild=!--owner.children && !owner.references;
     }
     lock.unlock();
-    release(native,std::move(geometry));
+    release(native,std::move(owner));
     if(lastChild)retireGuestObject(parent,release);
 }
 void attachTextureSurface(uint32_t texture,uint32_t surface){
@@ -276,7 +301,7 @@ static void shutdownD3D9BridgeNow(){
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
         auto& object=it->second;
-        addresses.erase(object.geometry ? static_cast<const void*>(object.geometry.get()) : object.native);
+        addresses.erase(object.identity());
 #if defined(NFS_R36S)
         if (object.geometry) rt::forgetBufferShadow(it->first);
 #endif
@@ -332,23 +357,20 @@ void noteVertexDeclaration(const D3DVERTEXELEMENT9* elements){
 static bool deviceResetPending=false;
 extern "C" uint32_t getD3D9PresentCount();
 
-static HRESULT querySurfaceObject(uint32_t kind,uint32_t method,GraphicsObject* object,const uint32_t* args) {
+static HRESULT querySurfaceObject(uint32_t kind,uint32_t method,const Object& object,const uint32_t* args) {
     if (method==12 || method==17) {
         auto* desc=static_cast<D3DSURFACE_DESC*>(pointer(args[method==12 ? 1 : 2]));
-        HRESULT status=kind==5 ? static_cast<SurfaceHandle*>(object)->GetDesc(desc) :
-            kind==4 ? static_cast<CubeHandle*>(object)->GetLevelDesc(args[1],desc) :
-                      static_cast<ImageHandle*>(object)->GetLevelDesc(args[1],desc);
+        auto target=object.pixels;
+        if (kind!=5) target.level=args[1];
+        const HRESULT status=backendDescribe(target,desc);
         if (SUCCEEDED(status)) describeOriginal(args[0],desc);
         return status;
     }
     const bool cube=kind==4;
     const auto level=args[cube ? 2 : 1],out=args[cube ? 3 : 2];
     if (!out) return D3DERR_INVALIDCALL;
-    SurfaceHandle* surface=nullptr;
-    HRESULT status=cube ? static_cast<CubeHandle*>(object)->GetCubeMapSurface(
-                              static_cast<D3DCUBEMAP_FACES>(args[1]),level,&surface)
-                        : static_cast<ImageHandle*>(object)->GetSurfaceLevel(level,&surface);
-    const auto address=SUCCEEDED(status) ? wrap(surface,Kind::Surface) : 0;
+    const auto address=publishSurface(backendMip(object.texture,cube ? args[1] : 0,level));
+    const auto status=address ? D3D_OK : D3DERR_INVALIDCALL;
     if (address) {
         attachTextureSurface(args[0],address);
         auto view=compressionView(args[0]);
@@ -405,75 +427,50 @@ static void setCompressedTexture(Object& object,std::shared_ptr<CompressedTextur
     if (object.texture) object.texture->guestDXT=shadow;
     object.compressed.texture=std::move(shadow);
 }
-static uint32_t createGuestTexture(DeviceHandle* device,const uint32_t* args) {
-    if(args[8])throw std::runtime_error("Shared texture handle pending");if(!args[7])return D3DERR_INVALIDCALL;
-    auto original=static_cast<D3DFORMAT>(args[5]),format=nativeTextureFormat(device,original,args[4],D3DRTYPE_TEXTURE);ImageHandle* texture=nullptr;
-    HRESULT status=backendCreateTexture(device,args[1],args[2],args[3],args[4],format,static_cast<D3DPOOL>(args[6]),&texture);
-    uint32_t address=SUCCEEDED(status)?wrap(texture,Kind::Texture):0;
-    if(address&&format!=original){setCompressedTexture(objects.at(address),std::make_shared<CompressedTexture>(original,args[1],args[2],texture->GetLevelCount(),1));NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","CPU DXT fallback texture %ux%u format=%u",args[1],args[2],original);}
-    write(args[7],address);return status;
-}
-
-static uint32_t createGuestCube(DeviceHandle* device,const uint32_t* args) {
-    if(args[7])throw std::runtime_error("Shared cube handle pending");if(!args[6])return D3DERR_INVALIDCALL;
-    auto original=static_cast<D3DFORMAT>(args[4]),format=nativeTextureFormat(device,original,args[3],D3DRTYPE_CUBETEXTURE);CubeHandle* texture=nullptr;
-    HRESULT status=backendCreateCubeTexture(device,args[1],args[2],args[3],format,static_cast<D3DPOOL>(args[5]),&texture);
-    NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","D3D9 CreateCubeTexture edge=%u levels=%u usage=%08x format=%u nativeFormat=%u pool=%u status=%08x output=%08x",args[1],args[2],args[3],unsigned(original),unsigned(format),args[5],uint32_t(status),args[6]);
-    uint32_t address=SUCCEEDED(status)?wrap(texture,Kind::Cube):0;
-    if(address&&format!=original)setCompressedTexture(objects.at(address),std::make_shared<CompressedTexture>(original,args[1],args[1],texture->GetLevelCount(),6));
-    write(args[6],address);return status;
+static uint32_t createGuestImage(DeviceHandle* device,const uint32_t* args,bool cube) {
+    const auto out=args[cube ? 6 : 7];
+    if (!out || args[cube ? 7 : 8]) return D3DERR_INVALIDCALL;
+    const auto width=args[1],height=cube ? width : args[2],levels=args[cube ? 2 : 3];
+    const auto usage=args[cube ? 3 : 4],faces=cube ? 6u : 1u;
+    const auto original=D3DFORMAT(args[cube ? 4 : 5]);
+    const auto format=nativeTextureFormat(device,original,usage,cube ? D3DRTYPE_CUBETEXTURE : D3DRTYPE_TEXTURE);
+    auto storage=backendAllocateTexture(device,width,height,levels,faces,usage,format,D3DPOOL(args[cube ? 5 : 6]));
+    const auto address=publishTexture(storage);
+    if (address && format!=original)
+        setCompressedTexture(objects.at(address),std::make_shared<CompressedTexture>(
+            original,width,height,backendImage(storage.get())->levels,faces));
+    write(out,address);
+    return address ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
 static uint32_t queryGuestTarget(DeviceHandle* device,uint32_t method,const uint32_t* args) {
     const auto out=args[method==38 ? 2 : 1];
-    SurfaceHandle* surface=nullptr;
-    auto status=method==38 ? device->GetRenderTarget(args[1],out ? &surface : nullptr)
-                           : device->GetDepthStencilSurface(out ? &surface : nullptr);
-    if (out) {
-        const auto address=SUCCEEDED(status) ? wrap(surface,Kind::Surface) : 0;
-        write(out,address);
-        if (method==40) retainInitialDepthDescriptor(out,address);
-    }
-    return status;
+    if (!out || (method==38 && args[1])) return D3DERR_INVALIDCALL;
+    const auto address=publishSurface(backendAttachment(device,method==40));
+    write(out,address);
+    if (method==40) retainInitialDepthDescriptor(out,address);
+    return address ? D3D_OK : D3DERR_NOTFOUND;
 }
 
-static uint32_t createGuestProgram(DeviceHandle*,uint32_t method,const uint32_t* args) {
-    const auto out=args[2];
-    auto finish=[&](HRESULT status,GraphicsObject* native,Kind kind) {
-        if (out) write(out,SUCCEEDED(status) ? wrap(native,kind) : 0);
-        return uint32_t(status);
-    };
+static uint32_t createGuestProgram(uint32_t method,const uint32_t* args) {
+    if (!args[2]) return E_POINTER;
+    std::shared_ptr<BackendPipelineResource> storage;
     if (method==86) {
         auto elements=static_cast<const D3DVERTEXELEMENT9*>(pointer(args[1]));
         noteVertexDeclaration(elements);
-        DeclarationHandle* decl=nullptr;
-        auto status=backendCreateDeclaration(elements,out ? &decl : nullptr);
-        return finish(status,decl,Kind::Declaration);
-    }
-    auto code=static_cast<const DWORD*>(pointer(args[1]));
-    if (method==91) {
-        VertexShaderHandle* shader=nullptr;
-        auto status=backendCreateVertexShader(code,out ? &shader : nullptr);
-        return finish(status,shader,Kind::VertexShader);
-    }
-    PixelShaderHandle* shader=nullptr;
-    auto status=backendCreatePixelShader(code,out ? &shader : nullptr);
-    return finish(status,shader,Kind::PixelShader);
+        storage=backendAllocateDeclaration(elements);
+    } else storage=backendAllocateProgram(static_cast<const DWORD*>(pointer(args[1])),method==91);
+    write(args[2],publishProgram(std::move(storage)));
+    return D3D_OK;
 }
 
-static uint32_t guestImageLock(Kind kind,GraphicsObject* object,uint32_t method,const uint32_t* args) {
+static uint32_t guestImageLock(Kind kind,uint32_t method,const uint32_t* args) {
     if (kind==Kind::Texture) {
         if (method==19) return lockTexture(args[0],args[1],args[2],static_cast<const RECT*>(pointer(args[3])),args[4]);
-        copyLockBack(args[0],args[1]);
-        auto status=static_cast<ImageHandle*>(object)->UnlockRect(args[1]);
-        releaseLock(args[0],args[1]);
-        return status;
+        return finishPixels(args[0],args[1]);
     }
     if (method==13) return lockSurface(args[0],args[1],static_cast<const RECT*>(pointer(args[2])),args[3]);
-    copyLockBack(args[0],0);
-    auto status=static_cast<SurfaceHandle*>(object)->UnlockRect();
-    releaseLock(args[0],0);
-    return status;
+    return finishPixels(args[0],0);
 }
 
 // A cube parent may receive another Release while acquired faces keep it alive.
@@ -490,11 +487,9 @@ static uint32_t releaseGuest(uint32_t handle) {
 
 static uint32_t createPlainSurface(DeviceHandle* device,const uint32_t* args) {
     if (!args[5] || args[6]) return D3DERR_INVALIDCALL;
-    SurfaceHandle* surface=nullptr;
-    auto status=device->CreateOffscreenPlainSurface(args[1],args[2],D3DFORMAT(args[3]),
-                                                   D3DPOOL(args[4]),&surface,nullptr);
-    write(args[5],SUCCEEDED(status) ? wrap(surface,Kind::Surface) : 0);
-    return status;
+    auto handle=publishSurface(backendPlainSurface(device,args[1],args[2],D3DFORMAT(args[3]),D3DPOOL(args[4])));
+    write(args[5],handle);
+    return handle ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
 static fo2scene::Snapshot trackGeometry(uint32_t handle,BackendGeometry* storage,
@@ -516,7 +511,7 @@ static fo2scene::Snapshot trackGeometry(uint32_t handle,BackendGeometry* storage
 // The synchronous ABI uses private staging too. Never publish a pointer
 // into render storage or change its revision until a write is committed.
 static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const uint32_t* args) {
-    auto* storage=object.geometry.get();
+    auto* storage=object.geometry;
     auto& span=object.staging;
     if (!storage) return D3DERR_INVALIDCALL;
     if (method==11) {
@@ -554,28 +549,23 @@ static uint32_t bufferAccess(uint32_t kind,uint32_t method,Object& object,const 
 #endif
 
 #ifdef FO2_METAL
-static HRESULT captureGameFrame(DeviceHandle* device,SurfaceHandle* target) {
-    // The guest requests the front buffer of swap chain 0. Read only the
-    // game's Metal output. The host desktop is never a capture source.
-    SurfaceHandle* back=nullptr;
-    auto status=device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back);
-    if (FAILED(status)) return status;
-    status=device->GetRenderTargetData(back,target);
-    back->release();
-    return status;
+static HRESULT captureGameFrame(DeviceHandle* device,BackendSurface* target) {
+    return backendReadBackBuffer(device,target) ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
-static HRESULT encodeGameBitmap(SurfaceHandle* surface,const fo2guest::BitmapRect* crop,
+static HRESULT encodeGameBitmap(BackendSurface* surface,const fo2guest::BitmapRect* crop,
                                 std::vector<uint8_t>& out) {
+    if (!surface) return D3DERR_INVALIDCALL;
+    auto pixels=backendSurfacePixels(surface);
     D3DSURFACE_DESC desc{};
-    if (FAILED(surface->GetDesc(&desc)) || desc.Format!=D3DFMT_A8R8G8B8)
+    if (FAILED(backendDescribe(pixels,&desc)) || desc.Format!=D3DFMT_A8R8G8B8)
         return D3DERR_INVALIDCALL;
     D3DLOCKED_RECT lock{};
-    auto status=surface->LockRect(&lock,nullptr,D3DLOCK_READONLY);
+    std::unique_ptr<GuestPixelMapping> mapping;
+    auto status=backendMap(pixels,&lock,nullptr,D3DLOCK_READONLY,mapping);
     if (FAILED(status)) return status;
-    struct Unlock { SurfaceHandle* s; ~Unlock(){s->UnlockRect();} } unlock{surface};
-    return fo2guest::surfaceBitmap(lock.pBits,desc.Width,desc.Height,lock.Pitch,crop,out)
-        ? D3D_OK : D3DERR_INVALIDCALL;
+    const auto ok=fo2guest::surfaceBitmap(lock.pBits,desc.Width,desc.Height,lock.Pitch,crop,out);
+    return SUCCEEDED(mapping->finish()) && ok ? D3D_OK : D3DERR_INVALIDCALL;
 }
 #endif
 #ifdef FO2_IOS
@@ -598,7 +588,7 @@ bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,u
     auto* obj=rt::cachedObject(handle);
     if (!obj || !obj->geometry || obj->staging.guest ||
         (obj->kind!=Kind::VertexBuffer && obj->kind!=Kind::IndexBuffer)) return false;
-    auto* storage=obj->geometry.get();
+    auto* storage=obj->geometry;
     if (offset>storage->size || bytes>storage->size-offset) return false;
     auto& mirror=rt::bufferShadows[handle];
     if (mirror.locked || mirror.temp) return false;
@@ -703,6 +693,8 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         throw std::runtime_error("Recording skipped a masked setter or lost active state");
     call(2,61,handle,out);
     const auto block=guest[out/4];
+    if (objects.at(block).native || !objects.at(block).snapshot || !objects.at(block).owner)
+        throw std::runtime_error("State block did not retain its native snapshot");
     call(2,57,handle,D3DRS_CULLMODE,D3DCULL_CW);
     call(2,59,handle,D3DSBT_ALL,out);
     const auto snapshot=guest[out/4];
@@ -802,24 +794,24 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
        objects.at(vb).references!=2 || call(2,64,handle,16,out)!=uint32_t(D3DERR_INVALIDCALL) ||
        guest[out/4]!=0)
         throw std::runtime_error("Native stream query ownership or bounds failed");
-    auto* vertexStorage=objects.at(vb).geometry.get();
+    auto* vertexStorage=objects.at(vb).geometry;
     releaseGuest(vb);
     releaseGuest(vb);
     const auto reads=rt::stateStats.reads;
     if (!rt::tryDeferImpl(2,101,query,&words,&status) || status ||
-        objects.at(guest[out/4]).geometry.get()!=vertexStorage || guest[offset/4]!=4 || guest[stride/4]!=16)
+        objects.at(guest[out/4]).geometry!=vertexStorage || guest[offset/4]!=4 || guest[stride/4]!=16)
         throw std::runtime_error("Native stream query lost storage after guest retirement");
     releaseGuest(guest[out/4]);
     bind[2]=bind[3]=bind[4]=0;
     if (!rt::tryDeferImpl(2,100,bind,&bindWords,&bindStatus) || bindStatus)
         throw std::runtime_error("Native stream unbind failed");
     auto ib=createGeometryHandle(true,32,0,D3DFMT_INDEX16);
-    auto* indexStorage=objects.at(ib).geometry.get();
+    auto* indexStorage=objects.at(ib).geometry;
     call(2,104,handle,ib);
     --objects.at(ib).references;
     rt::retireQueued(ib);
     consume();
-    if (call(2,105,handle,out) || objects.at(guest[out/4]).geometry.get()!=indexStorage ||
+    if (call(2,105,handle,out) || objects.at(guest[out/4]).geometry!=indexStorage ||
         rt::stateStats.reads!=reads)
         throw std::runtime_error("Native buffer query required a synchronous read");
     releaseGuest(guest[out/4]);
@@ -835,7 +827,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             const auto input=allocateGuest(bytes);
             std::memcpy(pointer(input),source,bytes);
             const uint32_t args[]={handle,input,out};
-            if (createGuestProgram(device,method,args) || !guest[out/4])
+            if (createGuestProgram(method,args) || !guest[out/4])
                 throw std::runtime_error("Shader or declaration creation failed");
             const auto original=guest[out/4];
             auto* storage=objects.at(original).pipeline;
@@ -854,17 +846,10 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
                 guest[out/4]!=restored || object.references!=2)
                 throw std::runtime_error("Pipeline query changed storage or interface identity");
             UINT size=bytes;
-            HRESULT hr;
-            if (method==86) {
-                size/=sizeof(D3DVERTEXELEMENT9);
-                hr=static_cast<DeclarationHandle*>(object.native)->GetDeclaration(
-                    static_cast<D3DVERTEXELEMENT9*>(pointer(input)),&size);
-                size*=sizeof(D3DVERTEXELEMENT9);
-            } else if (method==91) {
-                hr=static_cast<VertexShaderHandle*>(object.native)->GetFunction(pointer(input),&size);
-            } else {
-                hr=static_cast<PixelShaderHandle*>(object.native)->GetFunction(pointer(input),&size);
-            }
+            if (object.native) throw std::runtime_error("Unexpected pipeline wrapper");
+            if (method==86) size/=sizeof(D3DVERTEXELEMENT9);
+            auto hr=backendProgramData(object.pipeline,pointer(input),&size);
+            if (method==86) size*=sizeof(D3DVERTEXELEMENT9);
             if (FAILED(hr) || size!=bytes || std::memcmp(pointer(input),source,bytes))
                 throw std::runtime_error("Pipeline readback changed original bytes");
             const auto before=rt::filtered;
@@ -956,12 +941,14 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             throw std::runtime_error("Missing restored texture");
         const auto restored=guest[out/4];
         auto& bound=objects.at(restored);
-        auto* view=static_cast<TextureHandle*>(bound.native);
+        if (bound.native) throw std::runtime_error("Unexpected texture wrapper");
+        auto* view=backendAcquireTexture(backendRetain(bound.texture));
         if (bound.kind!=(cube ? Kind::Cube : Kind::Texture) || bound.texture!=storage ||
             !bound.compressed.texture || bound.compressed.texture->bytes(face,1)[0]!=73 ||
             view->GetLOD()!=1 || view->GetAutoGenFilterType()!=D3DTEXF_POINT ||
             call(2,64,handle,15,out) || guest[out/4]!=restored || bound.references!=2)
             throw std::runtime_error("Texture slot identity, settings or compressed mip lost");
+        view->release();
         bound.references-=2;
         rt::retireQueued(restored);
         call(2,65,handle,15,0);
@@ -970,6 +957,40 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             throw std::runtime_error("Unbound texture retained storage");
     }
     std::puts("[Metal check] FIFO 2D and cube slots restored DXT, mip settings and identity after release");
+    // Exercise the player path without constructing a compatibility texture.
+    // The guest can retain a single face/mip beyond its last parent reference.
+    for (bool cube:{false,true}) {
+        const uint32_t imageArgs[]={handle,8,8,2,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,out,0};
+        const uint32_t cubeArgs[]={handle,8,2,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,out,0};
+        if (createGuestImage(device,cube ? cubeArgs : imageArgs,cube))
+            throw std::runtime_error("Native image allocation failed");
+        const auto parent=guest[out/4];
+        auto& image=objects.at(parent);
+        std::weak_ptr<void> owner=image.owner;
+        const uint32_t face=cube ? 5 : 0;
+        const uint32_t args[]={parent,cube ? face : 1,cube ? 1 : out,out};
+        auto query=[&] { return querySurfaceObject(cube ? 4 : 3,18,image,args); };
+        if (image.native || !image.texture || owner.expired() || query())
+            throw std::runtime_error("Native image view creation failed");
+        const auto child=guest[out/4];
+        auto& view=objects.at(child);
+        if (view.native || !view.owner || view.pixels.face!=face || view.pixels.level!=1 ||
+            view.pixels.storage!=image.pixels.storage || query() || guest[out/4]!=child ||
+            view.references!=2 || image.children!=1)
+            throw std::runtime_error("Mip alias or parent reference mismatch");
+        const auto mapped=allocateGuest(8);
+        if (mapGuestPixels(parent,image.kind,face,1,mapped,nullptr,D3DLOCK_DISCARD))
+            throw std::runtime_error("Native image mapping failed");
+        write(guest[mapped/4+1],0xff336699);
+        if (finishPixels(parent,face*32+1) || releaseGuest(parent) || owner.expired() ||
+            lockSurface(child,mapped,nullptr,D3DLOCK_READONLY) ||
+            guest[guest[mapped/4+1]/4]!=0xff336699 || finishPixels(child,0))
+            throw std::runtime_error("Surface lost parent pixels after release");
+        if (releaseGuest(child)!=1 || releaseGuest(child) || !owner.expired() ||
+            objects.count(parent) || objects.count(child))
+            throw std::runtime_error("Retired mip retained its image");
+    }
+    std::puts("[Metal check] Native 2D and cube mip aliases, readback and parent retirement passed");
     {
         SurfaceHandle *back=nullptr,*depth=nullptr,*face=nullptr,*temporary=nullptr;
         CubeHandle* cube=nullptr;
@@ -998,7 +1019,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             for (const bool isDepth:{false,true}) {
                 const auto status=isDepth ? call(2,40,handle,out) : call(2,38,handle,0,out);
                 const auto h=guest[out/4];
-                if (status || !h || objects.at(h).surface!=(isDepth ? depthStorage : colorStorage) ||
+                if (status || !h || objects.at(h).native || objects.at(h).surface!=(isDepth ? depthStorage : colorStorage) ||
                     objects.at(h).references!=1)
                     throw std::runtime_error("Native target query lost storage or retained a guest reference");
                 releaseGuest(h);
@@ -1135,10 +1156,10 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         stage->UnlockRect();
         std::vector<uint8_t> bmp;
         const fo2guest::BitmapRect crop{1,1,4,5};
-        if (FAILED(encodeGameBitmap(stage,&crop,bmp)) || bmp.size()!=54+4*3*4 ||
+        if (FAILED(encodeGameBitmap(backendSurface(stage),&crop,bmp)) || bmp.size()!=54+4*3*4 ||
             bmp[56]!=0 || bmp[54+3*12+2]!=255 || bmp[54+3*12+10]!=0)
             throw std::runtime_error("Cropped guest screenshot mismatch");
-        if (FAILED(captureGameFrame(device,stage)) || FAILED(encodeGameBitmap(stage,nullptr,bmp)) ||
+        if (FAILED(captureGameFrame(device,backendSurface(stage))) || FAILED(encodeGameBitmap(backendSurface(stage),nullptr,bmp)) ||
             bmp.size()!=54+16*16*4)
             throw std::runtime_error("Full guest screenshot readback failed");
         std::puts("[Metal check] Native full and cropped guest BMP readback passed");
@@ -1247,7 +1268,7 @@ int fo2CheckMetalBridgeResetCPU(){
                 throw std::runtime_error("Native index buffer creation failed");
             const auto handle=*static_cast<uint32_t*>(pointer(out));
             const auto& object=objects.at(handle);
-            std::weak_ptr<BackendGeometry> lifetime=object.geometry;
+            std::weak_ptr<void> lifetime=object.owner;
             if (object.native || !object.geometry || object.geometry->indexBytes!=4 ||
                 rt::bufferShadows.at(handle).guest)
                 throw std::runtime_error("Premature dynamic buffer mirror");
@@ -1278,7 +1299,7 @@ int fo2CheckMetalBridgeResetCPU(){
             auto& o=objects.at(handle);
             if(o.native || !o.geometry || o.geometry->indexBytes!=(index ? 2u : 0u))
                 throw std::runtime_error("Missing native geometry binding");
-            std::weak_ptr<BackendGeometry> lifetime=o.geometry;
+            std::weak_ptr<void> lifetime=o.owner;
             auto storage=o.geometry->data;
             uint8_t bytes[]={1,2,3,4};
             rt::enabled=true;
@@ -1377,10 +1398,7 @@ bool transferStartupSurface(uint32_t address, uint32_t format, std::vector<uint8
         if (FAILED(result)) return;
         auto& lock = resourceLocks.at(lockKey(address, 0));
         std::memcpy(pointer(lock.guest), bytes.data(), blocks.size());
-        copyLockBack(address, 0);
-        auto* surface = static_cast<SurfaceHandle*>(objects.at(address).native);
-        success = SUCCEEDED(surface->UnlockRect());
-        releaseLock(address, 0);
+        success = SUCCEEDED(finishPixels(address,0));
     });
     return success;
 }
@@ -1444,7 +1462,7 @@ fo2guest::SurfaceInfo guestSurfaceInfo(uint32_t handle) {
     auto it=objects.find(handle);
     if (it==objects.end() || it->second.kind!=Kind::Surface) return {};
     D3DSURFACE_DESC desc{};
-    if (FAILED(static_cast<SurfaceHandle*>(it->second.native)->GetDesc(&desc))) return {};
+    if (FAILED(backendDescribe(it->second.pixels,&desc))) return {};
     describeOriginal(handle,&desc);
     return {desc.Width,desc.Height,uint32_t(desc.Format)};
 }
@@ -1476,7 +1494,7 @@ uint32_t guestSurfaceBitmap(uint32_t handle,const fo2guest::BitmapRect* crop,std
         auto it=objects.find(handle);
         if (it==objects.end() || it->second.kind!=Kind::Surface || resourceLocks.count(lockKey(handle,0)))
             return D3DERR_INVALIDCALL;
-        return encodeGameBitmap(static_cast<SurfaceHandle*>(it->second.native),crop,out);
+        return encodeGameBitmap(it->second.surface,crop,out);
     });
 }
 
@@ -1487,14 +1505,6 @@ uint32_t fo2SetupWords(uint32_t handle,uint32_t table,uint32_t method) {
     if (!obj || !obj->references || obj->descriptor!=table) return 0;
     if (method==60 && !sceneDeviceCurrent(handle,true)) return 0;
     return fo2guest::setupWords(uint32_t(obj->kind),method);
-}
-
-template<class Shader> static uint32_t shaderInfo(Shader* shader,uint32_t method,const uint32_t* args) {
-    if (method==4) return shader->GetFunction(pointer(args[1]),static_cast<UINT*>(pointer(args[2])));
-    DeviceHandle* device=nullptr;
-    auto status=shader->GetDevice(args[1] ? &device : nullptr);
-    if (args[1]) write(args[1],SUCCEEDED(status) ? wrap(device,Kind::Device) : 0);
-    return status;
 }
 
 uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
@@ -1512,10 +1522,16 @@ uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
         }
         return status;
     }
-    if (obj.kind==Kind::VertexShader)
-        return shaderInfo(static_cast<VertexShaderHandle*>(obj.native),method,args);
-    if (obj.kind==Kind::PixelShader)
-        return shaderInfo(static_cast<PixelShaderHandle*>(obj.native),method,args);
+    if (obj.kind==Kind::VertexShader || obj.kind==Kind::PixelShader) {
+        if (method==4) return backendProgramData(obj.pipeline,pointer(args[1]),static_cast<UINT*>(pointer(args[2])));
+        std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+        auto device=objects.find(rt::deviceHandle);
+        if (!args[1] || device==objects.end() || device->second.kind!=Kind::Device ||
+            device->second.serial!=rt::deviceSerial) return D3DERR_INVALIDCALL;
+        ++device->second.references;
+        write(args[1],rt::deviceHandle);
+        return D3D_OK;
+    }
     auto* device=static_cast<DeviceHandle*>(obj.native);
     switch (method) {
     case 4:return device->GetAvailableTextureMem();
@@ -1530,7 +1546,7 @@ uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
     }
     case 70:return device->ValidateDevice(static_cast<DWORD*>(pointer(args[1])));
     case 86:case 91:case 106:
-        return orderedResource([&]{return createGuestProgram(device,method,args);});
+        return orderedResource([&]{return createGuestProgram(method,args);});
     default:throw std::logic_error("Invalid device setup operation");
     }
 }
@@ -1588,19 +1604,19 @@ uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args) {
             handled=true;
         }
     } else if (method==13 && (kind==3 || kind==4)) {
-        status=static_cast<TextureHandle*>(obj->native)->GetLevelCount();
+        status=backendImage(obj->texture)->levels;
         ++stats.queries;
         handled=true;
     } else if (method==13 || method==14) {
         handled=rt::surfaceLockAsync(method,args,&count,&status);
         if (!handled) {
-            status=orderedResource([&]{return guestImageLock(Kind::Surface,obj->native,method,args);});
+            status=orderedResource([&]{return guestImageLock(Kind::Surface,method,args);});
             handled=true;
         }
         ++stats.locks;
     } else {
         std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-        status=querySurfaceObject(kind,method,obj->native,args);
+        status=querySurfaceObject(kind,method,*obj,args);
         handled=true;
         ++(method==18 ? stats.levels : stats.queries);
     }
@@ -1635,7 +1651,7 @@ uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,b
         rt::dropSurfaceShadows(args[0]);
         handled=rt::textureLockAsync(method,args,&count,&status);
         if (!handled) {
-            status=orderedResource([&]{return guestImageLock(Kind::Texture,obj->native,method,args);});
+            status=orderedResource([&]{return guestImageLock(Kind::Texture,method,args);});
             handled=true;
         }
         ++(method==19 ? stats.rects : stats.uploads);
@@ -1644,8 +1660,7 @@ uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,b
         if (method==23 || method==25) {
             auto* device=static_cast<DeviceHandle*>(obj->native);
             if (method==25 || !rt::createTextureAsync(device,args,&count,&status)) {
-                status=orderedResource([&]{return method==25 ? createGuestCube(device,args)
-                                                             : createGuestTexture(device,args);});
+                status=orderedResource([&]{return createGuestImage(device,args,method==25);});
             }
             ++stats.textures;
             handled=true;
@@ -1681,8 +1696,8 @@ uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words
     if ((*words=fo2guest::setupWords(kind,method))) return fo2SubmitSetup(method,args);
     if ((*words=fo2guest::surfaceWords(kind,method))) {
         if (kind==2 && method!=38 && method!=40) return finishResource(kind,method,args);
-        if (kind==5) return orderedResource([&]{return guestImageLock(Kind::Surface,obj->native,method,args);});
-        if (method==13) return static_cast<TextureHandle*>(obj->native)->GetLevelCount();
+        if (kind==5) return orderedResource([&]{return guestImageLock(Kind::Surface,method,args);});
+        if (method==13) return backendImage(obj->texture)->levels;
         auto* device=static_cast<DeviceHandle*>(obj->native);
         result=orderedResource([&]{return queryGuestTarget(device,method,args);});
         if (result==D3D_OK) rt::noteSurfaceQuery(method,args);
@@ -1696,11 +1711,11 @@ uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words
     if (kind==2 && (method==23 || method==25)) {
         *words=fo2guest::resourceWords(method);
         auto* device=static_cast<DeviceHandle*>(obj->native);
-        return orderedResource([&]{return method==25 ? createGuestCube(device,args) : createGuestTexture(device,args);});
+        return orderedResource([&]{return createGuestImage(device,args,method==25);});
     }
     if (kind==3 && (method==19 || method==20)) {
         *words=fo2guest::resourceWords(method);
-        return orderedResource([&]{return guestImageLock(Kind::Texture,obj->native,method,args);});
+        return orderedResource([&]{return guestImageLock(Kind::Texture,method,args);});
     }
     if (kind==4 && (method==19 || method==20)) {
         *words=method==19 ? 6 : 3;
@@ -1708,10 +1723,7 @@ uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words
         return orderedResource([&]{
             if (method==19) return lockCube(args[0],args[1],args[2],args[3],static_cast<const RECT*>(pointer(args[4])),args[5]);
             auto sub=args[1]*32+args[2];
-            copyLockBack(args[0],sub);
-            auto status=static_cast<CubeHandle*>(obj->native)->UnlockRect(D3DCUBEMAP_FACES(args[1]),args[2]);
-            releaseLock(args[0],sub);
-            return status;
+            return finishPixels(args[0],sub);
         });
     }
     if (kind==2 && method==33) {
@@ -1723,7 +1735,7 @@ uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words
             if (it==objects.end() || it->second.kind!=Kind::Surface || resourceLocks.count(lockKey(args[2],0)))
                 return D3DERR_INVALIDCALL;
             return captureGameFrame(static_cast<DeviceHandle*>(obj->native),
-                                    static_cast<SurfaceHandle*>(it->second.native));
+                                    it->second.surface);
         });
     }
     if (kind==2 && method==3) {

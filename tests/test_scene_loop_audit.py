@@ -6,10 +6,19 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from scene_loop_audit import check_projections, summarize, two_pass_ranges
+from scene_loop_audit import check_projections, native_storage, summarize, two_pass_ranges
 
 
 class LoopAuditTest(unittest.TestCase):
+    def test_native_storage(self):
+        row = ('[FO2 STORAGE] textures=72 cubes=3 surfaces=23 programs=0 layouts=44 '
+               'blocks=0 geometry=6 legacy=0\n')
+        self.assertEqual(native_storage(row)['textures'], 72)
+        self.assertIsNone(native_storage(''))
+        self.assertIsNone(native_storage(row.replace('legacy=0', 'legacy=1') + row))
+        self.assertIsNone(native_storage(row.replace('surfaces=23', 'surfaces=0')))
+        self.assertIsNone(native_storage(row.replace('legacy=0', '')))
+
     def test_extra_projection_is_counted(self):
         log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1000
 [FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=6 result=queued count=960

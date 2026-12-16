@@ -430,7 +430,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
     if audit_loops:
-        from scene_loop_audit import check_projections, summarize as summarize_loops, two_pass_ranges
+        from scene_loop_audit import check_projections, native_storage, summarize as summarize_loops, two_pass_ranges
         loops = summarize_loops(text)
         two_pass = loops['loops'].get('two_pass', {})
         programs = two_pass_ranges(loops)
@@ -448,6 +448,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 groups = re.findall(r'\[FO2 SORT\].*? direct=(\d+) fallback=(\d+)', text)
                 checks['host groups'] = bool(groups and len(groups) == len(sorts) and
                                              int(groups[-1][0]) and all(f == '0' for _, f in groups))
+            storage = native_storage(text)
+            checks['native resource ownership'] = storage is not None
+            print(f'{name}: storage={storage}', flush=True)
             routes = loops['group_routes']
             print(f"{name}: packed groups {dict(routes)}", flush=True)
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==

@@ -97,7 +97,7 @@ uint64_t filtered=0;
 // GetViewport (Alien Shooter 2: ~26 a frame) answered from the last viewport set or read, without a synchronous
 // call. Unknown after SetRenderTarget (which resets it), a state-block Apply and any other synchronous call.
 D3DVIEWPORT9 viewportShadow{};bool viewportKnown=false;
-std::unordered_map<uint32_t,GraphicsObject*> plainSurfaces;   // CreateOffscreenPlainSurface handle -> native (surfaceLockAsync)
+std::unordered_map<uint32_t,const void*> plainSurfaces;   // CreateOffscreenPlainSurface handle -> native (surfaceLockAsync)
 // State blocks and the viewport: which blocks hold one (CreateStateBlock(ALL), or a SetViewport recorded
 // between Begin/EndStateBlock) and the value their Capture took, so Apply keeps the shadow known.
 struct BlockViewport {bool has=false,known=false;D3DVIEWPORT9 value{};};
@@ -262,12 +262,12 @@ void push(const Cmd& c,bool urgent=false) {
 }
 // Transfer the handle's single owner to the FIFO after its last use.
 void retireQueued(uint32_t handle){
-    retireGuestObject(handle,[](GraphicsObject* native,std::shared_ptr<BackendGeometry> storage){
+    retireGuestObject(handle,[](GraphicsObject* native,std::shared_ptr<void> storage){
         Cmd c{};c.op=OpRelease;
         if (storage) {
             // Previous commands borrow the storage. The arena outlives this
             // command, including a drain on arena rollover.
-            using Owner=std::shared_ptr<BackendGeometry>;
+            using Owner=std::shared_ptr<void>;
             c.obj=new(allocateData(sizeof(Owner))) Owner(std::move(storage));
             c.retire=[](void* owner){static_cast<Owner*>(owner)->~Owner();};
         } else {
@@ -575,7 +575,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
         BufferShadow sh;sh.size=size;sh.dynamic=o->geometry->dynamic && size && size<=(4u<<20);
         if(sh.dynamic){
             sh.guest=allocateGuest(size);if(!sh.guest)return false;
-            readBufferShadow(o->geometry.get(),pointer(sh.guest),size);
+            readBufferShadow(o->geometry,pointer(sh.guest),size);
             sh.written.include(0,size);
         }
         it=bufferShadows.emplace(args[0],sh).first;
@@ -598,7 +598,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
         if(!off&&relocks&&sh.touched&&!sh.locked&&!sh.temp&&sh.size&&sh.size<=(4u<<20)&&args[3]){
             sh.guest=allocateGuest(sh.size);
             if(sh.guest){
-                readBufferShadow(o->geometry.get(),pointer(sh.guest),sh.size);
+                readBufferShadow(o->geometry,pointer(sh.guest),sh.size);
                 sh.written.include(0,sh.size);
                 sh.dynamic=true;
                 return lockBufferAsync(kind,args,count,result);
@@ -627,7 +627,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
             return false;
         }
         if (sh.touched && !(args[4]&D3DLOCK_DISCARD)) {
-            readBufferShadow(o->geometry.get(),pointer(sh.guest),sh.size);
+            readBufferShadow(o->geometry,pointer(sh.guest),sh.size);
             sh.written.include(0,sh.size);
         } else std::memset(pointer(sh.guest),0,sh.size);
     }
@@ -666,8 +666,8 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
         Object* o=cachedObject(args[0]);
         if(o) {
             auto* src=pointer(sh.temp);
-            auto pin=trackGeometry(args[0],o->geometry.get(),sh.offset,src,sh.lockSize,sh.flags&D3DLOCK_DISCARD);
-            queueBufferUpload(o->geometry.get(),sh,src,std::move(pin));
+            auto pin=trackGeometry(args[0],o->geometry,sh.offset,src,sh.lockSize,sh.flags&D3DLOCK_DISCARD);
+            queueBufferUpload(o->geometry,sh,src,std::move(pin));
         }
         freeGuest(sh.temp);sh.temp=0;return true;
     }
@@ -678,7 +678,7 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
     Object* o=cachedObject(args[0]);if(!o)return true;
     if (fo2scene::tracking()) fo2scene::resources.upload(args[0],kind==7,sh.size,sh.offset,
         pointer(sh.guest+sh.offset),sh.lockSize,sh.flags&D3DLOCK_DISCARD,true);
-    queueBufferUpload(o->geometry.get(),sh,pointer(sh.guest+sh.offset));return true;
+    queueBufferUpload(o->geometry,sh,pointer(sh.guest+sh.offset));return true;
 }
 // Texture uploads (streamed world textures while driving): LockRect/UnlockRect of a whole level that was
 // never locked before (or is locked with DISCARD) no longer wait for the render thread. Lock hands out a
@@ -717,7 +717,7 @@ bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
         TexLock L;CompressedTexture* ct=o->compressed.texture.get();
         if(ct){if(level>=ct->levels||ct->faces!=1)return false;L.pitch=ct->pitch(level);L.rows=(ct->mipHeight(level)+3)/4;L.rowBytes=L.pitch;}
         else{
-            D3DSURFACE_DESC d{};if(FAILED(static_cast<ImageHandle*>(o->native)->GetLevelDesc(level,&d)))return false;
+            D3DSURFACE_DESC d{};if(FAILED(backendDescribe({o->pixels.storage,0,level},&d)))return false;
             if(d.Pool==D3DPOOL_DEFAULT||(d.Usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)))return false;
             try{L.rowBytes=rowBytes(d.Format,d.Width);}catch(...){return false;}
             L.rows=blockCompressed(d.Format)?(d.Height+3)/4:d.Height;L.pitch=(L.rowBytes+3)&~3u;
@@ -748,11 +748,11 @@ bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
 // (UpdateSurface ... ColorFill), Reset, and a lock of the owning texture. A copy belongs to one native surface:
 // a handle reused by another object is caught there (the campaign creates and frees textures by the thousand,
 // so a global epoch would refill every copy every frame). FO2_ASYNC_SURFACE_LOCKS=0: the synchronous path.
-struct SurfaceShadow {uint32_t guest=0,pitch=0,rows=0,rowBytes=0,bpp=0,flags=0,parent=0,serial=0;GraphicsObject* native=nullptr;bool locked=false,stale=false;fo2render::PixelTarget pixels;};
+struct SurfaceShadow {uint32_t guest=0,pitch=0,rows=0,rowBytes=0,bpp=0,flags=0,parent=0,serial=0;const void* native=nullptr;bool locked=false,stale=false;fo2render::PixelTarget pixels;};
 std::unordered_map<uint32_t,SurfaceShadow> surfaceShadows;
 // Both allocators can reuse their addresses; object serial distinguishes lifetimes.
 bool surfaceShadowMatches(const SurfaceShadow& shadow,const Object* object){
-    return object&&object->kind==Kind::Surface&&shadow.native==object->native&&shadow.serial==object->serial;
+    return object&&object->kind==Kind::Surface&&shadow.native==object->identity()&&shadow.serial==object->serial;
 }
 void dropSurfaceShadows(uint32_t parent=0){   // 0: all of them
     for(auto it=surfaceShadows.begin();it!=surfaceShadows.end();){
@@ -779,9 +779,9 @@ bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
         auto plain=plainSurfaces.find(args[0]);
         if(plain!=plainSurfaces.end()){
             Object* o=cachedObject(args[0]);
-            if(o && o->kind==Kind::Surface && o->native==plain->second){
+            if(o && o->kind==Kind::Surface && o->identity()==plain->second){
                 std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-                *count=1;*result=guestImageLock(Kind::Surface,o->native,method,args);
+                *count=1;*result=guestImageLock(Kind::Surface,method,args);
                 return true;
             }
             plainSurfaces.erase(plain);
@@ -812,8 +812,7 @@ bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
     if(found==surfaceShadows.end()){
         Object* o=self;if(!o||o->kind!=Kind::Surface||!o->parent||o->compressed.texture)return false;
         Object* parent=cachedObject(o->parent);if(!parent||parent->compressed.texture)return false;
-        auto native=static_cast<SurfaceHandle*>(o->native);
-        D3DSURFACE_DESC d{};if(FAILED(native->GetDesc(&d))||d.Usage||blockCompressed(d.Format))return false;
+        D3DSURFACE_DESC d{};if(FAILED(backendDescribe(o->pixels,&d))||d.Usage||blockCompressed(d.Format))return false;
         SurfaceShadow s;
         try{s.rowBytes=rowBytes(d.Format,d.Width);}catch(...){return false;}
         s.bpp=s.rowBytes/d.Width;s.pitch=(s.rowBytes+3)&~3u;s.rows=d.Height;
@@ -823,7 +822,7 @@ bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
         s.pixels=o->pixels;
         runOnRenderThread([&]{ok=s.pixels.read(dst,bytes,s.pitch);});
         if(!ok){freeGuest(s.guest);return false;}
-        s.native=o->native;s.parent=o->parent;s.serial=o->serial;found=surfaceShadows.emplace(args[0],s).first;
+        s.native=o->identity();s.parent=o->parent;s.serial=o->serial;found=surfaceShadows.emplace(args[0],s).first;
     }
     SurfaceShadow& s=found->second;if(s.locked)return false;
     uint32_t offset=0;
@@ -866,16 +865,16 @@ bool createTextureAsync(GraphicsObject* deviceObject,const uint32_t* args,uint32
     if(!asyncTexturesOn()||sharedHandle||!outTexture||!width||!height||(usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)))return false;
     // This path decodes DXT uploads on the CPU and uses an RGBA texture.
     const D3DFORMAT nativeFormat=compressedFormat(requestedFormat)?D3DFMT_A8B8G8R8:requestedFormat;
-    auto device=static_cast<DeviceHandle*>(deviceObject);ImageHandle* texture=nullptr;
+    auto device=static_cast<DeviceHandle*>(deviceObject);
     static const bool eager=std::getenv("FO2_EAGER_TEXTURES")!=nullptr;
     const auto init=eager || nativeFormat==requestedFormat ? TextureInit::Full :
                     pendingBlockChain ? TextureInit::BlockChain : TextureInit::DecodedDXT;
-    const HRESULT status=backendCreateTexture(device,width,height,levels,usage,nativeFormat,pool,&texture,init);
-    if(FAILED(status)||!texture)return false;
-    const uint32_t handle=wrap(texture,Kind::Texture);
+    auto texture=backendAllocateTexture(device,width,height,levels,1,usage,nativeFormat,pool,init);
+    const uint32_t handle=publishTexture(texture);
+    if (!handle) return false;
     if(nativeFormat!=requestedFormat){
         std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-        setCompressedTexture(objects.at(handle),std::make_shared<CompressedTexture>(requestedFormat,width,height,texture->GetLevelCount(),1));
+        setCompressedTexture(objects.at(handle),std::make_shared<CompressedTexture>(requestedFormat,width,height,backendImage(texture.get())->levels,1));
     }
     write(outTexture,handle);*count=9;*result=D3D_OK;++statAsyncTextureCreates;return true;
 }
@@ -1038,7 +1037,7 @@ inline bool submitGeometry(bool index,uint32_t slot,uint32_t handle,uint32_t off
     auto* entry=cachedObject(handle);
     if (handle && (!entry || !entry->geometry ||
         entry->kind!=(index ? Kind::IndexBuffer : Kind::VertexBuffer))) return false;
-    auto storage=entry ? entry->geometry : nullptr;
+    auto storage=entry ? std::static_pointer_cast<BackendGeometry>(entry->owner) : nullptr;
     if (!recordingBlock && (index ? bindings.redundantIndices(storage)
                                  : bindings.redundantStream(slot,storage,offset,stride))) {
         ++filtered;
@@ -1303,8 +1302,8 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
             write(args[3],binding.offset);
             write(args[4],binding.stride);
         }
-        if (read.field==F::Texture) write(out,wrapTexture(backendAcquireTexture(binding.texture)));
-        else if (pipeline) write(out,wrap(backendAcquirePipeline(binding.pipeline),kind));
+        if (read.field==F::Texture) write(out,publishTexture(std::move(binding.texture)));
+        else if (pipeline) write(out,publishProgram(std::move(binding.pipeline)));
         else write(out,publishGeometry(std::move(binding.geometry)));
         return true;
     }
@@ -1363,9 +1362,9 @@ bool queueBlock(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* r
         c.detail=uint16_t(A::Begin);
         recordingBlock=true;recorded={};
     }else{
-        auto* block=backendReserveBlock(static_cast<DeviceHandle*>(deviceNative));
-        c.snapshot=backendSnapshot(block);
-        const auto handle=wrap(block,Kind::StateBlock);
+        auto block=backendAllocateSnapshot(static_cast<DeviceHandle*>(deviceNative));
+        c.snapshot=block.get();
+        const auto handle=publishSnapshot(std::move(block));
         if(finish){
             c.detail=uint16_t(A::Finish);
             recordingBlock=false;
@@ -1420,7 +1419,7 @@ bool queueSurfaceDevice(uint32_t method,const uint32_t* args,uint32_t* count,uin
             if (!obj || obj->kind!=Kind::Device) return false;
             std::lock_guard<std::recursive_mutex> lock(objectsMutex);
             *count=7;*result=createPlainSurface(static_cast<DeviceHandle*>(obj->native),args);
-            if(*result==D3D_OK&&args[5]){const uint32_t h=*static_cast<const uint32_t*>(pointer(args[5]));if(Object* o=cachedObject(h))plainSurfaces[h]=o->native;}
+            if(*result==D3D_OK&&args[5]){const uint32_t h=*static_cast<const uint32_t*>(pointer(args[5]));if(Object* o=cachedObject(h))plainSurfaces[h]=o->identity();}
             return true;}
         return queueSurfaceTransfer(method,args,count,result);
     }
@@ -1431,7 +1430,7 @@ bool queueSurfaceDevice(uint32_t method,const uint32_t* args,uint32_t* count,uin
         const auto out=args[depth ? 1 : 2];
         if (!binding.known || !out) return false;
         *count=depth ? 2 : 3;
-        const auto handle=wrap(backendAcquireSurface(binding.storage),Kind::Surface);
+        const auto handle=publishSurface(binding.storage);
         write(out,handle);
         if (depth) retainInitialDepthDescriptor(out,handle);
         *result=handle ? D3D_OK : D3DERR_NOTFOUND;
@@ -1491,6 +1490,12 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 REFS] added=%u released=%u shortcut=%u finalRelease=%u\n",
                      referenceStats.added,referenceStats.released,referenceStats.shortcut,referenceStats.finalRelease);
         referenceStats={};
+        if (std::getenv("FO2_AUDIT_LOOPS")) {
+            std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+            const auto& a=storageAudit;
+            std::fprintf(stderr,"[FO2 STORAGE] textures=%u cubes=%u surfaces=%u programs=%u layouts=%u blocks=%u geometry=%u legacy=%u\n",
+                         a.textures,a.cubes,a.surfaces,a.programs,a.layouts,a.blocks,a.geometry,a.legacy);
+        }
         std::fprintf(stderr,"[FO2 RESOURCES] buffers=%u textures=%u locks=%u unlocks=%u rects=%u uploads=%u slow=%u openRects=%zu groupWrites=%u\n",
                      resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
                      resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites);
@@ -1578,7 +1583,7 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
     // ImageHandle::GetLevelCount (~1 a race frame in FlatOut 2): fixed when the texture was created.
     if(kind==3&&method==13&&asyncTargetsOn()){
         Object* o=cachedObject(args[0]);
-        if(o&&o->kind==Kind::Texture){*count=1;*result=static_cast<ImageHandle*>(o->native)->GetLevelCount();return true;}
+        if(o&&o->kind==Kind::Texture){*count=1;*result=backendImage(o->texture)->levels;return true;}
     }
     if(kind==2){
         if (!rememberDevice(args[0])) return false;
@@ -1610,7 +1615,7 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
         if (!obj || uint32_t(obj->kind)!=kind) return false;
         std::lock_guard<std::recursive_mutex> lock(objectsMutex);
         *count=fo2guest::surfaceWords(kind,method);
-        *result=querySurfaceObject(kind,method,obj->native,args);
+        *result=querySurfaceObject(kind,method,*obj,args);
         return true;
     }
     if(kind==5&&(method==13||method==14))return surfaceLockAsync(method,args,count,result);
