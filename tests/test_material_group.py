@@ -10,10 +10,53 @@ class MaterialGroupTest(unittest.TestCase):
     def test_pass_order_and_world_cache(self):
         source = r'''
 #include "runtime/guest/material_group.h"
+#include "runtime/guest/group_geometry.h"
 #include <cassert>
 #include <map>
 #include <cstring>
 int main() {
+    uint32_t mesh[13]={0,77,0,0,24,4,2u<<16|6,8u<<16|6,7u<<16|3,2000,3000,0,0};
+    uint32_t stream[10]={};
+    stream[7]=24;
+    stream[9]=101;
+    uint32_t index=102;
+    auto load=[&](uint32_t a,void* out,size_t size) {
+        if (a==1000 && size==sizeof mesh) std::memcpy(out,mesh,size);
+        else if (a==2000 && size==sizeof stream) std::memcpy(out,stream,size);
+        else if (a==3028 && size==4) std::memcpy(out,&index,size);
+        else return false;
+        return true;
+    };
+    fo2guest::GroupGeometry g;
+    assert(g.prepare(1000,load) && g.stream==101 && g.indices==102 && g.tint==77);
+    assert(g.range.indexed && g.range.start==7 && g.range.base==8 &&
+           g.range.minimum==3 && g.range.vertices==6 && g.range.triangles==2);
+    mesh[2]=0x4000;
+    mesh[11]=4000;
+    assert(!g.prepare(1000,load));
+    mesh[2]=0;
+    mesh[10]=0;
+    assert(!g.prepare(1000,load));
+    mesh[7]=8u<<16;
+    mesh[5]=5;
+    assert(g.prepare(1000,load) && !g.indices && !g.range.indexed &&
+           g.range.start==8 && g.range.strip && !g.range.base);
+    mesh[9]=0;
+    assert(g.prepare(1000,load) && g.vertexData==4000 && g.vertexBytes==144);
+    mesh[7]|=4;
+    mesh[12]=5000;
+    assert(g.prepare(1000,load) && g.indexData==5000 && g.indexBytes==8);
+    mesh[11]=0;
+    assert(!g.prepare(1000,load));
+    fo2guest::GroupRing ring{32};
+    assert(ring.reserve(256,16,24,48) && ring.offset==48 && ring.first==2 &&
+           ring.remaining==208 && ring.available==8);
+    ring.offset=240;
+    assert(ring.reserve(256,24,24,48) && ring.offset==0 && ring.first==0);
+    ring.offset=254;
+    assert(ring.reserve(256,2,2,2) && ring.first==127);
+    assert(!ring.reserve(256,2,2,257) && !ring.reserve(256,2,2,7));
+    assert(!ring.reserve(256,2,0,2));
     fo2scene::Frame frame;
     frame.batches.push_back({4,55,0,3});
     frame.instances={{1,0,1,{},7},{2,0,0x10000,{},7},{3,0,0,{},0}};

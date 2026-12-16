@@ -1720,7 +1720,7 @@ uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& ban
         rt::registerProbe.bank=bank;
     } else {
         // The guest can still observe its scratch block after the call.
-        if (bank.source!=Source::Stunt) std::memcpy(pointer(bank.address),bank.data.data(),bank.count*16);
+        if (bank.address && bank.source!=Source::Stunt) std::memcpy(pointer(bank.address),bank.data.data(),bank.count*16);
         rt::queueParameters(true,bank.first,bank.count,bank.data.data(),rt::commandContext);
     }
     if (bank.source==Source::Stunt) ++stats.stunt;

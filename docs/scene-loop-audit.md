@@ -184,3 +184,50 @@ Stunt retained exactly 776 Static2x, 474 Diffuse and 192 Texture ranges
 per frame. No range was declined. Visual comparisons included the Rocket
 reset, the arena grids and the Stunt start. The runs are not frame-locked
 and the audit does not measure FPS gains.
+
+## Stage 15.4 — direct packed material submission
+
+For the supported groups in slots 4, 6 and 19 the host now handles the
+material setup, texture selection, blend/depth/sampler state, declaration,
+shader parameters, transform changes, geometry binding and draw ranges.
+The shared traversal in `material_group.h` calls a typed sink. The packed
+sink in `group_submission.inc` uses the existing material pack and producer
+FIFO. Transform rows go directly to the FIFO without a guest stack frame.
+The slot 4 program stays explicit. Other groups still resolve their active
+program at submission, including the second traversal.
+
+The guest boundary still reads the sorted list, wrapper type and material
+layout and maintains the engine's binding caches. The resource layer still
+owns the buffers. `group_geometry.h` checks resident ranges and models the
+shared upload cursors. Streaming vertices are aligned when the stride
+changes. Streaming indices use 16-bit units. The first upload after wrap
+discards the previous contents, later uploads append. Both upload types
+use the same queued resource lock and unlock services as other producers.
+Do not reset these cursors between materials.
+
+Unknown wrapper variants, additional material parameters, dirty resident
+vertices and unrecognized upload layouts retain the callback path. The
+decision is made for the complete group before any draw. Once submission
+starts, errors propagate to prevent duplicate rendering. Register reference
+runs intentionally keep the callbacks for comparison.
+
+In an audited player run, inspect `group_routes` in the JSON report.
+Each key combines the queue slot and the submission route. A queued loop
+entry on its own only confirms host traversal. The player check also
+requires direct submission for the observed two-pass and projection
+groups, the reference projection count per frame, no declined ranges and
+the three Stunt reference program counts.
+
+| macOS production | Camera frames | Slot 4 groups | Slot 6 groups | Slot 19 groups |
+| --- | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 1,920 | 16,320 | 0 |
+| Rocket | 1,200 | 19,200 | 4,054 | 1,200 |
+| Impact | 960 | 15,360 | 3,731 | 0 |
+| Derby | 960 | 15,360 | 2,880 | 0 |
+
+All 80,025 measured groups in these slots used direct submission. The
+producer accepted 1,603,402 ranges across those groups. Stunt retained
+the three program counts from 15.2. Captures showed the projected vehicle
+shadows and translucent Rocket after reset. The arena layout and timing
+vary between runs. This sample establishes routing and visual smoke
+coverage only, without device performance measurements.

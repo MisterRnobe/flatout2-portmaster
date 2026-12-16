@@ -435,6 +435,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         print(f"{name}: two-pass groups={two_pass.get('queued', 0)} "
               f"guest={two_pass.get('guest', 0)} ranges={sum(programs.values())}", flush=True)
         if audit_graphics == 'player':
+            routes = loops['group_routes']
+            print(f"{name}: packed groups {dict(routes)}", flush=True)
+            checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==
+                                                 two_pass.get('queued', 0))
+            checks['packed projection groups'] = routes['4/native'] == loops['frames'] * (2 if name == 'stunt' else 16)
+            checks['packed submissions'] = not loops['declined'] and all(k.endswith('/native') for k in routes)
             checks['two-pass groups'] = (two_pass.get('queued', 0) > 0 and
                                          not two_pass.get('guest') and bool(programs))
             if name == 'stunt':

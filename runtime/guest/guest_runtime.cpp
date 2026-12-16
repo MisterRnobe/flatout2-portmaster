@@ -22,6 +22,8 @@
 #include "offcamera_car_scene.h"
 #include "scene_shadows.h"
 #include "material_group.h"
+#include "group_geometry.h"
+static bool submitNativeGroup(const fo2scene::Frame&,uint32_t,bool,bool&);
 #include "scene_pose.h"
 #include "state_update.h"
 #include "../scene/puddle.h"
@@ -3026,6 +3028,9 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
     if (table) qpcStreak=0;
     return table;
 }
+#if defined(__APPLE__)
+#include "group_submission.inc"
+#endif
 #endif
 template<uint32_t Method>void d3dDeviceCallShortcut(){
     uint32_t count=0;const auto args=static_cast<const uint32_t*>(ptr(g_esp+4,36));

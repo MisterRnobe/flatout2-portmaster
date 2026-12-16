@@ -13,6 +13,8 @@ class LoopAuditTest(unittest.TestCase):
     def test_two_pass_slots(self):
         log = """[FO2 LOOP] va=00557320 slot=6 shader=0 family=0 blend=1 result=queued count=120
 [FO2 LOOP] va=00557320 slot=19 shader=0 family=0 blend=1 result=group count=2
+[FO2 GROUP ROUTE] slot=6 route=native count=118
+[FO2 GROUP ROUTE] slot=6 route=geometry count=2
 [FO2 RANGE] scope=6 program=3 accepted=1 count=240
 [FO2 RANGE] scope=19 program=3 accepted=1 count=20
 [FO2 RANGE] scope=21 program=3 accepted=1 count=5
@@ -21,6 +23,7 @@ class LoopAuditTest(unittest.TestCase):
         report = summarize(log)
         self.assertEqual(report['loops']['two_pass'], {'queued': 120, 'guest': 2})
         self.assertEqual(two_pass_ranges(report), {3: 260})
+        self.assertEqual(report['group_routes'], {'6/native': 118, '6/geometry': 2})
 
     def test_outside_callers(self):
         log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=120

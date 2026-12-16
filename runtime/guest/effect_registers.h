@@ -60,6 +60,13 @@ struct EffectRegisters {
             std::memcpy(&dx,data.data()+2,4);
             return true;
         }
+        return prepareTransforms(read,stack);
+    }
+
+    // Packed groups submit the rows directly without a guest stack frame.
+    template<class Read>
+    bool prepareTransforms(Read read,uint32_t stack=0) {
+        source=Source::Transforms;
         Matrix world,view,projection;
         float vectors[8];
         if (stack>UINT32_MAX-159 || !read(0x8e5e80,world.data(),64) ||

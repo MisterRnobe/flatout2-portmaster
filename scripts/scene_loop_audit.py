@@ -14,6 +14,7 @@ RANGE = re.compile(r'\[FO2 RANGE\] scope=(\d+) program=(\d+) accepted=([01]) cou
 WINDOW = re.compile(r'\[FO2 LOOP WINDOW\] id=(\d+) frames=(\d+) calls=(\d+) ranges=(\d+)')
 
 
+ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
 
@@ -38,7 +39,15 @@ def summarize(text, resolve=None):
     pending, draws = Counter(), Counter()
     frames = windows = 0
     callers, chains = Counter(), Counter()
+    routes, pending_routes = Counter(), Counter()
     for line in text.splitlines():
+        if '[FO2 GROUP ROUTE]' in line:
+            row = ROUTE.search(line)
+            if not row:
+                raise ValueError('Malformed group route')
+            slot, route, count = row.groups()
+            pending_routes[f'{slot}/{route}'] += int(count)
+            continue
         if '[FO2 CALLER]' in line:
             row = CALLER.search(line)
             if not row:
@@ -65,6 +74,8 @@ def summarize(text, resolve=None):
                 raise ValueError(f'Incomplete scene loop window {index}')
             if chains and sum(chains.values()) != sum(n for (scope, _, _), n in draws.items() if scope == 21):
                 raise ValueError('Caller count mismatch')
+            routes.update(pending_routes)
+            pending_routes.clear()
             callers.update(chains)
             chains.clear()
             windows += 1
@@ -90,7 +101,7 @@ def summarize(text, resolve=None):
             programs[program] += count
             scopes[scope] += count
             by_scope.setdefault(scope, Counter())[program] += count
-    return dict(callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
+    return dict(group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)

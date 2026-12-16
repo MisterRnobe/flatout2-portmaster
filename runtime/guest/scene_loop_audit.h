@@ -12,6 +12,7 @@ namespace fo2guest {
 struct SceneLoopAudit {
     using Key=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const char*>;
     std::map<Key,unsigned> loops;
+    std::map<std::pair<unsigned,const char*>,unsigned> submissions;
     std::map<std::tuple<uint32_t,uint32_t,bool>,unsigned> ranges;
     using Chain=std::array<uintptr_t,6>;
     std::map<std::tuple<unsigned,uintptr_t,Chain>,unsigned> callers;
@@ -48,6 +49,9 @@ struct SceneLoopAudit {
                 (unsigned long long)chain[4],(unsigned long long)chain[5]);
         }
         callers.clear();
+        for (const auto& [key,count]:submissions)
+            std::fprintf(stderr,"[FO2 GROUP ROUTE] slot=%u route=%s count=%u\n",key.first,key.second,count);
+        submissions.clear();
         for (auto& [key,count]:ranges) {
             auto [scope,program,accepted]=key;
             std::fprintf(stderr,"[FO2 RANGE] scope=%u program=%u accepted=%d count=%u\n",

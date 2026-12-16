@@ -265,6 +265,12 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                 if (twoPass && (g_eax>UINT32_MAX-0x6b || !memory->writable(g_eax+0x14,8) ||
                                 !memory->writable(g_eax+0x68,4))) return;
                 visit.reason="renderer";
+#if defined(__APPLE__)
+                if (submitNativeGroup(groupFrame,c.queues,twoPass,startedGroup)) {
+                    sceneSubmitted=true;
+                    return;
+                }
+#endif
                 auto invoke=[&](uint32_t renderer,uint32_t method,const std::vector<uint32_t>& args) {
                     startedGroup=true;
                     const auto saved=g_ecx;
