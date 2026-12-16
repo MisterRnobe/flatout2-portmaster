@@ -30,6 +30,7 @@ struct BackendSurface {
 };
 
 std::shared_ptr<BackendTexture> backendRetain(BackendTexture*);
+std::shared_ptr<BackendPipelineResource> backendRetain(BackendPipelineResource*);
 std::shared_ptr<BackendGeometry> backendRetain(BackendGeometry*);
 std::shared_ptr<BackendSurface> backendRetain(BackendSurface*);
 void backendApplyState(fo2render::CommandContext*,const fo2render::StateUpdate&);

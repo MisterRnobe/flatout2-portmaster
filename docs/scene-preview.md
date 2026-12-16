@@ -1323,8 +1323,10 @@ checks the data, layout, identity and final release.
 
 ### Texture slots
 
-The 16 sampler slots and saved state blocks retain texture storage for
-both 2D and cube textures. The FIFO borrows the storage pointer until the
+The producer cache, 16 sampler slots and saved state blocks retain texture
+storage for both 2D and cube textures. Material selection and guest setters
+compare the same native texture identities. Restoring a material clears
+only its affected cache entries. The FIFO borrows the storage pointer until the
 ordered release, just as it does for geometry. The draw bindings use the
 image and its render target and depth flags.
 
@@ -1360,10 +1362,16 @@ declarations independently of the guest interfaces. The native vertex
 layout is decoded once at creation. The original declaration, including
 its terminator, stays available for guest reads.
 
-Queries recreate a missing interface over the same storage. They do not
-repeat shader capture or translation. The Metal checks compare the bytes
-returned after guest retirement and exercise state block replay across a
-switch to a fixed vertex format (FVF).
+For texture, shader and declaration queries the producer can return a
+known binding, including an explicit null, without draining the queue.
+It recreates a missing interface over the same storage. Unknown bindings
+still require a read from the consumer. Recording does not update the
+live cache. Applying a state block invalidates it.
+
+The declaration and fixed vertex format (FVF) invalidate each other.
+The Metal checks compare bytes after guest retirement, verify that a
+recreated interface still filters duplicate writes and switch layouts
+in both directions.
 
 ### Surface transfers and texture copies
 
@@ -2301,8 +2309,8 @@ Program storage is created directly from the bounded bytecode ranges in
 the prepared record. The queue borrows those pointers until retirement.
 Live state and saved blocks share ownership. A guest shader query can
 create a compatibility interface over the same storage on demand. The
-producer compares program storage identities for both direct and guest
-setters and invalidates the cache before retirement. A pixel-only pass
+producer retains the bound program storage. Retiring a material or
+an unrelated guest handle leaves the cached identity valid. A pixel-only pass
 explicitly clears the previous vertex program. A pass without texture
 slots owns programs but queues no capture or restore.
 

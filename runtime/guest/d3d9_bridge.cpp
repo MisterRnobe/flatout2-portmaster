@@ -766,7 +766,8 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             --objects.at(original).references;
             rt::retireQueued(original);
             consume();
-            if (call(2,method+2,handle,out) || !guest[out/4])
+            const auto priorReads=rt::stateStats.reads;
+            if (call(2,method+2,handle,out) || !guest[out/4] || rt::stateStats.reads!=priorReads)
                 throw std::runtime_error("Missing restored pipeline interface");
             const auto restored=guest[out/4];
             auto& object=objects.at(restored);
@@ -787,6 +788,21 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             }
             if (FAILED(hr) || size!=bytes || std::memcmp(pointer(input),source,bytes))
                 throw std::runtime_error("Pipeline readback changed original bytes");
+            const auto before=rt::filtered;
+            if (call(2,method+1,handle,restored) || rt::filtered!=before+1)
+                throw std::runtime_error("Recreated pipeline interface forced a redundant bind");
+            if (method==86) {
+                // A fixed layout clears the declaration even if its old wrapper is still live.
+                call(2,89,handle,D3DFVF_XYZ);
+                consume();
+                if (call(2,88,handle,out) || guest[out/4] ||
+                    call(2,90,handle,out) || guest[out/4]!=D3DFVF_XYZ)
+                    throw std::runtime_error("Fixed vertex format kept a stale declaration");
+                call(2,87,handle,restored);
+                consume();
+                if (call(2,90,handle,out) || guest[out/4])
+                    throw std::runtime_error("Restored declaration kept a stale fixed format");
+            }
             object.references-=2;
             rt::retireQueued(restored);
             call(2,method+1,handle,0);
@@ -842,8 +858,13 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             throw std::runtime_error("Replaced texture escaped its pending frame");
         consume();
         pins.clear();
-        if (call(2,64,handle,14,out) || objects.at(guest[out/4]).texture!=storage)
+        const auto textureReads=rt::stateStats.reads;
+        if (call(2,64,handle,14,out) || objects.at(guest[out/4]).texture!=storage ||
+            rt::stateStats.reads!=textureReads)
             throw std::runtime_error("Texture identity changed after material replacement");
+        const auto textureFiltered=rt::filtered;
+        if (call(2,65,handle,14,guest[out/4]) || rt::filtered!=textureFiltered+1)
+            throw std::runtime_error("Guest setter repeated a native texture bind");
         releaseGuest(guest[out/4]);
         call(2,65,handle,14,0);
         call(11,5,saved);
@@ -1690,9 +1711,6 @@ extern "C" void fo2_verify_effect_registers(uint32_t cx,uint32_t dx,uint32_t ax,
 
 void fo2ReleaseMaterialBindings(fo2render::MaterialBindings* saved) {
     if (!rt::running.load()) return backendDestroyMaterialBindings(saved);
-    // Native programs have no guest retirement epoch. Forget borrowed
-    // addresses before the render thread can recycle the storage.
-    if (rt::shadow) rt::shadow->vsValid=rt::shadow->psValid=false;
     rt::Cmd c{};
     c.op=rt::OpRelease;
     c.obj=saved;
@@ -1739,7 +1757,7 @@ void fo2MaterialBindings(uint32_t device,fo2render::MaterialBindings* saved,unsi
     if (restore) {
         // Only these bindings are changed behind the producer's shadow.
         for (unsigned i=0;i<slots;++i) {
-            rt::shadow->texValid[i]=false;
+            rt::shadow->textures[i]={};
             std::fill_n(rt::shadow->ssValid[i]+1,fo2render::materialSamplerKeys,false);
         }
         ++rt::passStats.restores;

@@ -150,6 +150,22 @@ requests, zero slow surface calls and 0.0 queue synchronizations per
 frame. These counters measure guest activity, not GPU allocations or FPS.
 The Metal check verifies native view identity across guest release.
 
+## Native resource comparisons and queries
+
+Texture slots, both shader stages and vertex declarations keep native
+storage in the producer cache. A new guest wrapper for the same storage
+can satisfy a query without changing the state sent to the renderer.
+The guest handle table still uses its retirement counter to validate
+lookups. Raster, texture stage, sampler and vertex format comparisons
+use typed state updates after the guest call has been decoded.
+
+Verified macOS runs covered 4401 race frames across Stunt, Rocket, Derby
+and Impact with zero indirect graphics dispatches and zero strict drops.
+The steady Stunt queue sample was unchanged at 1016 commands, 249
+filtered repeats and 0.0 synchronizations per frame. The benefit of the
+cached queries is covered by the Metal fixture. This race sample had
+no synchronous state reads even before the change.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

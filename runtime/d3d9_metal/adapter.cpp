@@ -3465,6 +3465,25 @@ void requestMetalDiagnosticMark(){
   if(mark)std::printf("[FO2 MARK] requested id=%llu frame=%u elapsed-ms=%.1f\n",(unsigned long long)mark->id,mark->requestedFrame,mark->requestedElapsedMs);
   else std::puts("[FO2 MARK] request coalesced: a capture is already pending");
 }
+std::shared_ptr<BackendPipelineResource> backendRetain(BackendPipelineResource* resource) {
+  if (!resource) return nullptr;
+  if (resource->field==fo2render::StateField::Declaration)
+    return static_cast<fo2metal::DeclarationStorage*>(resource)->shared_from_this();
+  return static_cast<fo2metal::ShaderStorage*>(resource)->shared_from_this();
+}
+GraphicsObject* backendAcquirePipeline(const std::shared_ptr<BackendPipelineResource>& storage) {
+  using F=fo2render::StateField;
+  if (!storage) return nullptr;
+  if (storage->field==F::Declaration)
+    return fo2metal::acquirePipeline<fo2metal::Declaration>(
+        std::static_pointer_cast<fo2metal::DeclarationStorage>(storage));
+  auto shader=std::static_pointer_cast<fo2metal::ShaderStorage>(storage);
+  return storage->field==F::VertexProgram ? fo2metal::acquirePipeline<fo2metal::VertexShader>(shader)
+                                         : fo2metal::acquirePipeline<fo2metal::PixelShader>(shader);
+}
+TextureHandle* backendAcquireTexture(const std::shared_ptr<BackendTexture>& storage) {
+  return fo2metal::acquireTexture(std::static_pointer_cast<fo2metal::TextureData>(storage));
+}
 std::shared_ptr<BackendTexture> backendRetain(BackendTexture* resource) {
   return resource ? static_cast<fo2metal::TextureData*>(resource)->shared_from_this() : nullptr;
 }

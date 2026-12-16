@@ -47,36 +47,48 @@ bool postFailed=false;
 // shaders and textures constantly (~18k state calls per race frame); a shadow of what was last queued
 // drops repeats before they cost a queue slot and render-thread work. The shadow is forgotten at every
 // synchronous call (state blocks, Reset, ...) and every state-block Apply, which change device state
-// behind it; handles also carry handlesRetiredEpoch so a recreated object at the same handle is never skipped.
+// behind it. Retaining storage prevents address reuse while a binding is known.
+template<class T> struct NativeBinding {
+    std::shared_ptr<T> storage;
+    bool known=false;
+    bool redundant(T* next) {
+        if (known && storage.get()==next) return true;
+        storage=backendRetain(next);
+        known=true;
+        return false;
+    }
+};
 struct Shadow {
     uint32_t rs[256];bool rsValid[256];
     uint32_t ss[16][16];bool ssValid[16][16];
     uint32_t tss[8][33];bool tssValid[8][33];
-    void* tex[16];uint64_t texEpoch[16];bool texValid[16];
-    void *vs,*ps;uint32_t decl,fvf;uint64_t vsE,psE,declE;bool vsValid,psValid,declValid,fvfValid;
+    std::array<NativeBinding<BackendTexture>,16> textures;
+    NativeBinding<BackendPipelineResource> vs,ps,decl;
+    uint32_t fvf;
+    bool fvfValid;
+    void clearResources() {
+        textures={};
+        vs=ps=decl={};
+        fvfValid=false;
+    }
     fo2guest::BufferBindings buffers;
     float vsc[256][4];bool vscValid[256];
     float psc[32][4];bool pscValid[32];
 };
 Shadow* shadow=nullptr;
-struct AttachmentBinding {
-    std::shared_ptr<BackendSurface> storage;
-    bool known=false;
-};
-AttachmentBinding colorBinding,depthBinding;
+NativeBinding<BackendSurface> colorBinding,depthBinding;
 void resetBindings() {
     colorBinding={};
     depthBinding={};
-    if (shadow) shadow->buffers={};
+    if (shadow) { shadow->buffers={}; shadow->clearResources(); }
 }
-// Only the validity flags are cleared (~1KB): this runs at every synchronous call (buffer locks, ...).
+// Keep scalar payloads and stream layout across synchronous calls.
 void forgetShadow(){
     if(!shadow){shadow=new Shadow{};return;}
     Shadow& s=*shadow;
     std::memset(s.rsValid,0,sizeof s.rsValid);std::memset(s.ssValid,0,sizeof s.ssValid);std::memset(s.tssValid,0,sizeof s.tssValid);
-    std::memset(s.texValid,0,sizeof s.texValid);s.buffers.invalidate();
+    s.clearResources();s.buffers.invalidate();
     std::memset(s.vscValid,0,sizeof s.vscValid);std::memset(s.pscValid,0,sizeof s.pscValid);
-    s.vsValid=s.psValid=s.declValid=s.fvfValid=false;
 }
 uint64_t filtered=0;
 // GetViewport (Alien Shooter 2: ~26 a frame) answered from the last viewport set or read, without a synchronous
@@ -748,21 +760,6 @@ bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
     s.locked=true;s.flags=flags;
     write(out,s.pitch);write(out+4,s.guest+offset);*count=4;*result=D3D_OK;return true;
 }
-// Redundant state calls (same value as last queued): true = drop it (count set). Otherwise the shadow is
-// updated, as the caller queues the call (none of these methods can fail to queue afterwards, except
-// Set*ShaderConstantF with a null pointer, which is checked first).
-inline bool filterState(uint32_t method,const uint32_t* args,uint32_t* count){
-    Shadow& sh=*shadow;
-    switch(method){
-    case 57:*count=3;if(args[1]<256){if(sh.rsValid[args[1]]&&sh.rs[args[1]]==args[2])return true;sh.rs[args[1]]=args[2];sh.rsValid[args[1]]=true;}return false;
-    case 67:*count=4;if(args[1]<8&&args[2]<33){uint32_t& v=sh.tss[args[1]][args[2]];bool& ok=sh.tssValid[args[1]][args[2]];
-        if(ok&&v==args[3])return true;v=args[3];ok=true;}return false;
-    case 87:*count=2;if(sh.declValid&&sh.decl==args[1]&&sh.declE==handlesRetiredEpoch)return true;
-        sh.decl=args[1];sh.declE=handlesRetiredEpoch;sh.declValid=true;sh.fvfValid=false;return false;
-    case 89:*count=2;if(sh.fvfValid&&sh.fvf==args[1])return true;sh.fvf=args[1];sh.fvfValid=true;sh.declValid=false;return false;
-    }
-    return false;
-}
 // Guest thread: queue a deferrable call, or return false (the caller then runs it synchronously).
 // ---- Vertex/index buffers created and released without waiting for the render thread ----
 // Creating the CPU-side buffer object on the guest thread avoids draining the queue.
@@ -892,19 +889,34 @@ inline bool queueParameters(bool vertex,uint32_t first,uint32_t rows,const void*
 inline bool redundantBinding(const fo2render::StateUpdate& u) {
     using F=fo2render::StateField;
     auto& sh=*shadow;
-    auto same=[&](auto& previous,uint64_t& epoch,bool& valid,auto value) {
-        const auto current=handlesRetiredEpoch.load(std::memory_order_acquire);
-        if (valid && previous==value && epoch==current) return true;
-        previous=value;
-        epoch=current;
-        valid=true;
-        return false;
-    };
     switch (u.field) {
     case F::Texture:
-        return u.slot<16 && same(sh.tex[u.slot],sh.texEpoch[u.slot],sh.texValid[u.slot],u.resource);
-    case F::VertexProgram: return same(sh.vs,sh.vsE,sh.vsValid,u.resource);
-    case F::PixelProgram: return same(sh.ps,sh.psE,sh.psValid,u.resource);
+        return u.slot<sh.textures.size() && sh.textures[u.slot].redundant(static_cast<BackendTexture*>(u.resource));
+    case F::VertexProgram: return sh.vs.redundant(static_cast<BackendPipelineResource*>(u.resource));
+    case F::PixelProgram: return sh.ps.redundant(static_cast<BackendPipelineResource*>(u.resource));
+    case F::Declaration:
+        sh.fvfValid=false;
+        return sh.decl.redundant(static_cast<BackendPipelineResource*>(u.resource));
+    case F::VertexFormat:
+        if (sh.fvfValid && sh.fvf==u.value) return true;
+        sh.fvf=u.value;
+        sh.fvfValid=true;
+        sh.decl={};
+        return false;
+    case F::Raster:
+        if (u.key<256) {
+            if (sh.rsValid[u.key] && sh.rs[u.key]==u.value) return true;
+            sh.rs[u.key]=u.value;
+            sh.rsValid[u.key]=true;
+        }
+        return false;
+    case F::TextureStage:
+        if (u.slot<8 && u.key<33) {
+            if (sh.tssValid[u.slot][u.key] && sh.tss[u.slot][u.key]==u.value) return true;
+            sh.tss[u.slot][u.key]=u.value;
+            sh.tssValid[u.slot][u.key]=true;
+        }
+        return false;
     case F::Sampler:
         if (u.slot<16 && u.key<16) {
             auto& valid=sh.ssValid[u.slot][u.key];
@@ -999,8 +1011,6 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     }
     if (spec.field==F::Stream) return submitGeometry(false,args[1],args[2],args[3],args[4],device,false);
     if (spec.field==F::Indices) return submitGeometry(true,0,args[1],0,0,device,false);
-    if (!recordingBlock && filterState(method,args,count)) { ++filtered;return true; }
-    if (spec.field==F::Raster) prepareMaterialWrites(device);
     fo2render::StateUpdate u{spec.field};
     switch (spec.field) {
     case F::Texture: case F::Sampler: case F::VertexProgram: case F::PixelProgram:
@@ -1049,6 +1059,8 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     case F::Stream: case F::Indices:
     case F::None: return false;
     }
+    if (!recordingBlock && redundantBinding(u)) { ++filtered;return true; }
+    if (spec.field==F::Raster) prepareMaterialWrites(device);
     if (!(spec.field>=F::VertexFloat && spec.field<=F::PixelBool)) ++stateStats.pipeline;
     return publishState(u,device);
 }
@@ -1185,6 +1197,19 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
     }
     if(!out)return false;
     invalidateReplay();
+    if (read.field==F::Texture && read.slot<sh.textures.size() && sh.textures[read.slot].known) {
+        write(out,wrapTexture(backendAcquireTexture(sh.textures[read.slot].storage)));
+        ++stateStats.cached;
+        return true;
+    }
+    const auto* pipeline=read.field==F::Declaration ? &sh.decl :
+                         read.field==F::VertexProgram ? &sh.vs :
+                         read.field==F::PixelProgram ? &sh.ps : nullptr;
+    if (pipeline && pipeline->known) {
+        write(out,wrap(backendAcquirePipeline(pipeline->storage),kind));
+        ++stateStats.cached;
+        return true;
+    }
     if (read.field==F::Stream && read.slot<sh.buffers.streams.size()) {
         const auto& stream=sh.buffers.streams[read.slot];
         if (stream.valid) {

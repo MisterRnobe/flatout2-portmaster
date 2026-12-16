@@ -20,6 +20,8 @@ fo2guest::gfx::GraphicsObject* backendCreateGeometry(bool index,fo2guest::gfx::U
 BackendTexture* backendTexture(fo2guest::gfx::GraphicsObject*);
 fo2guest::gfx::SurfaceHandle* backendAcquireSurface(const std::shared_ptr<BackendSurface>&);
 fo2guest::gfx::GraphicsObject* backendAcquireGeometry(const std::shared_ptr<BackendGeometry>&);
+fo2guest::gfx::GraphicsObject* backendAcquirePipeline(const std::shared_ptr<BackendPipelineResource>&);
+fo2guest::gfx::TextureHandle* backendAcquireTexture(const std::shared_ptr<BackendTexture>&);
 BackendSurface* backendSurface(fo2guest::gfx::GraphicsObject*);
 fo2render::PixelTarget backendPixelTarget(fo2guest::gfx::GraphicsObject*);
 bool backendSupportsBC(fo2guest::gfx::DeviceHandle*);
