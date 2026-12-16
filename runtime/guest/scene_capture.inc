@@ -32,6 +32,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
     struct Capture {
         fo2scene::Frame frame;
         fo2guest::Track track;
+        fo2guest::EnvironmentCache environments;
         fo2scene::ShadowChecks shadowChecks;
         fo2scene::GatherStats gather;
         uint64_t gatherNs=0,gatherCount=0;
@@ -250,8 +251,10 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                     } else if (terrain && (packet.material.detail=fo2guest::terrainDetail(read,g_eax)))
                         packet.material.baseColor=fo2guest::baseColor(read,g_eax);
                     if (packet.material.baseColor && !packet.material.surface.layered && !packet.material.puddle &&
-                        packet.material.part==fo2scene::VehiclePart::None)
-                        packet.material.surface.environment=fo2guest::environmentMaterial(read,g_eax,packet.material.detail!=0);
+                        packet.material.part==fo2scene::VehiclePart::None) {
+                        packet.material.surface.environment=fo2guest::environmentMaterial(read,g_eax,packet.material.detail!=0,
+                            fo2render::materialReuseEnabled() ? &c.environments : nullptr);
+                    }
                     direct=packet.material.baseColor!=0;
                     if (!direct && !snapshot) return;
                 }

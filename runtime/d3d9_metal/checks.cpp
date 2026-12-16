@@ -1352,7 +1352,22 @@ static void checkUnlitScene(Renderer& renderer) {
     renderer.clear(color,depth,3,black,1,0);
     require(renderer.drawScene(*submission,color,depth),"Interrupted instance batch");
     require(renderer.read(color)==pixels,"Culled instance changed visible neighbors");
-    std::puts("[Metal check] Unlit scene texture, independent instance transforms and culling passed");
+    // Two packets share the encoder, pipeline and texture. Only the
+    // lighting block changes between prelit foliage and plain texture.
+    auto single=*submission;
+    single.items.resize(1);
+    single.material.unlit=false;
+    single.material.tree=true;
+    renderer.clear(color,depth,3,black,1,0);
+    require(renderer.drawScene(single,color,depth),"Prelit material");
+    require(renderer.drawScene(single,color,depth),"Repeated material");
+    single.items[0].mesh.world[12]=1;
+    single.material.tree=false;
+    require(renderer.drawScene(single,color,depth),"Changed material");
+    auto changed=renderer.read(color);
+    nearPixel(changed,4,8,{72,255,255,255},"Reused foliage lighting");
+    nearPixel(changed,12,8,{36,128,210,255},"Changed lighting on same encoder");
+    std::puts("[Metal check] Unlit scene texture, independent instance transforms, culling and material reuse passed");
 }
 
 static void checkVehicleParts(Renderer& renderer) {

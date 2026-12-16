@@ -16,6 +16,7 @@
 #include "../render/commands.h"
 #include "../render/diagnostic_ppm.h"
 #include "../render/state_keys.h"
+#include "../render/material_metrics.h"
 #include "../render/trace_capture.h"
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
@@ -367,10 +368,12 @@ struct Renderer::Impl {
   std::shared_ptr<Image> null2D, nullCube;
   uint64_t passes = 0;
   CAMetalLayer *layer = nil;
-  std::unordered_map<std::string, id<MTLRenderPipelineState>> pipelines;
+  const bool reuseMaterials=materialReuseEnabled();
+  MaterialStats materialStats;
+  StateTable<id<MTLRenderPipelineState>> pipelines;
   std::unordered_map<uint32_t, id<MTLRenderPipelineState>> blitPipelines;
-  std::unordered_map<std::string, id<MTLDepthStencilState>> depths;
-  std::unordered_map<std::string, id<MTLSamplerState>> samplers;
+  StateTable<id<MTLDepthStencilState>> depths;
+  StateTable<id<MTLSamplerState>> samplers;
   id<MTLLibrary> blitLibrary;
   dispatch_semaphore_t slots = dispatch_semaphore_create(2);
   uint64_t frames = 0;
@@ -891,10 +894,14 @@ struct Renderer::Impl {
     return p->function;
   }
   id<MTLSamplerState> sampler(const Sampler &s) {
-    auto key = samplerStateKey(s);
-    auto i = samplers.find(key);
-    if (i != samplers.end())
-      return i->second;
+    if (measureBuffers) ++materialStats.sampler;
+    unsigned hint=s.address[0]+5*s.address[1]+13*s.address[2]+17*s.minLinear+
+                  19*s.magLinear+23*s.mipLinear+29*s.mipEnabled;
+    return samplers.resolve(hint,36,reuseMaterials,measureBuffers ? &materialStats.samplerHits : nullptr,
+        [&](auto& key){ samplerFields(key,s); },
+        [&](const std::string&){ return createSampler(s); });
+  }
+  id<MTLSamplerState> createSampler(const Sampler& s) {
     MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
     d.sAddressMode = address(s.address[0]);
     d.tAddressMode = address(s.address[1]);
@@ -908,14 +915,16 @@ struct Renderer::Impl {
     d.lodMinClamp = s.minLod;
     d.lodMaxClamp = s.mipEnabled ? 1000.0f : s.minLod;
     d.maxAnisotropy = std::max(1u, std::min(16u, uint32_t(s.maxAnisotropy)));
-    return samplers.emplace(key, [device newSamplerStateWithDescriptor:d])
-        .first->second;
+    return [device newSamplerStateWithDescriptor:d];
   }
   id<MTLDepthStencilState> depth(const Raster &r) {
-    auto key = depthStateKey(r);
-    auto i = depths.find(key);
-    if (i != depths.end())
-      return i->second;
+    if (measureBuffers) ++materialStats.depth;
+    unsigned hint=unsigned(r.depthCompare)*8+r.depthOn+2*r.depthWrite+4*r.stencilOn;
+    return depths.resolve(hint,60,reuseMaterials,measureBuffers ? &materialStats.depthHits : nullptr,
+        [&](auto& key){ depthFields(key,r); },
+        [&](const std::string&){ return createDepth(r); });
+  }
+  id<MTLDepthStencilState> createDepth(const Raster& r) {
     MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
     d.depthCompareFunction =
         r.depthOn ? compare(r.depthCompare) : MTLCompareFunctionAlways;
@@ -945,18 +954,32 @@ struct Renderer::Impl {
       } else
         d.backFaceStencil = s;
     }
-    return depths.emplace(key, [device newDepthStencilStateWithDescriptor:d])
-        .first->second;
+    return [device newDepthStencilStateWithDescriptor:d];
   }
   id<MTLRenderPipelineState> pipeline(const Draw &draw,const std::shared_ptr<Shader>& pixelShader,const std::shared_ptr<Image>& materialTarget,bool body=false,bool linear=false) {
     auto color = linear ? hdrLayer : formatImage(draw.color, draw.colorSrgb),
          depth = image(draw.depth);
-    auto key = pipelineStateKey(draw,*pixelShader,uint32_t(color.pixelFormat),
-                                depth?uint32_t(depth.pixelFormat):0,
-                                materialTarget?uint32_t(image(materialTarget).pixelFormat):0);
-    auto i = pipelines.find(key);
-    if (i != pipelines.end())
-      return i->second;
+    const auto& vs=body ? bodyVS : draw.vs;
+    const auto& ps=*pixelShader;
+    const uint32_t colorFormat=color.pixelFormat,depthFormat=depth ? depth.pixelFormat : 0;
+    const uint32_t materialFormat=materialTarget ? image(materialTarget).pixelFormat : 0;
+    const bool stencil=depth && draw.depth->stencil;
+    if (measureBuffers) ++materialStats.pipeline;
+    auto hint=vs->hash ^ (ps.hash>>8) ^ (unsigned(draw.raster.src)<<3) ^ unsigned(draw.raster.dst);
+    return pipelines.resolve(hint,88+vs->entry.size()+ps.entry.size()+28*draw.attributes.size(),
+        reuseMaterials,measureBuffers ? &materialStats.pipelineHits : nullptr,
+        [&](auto& key) {
+          pipelineFields(key,draw,*vs,ps,colorFormat,depthFormat,materialFormat);
+          key.value(linear);
+          key.value(stencil);
+        },
+        [&](const std::string& key) {
+          return createPipeline(draw,pixelShader,materialTarget,body,linear,color,depth,key);
+        });
+  }
+  id<MTLRenderPipelineState> createPipeline(const Draw& draw,const std::shared_ptr<Shader>& pixelShader,
+      const std::shared_ptr<Image>& materialTarget,bool body,bool linear,id<MTLTexture> color,
+      id<MTLTexture> depth,const std::string& key) {
     MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
     auto pipelineStart=std::chrono::steady_clock::now();
     p.vertexFunction = shader(body ? bodyVS : draw.vs);
@@ -1019,7 +1042,7 @@ struct Renderer::Impl {
     }
     double pipelineMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-pipelineStart).count();
     if(pipelineMs>5)std::printf("[FO2 PIPELINE] frame=%llu new state %.2fms vs=%llu ps=%llu total=%zu\n",(unsigned long long)frames,pipelineMs,(unsigned long long)draw.vs->hash,(unsigned long long)pixelShader->hash,pipelines.size()+1);
-    return pipelines.emplace(key, state).first->second;
+    return state;
   }
   id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, id<MTLTexture> depth,
                                    bool stencil, id<MTLTexture> material=nil, bool clearColor=false,id<MTLTexture> vehicle=nil,bool sampleDepth=false) {
@@ -1434,8 +1457,10 @@ void Renderer::draw(const Draw &input) {
         [e setVertexBuffer:slice.buffer offset:slice.offset atIndex:0];
         if (body) [e setFragmentBuffer:slice.buffer offset:slice.offset atIndex:29];
       }
-      else
+      else {
+        impl->bindings.lighting.invalidate();
         [e setFragmentBuffer:slice.buffer offset:slice.offset atIndex:0];
+      }
     };
     bindConstants(d.vsConstants, true);
     bindConstants(d.psConstants, false);
@@ -2370,6 +2395,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       std::fprintf(stderr,"[FO2 CULL] frame=%llu racing=%d enabled=%d objects=%llu hidden=%llu triangles=%llu casters=%llu unused=%llu tiles=%llu shadowTriangles=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->cullEnabled),c.objects,c.hidden,c.triangles,
           c.casters,c.unused,c.tiles,c.shadowTriangles);
+      impl->materialStats.report(impl->frames,fo2MetalRaceActive());
       impl->culling={};
       impl->batches={};
       impl->uploads={};

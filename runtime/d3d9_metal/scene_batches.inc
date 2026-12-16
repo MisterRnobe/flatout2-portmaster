@@ -1,6 +1,8 @@
 // Encoder state is local to one pass. A blit or a fullscreen pass can
 // change bindings outside the scene setters and must invalidate the cache.
 struct Bindings {
+    InlineConstants<80> lighting;
+    InlineConstants<128> cascades;
     id<MTLRenderPipelineState> pipeline=nil;
     id<MTLDepthStencilState> depth=nil;
     id<MTLTexture> textures[16]{};
@@ -19,6 +21,17 @@ template<class T> bool changeBinding(T& old,T value) {
     old=value;
     if (measureBuffers) ++batches.sets;
     return true;
+}
+template<size_t N> void setMaterialBytes(InlineConstants<N>& slot,const void* bytes,unsigned index) {
+    if (measureBuffers) ++materialStats.constants;
+    if (reuseMaterials && !slot.update(bytes)) {
+        if (measureBuffers) {
+            ++materialStats.constantHits;
+            materialStats.savedBytes+=N;
+        }
+        return;
+    }
+    [encoder setFragmentBytes:bytes length:N atIndex:index];
 }
 void setPipeline(id<MTLRenderPipelineState> pipeline) {
     if (changeBinding(bindings.pipeline,pipeline)) [encoder setRenderPipelineState:pipeline];

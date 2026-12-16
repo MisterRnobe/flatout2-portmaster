@@ -525,6 +525,44 @@ starting positions and collisions. The timings are indicative and do not
 measure a change in FPS. The CPU tests compare exact surface order and
 cascade masks against exhaustive selection for 500 camera and light pairs.
 
+## Material preparation and Metal state lookup (13.10)
+
+The guest producer compares the full material name bytes and the tiled
+flag before reusing a surface classification. The bounded cache owns its
+names. Textures, shader selection and blend state are still read live.
+
+The Metal renderer keeps 128 recent entries for each of the pipeline,
+depth/stencil and sampler tables. A hint selects a candidate. The same
+field writer compares every byte on lookup and builds an owning binary
+key on a miss. The pipeline key includes the actual vertex program, linear
+output mode and stencil attachment. Entries in the owning maps stay alive
+until renderer teardown. Rehashing preserves node addresses.
+
+The native scene pass compares lighting and cascade parameters byte for
+byte within the current encoder. Changing the fragment buffer in slot zero
+invalidates cached lighting. Ending the pass, blitting or drawing atmosphere
+invalidates all cached bindings. The Metal check draws two materials with
+the same geometry, pipeline and texture, then checks the two lighting results.
+
+Use the 13.9 race command with and without `--material-baseline`. The control
+sets `FO2_MATERIAL_BASELINE=1` and keeps the existing compiled Metal states.
+`[FO2 MATERIAL CACHE]` reports 120-frame windows. State hits count full key
+builds avoided. Constant hits count skipped inline fragment writes.
+The two counters cover different operations. All table values after the
+frame count are averages per frame for the enabled runs on Mac.
+
+| Run | Frames | Name hits / requests | Pipeline hits / requests | Depth hits | Sampler hits | Constant hits / requests | Inline KiB saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1080 | 36.4 / 37.8 | 256.5 / 279.4 | 279.4 | 390.9 | 111.0 / 130.7 | 11.57 |
+| Impact | 840 | 32.9 / 32.9 | 101.9 / 116.5 | 116.5 | 99.9 | 84.3 / 103.0 | 8.90 |
+| Stone Skipping (launch screen) | 840 | 56 / 58 | 1500 / 1541 | 1541 | 2037 | 110 / 130 | 11.50 |
+
+In one optimized CPU microbenchmark (`tests/state_keys_check.cpp`, clang++
+-O2), 100,000 warm pipeline lookups across 16 repeated states took 20.35 ms
+with full keys and 3.81 ms using recent entries. This isolates lookup time.
+Camera positions and collisions differ between race runs, so these figures
+cannot establish an FPS improvement.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

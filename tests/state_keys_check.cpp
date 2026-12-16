@@ -72,6 +72,47 @@ int main() {
   {Sampler a,b;b.magLinear=!a.magLinear;assert(samplerStateKey(a)!=samplerStateKey(b));}
   {Sampler a,b;b.mipLinear=!a.mipLinear;assert(samplerStateKey(a)!=samplerStateKey(b));}
   {Sampler a,b;b.mipEnabled=!a.mipEnabled;assert(samplerStateKey(a)!=samplerStateKey(b));}
+  // Every hint deliberately collides. A hit must compare the complete
+  // canonical key, including binary names, attribute counts and step rates.
+  StateTable<unsigned> table;
+  uint64_t hits=0;
+  std::unordered_map<std::string,unsigned> expected;
+  auto resolve=[&](unsigned hint,bool enabled=true) {
+    auto before=key();
+    auto id=expected.emplace(before,unsigned(expected.size()+1)).first->second;
+    auto state=table.resolve(hint,256,enabled,&hits,
+        [&](auto& sink){pipelineFields(sink,d,*d.vs,ps,80,252,70);},
+        [&](const std::string& k){assert(k==before);return id;});
+    assert(state==id);
+    return state;
+  };
+  auto first=resolve(0);
+  assert(resolve(0)==first && hits==1);
+  assert(resolve(0,false)==first && hits==1);
+  d.attributes.pop_back();
+  assert(resolve(0)!=first && hits==1);
+  d.attributes.push_back({1,0,12,Element::Float2});
+  ps.entry=std::string("ps\0a",4);
+  auto embedded=resolve(0);
+  ps.entry.back()='b';
+  assert(resolve(0)!=embedded);
+  ps.entry="ssrPS";
+  assert(resolve(0)==first);
+  // Rehash the owning map while slot zero keeps its original node.
+  for (unsigned i=1;i<2048;++i) {
+    d.attributes[1].offset=12+4*i;
+    resolve(1);
+  }
+  d.attributes[1].offset=12;
+  assert(resolve(0)==first && hits==2);
+  InlineConstants<80> lighting;
+  std::array<unsigned char,80> bytes{};
+  assert(lighting.update(bytes.data()) && !lighting.update(bytes.data()));
+  bytes.back()=1;
+  assert(lighting.update(bytes.data()) && !lighting.update(bytes.data()));
+  lighting.invalidate();
+  assert(lighting.update(bytes.data()));
+
   // Compare cache partitions with the previous key, including repeated layouts.
   std::mt19937 rng(17);std::unordered_map<std::string,std::string> forward,reverse;
   for(unsigned i=0;i<20000;++i) {
@@ -84,6 +125,8 @@ int main() {
     d.perInstanceMask=n%4;d.stepRates[0]=n%5;d.stepRates[1]=n%7;
     auto a=oldPipeline(d,ps,80+n%2,252,n%3),b=pipelineStateKey(d,ps,80+n%2,252,n%3);
     auto f=forward.emplace(a,b),g=reverse.emplace(b,a);
+    resolve(n%5);
+    resolve(n%5);
     assert(f.first->second==b && g.first->second==a);
   }
   d.attributes[0].stream=16;bool rejected=false;try{key();}catch(const std::runtime_error&){rejected=true;}assert(rejected);
@@ -93,6 +136,24 @@ int main() {
     for(unsigned i=0;i<100000;++i){d.raster.colorMask=i%16;auto k=old?oldPipeline(d,ps,80,252,70):key();checksum+=std::hash<std::string>{}(k);}
     return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();};
   auto oldMs=bench(true),newMs=bench(false);
+  // Identical requests in both modes. Keep compilation and allocation
+  // of new pipeline states outside the timed interval.
+  StateTable<unsigned> repeated;
+  unsigned next=0;
+  auto lookup=[&](bool enabled) {
+    auto start=std::chrono::steady_clock::now();
+    for (unsigned i=0;i<100000;++i) {
+      d.raster.colorMask=i%16;
+      checksum+=repeated.resolve(i%16,256,enabled,nullptr,
+          [&](auto& sink){pipelineFields(sink,d,*d.vs,ps,80,252,70);},
+          [&](const std::string&){return ++next;});
+    }
+    return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+  };
+  lookup(true);
+  auto full=lookup(false),recent=lookup(true);
+  assert(next==16);
+  std::printf("100000 warm pipeline lookups: full %.2f ms, recent %.2f ms; CPU microbenchmark only\n",full,recent);
   std::printf("PASS: shader entries/stages, formats/MRT, vertex/instance layouts, depth/stencil, samplers; 20000 cache equivalence checks\n");
   std::printf("100000 pipeline key builds + hashes: formatted %.2f ms, binary %.2f ms (%.1fx); CPU microbenchmark only\n",oldMs,newMs,oldMs/newMs);
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/live.h"
+#include "../render/material_metrics.h"
 #include "../scene/material_batch.h"
 #include <cmath>
 #include <cstring>
@@ -151,7 +152,7 @@ template<class Read> bool basicMaterial(Read read,uint32_t material,fo2scene::Su
 }
 // The guest string at +112 has 16 bytes of inline storage or a 32-bit
 // pointer, followed by size and capacity. Never retain guest memory.
-template<class Read> std::string_view materialName(Read read,uint32_t material,char (&text)[96]) {
+template<class Read> std::string_view rawMaterialName(Read read,uint32_t material,char (&text)[96]) {
     uint32_t data[6]{};
     if (!material || material>UINT32_MAX-135 || !read(material+112,data,sizeof data)) return {};
     uint32_t length=data[4],capacity=data[5];
@@ -159,15 +160,56 @@ template<class Read> std::string_view materialName(Read read,uint32_t material,c
     if (capacity==15) std::memcpy(text,data,length+1);
     else if (!data[0] || data[0]>UINT32_MAX-length || !read(data[0],text,length+1)) return {};
     if (text[length]) return {};
-    for (unsigned i=0;i<length;++i) {
+    return {text,length};
+}
+inline std::string_view normalizeMaterialName(char (&text)[96],size_t length) {
+    for (size_t i=0;i<length;++i) {
         if (text[i]<32 || text[i]>126) return {};
         if (text[i]>='A' && text[i]<='Z') text[i]+='a'-'A';
     }
     return {text,length};
 }
-template<class Read> fo2scene::Environment environmentMaterial(Read read,uint32_t material,bool tiled) {
+template<class Read> std::string_view materialName(Read read,uint32_t material,char (&text)[96]) {
+    const auto name=rawMaterialName(read,material,text);
+    return normalizeMaterialName(text,name.size());
+}
+
+// Only classification is stable. Texture wrappers, pass state and shader
+// selection continue to come from the current guest material.
+class EnvironmentCache {
+    struct Entry {
+        char name[96];
+        uint8_t length=0;
+        bool tiled=false;
+        fo2scene::Environment result=fo2scene::Environment::Unknown;
+    };
+    std::vector<Entry> entries;
+public:
+    fo2scene::Environment resolve(uint32_t material,char (&text)[96],size_t length,bool tiled,bool& hit) {
+        hit=false;
+        if (!length || length>=sizeof text) return fo2scene::Environment::Unknown;
+        if (entries.empty()) entries.resize(1024);
+        auto& e=entries[(material*2654435761u)>>22];
+        if (e.length==length && e.tiled==tiled && !std::memcmp(e.name,text,length)) {
+            hit=true;
+            return e.result;
+        }
+        std::memcpy(e.name,text,length);
+        e.length=uint8_t(length);
+        e.tiled=tiled;
+        e.result=fo2scene::classifyEnvironment(normalizeMaterialName(text,length),tiled);
+        return e.result;
+    }
+};
+template<class Read> fo2scene::Environment environmentMaterial(Read read,uint32_t material,bool tiled,
+                                                             EnvironmentCache* cache=nullptr) {
     char text[96];
-    return fo2scene::classifyEnvironment(materialName(read,material,text),tiled);
+    const auto name=rawMaterialName(read,material,text);
+    bool hit=false;
+    const auto result=cache ? cache->resolve(material,text,name.size(),tiled,hit) :
+        fo2scene::classifyEnvironment(normalizeMaterialName(text,name.size()),tiled);
+    fo2render::recordMaterialName(hit);
+    return result;
 }
 // Match both the material pass and the vertex deformation program.
 template<class Read> fo2scene::VehiclePart vehiclePart(Read read,uint32_t slot,uint32_t material) {

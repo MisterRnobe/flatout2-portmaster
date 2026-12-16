@@ -153,7 +153,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False,
-             gather_baseline=False,
+             gather_baseline=False, material_baseline=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -181,6 +181,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
         if buffers:
             env['FO2_BUFFER_STATS'] = '1'
+            if material_baseline:
+                env['FO2_MATERIAL_BASELINE'] = '1'
             if gather_baseline:
                 env['FO2_GATHER_BASELINE'] = '1'
             if cull_baseline:
@@ -318,6 +320,19 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 avg = {key: sum(row[key] for row in gather)/views for key in keys}
                 fields = ' '.join(f'{key}={avg[key]:.0f}' for key in keys[:-1])
                 print(f"{name}: gather per view ({views} views) {avg['ns']/1e6:.3f} ms {fields}", flush=True)
+        materials = geometry_windows(text, 'MATERIAL CACHE')
+        pairs = (('names', 'nameHits'), ('pipeline', 'pipelineHits'), ('depth', 'depthHits'),
+                 ('sampler', 'samplerHits'), ('constants', 'constantHits'))
+        checks['material reuse'] = bool(materials) and len(materials) == len(windows_gpu) and all(
+            row.get('enabled') == int(not material_baseline) and
+            all(0 <= row.get(hits, -1) <= row.get(total, -1) and
+                (not material_baseline or row[hits] == 0) for total, hits in pairs) and
+            80*row['constantHits'] <= row.get('savedBytes', -1) <= 128*row['constantHits']
+            for row in materials)
+        if checks['material reuse']:
+            avg = {key: sum(row[key] for row in materials)/frames_gpu for key in materials[0]}
+            fields = ' '.join(f'{key}={avg[hits]:.1f}/{avg[key]:.1f}' for key, hits in pairs)
+            print(f"{name}: material hits/requests per frame {fields} saved={avg['savedBytes']/1024:.2f} KiB", flush=True)
         cpu = geometry_windows(text)
         keys = ('arena', 'mesh', 'matched', 'pose', 'strip', 'repair')
         zeros = ('guestZero', 'storageZero', 'registryZero')
@@ -462,7 +477,10 @@ def main():
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
     parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
     parser.add_argument('--gather-baseline', action='store_true', help='Scan all track surfaces and shadow geometry')
+    parser.add_argument('--material-baseline', action='store_true', help='Disable material classification, state and constant reuse')
     args = parser.parse_args()
+    if args.material_baseline and not args.buffers:
+        parser.error('--material-baseline requires --buffers')
     if args.gather_baseline and not args.buffers:
         parser.error('--gather-baseline requires --buffers')
     if args.cull_baseline and not args.buffers:
@@ -484,7 +502,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
-                        gather_baseline=args.gather_baseline,
+                        gather_baseline=args.gather_baseline, material_baseline=args.material_baseline,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

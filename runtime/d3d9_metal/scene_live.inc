@@ -516,7 +516,8 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           puddle ? float(std::fmod(CACurrentMediaTime(),6.283185307179586)) : finish.roughness,
           puddle ? packet.projection[10]/packet.projection[11] : finish.metallic,
           puddle ? packet.projection[14] : finish.height,finish.transmission};
-      [e setFragmentBytes:lighting length:sizeof(lighting) atIndex:0];
+      static_assert(sizeof(lighting)==80);
+      impl->setMaterialBytes(impl->bindings.lighting,lighting,0);
       if (!puddle) impl->setTexture(0,texture);
       if (part) impl->setTexture(3,impl->image(bodyMaps[1]));
       if (body) for (unsigned j=0;j<3;j++)
@@ -525,7 +526,8 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       if (terrain) impl->setTexture(2,tiled);
       if (useShadow) {
         impl->setTexture(1,impl->sunMap);
-        [e setFragmentBytes:packet.shadow->projections.data() length:128 atIndex:1];
+        static_assert(sizeof(packet.shadow->projections)==128);
+        impl->setMaterialBytes(impl->bindings.cascades,packet.shadow->projections.data(),1);
       }
     }
     if (!puddle) impl->setDepth(impl->nativeDepth);

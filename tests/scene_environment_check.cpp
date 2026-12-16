@@ -21,14 +21,30 @@ int main() {
         return true;
     };
     auto name=mem+(4+112)/4;
-    auto classify=[&]{return fo2guest::environmentMaterial(read,4,true);};
+    fo2guest::EnvironmentCache cache;
+    auto classify=[&](bool tiled=true) {
+        auto expected=fo2guest::environmentMaterial(read,4,tiled);
+        for (int i=0;i<2;++i)
+            assert(fo2guest::environmentMaterial(read,4,tiled,&cache)==expected);
+        return expected;
+    };
     std::memcpy(name,"SDM_ROAD_TARMAC",16);
     name[4]=name[5]=15;
     assert(classify()==E::Asphalt);
+    assert(classify(false)==E::Unknown);
+    assert(classify()==E::Asphalt);
+    std::memcpy(name,"SDM_ROAD_GRAVEL",16);
+    assert(classify()==E::Soil);
+    reinterpret_cast<char*>(name)[0]=1;
+    assert(classify()==E::Unknown);
     name[0]=256;
     name[4]=17;
     assert(classify()==E::Unknown);
     name[5]=31;
+    std::memcpy(mem+64,"sdm_road_mud_tile",18);
+    assert(classify()==E::Mud);
+    std::memcpy(mem+64,"sdm_road_xyz_tile",18);
+    assert(classify()==E::Unknown);
     std::memcpy(mem+64,"sdm_road_mud_tile",18);
     assert(classify()==E::Mud);
     name[4]=12;
