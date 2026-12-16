@@ -9,7 +9,10 @@ struct Bindings {
     id<MTLSamplerState> samplers[16]{};
 } bindings;
 const bool batchEnabled=std::getenv("FO2_BATCH_BASELINE")==nullptr;
+const bool joinStatic=batchEnabled && !std::getenv("FO2_STATIC_BASELINE");
+std::vector<uint16_t> staticIndices;
 struct BatchStats {
+    uint64_t joined=0,runs=0,indexBytes=0;
     uint64_t scene=0,sceneCalls=0,shadow=0,shadowCalls=0,sets=0,skips=0;
 } batches;
 

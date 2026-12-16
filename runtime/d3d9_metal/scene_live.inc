@@ -402,11 +402,15 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
     if (impl->cullEnabled && !impl->visibility.matches(packet.camera,packet.projection))
         impl->visibility.reset(packet.camera,packet.projection);
 #include "scene_shadow.inc"
-    struct Pair { Slice vb,ib; };
+    const bool combine=impl->batchEnabled && !part && !puddle;
+    const bool join=combine && impl->joinStatic && !body;
+    struct Pair { Slice vb,ib; size_t run=0,count=0; Slice merged{}; };
+    size_t runEnd=0;
     std::vector<Pair> resources;
     size_t visibleItems=packet.items.size();
     resources.reserve(visibleItems);
-    for (auto& item:packet.items) {
+    for (size_t i=0;i<packet.items.size();++i) {
+      auto& item=packet.items[i];
       auto& m=item.mesh;
       // Identity geometry can also be read by the reflection probe.
       // Keep item indices stable for instancing and motion bookkeeping.
@@ -423,9 +427,31 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           }
       }
       auto vb=bind(item.vertex,item.vertices(),size_t(item.first())*m.stride,size_t(m.vertices)*m.stride);
-      auto ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
-      if (!vb.buffer || !ib.buffer) return false;
-      resources.push_back({vb,ib});
+      if (!vb.buffer) return false;
+      Pair pair{vb,{}};
+      if (join && i>=runEnd) {
+          auto n=fo2scene::staticRun(packet.items,i,impl->staticIndices);
+          if (n>1) {
+              runEnd=i+n;
+              pair.run=n;
+              pair.count=impl->staticIndices.size();
+              size_t bytes=pair.count*sizeof(uint16_t);
+              pair.merged=impl->uniforms(impl->staticIndices.data(),bytes);
+              impl->nativeBytes+=bytes;
+              if (impl->measureBuffers) {
+                  impl->uploads.bytes+=bytes;
+                  impl->batches.indexBytes+=bytes;
+                  impl->batches.joined+=n;
+                  ++impl->batches.runs;
+              }
+          }
+      }
+      // Only the probe still needs individual aligned index slices in a run.
+      if (i>=runEnd || (impl->captureCube() && !(m.start&1))) {
+          pair.ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
+          if (!pair.ib.buffer) return false;
+      }
+      resources.push_back(pair);
     }
     id<MTLTexture> material=nil;
     if (masks) {
@@ -541,7 +567,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
     [e setScissorRect:MTLScissorRect{0,0,rasterTarget.width,rasterTarget.height}];
     static_assert(sizeof(Impl::SceneParams)==208);
     InstanceBatch<Impl::SceneParams> sceneBatch;
-    const bool combine=impl->batchEnabled && !part && !puddle;
+    runEnd=0;
     for (size_t i=0;i<packet.items.size();++i) {
       const auto& item=packet.items[i];
       auto& m=item.mesh;
@@ -588,11 +614,22 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           impl->cubeDraws.push_back({params,buffers.vb,buffers.ib,texture,tiled,item.count(),m.strip,
                                      packet.material.tree,packet.material.cutout,item.bounded,item.staticBox});
       }
-      const auto key=Impl::geometryKey(buffers,item);
-      const bool more=combine && i+1<packet.items.size() && resources[i+1].vb.buffer;
-      const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
-      if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
-          impl->drawBatch(e,buffers,key,sceneBatch,false);
+      if (buffers.run) {
+          runEnd=i+buffers.run;
+          params.minimum=0;
+          Pair merged{{buffers.vb.buffer,0},buffers.merged};
+          auto key=Impl::geometryKey(merged,item);
+          key.count=buffers.count;
+          sceneBatch.append(params,false,key,nullptr);
+          impl->drawBatch(e,merged,key,sceneBatch,false);
+          if (impl->measureBuffers) impl->batches.scene+=buffers.run-1;
+      } else if (i>=runEnd) {
+          const auto key=Impl::geometryKey(buffers,item);
+          const bool more=combine && i+1<packet.items.size() && !resources[i+1].run && resources[i+1].vb.buffer;
+          const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
+          if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
+              impl->drawBatch(e,buffers,key,sceneBatch,false);
+      }
       if (fo2scene::coverage::enabled()) fo2scene::coverage::window.recordNative(m.triangles,terrain);
     }
     if (driver) impl->driverDraws+=visibleItems;

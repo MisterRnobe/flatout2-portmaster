@@ -596,6 +596,34 @@ uses the launch screen. Rocket and Impact savings use fused / (slots + fused)
 within each run. These figures measure queue traffic and imply no change
 to the number of GPU draws.
 
+## Static scenery draw calls (13.12)
+
+Within one color submission, adjacent immutable surfaces can share a draw
+when their vertex buffer, layout and topology match, their world transform
+is identity and their indices already address the buffer from vertex zero.
+The renderer copies 16-bit indices in submission order into a frame upload.
+Strip joins repeat both endpoints and pad odd boundaries to preserve winding.
+Runs stop at 262144 indices. Motion-tracked geometry, vehicle parts, layered
+bodies and puddles keep the existing paths. Coverage and reflection capture
+still visit each item. The shadow pass is unchanged.
+
+Run `python3 scripts/check_native_races.py --case stunt --audit-graphics player --buffers pooled`
+with and without `--static-baseline`. Both runs retain instancing and the
+binding cache. Mac averages over complete 120-frame racing windows follow.
+
+| Scene | Frames | Items/frame | Joined items | Runs | Scene calls | Joined indices KiB/frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stone Skipping control | 960 | 1430 | 0 | 0 | 1014 | 0 |
+| Stone Skipping | 960 | 1430 | 562 | 90 | 542 | 115.01 |
+| Rocket | 1080 | 534.86 | 264.29 | 40.02 | 235.35 | 127.90 |
+| Impact | 840 | 370.43 | 138.40 | 26.61 | 242.80 | 51.73 |
+
+Stone Skipping used the launch screen. Total geometry uploads increased
+from 585.09 to 640.49 KiB/frame as some individual index uploads disappeared.
+Rocket and Impact have no paired control. Joined items minus runs measures
+consolidation before accounting for any prior instancing. Draw counts alone
+cannot establish a frame time improvement.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
