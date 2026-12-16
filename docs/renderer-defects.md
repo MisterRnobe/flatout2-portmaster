@@ -1,0 +1,12 @@
+# Renderer defect backlog
+
+Open review items from the Carbon review of 8c2da13..5dfb5d6. These are
+hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
+
+| ID | Status and risk | Reproduction and acceptance |
+| --- | --- | --- |
+| R1 | Unconfirmed. Queued pixel uploads might keep resources after an error. In guest/d3d9_render_thread.inc the executing command takes ownership with unique_ptr and stop() drains the FIFO. | Inject an error immediately before and inside OpTexUpload and OpSurfaceUpload. Stop with a small FIFO, check DecodeJob completion and weak storage references under ASan/LSan, then restart. Check the Cmd array lifetime separately. |
+| R2 | Conditional. guest/graphics_descriptor.h encodes 20 serial bits. Reuse needs the same guest address and kind after a multiple of 2^20 publications, and a stale consumer. | Force the serial gap in a fixture, recycle the address, then exercise fo2MatchesDescriptor and the long-lived caches. Verify stale IDs cannot redirect a command. Distinguish the wire token from full serial checks. |
+| R3 | Priority to reproduce. guest/group_submission.inc may mutate guest state before a late material or buffer rejection. scene_capture.inc explicitly forbids replay once startedGroup is set. | Exercise PackedGroup::prepare with disabled routes, invalid bindings and orthographic constants. Compare eligibility with fo2QueueMaterialBatch and fo2QueueBufferBinding. Verify predictable refusals happen before writes and unexpected late failures never double-submit. |
+| R4 | Unconfirmed. Viewport cache consistency during recording, capture and apply. Direct and deferred setters have different entry conditions. | Record a viewport, change target 0 during recording, then capture and apply with different live viewports. Compare producer reads with render-thread state after each barrier for recorded, pixel, vertex and full blocks. |
+| R5 | Unconfirmed. TextureData::mappings uses ordinary counters. Establish whether conflicting operations on one face and mip can overlap across threads. | Run mixed lock, upload, readback and release tests under TSan with asynchronous surface locks on and off. Verify FIFO ownership or synchronize the entire conflicting operation if a race is observed. |
