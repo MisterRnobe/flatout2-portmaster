@@ -49,6 +49,11 @@ int main() {
     assert(track.trees(read,14000,14016,11,mat,packet));
     assert(packet.material.surface.environment==fo2scene::Environment::Leaf);
     assert(packet.material.cutout && packet.material.baseColor==777);
+    auto outside=track;
+    outside.meshes.front().box=b;
+    Packet hidden;
+    hidden.projection=projection;
+    assert(outside.trees(read,14000,14016,11,mat,hidden) && hidden.items.empty());
     auto extended=track;
     auto add=[&](float x,float z,unsigned material) {
         auto m=track.meshes.front();

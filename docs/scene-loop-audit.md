@@ -270,3 +270,47 @@ were no material or driver fallbacks. The remaining observed original
 entries were empty tree queues and one nonempty leaf loop in Rocket.
 Snapshots included the Rocket reset, Stunt start and arena collisions.
 These runs do not establish pixel equality or device performance.
+
+## Stage 15.6 — scene queue sorting and grouping
+
+For the primary camera, the host now consumes four queues at their sorter
+entry points. The slot number and queue address follow the original ABI.
+
+| Entry | Ordering | Group consumer |
+| --- | --- | --- |
+| 553CA0 | Material key, vertex buffer, masked flags, ascending depth | 557060 |
+| 555DC0 | Same order, with the driver pose descriptor preserved | 557140 |
+| 554380 | Two-pass material key, descending depth | 557320 |
+| 554670 | Descending depth only | 557060 |
+
+The depth pass is stable and uses the original float bit transform.
+First use in that order assigns transient material numbers in host memory.
+Only consecutive records with the same material form a group. The guest
+vector remains reusable by other passes. The host reserves space for the
+largest group, resets its end after each group and consumes the source
+queue. Two-pass rendering still resets the world and restores depth mode.
+The observer still enters the existing pass hooks through callGuest.
+Other sorters, secondary views and the off-camera RT path are outside
+this replacement. Invalid ranges and unsupported keys keep the original
+sorter. Empty tree queues return immediately. Valid tree queues with no
+visible records are consumed without submitting an empty packet.
+
+For a same-frame comparison prefix the race command above with
+`FO2_VERIFY_SORT=1`. The host predicts the sorted groups and lets the
+original sorter run. Each pass checks the consumer, material, length
+and every record address. An unfinished prediction fails at the next
+sort or camera boundary. The cumulative `[FO2 SORT]` counters cover
+nonempty queues and report every 120 primary camera frames. The player
+audit requires records, zero declined sorts and zero guest loop entries.
+
+Across Rocket, Stunt, Impact and Derby on macOS, the native run processed
+38,964 nonempty queues containing 3,069,777 records in 4,080 complete
+camera frames. No sort declined and no audited pass returned to its
+original body. The four passing comparison runs checked 3,191,701 records.
+The initial Impact comparison also matched order but failed the existing
+projection coverage minimum. In window 7 the two programs received 887
+and 942 inputs against a minimum of 960 each. All inputs were submitted.
+The repeat passed with the same threshold. Race positions and collisions
+vary between runs. The same-frame comparison checks order and grouping,
+not pixels or frame rate. The fully culled leaf case is covered by a
+synthetic test. The rare nonempty leaf fallback from 15.5 was not reproduced.

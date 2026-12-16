@@ -193,7 +193,8 @@ struct Track {
             submitted[it->second]=generation;
             if (visibleBox(m.box,packet.camera,packet.projection)) packet.items.push_back(m.item);
         }
-        return !packet.items.empty();
+        // All records can be valid but outside the frustum.
+        return true;
     }
     // Called after validating the guest queue. Only fill the distant band
     // using the same immutable meshes, material and camera as that queue.

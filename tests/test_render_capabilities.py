@@ -18,7 +18,7 @@ class CapabilitiesTest(unittest.TestCase):
 
     def test_geometry_and_instancing(self):
         with tempfile.TemporaryDirectory() as work:
-            for name in ('render_geometry_copies_check', 'scene_reader_check', 'render_instance_batch_check', 'render_static_batch_check', 'render_sprite_quad_check'):
+            for name in ('render_geometry_copies_check', 'scene_reader_check', 'scene_sort_check', 'render_instance_batch_check', 'render_static_batch_check', 'render_sprite_quad_check'):
                 with self.subTest(name=name):
                     exe = Path(work) / name
                     source = Path(__file__).with_name(name + '.cpp')

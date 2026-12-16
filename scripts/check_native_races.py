@@ -221,6 +221,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_DISABLE_BC'] = '1'
         if audit_loops:
             env['FO2_AUDIT_LOOPS'] = '1'
+            if os.environ.get('FO2_VERIFY_SORT') == '1':
+                env['FO2_VERIFY_SORT'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
             if audit_graphics == 'registers':
@@ -435,13 +437,19 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         print(f"{name}: two-pass groups={two_pass.get('queued', 0)} "
               f"guest={two_pass.get('guest', 0)} ranges={sum(programs.values())}", flush=True)
         if audit_graphics == 'player':
+            sorts = re.findall(r'\[FO2 SORT\] mode=(\w+) queues=(\d+) records=(\d+) declined=(\d+)', text)
+            mode = 'verify' if env.get('FO2_VERIFY_SORT') else 'native'
+            checks['scene sort'] = bool(sorts and int(sorts[-1][2]) and all(
+                actual == mode and declined == '0' for actual, _, _, declined in sorts))
+            if sorts:
+                actual, queues, records, declined = sorts[-1]
+                print(f'{name}: sort={actual} queues={queues} records={records} declined={declined}', flush=True)
             routes = loops['group_routes']
             print(f"{name}: packed groups {dict(routes)}", flush=True)
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==
                                                  two_pass.get('queued', 0))
             checks['packed projection groups'] = check_projections(loops, name)
-            checks['material and driver loops'] = all(not loops['loops'].get(loop, {}).get('guest')
-                                                      for loop in ('material', 'driver'))
+            checks['scene loops'] = not loops['guest']
             if name == 'rocket':
                 checks['packed reset'] = (routes['2/native'] > 0 and routes['17/native'] > 0 and
                                           loops['programs_by_scope'].get(17, {}).get(21, 0) > 0)

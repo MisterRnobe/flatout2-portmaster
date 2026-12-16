@@ -31,6 +31,7 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
     std::memcpy(dst,data,n);
     return true;
 }
+#include "scene_sort.inc"
 static thread_local bool sceneSubmitted=false;
 extern "C" int fo2_scene_submitted() { return sceneSubmitted; }
 extern "C" void fo2_scene_observe(uint32_t va) {
@@ -65,6 +66,10 @@ extern "C" void fo2_scene_observe(uint32_t va) {
     auto* audit=fo2guest::sceneAudit();
     if (audit && va==0x004C9DC0u) audit->boundary();
     if (c.disabled) return;
+    static thread_local SceneQueues sorter;
+    const bool sort=va==0x00553CA0u || va==0x00554380u || va==0x00554670u || va==0x00555DC0u;
+    if (sort || va==0x004C9DC0u) sorter.finish();
+    if (va==0x00557060u || va==0x00557320u || va==0x00557140u) sorter.check(va,g_eax);
     auto read=readSceneGuest;
     auto arg=[&](uint32_t offset) {
         uint32_t v=0;
@@ -94,6 +99,10 @@ extern "C" void fo2_scene_observe(uint32_t va) {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
             if (c.queues) ++c.number;
+            if (audit && c.number && c.number%120==0)
+                std::fprintf(stderr,"[FO2 SORT] mode=%s queues=%llu records=%llu declined=%llu\n",
+                    sorter.verify ? "verify" : "native",(unsigned long long)sorter.batches,
+                    (unsigned long long)sorter.records,(unsigned long long)sorter.declined);
             if (c.queues && (c.number<=3 || c.number%120==0)) {
                 std::fprintf(stderr,"[FO2 SCENE] frame=%u groups=%zu instances=%zu rejected=%u\n",
                     c.number,c.frame.batches.size(),c.frame.instances.size(),c.rejected);
@@ -207,7 +216,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             uint32_t range[3],list=0;
             if (!read(q+slot*16,range,12) || range[1]>range[2] || !read(q+0x140,&list,4) ||
                 !memory->writable(q+slot*16+4,4) || !memory->writable(q+0x144,12)) return;
-            if (range[0]==range[1]) visit.reason="empty";
+            if (range[0]==range[1]) { sceneSubmitted=visit.culled=true; return; }
             fo2scene::Packet packet;
             packet.camera=c.frame.camera;
             packet.lighting=c.lighting;
@@ -227,7 +236,8 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             size_t extra=extend && packet.lighting.valid ? c.track.extendTrees(slot,arg(4),packet) : 0;
             size_t batches=packet.items.size()-draws;
             visit.reason="enqueue";
-            if (!fo2QueueScene(std::move(packet))) return;
+            if (!draws) visit.culled=true;
+            else if (!fo2QueueScene(std::move(packet))) return;
             // Both specialized pass loops consume the queue and reset the cached world.
             sceneSubmitted=true;
             write32(q+slot*16+4,range[0]);
@@ -236,8 +246,14 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             if (c.number%120==0 && std::getenv("FO2_SCENE_STATS"))
                 std::fprintf(stderr,"[FO2 TREES] slot=%u queued=%u draws=%zu extra=%zu batches=%zu\n",slot,(range[1]-range[0])/16,draws,extra,batches);
 #endif
-        } else if (va==0x00553CA0u) {
-            c.slot=c.queues && arg(4)==c.queues ? arg(8) : 20;
+        } else if (sort) {
+            const bool two=va==0x00554380u,depth=va==0x00554670u;
+            const auto q=(two || depth) ? g_esi : arg(4);
+            c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
+#if defined(FO2_METAL) && defined(NFS_R36S)
+            if (c.slot<20 && fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load())
+                sceneSubmitted=sorter.submit(va,q,c.slot,startedGroup);
+#endif
         } else if ((va==0x00557060u || va==0x00557320u) && c.queues && arg(4)==c.queues && g_eax) {
             const bool twoPass=va==0x00557320u;
             visit.material=g_eax; visit.reason="list";
