@@ -166,6 +166,25 @@ filtered repeats and 0.0 synchronizations per frame. The benefit of the
 cached queries is covered by the Metal fixture. This race sample had
 no synchronous state reads even before the change.
 
+## State compatibility cleanup
+
+The shared compatibility header no longer exports the 16 functions for
+binding resources, updating raster and sampler state and writing shader
+registers. Five virtual methods for raster state, viewport and color/depth
+writes were also removed from the host device interface. The original
+game method numbers are unchanged.
+
+The producer and the consumer use the same native binding result. A cache
+miss still requires an ordered read. Only the guest thread needs to acquire
+an interface for the answer. The Metal checks cover cached and uncached
+shader and declaration identity, restored stream offset and stride, invalid
+slots, and release after unbinding.
+
+The verified macOS audit covered 4465 race frames (1083 Stunt, 1224
+Rocket, 1082 Derby and 1076 Impact) with no indirect graphics dispatches
+or strict drops. The diagnostic build also passed the Metal checks with
+`FO2_ASYNC_TARGETS=0`.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

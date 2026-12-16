@@ -643,8 +643,11 @@ Set `FO2_DIRECT_STATE=0` to disable these producer shortcuts for comparison.
 The Metal queue still uses the shared encoder in this mode.
 
 The guest maps 24 device setters to `fo2render::StateUpdate` fields.
-Each queued update holds resolved resources and frame-owned data. The
-adapter applies the update to the live or recorded state in FIFO order.
+Each queued update holds resolved resources and frame-owned data.
+The Metal render context applies the update to live or recorded state
+in FIFO order. It also owns the recording mask and register writes.
+The adapter check exercises state updates, queries and recording on
+a standalone context before creating a device.
 Original state keys, program register numbers and resource wrappers still
 belong to the compatibility layer. Initialization, capability queries,
 readbacks and unsupported fixed-function setters still use compatibility code.
@@ -657,8 +660,12 @@ invalidates cached setters and restores the tracked viewport where known.
 
 Pipeline, transform, material, register and binding queries read active
 state. Known values can be returned locally. Other reads wait for preceding
-commands, then read the adapter state without dispatching a guest method.
-A resource read transfers one owned reference to the handle table.
+commands, then query the render context. Scalar reads copy the requested
+values. Resource reads retain native storage across the thread boundary,
+including stream offset and stride where applicable. The guest thread
+acquires a compatible interface for both cached and uncached reads and
+transfers one reference to the handle table. An invalid resource slot
+returns an error and clears the output handle.
 
 With `FO2_SCENE_INVENTORY=1`, `[FO2 STATE]` reports accepted direct calls
 (including redundant writes) and queued updates by category after filtering.

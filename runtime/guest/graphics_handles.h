@@ -90,11 +90,6 @@ struct DeviceHandle : GraphicsObject {
     virtual HRESULT GetBackBuffer(UINT,UINT,D3DBACKBUFFER_TYPE,SurfaceHandle**)=0;
     virtual HRESULT CreateDepthStencilSurface(UINT,UINT,D3DFORMAT,D3DMULTISAMPLE_TYPE,DWORD,WINBOOL,SurfaceHandle**,HANDLE*)=0;
     virtual HRESULT CreateRenderTarget(UINT,UINT,D3DFORMAT,D3DMULTISAMPLE_TYPE,DWORD,WINBOOL,SurfaceHandle**,HANDLE*)=0;
-    virtual HRESULT GetViewport(D3DVIEWPORT9*)=0;
-    virtual HRESULT GetRenderState(D3DRENDERSTATETYPE,DWORD*)=0;
-    virtual HRESULT SetRenderState(D3DRENDERSTATETYPE,DWORD)=0;
-    virtual HRESULT SetRenderTarget(DWORD,SurfaceHandle*)=0;
-    virtual HRESULT SetDepthStencilSurface(SurfaceHandle*)=0;
     virtual HRESULT GetRenderTargetData(SurfaceHandle*,SurfaceHandle*)=0;
 };
 } // namespace fo2guest::gfx

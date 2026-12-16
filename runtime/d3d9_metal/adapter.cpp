@@ -839,6 +839,72 @@ struct RenderContext : CommandContext {
   bool recording=false;
   explicit RenderContext(std::shared_ptr<Renderer> owner) : renderer(std::move(owner)) {}
   State &target() { return recording ? recordState : state; }
+  HRESULT beginRecording() {
+    if (recording)
+      return D3DERR_INVALIDCALL;
+    recording = true;
+    recordState = state;
+    recordMask = {};
+    return D3D_OK;
+  }
+  Mask allMask(StateScope);
+  HRESULT apply(const StateUpdate&);
+  HRESULT multiplyValue(uint32_t,const TransformMatrix&);
+  HRESULT textureStage(uint32_t s,uint32_t t,uint32_t v) {
+    if (s >= 8 || t >= 33)
+      return D3DERR_INVALIDCALL;
+    target().tss[s][t] = v;
+    if (recording)
+      recordMask.tss[s][t] = true;
+    return D3D_OK;
+  }
+  HRESULT declarationValue(DeclarationStorage* declaration) {
+    target().layout=declaration ? declaration->layout : VertexLayout{};
+    target().declaration=declaration ? declaration->shared_from_this() : nullptr;
+    target().fvf = 0;
+    if (recording) {
+      recordMask.decl = true;
+      recordMask.fvf = true;
+    }
+    return D3D_OK;
+  }
+  HRESULT fvfValue(DWORD f) {
+    // Unsupported FVF values retain the compatibility path's draw-time error.
+    const auto pos=f&D3DFVF_POSITION_MASK;
+    target().layout=(pos==D3DFVF_XYZ || pos==D3DFVF_XYZRHW) &&
+        ((f&D3DFVF_TEXCOUNT_MASK)>>D3DFVF_TEXCOUNT_SHIFT)<=8 ? nativeLayout(fvfElements(f)) : VertexLayout{};
+    target().fvf = f;
+    target().declaration.reset();
+    if (recording) {
+      recordMask.decl = true;
+      recordMask.fvf = true;
+    }
+    return D3D_OK;
+  }
+  HRESULT viewportValue(const Viewport& value) {
+    target().viewport=value;
+    if (recording)
+      recordMask.viewport = true;
+    return D3D_OK;
+  }
+  HRESULT scissorValue(const Scissor& value) {
+    target().scissor=value;
+    if (recording)
+      recordMask.scissor = true;
+    return D3D_OK;
+  }
+  HRESULT transformValue(uint32_t t,const TransformMatrix& value) {
+    target().transforms[t]=value;
+    if (recording)
+      recordMask.transforms.insert(t);
+    return D3D_OK;
+  }
+  HRESULT materialValue(const SurfaceMaterial& value) {
+    target().material=value;
+    if (recording)
+      recordMask.material = true;
+    return D3D_OK;
+  }
 };
 class Device : public Ref<DeviceHandle>, public RenderContext {
 public:
@@ -856,7 +922,6 @@ public:
   HRESULT presentFrame();
   HRESULT clearRegion(const ClearRegion&,const Scissor*);
 
-  Mask allMask(StateScope);
 
   UINT GetAvailableTextureMem() override {
     return 512u << 20;
@@ -916,34 +981,12 @@ public:
   HRESULT StretchRect(SurfaceHandle *, const RECT *,
                                         SurfaceHandle *, const RECT *,
                                         D3DTEXTUREFILTERTYPE);
-  HRESULT SetRenderTarget(DWORD i,
-                                            SurfaceHandle *p) override {
-    return backendBindColor(this,i,p);
-  }
   HRESULT GetRenderTarget(DWORD i,
                                             SurfaceHandle **p) override {
     return i ? D3DERR_INVALIDCALL : outputSurface(state.target, p);
   }
-  HRESULT SetDepthStencilSurface(SurfaceHandle *p) override {
-    return backendBindDepth(this,p);
-  }
   HRESULT GetDepthStencilSurface(SurfaceHandle **p) override {
     return outputSurface(state.depth, p);
-  }
-  HRESULT SetRenderState(D3DRENDERSTATETYPE t,
-                                           DWORD v) override {
-    return backendRenderState(this,t,v);
-  }
-  HRESULT GetRenderState(D3DRENDERSTATETYPE t,
-                                           DWORD *p) override {
-    if (!p || t >= 256)
-      return D3DERR_INVALIDCALL;
-    *p = state.rs[t];
-    return D3D_OK;
-  }
-  HRESULT SetSamplerState(DWORD s, D3DSAMPLERSTATETYPE t,
-                                            DWORD v) {
-    return backendSamplerState(this,s,t,v);
   }
   HRESULT GetSamplerState(DWORD s, D3DSAMPLERSTATETYPE t,
                                             DWORD *p) {
@@ -952,82 +995,8 @@ public:
     *p = state.ss[s][t];
     return D3D_OK;
   }
-  HRESULT SetTextureStageState(DWORD s,
-                                                 D3DTEXTURESTAGESTATETYPE t,
-                                                 DWORD v) {
-    return textureStage(s,t,v);
-  }
-  HRESULT textureStage(uint32_t s,uint32_t t,uint32_t v) {
-    if (s >= 8 || t >= 33)
-      return D3DERR_INVALIDCALL;
-    target().tss[s][t] = v;
-    if (recording)
-      recordMask.tss[s][t] = true;
-    return D3D_OK;
-  }
-  HRESULT GetTextureStageState(DWORD s,
-                                                 D3DTEXTURESTAGESTATETYPE t,
-                                                 DWORD *p) {
-    if (!p || s >= 8 || t >= 33)
-      return D3DERR_INVALIDCALL;
-    *p = state.tss[s][t];
-    return D3D_OK;
-  }
-  HRESULT SetTexture(DWORD s,
-                                       TextureHandle *p) {
-    return backendBindTexture(this,s,p);
-  }
-  HRESULT GetTexture(DWORD s,
-                                       TextureHandle **p) {
-    if (s>=state.textures.size()) return D3DERR_INVALIDCALL;
-    if (!p) return E_POINTER;
-    *p=acquireTexture(state.textures[s]);
-    return D3D_OK;
-  }
-  HRESULT SetVertexShader(VertexShaderHandle *p) {
-    return backendBindVertexShader(this,p);
-  }
   HRESULT GetVertexShader(VertexShaderHandle **p) {
     return outputPipeline<VertexShader>(state.vs, p);
-  }
-  HRESULT SetPixelShader(PixelShaderHandle *p) {
-    return backendBindPixelShader(this,p);
-  }
-  HRESULT GetPixelShader(PixelShaderHandle **p) {
-    return outputPipeline<PixelShader>(state.ps, p);
-  }
-  HRESULT SetVertexDeclaration(DeclarationHandle *p) {
-    auto* value=dynamic_cast<Declaration*>(p);
-    return p && !value ? D3DERR_INVALIDCALL : declarationValue(value ? value->storage.get() : nullptr);
-  }
-  HRESULT declarationValue(DeclarationStorage* declaration) {
-    target().layout=declaration ? declaration->layout : VertexLayout{};
-    target().declaration=declaration ? declaration->shared_from_this() : nullptr;
-    target().fvf = 0;
-    if (recording) {
-      recordMask.decl = true;
-      recordMask.fvf = true;
-    }
-    return D3D_OK;
-  }
-  HRESULT GetVertexDeclaration(DeclarationHandle **p) {
-    return outputPipeline<Declaration>(state.declaration, p);
-  }
-  HRESULT SetFVF(DWORD f) {
-    return fvfValue(f);
-  }
-  HRESULT fvfValue(DWORD f) {
-    // Unsupported FVF values retain the compatibility path's draw-time error.
-    const auto pos=f&D3DFVF_POSITION_MASK;
-    target().layout=(pos==D3DFVF_XYZ || pos==D3DFVF_XYZRHW) &&
-        ((f&D3DFVF_TEXCOUNT_MASK)>>D3DFVF_TEXCOUNT_SHIFT)<=8 ? nativeLayout(fvfElements(f)) : VertexLayout{};
-    target().fvf = f;
-    target().declaration.reset();
-    if (recording) {
-      recordMask.decl = true;
-      recordMask.fvf = true;
-    }
-    return D3D_OK;
   }
   HRESULT GetFVF(DWORD *p) {
     if (!p)
@@ -1035,17 +1004,10 @@ public:
     *p = state.fvf;
     return D3D_OK;
   }
-  HRESULT SetIndices(IndexBufferHandle *p) {
-    return backendBindIndices(this,p);
-  }
   HRESULT GetIndices(IndexBufferHandle **p) {
     if (!p) return E_POINTER;
     *p=static_cast<IndexBufferHandle*>(acquireBuffer(state.indices));
     return D3D_OK;
-  }
-  HRESULT SetStreamSource(UINT n, VertexBufferHandle *p,
-                                            UINT offset, UINT stride) {
-    return backendBindStream(this,n,p,offset,stride);
   }
   HRESULT GetStreamSource(UINT n, VertexBufferHandle **p,
                                             UINT *offset,
@@ -1058,84 +1020,11 @@ public:
     *p=static_cast<VertexBufferHandle*>(acquireBuffer(state.streams[n]));
     return D3D_OK;
   }
-  HRESULT SetStreamSourceFreq(UINT n, UINT f) {
-    return backendBindStreamRate(this,n,f);
-  }
-  HRESULT GetStreamSourceFreq(UINT n, UINT *f) {
-    if (n >= 16 || !f)
-      return D3DERR_INVALIDCALL;
-    *f = state.frequencies[n];
-    return D3D_OK;
-  }
-  HRESULT SetViewport(const D3DVIEWPORT9 *p) {
-    if (!p) return E_POINTER;
-    return viewportValue(readPayload<Viewport>(p));
-  }
-  HRESULT viewportValue(const Viewport& value) {
-    target().viewport=value;
-    if (recording)
-      recordMask.viewport = true;
-    return D3D_OK;
-  }
-  HRESULT GetViewport(D3DVIEWPORT9 *p) override {
-    if (!p)
-      return E_POINTER;
-    const auto& v=state.viewport;
-    *p = {v.x,v.y,v.width,v.height,v.minDepth,v.maxDepth};
-    return D3D_OK;
-  }
-  HRESULT SetScissorRect(const RECT *p) {
-    if (!p) return E_POINTER;
-    return scissorValue(readPayload<Scissor>(p));
-  }
-  HRESULT scissorValue(const Scissor& value) {
-    target().scissor=value;
-    if (recording)
-      recordMask.scissor = true;
-    return D3D_OK;
-  }
   HRESULT GetScissorRect(RECT *p) {
     if (!p)
       return E_POINTER;
     const auto& s=state.scissor;
     *p = {s.left,s.top,s.right,s.bottom};
-    return D3D_OK;
-  }
-  HRESULT SetTransform(D3DTRANSFORMSTATETYPE t,
-                                         const D3DMATRIX *p) {
-    return p ? transformValue(t,readPayload<TransformMatrix>(p)) : E_POINTER;
-  }
-  HRESULT transformValue(uint32_t t,const TransformMatrix& value) {
-    target().transforms[t]=value;
-    if (recording)
-      recordMask.transforms.insert(t);
-    return D3D_OK;
-  }
-  HRESULT GetTransform(D3DTRANSFORMSTATETYPE t,
-                                         D3DMATRIX *p) {
-    if (!p)
-      return E_POINTER;
-    std::memcpy(p,&state.transforms[t],sizeof *p);
-    return D3D_OK;
-  }
-  HRESULT MultiplyTransform(D3DTRANSFORMSTATETYPE t,const D3DMATRIX* p) {
-    return p ? multiplyValue(t,readPayload<TransformMatrix>(p)) : E_POINTER;
-  }
-  HRESULT multiplyValue(uint32_t,const TransformMatrix&);
-  HRESULT SetMaterial(const D3DMATERIAL9 *p) {
-    if (!p) return E_POINTER;
-    return materialValue(readPayload<SurfaceMaterial>(p));
-  }
-  HRESULT materialValue(const SurfaceMaterial& value) {
-    target().material=value;
-    if (recording)
-      recordMask.material = true;
-    return D3D_OK;
-  }
-  HRESULT GetMaterial(D3DMATERIAL9 *p) {
-    if (!p)
-      return E_POINTER;
-    std::memcpy(p,&state.material,sizeof *p);
     return D3D_OK;
   }
   HRESULT CreateVertexShader(const DWORD *p, VertexShaderHandle **out) {
@@ -1148,35 +1037,7 @@ public:
       const D3DVERTEXELEMENT9 *p, DeclarationHandle **out) {
     return backendCreateDeclaration(p,out);
   }
-#define CONSTANTS(Stage, Letter, Type, Field, Count, Width, MaskField)         \
-  HRESULT Set##Stage##ShaderConstant##Letter(                \
-      UINT first, const Type *p, UINT count) {                        \
-    return backend##Stage##Constants##Letter(this,first,p,count);              \
-  }                                                                            \
-  HRESULT Get##Stage##ShaderConstant##Letter(                \
-      UINT first, Type *p, UINT count) {                              \
-    if (!p || first > Count || count > Count - first)                          \
-      return D3DERR_INVALIDCALL;                                               \
-    std::memcpy(p, state.Field.data() + first * Width,                         \
-                count * Width * sizeof(Type));                                 \
-    return D3D_OK;                                                             \
-  }
-  CONSTANTS(Vertex, F, float, vsF, 256, 4, vf)
-  CONSTANTS(Pixel, F, float, psF, 256, 4, pf)
-  CONSTANTS(Vertex, I, int, vsI, 16, 4, vi)
-  CONSTANTS(Pixel, I, int, psI, 16, 4, pi)
-  CONSTANTS(Vertex, B, WINBOOL, vsB, 16, 1, vb)
-  CONSTANTS(Pixel, B, WINBOOL, psB, 16, 1, pb)
-#undef CONSTANTS
   HRESULT BeginStateBlock() { return beginRecording(); }
-  HRESULT beginRecording() {
-    if (recording)
-      return D3DERR_INVALIDCALL;
-    recording = true;
-    recordState = state;
-    recordMask = {};
-    return D3D_OK;
-  }
   HRESULT EndStateBlock(BlockHandle **out);
   HRESULT CreateStateBlock(D3DSTATEBLOCKTYPE,
                                              BlockHandle **);
@@ -1184,12 +1045,6 @@ public:
   HRESULT DrawPrimitiveUP(D3DPRIMITIVETYPE, UINT,
                                             const void *, UINT);
 #endif
-  WINBOOL SetSoftwareVertexProcessing(WINBOOL) {
-    return 0;
-  }
-  WINBOOL GetSoftwareVertexProcessing() {
-    return 0;
-  }
   HRESULT ValidateDevice(DWORD *p) override {
     if (p)
       *p = 1;
@@ -1808,7 +1663,7 @@ HRESULT Device::GetRenderTargetData(SurfaceHandle *src,SurfaceHandle *dst) {
   return backendTransfer({SurfaceTransfer::Kind::Readback},backendSurface(src),backendSurface(dst)) ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
-HRESULT Device::multiplyValue(uint32_t t,const TransformMatrix& value) {
+HRESULT RenderContext::multiplyValue(uint32_t t,const TransformMatrix& value) {
   const auto& a=target().transforms[t];
   TransformMatrix r{};
   for (unsigned i = 0; i < 4; ++i)
@@ -1817,7 +1672,7 @@ HRESULT Device::multiplyValue(uint32_t t,const TransformMatrix& value) {
         r.m[i][j] += a.m[i][k] * value.m[k][j];
   return transformValue(t,r);
 }
-Mask Device::allMask(StateScope type) {
+Mask RenderContext::allMask(StateScope type) {
   Mask m;
   m.rs.set();
   m.textures.set();
@@ -3330,7 +3185,7 @@ void backendStateBlock(fo2render::CommandContext* device,fo2render::StateSnapsho
                        fo2render::BlockAction action,fo2render::StateScope scope) {
   using A=fo2render::BlockAction;
   auto* block=static_cast<fo2metal::RecordedState*>(raw);
-  auto* d=block ? block->device : static_cast<fo2metal::Device*>(device);
+  auto* d=block ? block->device : static_cast<fo2metal::RenderContext*>(device);
   switch (action) {
   case A::Begin:
     if (FAILED(d->beginRecording())) throw std::runtime_error("Nested state recording");
@@ -3348,37 +3203,43 @@ void backendStateBlock(fo2render::CommandContext* device,fo2render::StateSnapsho
   case A::Apply: block->apply();break;
   }
 }
-HRESULT backendReadState(DeviceHandle* device,const fo2render::StateRead& read,void* out) {
+bool backendReadBinding(const fo2render::CommandContext* context,const fo2render::StateRead& read,
+                        BackendBinding& out) {
   using F=fo2render::StateField;
-  if (!out) return D3DERR_INVALIDCALL;
-  const auto& s=static_cast<fo2metal::Device*>(device)->state;
-  const auto slot=read.slot,key=read.key;
-  auto registers=[&](const auto& bank,unsigned width)->HRESULT {
-    if (slot>bank.size()/width || read.count>bank.size()/width-slot) return D3DERR_INVALIDCALL;
-    std::memcpy(out,bank.data()+slot*width,read.count*width*4);
-    return D3D_OK;
-  };
-  auto binding=[&](GraphicsObject* object)->HRESULT {
-    *static_cast<BackendBinding*>(out)={object,0,0};
-    return D3D_OK;
-  };
+  const auto& s=static_cast<const fo2metal::RenderContext*>(context)->state;
+  out={};
   switch (read.field) {
   case F::Texture:
-    if (slot>=s.textures.size()) return D3DERR_INVALIDCALL;
-    *static_cast<BackendBinding*>(out)={fo2metal::acquireTexture(s.textures[slot]),0,0};
-    return D3D_OK;
-  case F::Declaration: return binding(fo2metal::acquirePipeline<fo2metal::Declaration>(s.declaration));
-  case F::VertexProgram: return binding(fo2metal::acquirePipeline<fo2metal::VertexShader>(s.vs));
-  case F::PixelProgram: return binding(fo2metal::acquirePipeline<fo2metal::PixelShader>(s.ps));
-  case F::Indices:
-    *static_cast<BackendBinding*>(out)={fo2metal::acquireBuffer(s.indices),0,0};
-    return D3D_OK;
+    if (read.slot>=s.textures.size()) return false;
+    out.texture=s.textures[read.slot];break;
+  case F::Declaration: out.pipeline=s.declaration;break;
+  case F::VertexProgram: out.pipeline=s.vs;break;
+  case F::PixelProgram: out.pipeline=s.ps;break;
+  case F::Indices: out.geometry=s.indices;break;
   case F::Stream:
-    if (slot>=s.streams.size()) return D3DERR_INVALIDCALL;
-    *static_cast<BackendBinding*>(out)={fo2metal::acquireBuffer(s.streams[slot]),s.offsets[slot],s.strides[slot]};
-    return D3D_OK;
+    if (read.slot>=s.streams.size()) return false;
+    out.geometry=s.streams[read.slot];
+    out.offset=s.offsets[read.slot];
+    out.stride=s.strides[read.slot];
+    break;
+  default: return false;
+  }
+  return true;
+}
+
+bool backendReadState(const fo2render::CommandContext* context,const fo2render::StateRead& read,void* out) {
+  using F=fo2render::StateField;
+  if (!out) return false;
+  const auto& s=static_cast<const fo2metal::RenderContext*>(context)->state;
+  const auto slot=read.slot,key=read.key;
+  auto registers=[&](const auto& bank,unsigned width) {
+    if (slot>bank.size()/width || read.count>bank.size()/width-slot) return false;
+    std::memcpy(out,bank.data()+slot*width,read.count*width*4);
+    return true;
+  };
+  switch (read.field) {
   case F::StreamRate:
-    if (slot>=s.frequencies.size()) return D3DERR_INVALIDCALL;
+    if (slot>=s.frequencies.size()) return false;
     std::memcpy(out,&s.frequencies[slot],4);break;
   case F::Material: std::memcpy(out,&s.material,sizeof s.material);break;
   case F::Transform: {
@@ -3387,24 +3248,16 @@ HRESULT backendReadState(DeviceHandle* device,const fo2render::StateRead& read,v
     else std::memcpy(out,&it->second,sizeof(fo2render::TransformMatrix));
     break;
   }
-  case F::Viewport: {
-    const auto& v=s.viewport;
-    D3DVIEWPORT9 value{v.x,v.y,v.width,v.height,v.minDepth,v.maxDepth};
-    std::memcpy(out,&value,sizeof value);break;
-  }
-  case F::Scissor: {
-    const auto& r=s.scissor;
-    RECT value{r.left,r.top,r.right,r.bottom};
-    std::memcpy(out,&value,sizeof value);break;
-  }
+  case F::Viewport: std::memcpy(out,&s.viewport,sizeof s.viewport);break;
+  case F::Scissor: std::memcpy(out,&s.scissor,sizeof s.scissor);break;
   case F::Raster:
-    if (key>=s.rs.size()) return D3DERR_INVALIDCALL;
+    if (key>=s.rs.size()) return false;
     std::memcpy(out,&s.rs[key],4);break;
   case F::TextureStage:
-    if (slot>=s.tss.size() || key>=s.tss[slot].size()) return D3DERR_INVALIDCALL;
+    if (slot>=s.tss.size() || key>=s.tss[slot].size()) return false;
     std::memcpy(out,&s.tss[slot][key],4);break;
   case F::Sampler:
-    if (slot>=s.ss.size() || key>=s.ss[slot].size()) return D3DERR_INVALIDCALL;
+    if (slot>=s.ss.size() || key>=s.ss[slot].size()) return false;
     std::memcpy(out,&s.ss[slot][key],4);break;
   case F::VertexFormat: std::memcpy(out,&s.fvf,4);break;
   case F::VertexFloat: return registers(s.vsF,4);
@@ -3413,9 +3266,9 @@ HRESULT backendReadState(DeviceHandle* device,const fo2render::StateRead& read,v
   case F::PixelInt: return registers(s.psI,4);
   case F::VertexBool: return registers(s.vsB,1);
   case F::PixelBool: return registers(s.psB,1);
-  default: return D3DERR_INVALIDCALL;
+  default: return false;
   }
-  return D3D_OK;
+  return true;
 }
 
 AdapterHandle* backendCreateGuestAdapter() {
@@ -3518,34 +3371,6 @@ static HRESULT writeConstants(std::array<T,N>& dst,UINT first,const Source* src,
   return fo2guest::ShaderRegisters::write(dst,first,src,count,recording ? &mask : nullptr)
       ? D3D_OK : D3DERR_INVALIDCALL;
 }
-HRESULT backendVertexConstantsF(DeviceHandle* device,UINT first,const float* data,UINT count) {
-  auto* d=static_cast<fo2metal::Device*>(device);
-  auto result=writeConstants(d->target().vsF,first,data,count,d->recording,d->recordMask.vf);
-  if (SUCCEEDED(result)) fo2guest::updateMaterial(d->target().properties,true,first,data,count);
-  return result;
-}
-HRESULT backendVertexConstantsI(DeviceHandle* device,UINT first,const int* data,UINT count) {
-  auto* d=static_cast<fo2metal::Device*>(device);
-  return writeConstants(d->target().vsI,first,data,count,d->recording,d->recordMask.vi);
-}
-HRESULT backendVertexConstantsB(DeviceHandle* device,UINT first,const WINBOOL* data,UINT count) {
-  auto* d=static_cast<fo2metal::Device*>(device);
-  return writeConstants(d->target().vsB,first,data,count,d->recording,d->recordMask.vb);
-}
-HRESULT backendPixelConstantsF(DeviceHandle* device,UINT first,const float* data,UINT count) {
-  auto* d=static_cast<fo2metal::Device*>(device);
-  auto result=writeConstants(d->target().psF,first,data,count,d->recording,d->recordMask.pf);
-  if (SUCCEEDED(result)) fo2guest::updateMaterial(d->target().properties,false,first,data,count);
-  return result;
-}
-HRESULT backendPixelConstantsI(DeviceHandle* device,UINT first,const int* data,UINT count) {
-  auto* d=static_cast<fo2metal::Device*>(device);
-  return writeConstants(d->target().psI,first,data,count,d->recording,d->recordMask.pi);
-}
-HRESULT backendPixelConstantsB(DeviceHandle* device,UINT first,const WINBOOL* data,UINT count) {
-  auto* d=static_cast<fo2metal::Device*>(device);
-  return writeConstants(d->target().psB,first,data,count,d->recording,d->recordMask.pb);
-}
 HRESULT backendCreateVertexShader(const DWORD* p,VertexShaderHandle** out) {
   if (!out) return E_POINTER;
   *out=new fo2metal::VertexShader(p,true);
@@ -3567,11 +3392,10 @@ BackendPipelineResource* backendPipelineResource(GraphicsObject* object) {
   if (auto* d=dynamic_cast<fo2metal::Declaration*>(object)) return d->storage.get();
   return nullptr;
 }
-static HRESULT bindPipelineResource(DeviceHandle* device,fo2render::StateField field,
+static HRESULT bindPipelineResource(fo2metal::RenderContext* d,fo2render::StateField field,
                                     BackendPipelineResource* resource) {
   using F=fo2render::StateField;
   if (resource && resource->field!=field) return D3DERR_INVALIDCALL;
-  auto* d=static_cast<fo2metal::Device*>(device);
   if (field==F::Declaration)
     return d->declarationValue(static_cast<fo2metal::DeclarationStorage*>(resource));
   auto* program=static_cast<fo2metal::ShaderStorage*>(resource);
@@ -3585,56 +3409,33 @@ static HRESULT bindPipelineResource(DeviceHandle* device,fo2render::StateField f
   }
   return D3D_OK;
 }
-HRESULT backendBindVertexShader(DeviceHandle* device,VertexShaderHandle* p) {
-  auto* storage=backendPipelineResource(p);
-  return p && !storage ? D3DERR_INVALIDCALL : bindPipelineResource(device,fo2render::StateField::VertexProgram,storage);
-}
-HRESULT backendBindPixelShader(DeviceHandle* device,PixelShaderHandle* p) {
-  auto* storage=backendPipelineResource(p);
-  return p && !storage ? D3DERR_INVALIDCALL : bindPipelineResource(device,fo2render::StateField::PixelProgram,storage);
-}
 BackendSurface* backendSurface(GraphicsObject* object) {
   auto* surface=dynamic_cast<fo2metal::Surface*>(object);
   return surface ? surface->storage.get() : nullptr;
 }
-static HRESULT bindSurfaceStorage(DeviceHandle* device,bool depth,uint32_t slot,BackendSurface* resource) {
+static HRESULT bindSurfaceStorage(fo2metal::RenderContext* d,bool depth,uint32_t slot,BackendSurface* resource) {
   if (slot) return D3DERR_INVALIDCALL;
-  auto& state=static_cast<fo2metal::Device*>(device)->state;
+  auto& state=d->state;
   auto* storage=static_cast<fo2metal::SurfaceStorage*>(resource);
   state.surfaceSlot(depth,storage ? storage->shared_from_this() : nullptr);
   if (!depth && storage)
     state.viewport={0,0,storage->view->width,storage->view->height,0,1};
   return D3D_OK;
 }
-HRESULT backendBindColor(DeviceHandle* device,DWORD i,SurfaceHandle* p) {
-  auto* storage=backendSurface(p);
-  return p && !storage ? D3DERR_INVALIDCALL : bindSurfaceStorage(device,false,i,storage);
-}
-HRESULT backendBindDepth(DeviceHandle* device,SurfaceHandle* p) {
-  auto* storage=backendSurface(p);
-  return p && !storage ? D3DERR_INVALIDCALL : bindSurfaceStorage(device,true,0,storage);
-}
 BackendTexture* backendTexture(GraphicsObject* object) {
   if (auto* t=dynamic_cast<fo2metal::Texture2D*>(object)) return t->data.get();
   if (auto* t=dynamic_cast<fo2metal::TextureCube*>(object)) return t->data.get();
   return nullptr;
 }
-static HRESULT bindTextureStorage(DeviceHandle* device,uint32_t slot,BackendTexture* texture) {
-  auto* d=static_cast<fo2metal::Device*>(device);
+static HRESULT bindTextureStorage(fo2metal::RenderContext* d,uint32_t slot,BackendTexture* texture) {
   if (slot>=d->state.textures.size()) return D3DERR_INVALIDCALL;
   auto* storage=static_cast<fo2metal::TextureData*>(texture);
   d->target().textureSlot(slot,storage ? storage->shared_from_this() : nullptr);
   if (d->recording) d->recordMask.textures[slot]=true;
   return D3D_OK;
 }
-HRESULT backendBindTexture(DeviceHandle* device,DWORD slot,TextureHandle* texture) {
-  auto* storage=backendTexture(texture);
-  if (texture && !storage) return D3DERR_INVALIDCALL;
-  return bindTextureStorage(device,slot,storage);
-}
-static HRESULT bindGeometry(DeviceHandle* device,BackendGeometry* resource,bool index,
+static HRESULT bindGeometry(fo2metal::RenderContext* d,BackendGeometry* resource,bool index,
                             uint32_t slot=0,uint32_t offset=0,uint32_t stride=0) {
-  auto* d=static_cast<fo2metal::Device*>(device);
   if (slot>=16 || (resource && bool(resource->indexBytes)!=index)) return D3DERR_INVALIDCALL;
   // The FIFO keeps the guest reference alive through this command. From
   // here on the state holds its own reference to the storage only.
@@ -3649,30 +3450,19 @@ static HRESULT bindGeometry(DeviceHandle* device,BackendGeometry* resource,bool 
   }
   return D3D_OK;
 }
-HRESULT backendBindStream(DeviceHandle* device,UINT n,VertexBufferHandle* p,UINT offset,UINT stride) {
-  auto* storage=backendGeometry(p);
-  return p && !storage ? D3DERR_INVALIDCALL : bindGeometry(device,storage,false,n,offset,stride);
-}
-HRESULT backendBindStreamRate(DeviceHandle* device,UINT n,UINT f) {
-  auto* d=static_cast<fo2metal::Device*>(device);
+static HRESULT setStreamRate(fo2metal::RenderContext* d,UINT n,UINT f) {
   if (n>=16) return D3DERR_INVALIDCALL;
   d->target().streamRate(n,f);
   if (d->recording) d->recordMask.frequencies[n]=true;
   return D3D_OK;
 }
-HRESULT backendBindIndices(DeviceHandle* device,IndexBufferHandle* p) {
-  auto* storage=backendGeometry(p);
-  return p && !storage ? D3DERR_INVALIDCALL : bindGeometry(device,storage,true);
-}
-HRESULT backendRenderState(DeviceHandle* device,uint32_t key,DWORD value) {
-  auto* d=static_cast<fo2metal::Device*>(device);
+static HRESULT setRasterState(fo2metal::RenderContext* d,uint32_t key,DWORD value) {
   if (key>=d->state.rs.size()) return D3DERR_INVALIDCALL;
   d->target().renderValue(key,value);
   if (d->recording) d->recordMask.rs[key]=true;
   return D3D_OK;
 }
-HRESULT backendSamplerState(DeviceHandle* device,uint32_t slot,uint32_t key,DWORD value) {
-  auto* d=static_cast<fo2metal::Device*>(device);
+static HRESULT setSamplerState(fo2metal::RenderContext* d,uint32_t slot,uint32_t key,DWORD value) {
   if (slot>=d->state.ss.size() || key>=d->state.ss[slot].size()) return D3DERR_INVALIDCALL;
   d->target().samplerValue(slot,key,value);
   if (d->recording) d->recordMask.ss[slot][key]=true;
@@ -3716,35 +3506,52 @@ void backendMaterialPass(fo2render::CommandContext* raw,const fo2render::Materia
   }
 }
 
-void backendApplyState(fo2render::CommandContext* device,const fo2render::StateUpdate& u) {
-  using F=fo2render::StateField;
-  auto* d=static_cast<fo2metal::Device*>(device);
+HRESULT fo2metal::RenderContext::apply(const StateUpdate& u) {
+  using F=StateField;
   switch (u.field) {
-  case F::ColorTarget: bindSurfaceStorage(d,false,u.slot,static_cast<BackendSurface*>(u.resource));break;
-  case F::DepthTarget: bindSurfaceStorage(d,true,0,static_cast<BackendSurface*>(u.resource));break;
-  case F::Transform: d->transformValue(u.key,fo2render::readPayload<fo2render::TransformMatrix>(u.data));break;
-  case F::MultiplyTransform: d->multiplyValue(u.key,fo2render::readPayload<fo2render::TransformMatrix>(u.data));break;
-  case F::Viewport: d->viewportValue(fo2render::readPayload<fo2render::Viewport>(u.data));break;
-  case F::Material: d->materialValue(fo2render::readPayload<fo2render::SurfaceMaterial>(u.data));break;
-  case F::Raster: backendRenderState(d,u.key,u.value);break;
-  case F::Texture: bindTextureStorage(d,u.slot,static_cast<BackendTexture*>(u.resource));break;
-  case F::TextureStage: d->textureStage(u.slot,u.key,u.value);break;
-  case F::Sampler: backendSamplerState(d,u.slot,u.key,u.value);break;
-  case F::Scissor: d->scissorValue(fo2render::readPayload<fo2render::Scissor>(u.data));break;
+  case F::ColorTarget: return bindSurfaceStorage(this,false,u.slot,static_cast<BackendSurface*>(u.resource));
+  case F::DepthTarget: return bindSurfaceStorage(this,true,0,static_cast<BackendSurface*>(u.resource));
+  case F::Transform: return transformValue(u.key,readPayload<TransformMatrix>(u.data));
+  case F::MultiplyTransform: return multiplyValue(u.key,readPayload<TransformMatrix>(u.data));
+  case F::Viewport: return viewportValue(readPayload<Viewport>(u.data));
+  case F::Material: return materialValue(readPayload<SurfaceMaterial>(u.data));
+  case F::Raster: return setRasterState(this,u.key,u.value);
+  case F::Texture: return bindTextureStorage(this,u.slot,static_cast<BackendTexture*>(u.resource));
+  case F::TextureStage: return textureStage(u.slot,u.key,u.value);
+  case F::Sampler: return setSamplerState(this,u.slot,u.key,u.value);
+  case F::Scissor: return scissorValue(readPayload<Scissor>(u.data));
   case F::Declaration: case F::VertexProgram: case F::PixelProgram:
-    bindPipelineResource(d,u.field,static_cast<BackendPipelineResource*>(u.resource));break;
-  case F::VertexFormat: d->fvfValue(u.value);break;
-  case F::Stream: bindGeometry(d,static_cast<BackendGeometry*>(u.resource),false,u.slot,u.key,u.value);break;
-  case F::StreamRate: backendBindStreamRate(d,u.slot,u.value);break;
-  case F::Indices: bindGeometry(d,static_cast<BackendGeometry*>(u.resource),true);break;
-  case F::VertexFloat: backendVertexConstantsF(d,u.slot,static_cast<const float*>(u.data),u.value);break;
-  case F::VertexInt: backendVertexConstantsI(d,u.slot,static_cast<const int*>(u.data),u.value);break;
-  case F::VertexBool: backendVertexConstantsB(d,u.slot,static_cast<const int32_t*>(u.data),u.value);break;
-  case F::PixelFloat: backendPixelConstantsF(d,u.slot,static_cast<const float*>(u.data),u.value);break;
-  case F::PixelInt: backendPixelConstantsI(d,u.slot,static_cast<const int*>(u.data),u.value);break;
-  case F::PixelBool: backendPixelConstantsB(d,u.slot,static_cast<const int32_t*>(u.data),u.value);break;
+    return bindPipelineResource(this,u.field,static_cast<BackendPipelineResource*>(u.resource));
+  case F::VertexFormat: return fvfValue(u.value);
+  case F::Stream: return bindGeometry(this,static_cast<BackendGeometry*>(u.resource),false,u.slot,u.key,u.value);
+  case F::StreamRate: return setStreamRate(this,u.slot,u.value);
+  case F::Indices: return bindGeometry(this,static_cast<BackendGeometry*>(u.resource),true);
+  case F::VertexFloat: case F::PixelFloat: {
+    const bool vertex=u.field==F::VertexFloat;
+    auto* data=static_cast<const float*>(u.data);
+    auto& dst=target();
+    auto result=writeConstants(vertex ? dst.vsF : dst.psF,u.slot,data,u.value,recording,
+                               vertex ? recordMask.vf : recordMask.pf);
+    if (SUCCEEDED(result)) fo2guest::updateMaterial(dst.properties,vertex,u.slot,data,u.value);
+    return result;
+  }
+  case F::VertexInt: case F::PixelInt: {
+    const bool vertex=u.field==F::VertexInt;
+    return writeConstants(vertex ? target().vsI : target().psI,u.slot,static_cast<const int32_t*>(u.data),
+                          u.value,recording,vertex ? recordMask.vi : recordMask.pi);
+  }
+  case F::VertexBool: case F::PixelBool: {
+    const bool vertex=u.field==F::VertexBool;
+    return writeConstants(vertex ? target().vsB : target().psB,u.slot,static_cast<const int32_t*>(u.data),
+                          u.value,recording,vertex ? recordMask.vb : recordMask.pb);
+  }
   case F::None: throw std::logic_error("Missing native state field");
   }
+  return D3DERR_INVALIDCALL;
+}
+
+void backendApplyState(fo2render::CommandContext* context,const fo2render::StateUpdate& u) {
+  static_cast<fo2metal::RenderContext*>(context)->apply(u);
 }
 
 bool backendSupportsBC(DeviceHandle* device) {
@@ -4085,9 +3892,36 @@ int fo2CheckMetalAdapter() {
       throw std::runtime_error("D3D9 Metal adapter HRESULT " +
                                std::to_string(uint32_t(hr)));
   };
+  {
+    // Exercise the command boundary before a guest device or renderer exists.
+    RenderContext context(nullptr);
+    const int32_t ints[]={2,3,5,7};
+    const float floats[]={1,2,3,4};
+    backendApplyState(&context,{Field::Raster,0,D3DRS_CULLMODE,D3DCULL_CW});
+    backendApplyState(&context,{Field::VertexFloat,255,0,1,nullptr,floats});
+    backendStateBlock(&context,nullptr,BlockAction::Begin);
+    backendApplyState(&context,{Field::PixelInt,15,0,1,nullptr,ints});
+    backendApplyState(&context,{Field::VertexBool,15,0,1,nullptr,ints});
+    backendApplyState(&context,{Field::Sampler,3,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP});
+    uint32_t cull=0;
+    BackendBinding binding;
+    if (!backendReadState(&context,{Field::Raster,0,D3DRS_CULLMODE},&cull) || cull!=D3DCULL_CW ||
+        !backendReadBinding(&context,{Field::Texture,15},binding) || binding.texture ||
+        backendReadBinding(&context,{Field::Texture,16},binding) ||
+        backendReadState(&context,{Field::VertexFloat,256},&cull) || context.state.vsF.back()!=4 ||
+        context.state.psI.back()!=0 || context.recordState.psI.back()!=7 ||
+        context.recordState.vsB.back()!=2 || !context.recordMask.pi[15] ||
+        !context.recordMask.vb[15] || !context.recordMask.ss[3][D3DSAMP_ADDRESSU] ||
+        SUCCEEDED(context.apply({Field::PixelInt,15,0,2,nullptr,ints})))
+      throw std::runtime_error("Standalone state updates or recording failed");
+    std::puts("[Metal check] State updates and recording passed without a guest device");
+  }
   raw=backendWrapDevice(adapter.get(),p,Renderer::open(hostWindow));
   if (!raw) throw std::runtime_error("Metal device setup failed");
   auto device = adopt(static_cast<Device*>(raw));
+  auto readState=[&](const StateRead& read,void* out) {
+    if (!backendReadState(device.get(),read,out)) throw std::runtime_error("State query failed");
+  };
   if (device->renderer->supportsBC()) {
     auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer);
     t->guestDXT=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,3,1);
@@ -4164,16 +3998,21 @@ int fo2CheckMetalAdapter() {
     check(stream->GetDesc(&vd));
     check(elements->GetDesc(&id));
     BackendBinding query{};
-    check(backendReadState(raw,{Field::Indices},&query));
-    auto duplicate=adopt(query.object);
-    if (query.object!=elements || vd.FVF!=0x112 || vd.Size!=128 || vd.Usage!=D3DUSAGE_DYNAMIC ||
+    if (!backendReadBinding(device.get(),{Field::Stream,2},query) ||
+        query.geometry.get()!=backendGeometry(stream) || query.offset!=offset || query.stride!=stride)
+      throw std::runtime_error("Restored stream query lost native layout");
+    if (!backendReadBinding(device.get(),{Field::Indices},query) || query.offset || query.stride)
+      throw std::runtime_error("Index storage query failed");
+    auto duplicate=adopt(backendAcquireGeometry(query.geometry));
+    query={};
+    if (duplicate.get()!=elements || vd.FVF!=0x112 || vd.Size!=128 || vd.Usage!=D3DUSAGE_DYNAMIC ||
         id.Format!=D3DFMT_INDEX16 || id.Size!=64 || id.Pool!=D3DPOOL_MANAGED)
       throw std::runtime_error("Recreated buffer identity or description mismatch");
     duplicate.reset();
     streamOwner.reset();
     indexOwner.reset();
-    check(device->SetStreamSource(2,nullptr,0,0));
-    check(device->SetIndices(nullptr));
+    check(device->apply({Field::Stream,2,0,0,nullptr}));
+    check(device->apply({Field::Indices,0,0,0,nullptr}));
     if (!vertices.expired() || !indices.expired())
       throw std::runtime_error("Unbound geometry retained");
     std::puts("[Metal check] State block restored vertex and index storage after wrapper retirement");
@@ -4223,7 +4062,7 @@ int fo2CheckMetalAdapter() {
     backendApplyState(backendCommandContext(raw),{Field::PixelProgram,0,0,0,box.pixel});
     if (!v.expired() || !pix.expired() || live.vs || live.ps.get()!=box.pixel)
       throw std::runtime_error("Prepared shader replacement retained stale state");
-    check(device->SetPixelShader(nullptr));
+    check(device->apply({Field::PixelProgram,0,0,0,nullptr}));
     std::puts("[Metal check] Prepared program lifetime, lazy query and pixel-only replacement passed");
   }
   {
@@ -4260,8 +4099,8 @@ int fo2CheckMetalAdapter() {
     if (vertexData.expired() || pixelData.expired() || layoutData.expired() ||
         vertexData.lock()->wrapper || pixelData.lock()->wrapper || layoutData.lock()->wrapper)
       throw std::runtime_error("Shader block retained interfaces or lost storage");
-    check(device->SetFVF(D3DFVF_XYZ));
-    check(device->SetPixelShaderConstantF(2,other,1));
+    check(device->apply({Field::VertexFormat,0,0,D3DFVF_XYZ}));
+    check(device->apply({Field::PixelFloat,2,0,1,nullptr,other}));
     check(restore->Apply());
     const auto lighting=live.materials().modulation();
     if (live.vertexProgram.hash!=vertexHash || live.pixelProgram.hash!=pixelHash ||
@@ -4279,11 +4118,11 @@ int fo2CheckMetalAdapter() {
     auto owner=adopt(queried);
     if (!owner || backendPipelineResource(queried)!=live.vs.get())
       throw std::runtime_error("Shader getter lost storage");
-    check(device->SetVertexShader(nullptr));
-    check(device->SetPixelShader(nullptr));
-    check(device->SetFVF(D3DFVF_XYZ));
+    check(device->apply({Field::VertexProgram,0,0,0,nullptr}));
+    check(device->apply({Field::PixelProgram,0,0,0,nullptr}));
+    check(device->apply({Field::VertexFormat,0,0,D3DFVF_XYZ}));
     check(restore->Capture());
-    check(backendBindVertexShader(raw,queried));
+    check(device->apply({Field::VertexProgram,0,0,0,backendPipelineResource(queried)}));
     owner.reset();
     check(restore->Apply());
     if (live.vertexProgram || live.pixelProgram || live.declaration || live.fvf!=D3DFVF_XYZ ||
@@ -4294,37 +4133,37 @@ int fo2CheckMetalAdapter() {
   }
   // Recorded setters must leave live state unchanged; Capture and Apply must
   // restore values.
-  check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
+  check(device->apply({Field::Raster,0,D3DRS_CULLMODE,D3DCULL_NONE}));
   check(device->BeginStateBlock());
-  check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW));
+  check(device->apply({Field::Raster,0,D3DRS_CULLMODE,D3DCULL_CW}));
   DWORD cull = 0;
-  check(device->GetRenderState(D3DRS_CULLMODE, &cull));
+  readState({Field::Raster,0,D3DRS_CULLMODE},&cull);
   if (cull != D3DCULL_NONE)
     throw std::runtime_error("State recording mutated live state");
   BlockHandle *sb = nullptr;
   check(device->EndStateBlock(&sb));
   auto block = adopt(sb);
   check(block->Apply());
-  check(device->GetRenderState(D3DRS_CULLMODE, &cull));
+  readState({Field::Raster,0,D3DRS_CULLMODE},&cull);
   if (cull != D3DCULL_CW)
     throw std::runtime_error("State block apply failed");
-  check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
+  check(device->apply({Field::Raster,0,D3DRS_CULLMODE,D3DCULL_NONE}));
   check(block->Capture());
-  check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW));
+  check(device->apply({Field::Raster,0,D3DRS_CULLMODE,D3DCULL_CW}));
   check(block->Apply());
-  check(device->GetRenderState(D3DRS_CULLMODE, &cull));
+  readState({Field::Raster,0,D3DRS_CULLMODE},&cull);
   if (cull != D3DCULL_NONE)
     throw std::runtime_error("State block capture failed");
   {
     auto& native=static_cast<Device*>(raw)->state;
     D3DVIEWPORT9 original{},view{1,2,4,3,0.2f,0.8f};
     RECT previousRect{},rect{1,2,5,5};
-    check(device->GetViewport(&original));
+    readState({Field::Viewport},&original);
     check(device->GetScissorRect(&previousRect));
     check(device->BeginStateBlock());
     backendApplyState(static_cast<Device*>(raw),{Field::Viewport,0,0,0,nullptr,&view});
     backendApplyState(static_cast<Device*>(raw),{Field::Scissor,0,0,0,nullptr,&rect});
-    check(device->SetRenderState(D3DRS_ALPHATESTENABLE,1));
+    check(device->apply({Field::Raster,0,D3DRS_ALPHATESTENABLE,1}));
     BlockHandle* regionBlock=nullptr;
     check(device->EndStateBlock(&regionBlock));
     auto region=adopt(regionBlock);
@@ -4337,39 +4176,39 @@ int fo2CheckMetalAdapter() {
         regionDraw.effects[16]!=1 || regionDraw.effects[17]!=2 || regionDraw.effects[20]!=0.25f ||
         regionDraw.raster.scissor[2]!=4 || regionDraw.raster.scissor[3]!=3 || !native.pipeline.alphaTest())
       throw std::runtime_error("Native draw region or alpha test not restored");
-    check(device->SetViewport(&original));
-    check(device->SetScissorRect(&previousRect));
-    check(device->SetRenderState(D3DRS_ALPHATESTENABLE,0));
+    check(device->apply({Field::Viewport,0,0,0,nullptr,&original}));
+    check(device->apply({Field::Scissor,0,0,0,nullptr,&previousRect}));
+    check(device->apply({Field::Raster,0,D3DRS_ALPHATESTENABLE,0}));
     auto& live=native.pipeline;
     if (live.raster.cull || live.raster.blendOn || live.srgbMask)
       throw std::runtime_error("Unexpected initial pipeline state");
     check(device->BeginStateBlock());
     backendApplyState(static_cast<Device*>(raw),{Field::Raster,0,D3DRS_ALPHABLENDENABLE,1});
     backendApplyState(static_cast<Device*>(raw),{Field::Sampler,3,D3DSAMP_SRGBTEXTURE,1});
-    check(backendSamplerState(raw,3,D3DSAMP_MIPFILTER,D3DTEXF_LINEAR));
+    check(device->apply({Field::Sampler,3,D3DSAMP_MIPFILTER,D3DTEXF_LINEAR}));
     BlockHandle* recorded=nullptr;
     check(device->EndStateBlock(&recorded));
     auto partial=adopt(recorded);
     if (live.raster.blendOn || live.srgbMask || live.samplers[3].mipEnabled)
       throw std::runtime_error("Recording changed native pipeline");
-    check(backendSamplerState(raw,3,D3DSAMP_ADDRESSW,D3DTADDRESS_CLAMP));
+    check(device->apply({Field::Sampler,3,D3DSAMP_ADDRESSW,D3DTADDRESS_CLAMP}));
     check(partial->Apply());
     if (!live.raster.blendOn || live.srgbMask!=8 || !live.samplers[3].mipEnabled ||
         !live.samplers[3].mipLinear || live.samplers[3].address[2]!=D3DTADDRESS_CLAMP)
       throw std::runtime_error("Partial state block overwrote unrelated state");
-    check(device->SetRenderState(D3DRS_ALPHABLENDENABLE,0));
-    check(device->SetSamplerState(3,D3DSAMP_SRGBTEXTURE,0));
-    check(device->SetSamplerState(3,D3DSAMP_MIPFILTER,D3DTEXF_NONE));
+    check(device->apply({Field::Raster,0,D3DRS_ALPHABLENDENABLE,0}));
+    check(device->apply({Field::Sampler,3,D3DSAMP_SRGBTEXTURE,0}));
+    check(device->apply({Field::Sampler,3,D3DSAMP_MIPFILTER,D3DTEXF_NONE}));
     check(partial->Capture());
-    check(backendRenderState(raw,D3DRS_ALPHABLENDENABLE,1));
-    check(backendSamplerState(raw,3,D3DSAMP_SRGBTEXTURE,1));
-    check(device->SetSamplerState(3,D3DSAMP_ADDRESSW,D3DTADDRESS_WRAP));
+    check(device->apply({Field::Raster,0,D3DRS_ALPHABLENDENABLE,1}));
+    check(device->apply({Field::Sampler,3,D3DSAMP_SRGBTEXTURE,1}));
+    check(device->apply({Field::Sampler,3,D3DSAMP_ADDRESSW,D3DTADDRESS_WRAP}));
     check(partial->Apply());
     if (live.raster.blendOn || live.srgbMask || live.samplers[3].mipEnabled ||
         live.samplers[3].address[2]!=D3DTADDRESS_WRAP)
       throw std::runtime_error("Native pipeline capture failed");
-    if (SUCCEEDED(backendSamplerState(raw,16,1,1)) ||
-        SUCCEEDED(backendSamplerState(raw,0,16,1)) || SUCCEEDED(backendRenderState(raw,256,1)))
+    if (SUCCEEDED(device->apply({Field::Sampler,16,1,1})) ||
+        SUCCEEDED(device->apply({Field::Sampler,0,16,1})) || SUCCEEDED(device->apply({Field::Raster,0,256,1})))
       throw std::runtime_error("Out-of-range state accepted");
     CubeHandle* cube=nullptr;
     check(backendCreateCubeTexture(raw,8,0,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&cube));
@@ -4383,18 +4222,18 @@ int fo2CheckMetalAdapter() {
       auto* context=backendCommandContext(raw);
       std::unique_ptr<MaterialBindings,decltype(&backendDestroyMaterialBindings)> saved(
           backendCreateMaterialBindings(4,{},{0xffff0101,0xffff}),backendDestroyMaterialBindings);
-      check(backendBindTexture(raw,3,cube));
+      check(device->apply({Field::Texture,3,0,0,backendTexture(cube)}));
       backendMaterialBindings(context,saved.get(),false);
-      check(backendBindTexture(raw,3,nullptr));
-      check(backendSamplerState(raw,3,D3DSAMP_SRGBTEXTURE,1));
-      check(backendSamplerState(raw,4,D3DSAMP_SRGBTEXTURE,1));
+      check(device->apply({Field::Texture,3,0,0,nullptr}));
+      check(device->apply({Field::Sampler,3,D3DSAMP_SRGBTEXTURE,1}));
+      check(device->apply({Field::Sampler,4,D3DSAMP_SRGBTEXTURE,1}));
       backendMaterialBindings(context,saved.get(),true);
       if (!bindings.sampled[3].image || live.srgbMask!=16)
         throw std::runtime_error("Partial material restore changed adjacent sampler");
-      check(backendBindTexture(raw,3,nullptr));
-      check(backendSamplerState(raw,4,D3DSAMP_SRGBTEXTURE,0));
+      check(device->apply({Field::Texture,3,0,0,nullptr}));
+      check(device->apply({Field::Sampler,4,D3DSAMP_SRGBTEXTURE,0}));
       backendMaterialBindings(context,saved.get(),false);
-      check(backendBindTexture(raw,3,cube));
+      check(device->apply({Field::Texture,3,0,0,backendTexture(cube)}));
       backendMaterialBindings(context,saved.get(),true);
       if (bindings.sampled[3].image || live.srgbMask)
         throw std::runtime_error("Material recapture retained stale texture");
@@ -4403,17 +4242,17 @@ int fo2CheckMetalAdapter() {
     auto first=adopt(new VertexBuffer(64,0,0,D3DFMT_VERTEXDATA,D3DPOOL_MANAGED));
     auto second=adopt(new VertexBuffer(128,0,0,D3DFMT_VERTEXDATA,D3DPOOL_MANAGED));
     auto index=adopt(new IndexBuffer(32,0,0,D3DFMT_INDEX32,D3DPOOL_MANAGED));
-    check(backendBindStream(raw,1,first.get(),4,12));
+    check(device->apply({Field::Stream,1,4,12,backendGeometry(first.get())}));
     check(device->BeginStateBlock());
-    check(backendBindStreamRate(raw,1,D3DSTREAMSOURCE_INSTANCEDATA|2));
-    check(backendBindIndices(raw,index.get()));
+    check(device->apply({Field::StreamRate,1,0,D3DSTREAMSOURCE_INSTANCEDATA|2}));
+    check(device->apply({Field::Indices,0,0,0,backendGeometry(index.get())}));
     backendApplyState(static_cast<Device*>(raw),{Field::Texture,3,0,0,backendTexture(cube)});
     BlockHandle* recordedBindings=nullptr;
     check(device->EndStateBlock(&recordedBindings));
     auto restore=adopt(recordedBindings);
     if (bindings.sampled[3].image || bindings.indexBuffer || bindings.rates[1].step)
       throw std::runtime_error("Recording changed active bindings");
-    check(device->SetStreamSource(1,second.get(),8,24));
+    check(device->apply({Field::Stream,1,8,24,backendGeometry(second.get())}));
     check(restore->Apply());
     Draw snapshot;
     bindings.bindGeometry(snapshot);
@@ -4421,12 +4260,12 @@ int fo2CheckMetalAdapter() {
         snapshot.stepRates[1]!=2 || snapshot.perInstanceMask!=2 || snapshot.indexSize!=4 ||
         snapshot.indices!=index->storage->data || !bindings.sampled[3].image || bindings.sampled[3].image->faces!=6)
       throw std::runtime_error("Stream rate restore replaced a buffer or lost a binding");
-    check(backendBindIndices(raw,nullptr));
-    check(backendBindStream(raw,1,nullptr,0,0));
-    check(backendBindStreamRate(raw,1,1));
-    check(backendBindTexture(raw,3,nullptr));
+    check(device->apply({Field::Indices,0,0,0,nullptr}));
+    check(device->apply({Field::Stream,1,0,0,nullptr}));
+    check(device->apply({Field::StreamRate,1,0,1}));
+    check(device->apply({Field::Texture,3,0,0,nullptr}));
     check(restore->Capture());
-    check(backendBindTexture(raw,3,cube));
+    check(device->apply({Field::Texture,3,0,0,backendTexture(cube)}));
     check(restore->Apply());
     if (bindings.sampled[3].image || bindings.indexBuffer || bindings.vertices[1].data ||
         snapshot.streams[1]!=second->storage->data || snapshot.indices!=index->storage->data)
@@ -4434,7 +4273,7 @@ int fo2CheckMetalAdapter() {
 
     auto previous=bindings.target;
     auto previousDepth=bindings.depth;
-    D3DVIEWPORT9 viewport{}; check(device->GetViewport(&viewport));
+    D3DVIEWPORT9 viewport{}; readState({Field::Viewport},&viewport);
     ImageHandle* targetTexture=nullptr;
     check(backendCreateTexture(raw,16,8,2,D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&targetTexture));
     auto targetOwner=adopt(targetTexture);
@@ -4445,9 +4284,9 @@ int fo2CheckMetalAdapter() {
     SurfaceHandle* mip=nullptr;
     check(targetOwner->GetSurfaceLevel(1,&mip));
     auto mipOwner=adopt(mip);
-    check(backendBindColor(raw,0,mip));
-    check(backendBindDepth(raw,nullptr));
-    check(backendBindTexture(raw,3,targetTexture));
+    check(device->apply({Field::ColorTarget,0,0,0,backendSurface(mip)}));
+    check(device->apply({Field::DepthTarget,0,0,0,nullptr}));
+    check(device->apply({Field::Texture,3,0,0,backendTexture(targetTexture)}));
     bindings.bindTargets(snapshot);
     if (!snapshot.color || snapshot.color->baseLevel!=1 || snapshot.depth ||
         bindings.viewport.width!=8 || bindings.viewport.height!=4 ||
@@ -4457,10 +4296,10 @@ int fo2CheckMetalAdapter() {
     targetOwner.reset();
     if (bindings.target->wrapper || bindings.target->data->wrapper)
       throw std::runtime_error("Bound mip retained surface or texture wrapper");
-    check(device->SetTexture(3,nullptr));
-    check(bindSurfaceStorage(raw,false,0,previous.get()));
-    check(bindSurfaceStorage(raw,true,0,previousDepth.get()));
-    check(device->SetViewport(&viewport));
+    check(device->apply({Field::Texture,3,0,0,nullptr}));
+    check(device->apply({Field::ColorTarget,0,0,0,previous.get()}));
+    check(device->apply({Field::DepthTarget,0,0,0,previousDepth.get()}));
+    check(device->apply({Field::Viewport,0,0,0,nullptr,&viewport}));
     if (bindings.colorTarget!=previous->view || bindings.depthTarget!=previousDepth->view)
       throw std::runtime_error("Target restore failed");
     std::puts("[Metal check] Native bindings, independent stream rate, target mip and depth restore passed");
@@ -4477,9 +4316,9 @@ int fo2CheckMetalAdapter() {
     std::memcpy(static_cast<uint8_t *>(lock.pBits) + y * lock.Pitch,
                 pixels + y * 2, 8);
   check(tex->UnlockRect(0));
-  check(device->SetTexture(0, tex));
-  check(device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP));
-  check(device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP));
+  check(device->apply({Field::Texture,0,0,0,backendTexture(tex)}));
+  check(device->apply({Field::Sampler,0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP}));
+  check(device->apply({Field::Sampler,0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP}));
   struct Vertex {
     float x, y, z, w;
     uint32_t color;
@@ -4488,7 +4327,7 @@ int fo2CheckMetalAdapter() {
   Vertex vertices[] = {{-0.5, -0.5, 0.5, 1, 0xffffffff, 0, 0},
                        {31.5, -0.5, 0.5, 1, 0xffffffff, 2, 0},
                        {-0.5, 31.5, 0.5, 1, 0xffffffff, 0, 2}};
-  check(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1));
+  check(device->apply({Field::VertexFormat,0,0,D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1}));
   check(device->Clear(0, nullptr,
                       D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0,
                       1, 0));
@@ -4544,16 +4383,16 @@ int fo2CheckMetalAdapter() {
     BlockHandle *savedRaw = nullptr;
     check(device->CreateStateBlock(D3DSBT_ALL, &savedRaw));
     auto saved = adopt(savedRaw);
-    check(device->SetTexture(0, nullptr));
-    check(device->SetRenderState(D3DRS_ZENABLE, 0));
-    check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
-    check(device->SetRenderState(D3DRS_STENCILENABLE, 1));
-    check(device->SetRenderState(D3DRS_STENCILMASK, 255));
-    check(device->SetRenderState(D3DRS_STENCILWRITEMASK, 255));
-    check(device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
-    check(device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TFACTOR));
-    check(device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1));
-    check(device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR));
+    check(device->apply({Field::Texture,0,0,0,nullptr}));
+    check(device->apply({Field::Raster,0,D3DRS_ZENABLE,0}));
+    check(device->apply({Field::Raster,0,D3DRS_CULLMODE,D3DCULL_NONE}));
+    check(device->apply({Field::Raster,0,D3DRS_STENCILENABLE,1}));
+    check(device->apply({Field::Raster,0,D3DRS_STENCILMASK,255}));
+    check(device->apply({Field::Raster,0,D3DRS_STENCILWRITEMASK,255}));
+    check(device->apply({Field::TextureStage,0,D3DTSS_COLOROP,D3DTOP_SELECTARG1}));
+    check(device->apply({Field::TextureStage,0,D3DTSS_COLORARG1,D3DTA_TFACTOR}));
+    check(device->apply({Field::TextureStage,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1}));
+    check(device->apply({Field::TextureStage,0,D3DTSS_ALPHAARG1,D3DTA_TFACTOR}));
     Vertex faces[] = {
         {-.5f, -.5f, .5f, 1, ~0u, 0, 0},
         {7.5f, -.5f, .5f, 1, ~0u, 0, 0},
@@ -4570,23 +4409,23 @@ int fo2CheckMetalAdapter() {
     for (bool twoSided : {true, false, true}) {
       check(device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_STENCIL,
                           0xff000000, 1, 0));
-      check(device->SetRenderState(D3DRS_COLORWRITEENABLE, 0));
-      check(device->SetRenderState(D3DRS_TWOSIDEDSTENCILMODE, twoSided));
-      check(device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS));
-      check(device->SetRenderState(D3DRS_CCW_STENCILFUNC, D3DCMP_ALWAYS));
-      check(device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE));
-      check(device->SetRenderState(D3DRS_CCW_STENCILPASS, D3DSTENCILOP_INCRSAT));
-      check(device->SetRenderState(D3DRS_STENCILREF, 3));
+      check(device->apply({Field::Raster,0,D3DRS_COLORWRITEENABLE,0}));
+      check(device->apply({Field::Raster,0,D3DRS_TWOSIDEDSTENCILMODE,twoSided}));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILFUNC,D3DCMP_ALWAYS}));
+      check(device->apply({Field::Raster,0,D3DRS_CCW_STENCILFUNC,D3DCMP_ALWAYS}));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILPASS,D3DSTENCILOP_REPLACE}));
+      check(device->apply({Field::Raster,0,D3DRS_CCW_STENCILPASS,D3DSTENCILOP_INCRSAT}));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILREF,3}));
       check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 4, faces, sizeof(Vertex)));
-      check(device->SetRenderState(D3DRS_TWOSIDEDSTENCILMODE, 0));
-      check(device->SetRenderState(D3DRS_COLORWRITEENABLE, 15));
-      check(device->SetRenderState(D3DRS_STENCILWRITEMASK, 0));
-      check(device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP));
-      check(device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL));
-      check(device->SetRenderState(D3DRS_TEXTUREFACTOR, 0xffff0000));
+      check(device->apply({Field::Raster,0,D3DRS_TWOSIDEDSTENCILMODE,0}));
+      check(device->apply({Field::Raster,0,D3DRS_COLORWRITEENABLE,15}));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILWRITEMASK,0}));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILPASS,D3DSTENCILOP_KEEP}));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILFUNC,D3DCMP_EQUAL}));
+      check(device->apply({Field::Raster,0,D3DRS_TEXTUREFACTOR,0xffff0000}));
       check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices, sizeof(Vertex)));
-      check(device->SetRenderState(D3DRS_STENCILREF, 1));
-      check(device->SetRenderState(D3DRS_TEXTUREFACTOR, 0xff00ff00));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILREF,1}));
+      check(device->apply({Field::Raster,0,D3DRS_TEXTUREFACTOR,0xff00ff00}));
       check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices, sizeof(Vertex)));
       check(device->GetRenderTargetData(source, dest));
       check(dest->LockRect(&lock, nullptr, D3DLOCK_READONLY));
@@ -4595,7 +4434,7 @@ int fo2CheckMetalAdapter() {
       check(dest->UnlockRect());
       if (!correct)
         throw std::runtime_error("Clockwise/CCW stencil or mode transition failed");
-      check(device->SetRenderState(D3DRS_STENCILWRITEMASK, 255));
+      check(device->apply({Field::Raster,0,D3DRS_STENCILWRITEMASK,255}));
     }
     check(saved->Apply());
     std::fprintf(stderr, "[Metal check] adapter: two-sided stencil winding and mode transitions passed\n");
@@ -4608,10 +4447,10 @@ int fo2CheckMetalAdapter() {
     PixelShaderHandle *legacy = nullptr;
     check(device->CreatePixelShader(code.data(), &legacy));
     auto shader = adopt(legacy);
-    check(device->SetPixelShader(legacy));
-    check(device->SetTexture(1, tex));
-    check(device->SetSamplerState(1, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP));
-    check(device->SetSamplerState(1, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP));
+    check(device->apply({Field::PixelProgram,0,0,0,backendPipelineResource(legacy)}));
+    check(device->apply({Field::Texture,1,0,0,backendTexture(tex)}));
+    check(device->apply({Field::Sampler,1,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP}));
+    check(device->apply({Field::Sampler,1,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP}));
     check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices,
                                   sizeof(Vertex)));
     check(device->GetRenderTargetData(source, dest));
@@ -4625,7 +4464,7 @@ int fo2CheckMetalAdapter() {
     if (!match)
       throw std::runtime_error(
           "Legacy PS 1.1 texture/dependent readback failed");
-    check(device->SetPixelShader(nullptr));
+    check(device->apply({Field::PixelProgram,0,0,0,nullptr}));
   }
   // Reset may unbind a texture while a programmable shader still uses s0.
   // Keep the same render pass across the bound and null draws.
@@ -4635,15 +4474,15 @@ int fo2CheckMetalAdapter() {
     PixelShaderHandle *rawPS = nullptr;
     check(device->CreatePixelShader(code, &rawPS));
     auto ps = adopt(rawPS);
-    check(device->SetPixelShader(rawPS));
-    check(device->SetRenderState(D3DRS_SCISSORTESTENABLE, 1));
+    check(device->apply({Field::PixelProgram,0,0,0,backendPipelineResource(rawPS)}));
+    check(device->apply({Field::Raster,0,D3DRS_SCISSORTESTENABLE,1}));
     RECT left = {0, 0, 8, 16}, right = {8, 0, 16, 16};
-    check(device->SetScissorRect(&left));
-    check(device->SetTexture(0, tex));
+    check(device->apply({Field::Scissor,0,0,0,nullptr,&left}));
+    check(device->apply({Field::Texture,0,0,0,backendTexture(tex)}));
     check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices,
                                   sizeof(Vertex)));
-    check(device->SetScissorRect(&right));
-    check(device->SetTexture(0, nullptr));
+    check(device->apply({Field::Scissor,0,0,0,nullptr,&right}));
+    check(device->apply({Field::Texture,0,0,0,nullptr}));
     check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices,
                                   sizeof(Vertex)));
     check(device->GetRenderTargetData(source, dest));
@@ -4653,9 +4492,9 @@ int fo2CheckMetalAdapter() {
     check(dest->UnlockRect());
     if (!ok)
       throw std::runtime_error("Bound-to-null sampler transition failed");
-    check(device->SetTexture(0, tex));
-    check(device->SetPixelShader(nullptr));
-    check(device->SetRenderState(D3DRS_SCISSORTESTENABLE, 0));
+    check(device->apply({Field::Texture,0,0,0,backendTexture(tex)}));
+    check(device->apply({Field::PixelProgram,0,0,0,nullptr}));
+    check(device->apply({Field::Raster,0,D3DRS_SCISSORTESTENABLE,0}));
   }
   // HUD fade: real D3DCOLOR vertices, an orthographic VS and textured PS 1.1.
   const auto hudVS = loadShaderFixture(0xe539ac0c9672e9baull,84);
@@ -4678,9 +4517,9 @@ int fo2CheckMetalAdapter() {
     DeclarationHandle *rawDecl = nullptr;
     check(device->CreateVertexDeclaration(elements, &rawDecl));
     auto decl = adopt(rawDecl);
-    check(device->SetVertexShader(rawVS));
-    check(device->SetPixelShader(rawPS));
-    check(device->SetVertexDeclaration(rawDecl));
+    check(device->apply({Field::VertexProgram,0,0,0,backendPipelineResource(rawVS)}));
+    check(device->apply({Field::PixelProgram,0,0,0,backendPipelineResource(rawPS)}));
+    check(device->apply({Field::Declaration,0,0,0,backendPipelineResource(rawDecl)}));
     const auto& layout=static_cast<Device*>(raw)->state.layout;
     auto spriteLayout=[&] {
       return layout.size()==3 && layout.matches(0,0,Element::Float3,VertexSemantic::Position) &&
@@ -4688,7 +4527,7 @@ int fo2CheckMetalAdapter() {
           layout.matches(2,16,Element::Float2,VertexSemantic::TexCoord);
     };
     check(device->BeginStateBlock());
-    check(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1));
+    check(device->apply({Field::VertexFormat,0,0,D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1}));
     BlockHandle* recordedLayout=nullptr;
     check(device->EndStateBlock(&recordedLayout));
     auto layoutBlock=adopt(recordedLayout);
@@ -4697,24 +4536,24 @@ int fo2CheckMetalAdapter() {
     if (!layout.matches(0,0,Element::Float4,VertexSemantic::ScreenPosition) ||
         !layout.matches(2,20,Element::Float2,VertexSemantic::TexCoord))
       throw std::runtime_error("FVF layout not restored");
-    check(device->SetVertexDeclaration(rawDecl));
+    check(device->apply({Field::Declaration,0,0,0,backendPipelineResource(rawDecl)}));
     check(layoutBlock->Capture());
-    check(device->SetVertexDeclaration(nullptr));
+    check(device->apply({Field::Declaration,0,0,0,nullptr}));
     if (layout.size()) throw std::runtime_error("Stale vertex layout after unbind");
     check(layoutBlock->Apply());
     if (!spriteLayout()) throw std::runtime_error("Declaration layout not restored");
     float transform[] = {0.125f, 0, 0, -1, 0, -0.125f, 0, 1,
                          0,      0, 1, 0,  0, 0,       0, 1};
-    check(device->SetVertexShaderConstantF(0, transform, 4));
-    check(device->SetRenderState(D3DRS_ZENABLE, 0));
-    check(device->SetRenderState(D3DRS_ALPHABLENDENABLE, 1));
-    check(device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA));
-    check(device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA));
+    check(device->apply({Field::VertexFloat,0,0,4,nullptr,transform}));
+    check(device->apply({Field::Raster,0,D3DRS_ZENABLE,0}));
+    check(device->apply({Field::Raster,0,D3DRS_ALPHABLENDENABLE,1}));
+    check(device->apply({Field::Raster,0,D3DRS_SRCBLEND,D3DBLEND_SRCALPHA}));
+    check(device->apply({Field::Raster,0,D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA}));
     auto nativeDevice=dynamic_cast<Device*>(device.get());
     if(!nativeDevice||!nativeDevice->prepare().hudBoundary)throw std::runtime_error("Actual game HUD shader boundary not recognized");
-    check(device->SetRenderState(D3DRS_ZENABLE, 1));
+    check(device->apply({Field::Raster,0,D3DRS_ZENABLE,1}));
     if(!nativeDevice->prepare().hudBoundary)throw std::runtime_error("Depth-enabled native HUD boundary rejected");
-    check(device->SetRenderState(D3DRS_ZENABLE, 0));
+    check(device->apply({Field::Raster,0,D3DRS_ZENABLE,0}));
     struct HUDVertex {
       float x, y, z;
       uint32_t color;
@@ -4737,10 +4576,10 @@ int fo2CheckMetalAdapter() {
           std::abs(int(pixel & 255) - int(255 - alpha)) > 2)
         throw std::runtime_error("HUD vertex alpha fade failed");
     }
-    check(device->SetVertexShader(nullptr));
-    check(device->SetPixelShader(nullptr));
-    check(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1));
-    check(device->SetRenderState(D3DRS_ALPHABLENDENABLE, 0));
+    check(device->apply({Field::VertexProgram,0,0,0,nullptr}));
+    check(device->apply({Field::PixelProgram,0,0,0,nullptr}));
+    check(device->apply({Field::VertexFormat,0,0,D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1}));
+    check(device->apply({Field::Raster,0,D3DRS_ALPHABLENDENABLE,0}));
   }
   // sRGB sampling decodes to linear; sRGB render-target writes encode back.
   check(tex->LockRect(0, &lock, nullptr, 0));
@@ -4751,8 +4590,8 @@ int fo2CheckMetalAdapter() {
                   &gray, 4);
     }
   check(tex->UnlockRect(0));
-  check(device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, 1));
-  check(device->SetRenderState(D3DRS_ZENABLE, 0));
+  check(device->apply({Field::Sampler,0,D3DSAMP_SRGBTEXTURE,1}));
+  check(device->apply({Field::Raster,0,D3DRS_ZENABLE,0}));
   auto verifyGray = [&](unsigned expected) {
     check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, vertices,
                                   sizeof(Vertex)));
@@ -4765,7 +4604,7 @@ int fo2CheckMetalAdapter() {
         throw std::runtime_error("sRGB sample/target conversion failed");
   };
   verifyGray(55);
-  check(device->SetRenderState(D3DRS_SRGBWRITEENABLE, 1));
+  check(device->apply({Field::Raster,0,D3DRS_SRGBWRITEENABLE,1}));
   verifyGray(128);
   // Release external default-pool surfaces before Reset. Managed textures
   // survive, while bindings, viewport and sRGB state return to defaults.
@@ -4773,9 +4612,9 @@ int fo2CheckMetalAdapter() {
   for (auto size : {std::array<UINT,2>{24,20}, {16,16}, {32,24}, {16,16}}) {
     p.BackBufferWidth=size[0];p.BackBufferHeight=size[1];
     check(device->Reset(&p));
-    D3DVIEWPORT9 viewport{};check(device->GetViewport(&viewport));
+    D3DVIEWPORT9 viewport{};readState({Field::Viewport},&viewport);
     DWORD srgb=1,sampleSrgb=1,fvf=1;
-    check(device->GetRenderState(D3DRS_SRGBWRITEENABLE,&srgb));
+    readState({Field::Raster,0,D3DRS_SRGBWRITEENABLE},&srgb);
     check(device->GetSamplerState(0,D3DSAMP_SRGBTEXTURE,&sampleSrgb));
     check(device->GetFVF(&fvf));
     if(viewport.X||viewport.Y||viewport.Width!=size[0]||viewport.Height!=size[1]||
@@ -4795,9 +4634,9 @@ int fo2CheckMetalAdapter() {
     auto readback=adopt(rawStage);
     check(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL,
                         0xff0000ff,1,0));
-    check(device->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1));
-    check(device->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE));
-    check(device->SetTexture(0,tex));
+    check(device->apply({Field::VertexFormat,0,0,D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1}));
+    check(device->apply({Field::Raster,0,D3DRS_CULLMODE,D3DCULL_NONE}));
+    check(device->apply({Field::Texture,0,0,0,backendTexture(tex)}));
     Vertex triangle[]={{-.5f,-.5f,.5f,1,0xffffffff,0,0},
         {float(size[0]*2)-.5f,-.5f,.5f,1,0xffffffff,2,0},
         {-.5f,float(size[1]*2)-.5f,.5f,1,0xffffffff,0,2}};

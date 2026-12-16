@@ -1197,32 +1197,40 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
     }
     if(!out)return false;
     invalidateReplay();
-    if (read.field==F::Texture && read.slot<sh.textures.size() && sh.textures[read.slot].known) {
-        write(out,wrapTexture(backendAcquireTexture(sh.textures[read.slot].storage)));
-        ++stateStats.cached;
-        return true;
-    }
-    const auto* pipeline=read.field==F::Declaration ? &sh.decl :
-                         read.field==F::VertexProgram ? &sh.vs :
-                         read.field==F::PixelProgram ? &sh.ps : nullptr;
-    if (pipeline && pipeline->known) {
-        write(out,wrap(backendAcquirePipeline(pipeline->storage),kind));
-        ++stateStats.cached;
-        return true;
-    }
-    if (read.field==F::Stream && read.slot<sh.buffers.streams.size()) {
-        const auto& stream=sh.buffers.streams[read.slot];
-        if (stream.valid) {
-            write(args[3],stream.offset);
-            write(args[4],stream.stride);
-            write(out,wrap(backendAcquireGeometry(stream.storage),kind));
-            ++stateStats.cached;
-            return true;
+    if (kind!=Kind{}) {
+        BackendBinding binding;
+        bool known=true;
+        const auto* pipeline=read.field==F::Declaration ? &sh.decl :
+                             read.field==F::VertexProgram ? &sh.vs :
+                             read.field==F::PixelProgram ? &sh.ps : nullptr;
+        if (read.field==F::Texture && read.slot<sh.textures.size() && sh.textures[read.slot].known) {
+            binding.texture=sh.textures[read.slot].storage;
+        } else if (pipeline && pipeline->known) {
+            binding.pipeline=pipeline->storage;
+        } else if (read.field==F::Indices && sh.buffers.indexValid) {
+            binding.geometry=sh.buffers.indices;
+        } else if (read.field==F::Stream && read.slot<sh.buffers.streams.size() &&
+                   sh.buffers.streams[read.slot].valid) {
+            const auto& stream=sh.buffers.streams[read.slot];
+            binding.geometry=stream.storage;
+            binding.offset=stream.offset;
+            binding.stride=stream.stride;
+        } else {
+            known=false;
+            ++stateStats.reads;++statSyncs;
+            submitFunction([&]{
+                if (!backendReadBinding(commandContext,read,binding)) *result=D3DERR_INVALIDCALL;
+            },false);
+            if (*result) { write(out,0);return true; }
         }
-    }
-    if (read.field==F::Indices && sh.buffers.indexValid) {
-        write(out,wrap(backendAcquireGeometry(sh.buffers.indices),kind));
-        ++stateStats.cached;
+        if (known) ++stateStats.cached;
+        if (read.field==F::Stream) {
+            write(args[3],binding.offset);
+            write(args[4],binding.stride);
+        }
+        if (read.field==F::Texture) write(out,wrapTexture(backendAcquireTexture(binding.texture)));
+        else if (pipeline) write(out,wrap(backendAcquirePipeline(binding.pipeline),kind));
+        else write(out,wrap(backendAcquireGeometry(binding.geometry),kind));
         return true;
     }
     if(cached){
@@ -1230,17 +1238,9 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
         ++stateStats.cached;
     }else{
         ++stateStats.reads;++statSyncs;
-        auto* device=static_cast<DeviceHandle*>(deviceNative);
-        BackendBinding binding;
-        void* destination=kind==Kind{} ? pointer(out) : &binding;
-        submitFunction([&]{*result=backendReadState(device,read,destination);},false);
-        if(kind!=Kind{}){
-            if(!*result && read.field==F::Stream){
-                write(args[3],binding.offset);write(args[4],binding.stride);
-            }
-            write(out,kind==Kind::Texture ? wrapTexture(static_cast<TextureHandle*>(binding.object))
-                                          : wrap(binding.object,kind));
-        }
+        submitFunction([&]{
+            if (!backendReadState(commandContext,read,pointer(out))) *result=D3DERR_INVALIDCALL;
+        },false);
         if(!*result && method==48){
             std::memcpy(&viewportShadow,pointer(out),sizeof viewportShadow);viewportKnown=true;
         }

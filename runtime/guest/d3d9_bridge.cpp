@@ -638,7 +638,8 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             throw std::runtime_error("Rejected draw retried or lost stack cleanup");
     }
     DWORD previous=0;
-    device->GetRenderState(D3DRS_CULLMODE,&previous);
+    if (!backendReadState(backendCommandContext(device),{fo2render::StateField::Raster,0,D3DRS_CULLMODE},&previous))
+        throw std::runtime_error("Initial cull state unavailable");
     call(2,57,handle,D3DRS_CULLMODE,D3DCULL_NONE);
     call(2,60,handle);
     if(call(2,60,handle)!=uint32_t(D3DERR_INVALIDCALL))
@@ -803,7 +804,10 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
                 if (call(2,90,handle,out) || guest[out/4])
                     throw std::runtime_error("Restored declaration kept a stale fixed format");
             }
-            object.references-=2;
+            rt::forgetShadow();
+            if (call(2,method+2,handle,out) || guest[out/4]!=restored || object.references!=3)
+                throw std::runtime_error("Uncached pipeline query changed the live interface");
+            object.references-=3;
             rt::retireQueued(restored);
             call(2,method+1,handle,0);
             consume();
@@ -925,7 +929,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         SurfaceHandle *colorRead=nullptr,*depthRead=nullptr,*alias=nullptr;
         D3DVIEWPORT9 vp{};
         if (FAILED(device->GetRenderTarget(0,&colorRead)) || FAILED(device->GetDepthStencilSurface(&depthRead)) ||
-            FAILED(device->GetViewport(&vp)) || vp.Width!=8 || vp.Height!=8 ||
+            !backendReadState(rt::commandContext,{fo2render::StateField::Viewport},&vp) || vp.Width!=8 || vp.Height!=8 ||
             backendSurface(colorRead)!=colorStorage || backendSurface(depthRead)!=depthStorage ||
             colorStorage->view->baseFace!=5 || colorStorage->view->baseLevel!=1 ||
             !depthStorage->view->depth || !depthStorage->view->stencil)
@@ -940,8 +944,8 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         restoredCube->release();
         colorRead->release();
         depthRead->release();
-        device->SetRenderTarget(0,back);
-        device->SetDepthStencilSurface(depth);
+        backendApplyState(rt::commandContext,{fo2render::StateField::ColorTarget,0,0,0,backendSurface(back)});
+        backendApplyState(rt::commandContext,{fo2render::StateField::DepthTarget,0,0,0,backendSurface(depth)});
         back->release();
         depth->release();
         rt::resetBindings();
@@ -1064,7 +1068,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         source->release();
         std::puts("[Metal check] Native transforms, material and two clipped clears passed (256 pixels)");
     }
-    device->SetRenderState(D3DRS_CULLMODE,previous);
+    backendApplyState(rt::commandContext,{fo2render::StateField::Raster,0,D3DRS_CULLMODE,previous});
     --objects.at(handle).references;
     retireGuestObject(handle,[](GraphicsObject* p){p->release();});
     delete[] rt::queue;rt::queue=nullptr;rt::head=0;rt::tail=0;

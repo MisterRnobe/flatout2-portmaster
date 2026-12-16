@@ -33,6 +33,15 @@ std::shared_ptr<BackendTexture> backendRetain(BackendTexture*);
 std::shared_ptr<BackendPipelineResource> backendRetain(BackendPipelineResource*);
 std::shared_ptr<BackendGeometry> backendRetain(BackendGeometry*);
 std::shared_ptr<BackendSurface> backendRetain(BackendSurface*);
+// A synchronous query keeps storage alive until the caller consumes it.
+struct BackendBinding {
+    std::shared_ptr<BackendTexture> texture;
+    std::shared_ptr<BackendPipelineResource> pipeline;
+    std::shared_ptr<BackendGeometry> geometry;
+    uint32_t offset=0,stride=0;
+};
+bool backendReadBinding(const fo2render::CommandContext*,const fo2render::StateRead&,BackendBinding&);
+bool backendReadState(const fo2render::CommandContext*,const fo2render::StateRead&,void*);
 void backendApplyState(fo2render::CommandContext*,const fo2render::StateUpdate&);
 void backendPresent(fo2render::CommandContext*);
 void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);
