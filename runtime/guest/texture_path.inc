@@ -29,11 +29,13 @@ extern "C" void* fo2_texture_open(uint32_t name,uint32_t desc) {
     write(desc+80,0x30545844u+(chain->mode<<24));
     if (std::getenv("FO2_CONTENT_TRACE"))
         std::fprintf(stderr,"[FO2 TEXTURE PATH] %s levels=%zu\n",path,chain->levels.size());
+    rt::pendingBlockChain=chain->levels.front().pixels.empty();
     return new fo2content::TextureChain(std::move(*chain));
 }
 
 extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
     std::unique_ptr<fo2content::TextureChain> chain(static_cast<fo2content::TextureChain*>(token));
+    rt::pendingBlockChain=false;
     if (!handle) return; // device creation failed
     auto* obj=rt::cachedObject(handle);
     auto shadow=obj ? obj->compressed.texture : nullptr;

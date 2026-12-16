@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <sys/stat.h>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -23,6 +24,17 @@ class Pack {
     std::map<std::tuple<bool,size_t,Digest>,Key> streams;
     std::ifstream file;
     std::mutex lock;
+    struct Archive {
+        std::string path;
+        std::ifstream file;
+        dev_t device{};
+        ino_t inode{};
+    };
+    // Retain a bounded set of BFS streams for named textures. A replaced
+    // archive must not keep serving blocks from the previous inode.
+    std::array<Archive,4> archives;
+    size_t nextArchive=0;
+    std::mutex archiveLock;
     using Hash=Digest(*)(const void*,size_t);
     Hash hash;
     template<class T> static T get(const uint8_t* src) {
@@ -68,6 +80,25 @@ public:
                std::get<1>(it->first)==raw && std::get<2>(it->first)==packed;
     }
     bool empty() const { return entries.empty(); }
+    bool readArchive(const std::string& path,uint32_t offset,Bytes& bytes) {
+        std::lock_guard<std::mutex> guard(archiveLock);
+        struct stat info{};
+        if (::stat(path.c_str(),&info)!=0 || !S_ISREG(info.st_mode)) return false;
+        Archive* found=nullptr;
+        for (auto& entry:archives)
+            if (entry.path==path) { found=&entry;break; }
+        if (!found) found=&archives[nextArchive++%archives.size()];
+        if (found->path!=path || found->device!=info.st_dev || found->inode!=info.st_ino ||
+            !found->file.is_open()) {
+            found->file=std::ifstream(path,std::ios::binary);
+            if (!found->file) return false;
+            found->path=path;
+            found->device=info.st_dev;
+            found->inode=info.st_ino;
+        }
+        found->file.clear();
+        return bool(found->file.seekg(offset).read(reinterpret_cast<char*>(bytes.data()),bytes.size()));
+    }
     Digest fingerprint(const void* data,size_t size) const { return hash(data,size); }
     // A full stream is stored verbatim. Its source ID and payload digest
     // must agree before the existing upload can stand in for a file read.

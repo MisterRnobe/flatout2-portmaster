@@ -11,6 +11,14 @@ int main(int argc,char** argv) {
         assert(argc==5 && !readBlockPath(pack,argv[4],argv[2]));
         return 0;
     }
+    if (std::string(argv[3])=="--replace") {
+        assert(argc==5 && readBlockPath(pack,argv[4],argv[2]));
+        assert(readBlockPath(pack,argv[4],argv[2]));
+        const auto path=std::string(argv[2])+"/data.bfs";
+        assert(std::rename((path+".new").c_str(),path.c_str())==0);
+        assert(!readBlockPath(pack,argv[4],argv[2]));
+        return 0;
+    }
     unsigned levels=0;
     size_t bytes=0;
     for (int i=3;i<argc;++i) {

@@ -29,9 +29,8 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
     for (unsigned i=0;i<count;++i)
         expected+=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);
     if (expected!=raw) return {};
-    std::ifstream file(std::string(root)+"/"+name,std::ios::binary);
     Bytes bytes(stored);
-    if (!file.seekg(offset).read(reinterpret_cast<char*>(bytes.data()),stored)) return {};
+    if (!pack.readArchive(std::string(root)+"/"+name,offset,bytes)) return {};
     if (flags) {
         Bytes decoded(raw);
         uLongf dst=raw,src=stored;

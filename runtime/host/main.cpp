@@ -717,6 +717,10 @@ int main(int argc, char** argv) {
 
     const auto scenarioStarted=std::chrono::steady_clock::now();
     if(autoScenario.enabled())std::puts("[FO2 SCENARIO] auto-race: waiting for frontend; F9 cancels automatic input");
+    // Exercise the real pause menu only in explicitly requested isolated races.
+    const bool auditPause=autoScenario.enabled() && std::getenv("FO2_TEST_PAUSE");
+    double auditReady=-1;
+    bool escapeHeld=false, pauseSeen=false, resumeSeen=false;
     uint32_t autoTick = 0;
     unsigned gasScan=0xc8, brakeScan=0xd0, rightScan=0xcd, resetScan=0x13;
 #ifdef FO2_IOS
@@ -798,6 +802,25 @@ int main(int argc, char** argv) {
             if (update.ready) {
                 writeScenario("ready", getD3D9PresentCount(), seconds);
                 if (benchmark) benchmarkReady = seconds;
+            }
+            if (auditPause) {
+                if (update.ready) auditReady=seconds;
+                if (auditReady>=0 && !resumeSeen) {
+                    const double elapsed=seconds-auditReady;
+                    const bool escape=(elapsed>=11 && elapsed<11.2) ||
+                                      (pauseSeen && elapsed>=13 && elapsed<13.2);
+                    if (escape!=escapeHeld) padSetKey(0x01,escapeHeld=escape);
+                    if (!pauseSeen && elapsed>=12 && fo2PauseMenuOpen()) {
+                        pauseSeen=true;
+                        std::fprintf(stderr,"[FO2 PAUSE] open frame=%u\n",unsigned(getD3D9PresentCount()));
+                        requestD3D9Screenshot();
+                    }
+                    if (pauseSeen && elapsed>=13.5 && fo2InRace() && !fo2PauseMenuOpen()) {
+                        resumeSeen=true;
+                        std::fprintf(stderr,"[FO2 PAUSE] resumed frame=%u\n",unsigned(getD3D9PresentCount()));
+                        requestD3D9Screenshot();
+                    }
+                }
             }
             if (benchmarkReady >= 0) {
                 const double sinceReady = seconds - benchmarkReady;

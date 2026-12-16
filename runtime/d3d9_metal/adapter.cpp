@@ -1,4 +1,5 @@
 #include "../scene/coverage.h"
+#include <sys/resource.h>
 #include "../scene/strict.h"
 #include "../scene/submission.h"
 #include "../scene/sprites.h"
@@ -156,6 +157,21 @@ static bool compressed(D3DFORMAT f) {
 }
 static std::shared_ptr<Image> imageView(const std::shared_ptr<Image> &,
                                         unsigned, unsigned);
+// Logical mip bytes owned by live TextureData objects. Excludes GPU storage,
+// DXT blocks and images that outlive their TextureData through queued draws.
+struct TextureStats {
+  std::atomic<size_t> live{0},peak{0},raw{0},rgba{0},restored{0},blocks{0};
+  void report() const {
+    struct rusage usage{};
+    getrusage(RUSAGE_SELF,&usage);
+    std::fprintf(stderr,"[FO2 TEXMEM] live=%zu peak=%zu raw=%zu rgba=%zu restored=%zu blocks=%zu maxrss=%ld\n",
+                 live.load(),peak.load(),raw.load(),rgba.load(),restored.load(),blocks.load(),usage.ru_maxrss);
+  }
+};
+static TextureStats* textureStats() {
+  static auto* stats=std::getenv("FO2_TEXTURE_STATS") ? new TextureStats : nullptr;
+  return stats;
+}
 struct SurfaceStorage;
 struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureData> {
   DWORD lod=0;
@@ -168,16 +184,41 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
   DWORD usage;
   D3DPOOL pool;
   mutable std::vector<Bytes> raw;
+  mutable size_t countedRaw=0,countedRGBA=0;
+  void account() const {
+    auto* stats=textureStats();
+    if (!stats) return;
+    size_t r=0,c=0;
+    for (auto& level:raw) r+=level.size();
+    for (auto& level:image->rgba) c+=level.size();
+    stats->raw+=r-countedRaw;
+    stats->rgba+=c-countedRGBA;
+    const size_t delta=r+c-countedRaw-countedRGBA;
+    auto total=stats->live.fetch_add(delta)+delta;
+    countedRaw=r;countedRGBA=c;
+    auto high=stats->peak.load();
+    while (high<total && !stats->peak.compare_exchange_weak(high,total)) {}
+  }
+  ~TextureData() {
+    if (auto* stats=textureStats()) {
+      stats->raw-=countedRaw;stats->rgba-=countedRGBA;
+      stats->live-=countedRaw+countedRGBA;
+    }
+  }
 
   // Surface cache lookup/AddRef and final Release/erasure form one operation.
   // The game thread may query while the render thread unbinds a surface.
   std::recursive_mutex surfaceMutex;
   std::map<uint32_t,std::weak_ptr<SurfaceStorage>> surfaces;
   TextureData(uint32_t w, uint32_t h, uint32_t levels, uint32_t faces,
-              D3DFORMAT f, DWORD u, D3DPOOL p, std::shared_ptr<Renderer> r)
+              D3DFORMAT f, DWORD u, D3DPOOL p, std::shared_ptr<Renderer> r,
+              TextureInit init=TextureInit::Full)
       : renderer(r), format(f), usage(u), pool(p) {
     if (!w || !h || w > 16384 || h > 16384)
       throw std::runtime_error("Invalid texture dimensions");
+    if (init!=TextureInit::Full && (faces!=1 || f!=D3DFMT_A8B8G8R8 ||
+        (u&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL))))
+      throw std::logic_error("Deferred storage requires a decoded 2D texture");
     if (!levels) {
       levels = 1;
       for (uint32_t x = std::max(w, h); x > 1; x >>= 1)
@@ -194,11 +235,13 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
     image->rgba.resize(levels * faces);
     for (uint32_t face = 0; face < faces; ++face)
       for (uint32_t level = 0; level < levels; ++level) {
-        raw[face * levels + level].resize(pitch(level) * rows(level));
-        if (!image->depth)
+        if (init==TextureInit::Full)
+          raw[face * levels + level].resize(pitch(level) * rows(level));
+        if (!image->depth && init!=TextureInit::BlockChain)
           image->rgba[face * levels + level].resize(size_t(width(level)) *
                                                     height(level) * 4);
       }
+    account();
   }
   uint32_t width(uint32_t l) const { return std::max(1u, image->width >> l); }
   uint32_t height(uint32_t l) const { return std::max(1u, image->height >> l); }
@@ -250,19 +293,35 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
     image->blocks=std::shared_ptr<const std::vector<Bytes>>(guestDXT,&guestDXT->data);
     for (auto& bytes:raw) Bytes().swap(bytes);
     for (auto& bytes:image->rgba) Bytes().swap(bytes);
+    if (auto* stats=textureStats()) ++stats->blocks;
+    account();
     ++image->version;
     return true;
   }
   // An uncommon CPU access converts the entire image back to the
   // writable storage used by locks, partial updates and mip generation.
   void materialize() const {
-    if (!image->blocks) return;
+    if (!image->blocks) {
+      // Decoded DXT already has the guest byte order. Allocate writable
+      // storage only on CPU access, preserving all other mips.
+      if (raw.front().empty()) {
+        for (unsigned i=0;i<image->levels;++i) {
+          if (image->rgba[i].empty()) image->rgba[i].resize(size_t(width(i))*height(i)*4);
+          raw[i]=image->rgba[i];
+        }
+        if (auto* stats=textureStats()) ++stats->restored;
+        account();
+      }
+      return;
+    }
     for (unsigned i=0;i<image->levels;++i) {
       const auto& blocks=image->blocks->at(i);
       raw[i]=decodeDXT(guestDXT->mode(),width(i),height(i),blocks.data(),blocks.size());
       image->rgba[i]=raw[i];
     }
     image->blocks.reset();
+    if (auto* stats=textureStats()) ++stats->restored;
+    account();
     ++image->version;
   }
   bool readLevel(uint32_t face,uint32_t level,void* dst,size_t bytes,uint32_t stride) override {
@@ -273,12 +332,13 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
     return true;
   }
   bool uploadRGBA(uint32_t level,uint32_t w,uint32_t h,const uint8_t* pixels,size_t size) override {
-    materialize();
     if (image->faces!=1 || !accessible(0,level) || !pixels || width(level)!=w ||
-        height(level)!=h || size!=image->rgba[level].size()) return false;
+        height(level)!=h || size!=size_t(w)*h*4) return false;
+    if (image->blocks || image->rgba[level].empty()) materialize();
     auto& bytes=image->rgba[level];
     std::memcpy(bytes.data(),pixels,size);
-    storeRGBA(0,level,bytes);
+    if (raw[level].empty()) identifyTrackSurface(level,bytes);
+    else storeRGBA(0,level,bytes);
     ++image->version;
     return true;
   }
@@ -291,6 +351,7 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
     return true;
   }
   void storeRGBA(uint32_t face, uint32_t level, const Bytes &rgba) {
+    if (raw.at(face * image->levels + level).empty()) materialize();
     auto &dest = raw.at(face * image->levels + level);
     if (format != D3DFMT_A8R8G8B8 && format != D3DFMT_X8R8G8B8 &&
         format != D3DFMT_A8B8G8R8)
@@ -1610,6 +1671,7 @@ HRESULT Device::presentFrame() {
     }
   }
   if (fo2scene::strict::requested()) fo2scene::strict::window.present(frame,strictRace());
+  if (frame%120==0 && textureStats()) textureStats()->report();
   if (frame % 300 == 0) {
     const auto &p = particleCounters;
     std::printf("[FO2 METAL PARTICLES] frame=%u candidates=%llu flat=%llu indexed=%llu strips=%llu corrected=%llu vertices=%llu static2x=%llu sprites=%llu direct_static=%llu direct_sprites=%llu\n",
@@ -3047,6 +3109,7 @@ bool backendCopyTexture(const BackendTexture* source,BackendTexture* destination
   b.image->blocks.reset();
   b.raw=a.raw;
   b.image->rgba=a.image->rgba;
+  b.account();
   b.image->trackMaterial=a.image->trackMaterial;
   ++b.image->version;
   return true;
@@ -3559,10 +3622,10 @@ bool backendSupportsBC(DeviceHandle* device) {
   return r && r->supportsBC() && !fo2render::reflectionRTEnabled();
 }
 HRESULT backendCreateTexture(DeviceHandle* device,UINT w,UINT h,UINT l,DWORD u,
-                             D3DFORMAT f,D3DPOOL p,ImageHandle** out) {
+                             D3DFORMAT f,D3DPOOL p,ImageHandle** out,TextureInit init) {
   if (!out) return E_POINTER;
   auto* d=static_cast<fo2metal::Device*>(device);
-  *out=new fo2metal::Texture2D(std::make_shared<fo2metal::TextureData>(w,h,l,1,f,u,p,d->renderer));
+  *out=new fo2metal::Texture2D(std::make_shared<fo2metal::TextureData>(w,h,l,1,f,u,p,d->renderer,init));
   return D3D_OK;
 }
 HRESULT backendCreateCubeTexture(DeviceHandle* device,UINT w,UINT l,DWORD u,
@@ -3922,8 +3985,24 @@ int fo2CheckMetalAdapter() {
   auto readState=[&](const StateRead& read,void* out) {
     if (!backendReadState(device.get(),read,out)) throw std::runtime_error("State query failed");
   };
+  {
+    auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,
+                                        device->renderer,TextureInit::DecodedDXT);
+    Bytes pixels(64,43),read(64);
+    if (!t->uploadRGBA(0,4,4,pixels.data(),pixels.size()) || !t->raw[0].empty() ||
+        !t->readLevel(0,0,read.data(),read.size(),16) || read!=pixels ||
+        t->raw[1]!=Bytes(16,0) || t->raw[2]!=Bytes(4,0))
+      throw std::runtime_error("Lazy texture readback or untouched mips failed");
+    pixels[0]=91;
+    if (!t->uploadRGBA(0,4,4,pixels.data(),pixels.size()) || t->raw[0]!=pixels)
+      throw std::runtime_error("Materialized texture update failed");
+    std::puts("[Metal check] Lazy decoded texture, readback and subsequent update passed");
+  }
   if (device->renderer->supportsBC()) {
-    auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer);
+    auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer,
+                                         TextureInit::BlockChain);
+    if (!t->raw[0].empty() || !t->image->rgba[0].empty())
+      throw std::runtime_error("BC texture allocated unused pixels");
     t->guestDXT=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,3,1);
     t->guestDXT->bytes(0,0)[1]=0xf8;
     t->guestDXT->bytes(0,2)[0]=31;
@@ -4742,7 +4821,10 @@ bool fo2DrawScene(fo2render::CommandContext* raw,const fo2scene::Submission& pac
     // A rejected packet normally disables native submission for future
     // groups. Strict mode drops just this packet and keeps testing the rest.
     auto reject=[&](const char* reason) {
-        if (!fo2metal::strictRace()) return false;
+        if (!fo2metal::strictRace()) {
+            std::fprintf(stderr,"[FO2 SCENE REJECT] reason=%s items=%zu\n",reason,packet.items.size());
+            return false;
+        }
         fo2metal::logRejectedDraw(state,reason,0,false);
         return true;
     };

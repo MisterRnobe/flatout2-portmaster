@@ -22,6 +22,14 @@ CASES = {
 }
 
 
+def check_submissions(text):
+    return {
+        'strict draws': '[FO2 STRICT DROP]' not in text and not re.search(r'\[FO2 STRICT\].*?dropped=[1-9]', text),
+        'frontend draws': not re.search(r'\[FO2 FRONTEND\].*?rejected=[1-9]', text),
+        'scene submissions': '[FO2 SCENE REJECT]' not in text and 'restoring guest pass loop' not in text,
+    }
+
+
 def check_dispatches(frames, calls):
     return all(frames.get(phase, 0) > 0 for phase in ('frontend', 'race')) and not any(calls.values())
 
@@ -109,8 +117,9 @@ def check_model_arrays(text, reference):
     return arrays == expected and sorted(deleted) == [(k, '3') for k in sorted({a[0] for a in expected})]
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None):
-    level, settings = CASES[name]
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
+             texture_memory=None, intro=False, disable_bc=False, pause=False):
+    level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
     session.mkdir()
     status = session / 'scenario.json'
@@ -130,6 +139,16 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if pause:
+            env['FO2_TEST_PAUSE'] = '1'
+        if intro:
+            env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
+        if texture_memory:
+            env['FO2_TEXTURE_STATS'] = '1'
+            if texture_memory == 'eager':
+                env['FO2_EAGER_TEXTURES'] = '1'
+        if disable_bc:
+            env['FO2_DISABLE_BC'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
             if audit_graphics == 'registers':
@@ -159,12 +178,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
             try:
                 while process.poll() is None and time.monotonic() < deadline:
                     time.sleep(.25)
+                    if name == 'garage':
+                        if not ready and b'[FO2 SCENARIO] step 8/8: confirm' in log.read_bytes():
+                            ready = True
+                            deadline = time.monotonic() + 3
+                        continue
                     if not ready and status.exists():
                         try:
                             result = json.loads(status.read_text())
                         except json.JSONDecodeError:
                             continue
-                        if result.get('state') != 'ready' or result.get('test_level') != level:
+                        if result.get('state') != 'ready' or result.get('test_level') != (level or 'default'):
                             break
                         ready = True
                         deadline = time.monotonic() + 17
@@ -183,15 +207,35 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
     checks = {
         'silent audio': 'SDL audio driver: dummy' in text and 'SDL2 stereo float audio started:' in text,
         'scenario': completed and process.returncode == 0,
-        'race rendering': completed and any(int(frame) >= result['frame'] + 120 for frame, _ in windows),
-        'strict draws': not reports and all(int(n) == 0 for _, n in windows),
+        **check_submissions(text),
         'native materials': 'host imports, module=0' in text and 'prepared=1' in text,
         'native post': '[FO2 POST] Native HDR did not start' not in text,
         'program comparison': not re.search(r'\[FO2 GROUPS\].*mismatches=[1-9]', text),
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text
                    and '[FO2 MODEL ERROR]' not in text,
     }
-    if audit_graphics:
+    if name != 'garage':
+        checks['race rendering'] = completed and any(int(frame) >= result['frame'] + 120 for frame, _ in windows)
+    if pause:
+        checks['pause menu'] = '[FO2 PAUSE] open frame=' in text and '[FO2 PAUSE] resumed frame=' in text
+    if intro:
+        checks['startup video'] = bool(re.search(r'\[FO2 VIDEO\] decoded [1-9]', text))
+    if texture_memory:
+        rows = re.findall(r'\[FO2 TEXMEM\] live=(\d+) peak=(\d+) raw=(\d+) rgba=(\d+) restored=(\d+) blocks=(\d+)', text)
+        checks['texture counters'] = bool(rows) and int(rows[-1][1]) > 0
+        if rows:
+            live, peak, raw, rgba, restored, blocks = map(int, rows[-1])
+            print(f'{name}: {texture_memory} CPU mip storage peak={peak/2**20:.2f} MiB live={live/2**20:.2f} MiB '
+                  f'raw={raw/2**20:.2f} rgba={rgba/2**20:.2f} restored={restored} blocks={blocks}', flush=True)
+        rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
+        if rss:
+            print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
+    if audit_graphics and name == 'garage':
+        from d3d9_inventory import summarize
+        frames, calls, _ = summarize(text.splitlines())
+        checks['frontend inventory'] = frames['frontend'] > 0 and not any(calls.values())
+        print(f'{name}: frontend frames={frames["frontend"]} dispatches={sum(calls.values())}', flush=True)
+    elif audit_graphics:
         from d3d9_inventory import race_windows, summarize
         frames, calls, _ = summarize(text.splitlines())
         samples, totals = race_windows(text, audit=True)
@@ -268,7 +312,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
         print(f'{name}: {files} prepared model files, {hits} verified RGBA uploads, {pairs} geometry pairs, '
               f'{indices} index-only draws, {bodies} layered draws, '
               f'{early_i} early indices, {early_v} early vertices', flush=True)
-    if name == 'rocket':
+    if name == 'garage':
+        cars = re.findall(r'\[FO2 FRONTEND\].*?paint=([1-9]\d*) diffuse=([1-9]\d*) glass=(\d+)', text)
+        checks['garage car draws'] = bool(cars) and '[FO2 SCENARIO] step 7/8: right' in text
+        print(f'{name}: car windows={len(cars)} glass draws={sum(int(row[2]) for row in cars)}', flush=True)
+    elif name == 'rocket':
         checks.update(reset=re.search(r'\[FO2 RESET\].*held=1', text),
                       fade=re.search(r'\[FO2 LIT\].*faded_paint=[1-9].*faded_driver=[1-9]', text),
                       particles=re.search(r'\[FO2 METAL PARTICLES\].*direct_sprites=[1-9]', text))
@@ -287,11 +335,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--case', choices=CASES, action='append')
+    parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
+    parser.add_argument('--texture-memory', choices=('eager', 'lazy'), help='Report CPU texture mip storage')
+    parser.add_argument('--pause', action='store_true', help='Open and close the pause menu after race start')
+    parser.add_argument('--intro', action='store_true', help='Keep startup movies and require decoded frames')
+    parser.add_argument('--disable-bc', action='store_true', help='Exercise the CPU DXT decode path on Mac')
     args = parser.parse_args()
+    if 'garage' in (args.case or []) and (args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
+        parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
     player = ROOT / 'work/production/fo2'
@@ -300,7 +354,8 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics)
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
+                        texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause)
                for case in dict.fromkeys(args.case or CASES)]
     return 0 if all(results) else 1
 

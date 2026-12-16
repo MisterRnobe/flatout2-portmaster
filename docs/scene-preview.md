@@ -1516,6 +1516,27 @@ Use `--case rocket`, `--case derby`, `--case impact` or `--case stunt` for one r
 case uses temporary game data. Logs, scenario status and screenshots
 remain under the printed directory in `work/production`.
 
+Additional transition and memory checks (13.1–13.2) use the same silent
+audio driver and isolated profile. Run these separately from timing tests.
+
+```sh
+python3 scripts/check_native_races.py --audit-graphics player --case stunt --intro
+python3 scripts/check_native_races.py --audit-graphics player --case garage
+python3 scripts/check_native_races.py --audit-graphics player --case impact --pause
+for mode in eager lazy; do
+    python3 scripts/check_native_races.py --audit-graphics player --case rocket --texture-memory "$mode"
+    python3 scripts/check_native_races.py --audit-graphics player --case derby --disable-bc --texture-memory "$mode"
+done
+```
+
+`--intro` requires decoded video frames. The optional garage case follows
+the normal menu route through car selection. It requires paint and diffuse
+draws and reports glass separately since some cars have none. The pause
+check sends Escape twice and captures the menu and the resumed race.
+Inspect the captures for visual correctness. Any logged frontend rejection,
+scene submission rejection, guest pass restoration or strict drop fails
+the run. Check `[FO2 VIEWS]` separately for secondary and multi-view coverage.
+
 * Timberlands selects Rocket and resets it after a turn. Require particles,
   faded paint and a faded driver.
 * Water Derby verifies the eight-car grid and throttle input. The impact

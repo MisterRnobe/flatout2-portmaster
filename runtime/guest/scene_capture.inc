@@ -39,6 +39,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
 #endif
         uint32_t context=0, camera=0, queues=0, slot=20, rejected=0, number=0;
         uint32_t attempted=0, queued=0, projectionFailed=0, meshFailed=0, packetFailed=0;
+        unsigned primary=0,secondary=0,multi=0,invalid=0;
         bool disabled=false;
         fo2render::TraceScene geometry;
         uint32_t candidates=0;
@@ -99,9 +100,19 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             c.queues=0;
             c.slot=20;
             uint32_t context=arg(4), camera=arg(8), views=0;
-            if (!fo2RaceSceneVisible() || arg(12) || !context || context>UINT32_MAX-0x1bf ||
-                !camera || camera>UINT32_MAX-0xbf || !read(context+0x1bc,&views,4) || views!=1 ||
-                !fo2guest::transform(read,camera+0x80,c.frame.camera)) return;
+            if (!fo2RaceSceneVisible()) return;
+            static const bool traceViews=std::getenv("FO2_SCENE_INVENTORY")!=nullptr;
+            auto note=[&](unsigned& counter) {
+                if (traceViews && (++counter==1 || counter%120==0))
+                    std::fprintf(stderr,"[FO2 VIEWS] primary=%u secondary=%u multi=%u invalid=%u views=%u\n",
+                                 c.primary,c.secondary,c.multi,c.invalid,views);
+            };
+            if (arg(12)) { note(c.secondary);return; }
+            if (!context || context>UINT32_MAX-0x1bf || !camera || camera>UINT32_MAX-0xbf ||
+                !read(context+0x1bc,&views,4) || !views) { note(c.invalid);return; }
+            if (views!=1) { note(c.multi);return; }
+            if (!fo2guest::transform(read,camera+0x80,c.frame.camera)) { note(c.invalid);return; }
+            note(c.primary);
             static const bool unlit=[] {
                 auto mode=std::getenv("FO2_SCENE_UNLIT");
                 return mode && !std::strcmp(mode,"1");

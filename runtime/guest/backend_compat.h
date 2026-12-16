@@ -25,6 +25,7 @@ fo2guest::gfx::TextureHandle* backendAcquireTexture(const std::shared_ptr<Backen
 BackendSurface* backendSurface(fo2guest::gfx::GraphicsObject*);
 fo2render::PixelTarget backendPixelTarget(fo2guest::gfx::GraphicsObject*);
 bool backendSupportsBC(fo2guest::gfx::DeviceHandle*);
-fo2guest::gfx::HRESULT backendCreateTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::ImageHandle**);
+enum class TextureInit { Full, DecodedDXT, BlockChain };
+fo2guest::gfx::HRESULT backendCreateTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::ImageHandle**,TextureInit init=TextureInit::Full);
 fo2guest::gfx::HRESULT backendCreateCubeTexture(fo2guest::gfx::DeviceHandle*,fo2guest::gfx::UINT,fo2guest::gfx::UINT,fo2guest::gfx::DWORD,fo2guest::gfx::D3DFORMAT,fo2guest::gfx::D3DPOOL,fo2guest::gfx::CubeHandle**);
 fo2guest::gfx::BlockHandle* backendReserveBlock(fo2guest::gfx::DeviceHandle*);

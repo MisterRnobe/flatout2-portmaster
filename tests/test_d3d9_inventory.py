@@ -7,6 +7,16 @@ from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
+    def test_partial_window_and_scene_rejections(self):
+        from check_native_races import check_submissions
+        clean = '[FO2 STRICT] frame=120 frames=120 dropped=0\n[FO2 FRONTEND] paint=3 rejected=0\n'
+        self.assertTrue(all(check_submissions(clean).values()))
+        for error in ('[FO2 STRICT] frame=127 frames=7 dropped=10',
+                      '[FO2 STRICT DROP] reason=shader', '[FO2 FRONTEND] glass=0 rejected=1',
+                      '[FO2 SCENE REJECT] reason=layout', 'restoring guest pass loop'):
+            with self.subTest(error=error):
+                self.assertFalse(all(check_submissions(clean + error + '\n' + clean).values()))
+
     def test_zero_dispatches_requires_both_phases(self):
         from check_native_races import check_dispatches
         rows = ['[FO2 D3D9] frame=1 frontend', '[FO2 D3D9] frame=2 race']

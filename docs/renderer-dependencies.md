@@ -227,6 +227,40 @@ The offline effects compiler and diagnostic shader translator can stay
 outside the player. Before removing direct writers, move their inputs into
 prepared content or native scene submissions and repeat the coverage audit.
 
+## Transition coverage and texture residency (13.1–13.2)
+
+The player audit now checks startup video, car selection and pause/resume
+in separate runs. A non-strict rejection reports its reason and suppresses
+further native submissions until the render thread processes Present.
+The producer may already have queued work. Strict races keep counting each
+dropped draw. No rejection was injected in the gameplay runs. Secondary
+and multi-view counters stayed at zero, so retain the corresponding paths.
+
+Asynchronous DXT uploads use decoded RGBA directly until a CPU operation
+requires writable storage. Complete FTX2 block chains also skip the initial
+RGBA allocation. Locks and readbacks materialize all levels. Synchronous
+creation, targets, depth buffers and cubes keep their existing storage.
+Each FAC1 pack can reuse up to four BFS streams. Replacing an archive
+invalidates the cached file by device and inode. Payload digests are still
+checked on each load.
+
+Set `FO2_EAGER_TEXTURES=1` to restore eager allocation for comparisons.
+With `FO2_TEXTURE_STATS=1`, the mip peak counts raw and RGBA bytes owned by
+live textures. It excludes compressed blocks, queued images that outlive
+their texture and GPU allocations. The process peak is macOS
+`getrusage(RUSAGE_SELF)` at the last 120-frame sample. It includes other
+allocations and can vary across runs. See the [race checks](scene-preview.md#native-race-checks-115)
+for reproduction commands.
+
+Single macOS production runs at 960×540 with standard reflections.
+Both modes used the same archive cache. Disabling BC exercises software
+decode on the Mac. Device memory and frame times require separate tests.
+
+| Scene | CPU mip peak, eager → lazy (MiB) | Process peak RSS, eager → lazy (MiB) |
+| --- | ---: | ---: |
+| Rocket, BC | 233.83 → 195.38 | 1208.38 → 1145.11 |
+| Water Derby, BC disabled | 548.73 → 370.71 | 1530.45 → 1397.05 |
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

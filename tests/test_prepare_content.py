@@ -93,7 +93,8 @@ class AssetsTest(unittest.TestCase):
                 self.assertEqual(check(pack), (1, 0))
                 if exe.exists():
                     subprocess.run([exe, pack, folder, 'A\\B'], check=True)
-                    archive.write_bytes(data[:-1]+b'X')
+                    (folder/'data.bfs.new').write_bytes(data[:-1]+b'X')
+                    subprocess.run([exe, pack, folder, '--replace', 'a/b'], check=True)
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
                     archive.unlink()
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)

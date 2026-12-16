@@ -329,6 +329,8 @@ void exec(const Cmd& c){
     switch(c.op){
     case OpPresent:
         backendPresent(c.context);
+        // A non-strict target mismatch must not disable later frames.
+        fo2scene::unavailable.store(false);
         finishPresent();
         break;
     case OpClear:
@@ -785,6 +787,8 @@ bool createBufferAsync(GraphicsObject* deviceObject,uint32_t method,const uint32
 // Create the CPU-side texture object without draining the render queue. Render targets and depth
 // textures use synchronous creation. NFSU2_ASYNC_TEXTURES=0 disables deferred creation.
 uint64_t statAsyncTextureCreates=0;
+// The named loader brackets one CreateTexture with open/finish on the guest thread.
+thread_local bool pendingBlockChain=false;
 static bool asyncTexturesOn(){static const bool on=[]{const char* e=std::getenv("NFSU2_ASYNC_TEXTURES");return !(e&&e[0]=='0');}();return on;}
 bool createTextureAsync(GraphicsObject* deviceObject,const uint32_t* args,uint32_t* count,uint32_t* result){
     // CreateTexture(device, width, height, levels, usage, format, pool, out texture, shared handle)
@@ -794,7 +798,10 @@ bool createTextureAsync(GraphicsObject* deviceObject,const uint32_t* args,uint32
     // This path decodes DXT uploads on the CPU and uses an RGBA texture.
     const D3DFORMAT nativeFormat=compressedFormat(requestedFormat)?D3DFMT_A8B8G8R8:requestedFormat;
     auto device=static_cast<DeviceHandle*>(deviceObject);ImageHandle* texture=nullptr;
-    const HRESULT status=backendCreateTexture(device,width,height,levels,usage,nativeFormat,pool,&texture);
+    static const bool eager=std::getenv("FO2_EAGER_TEXTURES")!=nullptr;
+    const auto init=eager || nativeFormat==requestedFormat ? TextureInit::Full :
+                    pendingBlockChain ? TextureInit::BlockChain : TextureInit::DecodedDXT;
+    const HRESULT status=backendCreateTexture(device,width,height,levels,usage,nativeFormat,pool,&texture,init);
     if(FAILED(status)||!texture)return false;
     const uint32_t handle=wrap(texture,Kind::Texture);
     if(nativeFormat!=requestedFormat){
