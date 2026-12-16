@@ -152,7 +152,7 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -180,6 +180,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
         if buffers:
             env['FO2_BUFFER_STATS'] = '1'
+            if cull_baseline:
+                env['FO2_CULL_BASELINE'] = '1'
             if batch_baseline:
                 env['FO2_BATCH_BASELINE'] = '1'
             if buffers == 'baseline':
@@ -286,6 +288,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             fields = ' '.join(f'{key}={sum(r[key] for r in batches)/frames_gpu:.2f}'
                               for key in ('scene', 'sceneCalls', 'shadow', 'shadowCalls', 'sets', 'skips'))
             print(f'{name}: batches per frame {fields}', flush=True)
+        cull = geometry_windows(text, 'CULL')
+        keys = ('objects', 'hidden', 'triangles', 'casters', 'unused', 'tiles', 'shadowTriangles')
+        checks['visibility counters'] = bool(cull) and len(cull) == len(windows_gpu) and all(
+            row.keys() >= set(keys) and row.get('enabled') == int(not cull_baseline) and
+            row['hidden'] <= row['objects'] and row['unused'] <= row['casters'] and
+            row['tiles'] <= 2*row['unused'] and
+            (not cull_baseline or not any(row[k] for k in keys if k not in ('objects', 'casters')))
+            for row in cull)
+        if checks['visibility counters']:
+            fields = ' '.join(f'{key}={sum(r[key] for r in cull)/frames_gpu:.2f}' for key in keys)
+            print(f'{name}: visibility per frame {fields}', flush=True)
         cpu = geometry_windows(text)
         keys = ('arena', 'mesh', 'matched', 'pose', 'strip', 'repair')
         zeros = ('guestZero', 'storageZero', 'registryZero')
@@ -428,7 +441,10 @@ def main():
     parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
+    parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
     args = parser.parse_args()
+    if args.cull_baseline and not args.buffers:
+        parser.error('--cull-baseline requires --buffers')
     if args.batch_baseline and not args.buffers:
         parser.error('--batch-baseline requires --buffers')
     if args.content_pack and not args.content_pack.is_file():
@@ -445,7 +461,7 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline,
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

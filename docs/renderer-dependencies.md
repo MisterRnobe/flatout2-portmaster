@@ -453,6 +453,42 @@ Traffic varies with camera position and collisions. Draw counts exclude
 post-processing, motion replays and other encoders. Sorting costs CPU time
 and its net frame-time effect needs separate measurement on the target device.
 
+## Transformed geometry and shadow visibility (13.8)
+
+Static track surfaces and trees already have camera tests in the producer.
+The renderer now tests transformed scene objects before binding geometry.
+A visible first vertex keeps the object immediately. Otherwise the test
+uses local bounds from the current vertex snapshot, including deformation.
+The camera planes include off-axis projection and the native depth sign,
+with a guard for jitter. Identity transforms remain available for the
+reflection probe. Puddles keep their separate path. Hidden moving objects
+still enter motion history and interrupt any pending instance batch.
+
+The sun pass reuses the bounds computed during cascade selection. A caster
+outside the camera may still shadow a visible receiver. For each inward
+camera plane, project the most favorable box corner and bound the distance
+the shadow can travel away from the sun while satisfying that plane. Reject
+only when the intervals have no common distance, allowing four far-cascade
+texels for filtering. A camera or projection change invalidates reuse of the
+filtered shadow map. Missing bounds or unsupported projections retain draws.
+
+Run the 13.6 race command with and without `--cull-baseline`. The control
+sets `FO2_CULL_BASELINE=1` and retains existing track and cascade selection.
+In `[FO2 CULL]`, objects and casters count candidates before the new tests.
+Unused casters count once each. Skipped tile entries and shadow triangles
+count each affected cascade separately, before instancing.
+
+| Mac run | Frames | Transformed objects skipped / tested | Scene triangles skipped | Casters skipped / tested | Tile entries skipped | Shadow triangles skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1200 | 1.86 / 279.30 | 871 | 195.98 / 377.77 | 208.21 | 29918 |
+| Impact | 960 | 0.66 / 197.74 | 241 | 156.37 / 342.03 | 178.81 | 53798 |
+| Stone Skipping (launch screen) | 720 | 0 / 801 | 0 | 14 / 160 | 14 | 389 |
+
+These are per-frame averages within each enabled run. Camera motion and
+collisions vary between runs. Capture, validation and shadow gathering on
+the producer still occur. Measure CPU and GPU time on the target device
+before drawing conclusions about frame rate.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

@@ -1344,7 +1344,15 @@ static void checkUnlitScene(Renderer& renderer) {
     nearPixel(pixels,4,8,{36,128,210,255},"First instance");
     nearPixel(pixels,12,8,{36,128,210,255},"Second instance");
     nearPixel(pixels,8,8,{0,0,0,0},"Between instances");
-    std::puts("[Metal check] Unlit scene texture and independent instance transforms passed");
+    // An invisible middle instance must terminate the previous batch.
+    // In particular, never bind its empty slot or lose either neighbor.
+    auto hidden=submission->items.front();
+    hidden.mesh.world[12]=12;
+    submission->items.insert(submission->items.begin()+1,std::move(hidden));
+    renderer.clear(color,depth,3,black,1,0);
+    require(renderer.drawScene(*submission,color,depth),"Interrupted instance batch");
+    require(renderer.read(color)==pixels,"Culled instance changed visible neighbors");
+    std::puts("[Metal check] Unlit scene texture, independent instance transforms and culling passed");
 }
 
 static void checkVehicleParts(Renderer& renderer) {

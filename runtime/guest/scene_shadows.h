@@ -53,7 +53,11 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         indices-=count;
         if (!casters.add(std::move(mesh),nullptr,0,std::move(reuse.vertex),std::move(reuse.index))) return;
         auto& item=casters.items.back();
-        auto mask=fo2scene::cascadeMask(item,view->projections);
+        // Preserve the local bounds of this exact frozen revision for
+        // receiver visibility without scanning its vertices a second time.
+        item.staticBox=fo2scene::bounds(item);
+        item.bounded=true;
+        auto mask=fo2scene::cascadeMask(item.staticBox,item.mesh.world,view->projections);
         if (!mask) { casters.items.pop_back(); return; }
         for (unsigned i=0;i<2;++i)
             if (mask&(1u<<i)) view->draws[i].push_back(casters.items.size()-1);

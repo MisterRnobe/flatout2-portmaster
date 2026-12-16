@@ -1,3 +1,4 @@
+#include "../scene/visibility.h"
 #include "../render/instance_batch.h"
 #include "../scene/submission.h"
 #include "../scene/coverage.h"
@@ -280,6 +281,11 @@ struct Renderer::Impl {
   id<MTLRenderPipelineState> sunPipeline=nil,leafPipeline=nil;
   id<MTLTexture> sunMap=nil;
   std::weak_ptr<const fo2scene::ShadowView> sunView;
+  const bool cullEnabled=std::getenv("FO2_CULL_BASELINE")==nullptr;
+  fo2scene::Visibility visibility,sunVisibility;
+  struct CullStats {
+    uint64_t objects=0,hidden=0,triangles=0,casters=0,unused=0,tiles=0,shadowTriangles=0;
+  } culling;
   bool sunFailed=false;
   id<MTLDepthStencilState> nativeDepth=nil;
   std::array<unsigned long long,unsigned(fo2scene::Environment::Bark)+1> environmentDraws{};
@@ -2360,6 +2366,11 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       const auto& b=impl->batches;
       std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips);
+      const auto& c=impl->culling;
+      std::fprintf(stderr,"[FO2 CULL] frame=%llu racing=%d enabled=%d objects=%llu hidden=%llu triangles=%llu casters=%llu unused=%llu tiles=%llu shadowTriangles=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->cullEnabled),c.objects,c.hidden,c.triangles,
+          c.casters,c.unused,c.tiles,c.shadowTriangles);
+      impl->culling={};
       impl->batches={};
       impl->uploads={};
     }

@@ -1,6 +1,7 @@
 // Called after the native library and depth state exist. All resources are
 // encoded on the same command queue as the subsequent color pass.
-if (useShadow && impl->sunView.lock()!=packet.shadow) {
+if (useShadow && (impl->sunView.lock()!=packet.shadow ||
+    (impl->cullEnabled && !impl->sunVisibility.matches(packet.camera,packet.projection)))) {
     auto renderSun=[&]()->bool {
         if (!impl->sunPipeline) {
             NSError* error=nil;
@@ -41,6 +42,12 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
         geometry.reserve(packet.shadow->items.size());
         for (auto& item:packet.shadow->items) {
             auto& m=item.mesh;
+            if (impl->measureBuffers) ++impl->culling.casters;
+            if (impl->cullEnabled && !impl->visibility.caster(item,packet.shadow->projections[0])) {
+                if (impl->measureBuffers) ++impl->culling.unused;
+                geometry.push_back({});
+                continue;
+            }
             auto vb=bind(item.vertex,item.vertices(),size_t(item.first())*m.stride,size_t(m.vertices)*m.stride);
             auto ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
             if (!vb.buffer || !ib.buffer) return false;
@@ -80,6 +87,13 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
                 unsigned leaf=packet.shadow->cutouts[i];
                 if (leavesOnly && !leaf) continue;
                 if (leaf>2 || (leaf && !alphaMaps[leaf-1])) continue;
+                if (!geometry[i].vb.buffer) {
+                    if (impl->measureBuffers) {
+                        ++impl->culling.tiles;
+                        impl->culling.shadowTriangles+=packet.shadow->items[i].mesh.triangles;
+                    }
+                    continue;
+                }
                 order.push_back(i);
             }
             if (impl->batchEnabled)
@@ -111,7 +125,10 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
         [shadowEncoder endEncoding];
         return true;
     };
-    if (renderSun()) impl->sunView=packet.shadow;
+    if (renderSun()) {
+        impl->sunView=packet.shadow;
+        impl->sunVisibility=impl->visibility;
+    }
     else {
         impl->sunFailed=true;
         NSLog(@"Sun shadows disabled, continuing with direct lighting");

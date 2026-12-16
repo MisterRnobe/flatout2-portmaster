@@ -25,6 +25,15 @@ class CapabilitiesTest(unittest.TestCase):
                     subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
                     subprocess.run([exe], check=True)
 
+    def test_scene_visibility(self):
+        with tempfile.TemporaryDirectory() as work:
+            for name in ('scene_visibility_check', 'scene_shadow_check', 'scene_track_check'):
+                with self.subTest(name=name):
+                    exe = Path(work) / name
+                    source = Path(__file__).with_name(name + '.cpp')
+                    subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
+                    subprocess.run([exe], check=True)
+
     def test_upload_windows(self):
         def line(frame, racing):
             return (f'[FO2 BUFFERS] frame={frame} racing={racing} pooled=1 creates=2 '

@@ -399,12 +399,29 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       }
       return {entry.data,offset};
     };
+    if (impl->cullEnabled && !impl->visibility.matches(packet.camera,packet.projection))
+        impl->visibility.reset(packet.camera,packet.projection);
 #include "scene_shadow.inc"
     struct Pair { Slice vb,ib; };
     std::vector<Pair> resources;
-    resources.reserve(packet.items.size());
+    size_t visibleItems=packet.items.size();
+    resources.reserve(visibleItems);
     for (auto& item:packet.items) {
       auto& m=item.mesh;
+      // Identity geometry can also be read by the reflection probe.
+      // Keep item indices stable for instancing and motion bookkeeping.
+      if (m.world!=fo2scene::identity && !puddle) {
+          if (impl->measureBuffers) ++impl->culling.objects;
+          if (impl->cullEnabled && !impl->visibility.visible(item)) {
+              if (impl->measureBuffers) {
+                  ++impl->culling.hidden;
+                  impl->culling.triangles+=m.triangles;
+              }
+              --visibleItems;
+              resources.push_back({});
+              continue;
+          }
+      }
       auto vb=bind(item.vertex,item.vertices(),size_t(item.first())*m.stride,size_t(m.vertices)*m.stride);
       auto ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
       if (!vb.buffer || !ib.buffer) return false;
@@ -427,7 +444,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         impl->pendingShift={m[8]/m[11],m[9]/m[11]};
         for (auto& item:packet.items) impl->pendingWeight+=item.count();
         impl->materialDraws[unsigned(body ? MaterialCue::CarPaint :
-            terrain ? MaterialCue::TerrainSpecular : MaterialCue::Unknown)]+=packet.items.size();
+            terrain ? MaterialCue::TerrainSpecular : MaterialCue::Unknown)]+=visibleItems;
         material=impl->image(impl->materialLive);
     }
     id<MTLTexture> vehicle=nil;
@@ -489,8 +506,8 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       if (puddle) {
           impl->setTexture(0,z);
           [e setFragmentBytes:packet.camera.data() length:64 atIndex:2];
-          impl->puddleDraws+=packet.items.size();
-      } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=packet.items.size();
+          impl->puddleDraws+=visibleItems;
+      } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=visibleItems;
       const float lighting[20]={
           l.toSun[0],l.toSun[1],l.toSun[2],useShadow ? debugSun : float(l.valid && !packet.material.unlit),
           l.sun[0],l.sun[1],l.sun[2],surface.roughness,
@@ -526,6 +543,10 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
     for (size_t i=0;i<packet.items.size();++i) {
       const auto& item=packet.items[i];
       auto& m=item.mesh;
+      if (!resources[i].vb.buffer) {
+          if (motion && item.motionKey) impl->history.record(item,baseColor);
+          continue;
+      }
       Impl::SceneParams params{m.world,packet.camera,packet.projection,m.stride/4,m.minimum,texture ? m.uvOffset/4 : 0,
                part ? 1u : puddle ? 17u : body ? (9u | (uint32_t(item.vehicle)<<8)) : terrain ? (m.uvOffset==12 ? 4u : 5u) :
                texture && (packet.lighting.valid || packet.material.tree) ?
@@ -566,19 +587,19 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
                                      packet.material.tree,packet.material.cutout,item.bounded,item.staticBox});
       }
       const auto key=Impl::geometryKey(buffers,item);
-      const bool more=combine && i+1<packet.items.size();
+      const bool more=combine && i+1<packet.items.size() && resources[i+1].vb.buffer;
       const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
       if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
           impl->drawBatch(e,buffers,key,sceneBatch,false);
       if (fo2scene::coverage::enabled()) fo2scene::coverage::window.recordNative(m.triangles,terrain);
     }
-    if (driver) impl->driverDraws+=packet.items.size();
-    if (spring) impl->springDraws+=packet.items.size();
-    if (tire) impl->directTireDraws+=packet.items.size();
-    if (windshield) impl->directGlassDraws+=packet.items.size();
-    if (body) impl->directBodyDraws+=packet.items.size();
+    if (driver) impl->driverDraws+=visibleItems;
+    if (spring) impl->springDraws+=visibleItems;
+    if (tire) impl->directTireDraws+=visibleItems;
+    if (windshield) impl->directGlassDraws+=visibleItems;
+    if (body) impl->directBodyDraws+=visibleItems;
     ++impl->nativeGroups;
-    impl->nativeDraws+=packet.items.size();
+    impl->nativeDraws+=visibleItems;
     return true;
   }
 }
