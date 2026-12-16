@@ -24,6 +24,7 @@ public:
 
     GeometryStorage(uint32_t bytes,unsigned indexSize,bool streamed)
         : size(bytes),indexBytes(indexSize),dynamic(streamed) {
+        data->streamed=streamed;
         data->bytes.resize(bytes);
     }
     GeometryStorage(const GeometryStorage&)=delete;

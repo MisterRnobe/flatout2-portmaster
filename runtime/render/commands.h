@@ -14,6 +14,7 @@ namespace fo2render {
 using Bytes = std::vector<uint8_t>;
 struct Buffer {
   bool transient = false;
+  bool streamed = false; // Versioned CPU storage updated by dynamic locks.
   Bytes bytes;
   uint64_t version = 1;
   std::shared_ptr<void> gpu;

@@ -341,6 +341,52 @@ includes other allocations. These samples do not predict iOS frame times.
 | ASTC with BC disabled | 195.38 | 1250.25 | 187 | 816 |
 | RGBA with BC disabled and no ASTC payload | 421.31 | 1511.67 | 0 | 0 |
 
+## Streamed geometry and GPU completion (13.5)
+
+Dynamic vertex and index storage, inline indices and the text overlay use
+shared Metal pages alongside constants. Pages start at 256 KiB and each
+slice starts at a 256-byte boundary. The completion handler returns pages
+to the pool after GPU execution. The free list retains at most 16 MiB.
+If a readback splits a frame with motion draws still pending, their buffers
+stay alive through the retained slices and Metal commands and those pages
+skip recycling. Static geometry retains its versioned resident buffers.
+
+Single-stream scene draws move the non-indexed start or positive base vertex
+into the source offset. Vertex validation supplies the last byte needed.
+Negative base vertices retain the original index adjustment. Arbitrary
+programs and instanced layouts keep their original addressing. The index
+upload covers exactly the requested indices.
+
+`runtime/render/upload_ranges.h` reuses a previously uploaded slice when the
+same owner and revision cover the requested byte range at a compatible
+alignment. This also covers repeated geometry in shadows and motion.
+Unowned sources always copy. Each submission clears the lookup table before
+Metal can return the pages.
+
+Use `FO2_BUFFER_BASELINE=1` for the previous geometry path and
+`FO2_BUFFER_STATS=1` for 120-frame reports. The runner compares intervals
+whose endpoints both fall in a race. Geometry bytes measure CPU copies
+into Metal buffers, including resident uploads. Page counts also include
+constants. The saved byte counter only counts range cache hits.
+
+```sh
+for mode in baseline pooled; do
+  python3 scripts/check_native_races.py --audit-graphics player --case derby --case rocket --buffers "$mode"
+done
+```
+
+Single macOS production runs at 960×540 with standard reflections and a
+60 FPS cap. Geometry counts cover complete 120-frame race windows. CPU
+time averages the two complete 300-frame render-thread reports after
+scenario readiness. The runs vary in visible geometry and race placement.
+
+| Scene and path | Race frames sampled | Geometry MiB/frame | New geometry buffers/frame | New upload pages total | CPU ms/frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Derby baseline | 840 | 57.21 | 76.07 | 0 | 7.52 |
+| Derby pooled | 960 | 2.47 | 0.05 | 0 | 1.76 |
+| Rocket baseline | 1080 | 62.49 | 82.35 | 0 | 6.45 |
+| Rocket pooled | 1080 | 2.37 | 0.27 | 1 | 2.17 |
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

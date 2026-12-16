@@ -381,8 +381,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
     auto bind=[&](const fo2scene::Snapshot& source,const std::vector<uint8_t>& bytes,
                   size_t offset,size_t size)->Slice {
       if (!source || source->dynamic || (offset&3)) {
-        impl->nativeBytes+=size;
-        return impl->uniforms(bytes.data()+offset,size);
+        return impl->stream(source,source ? source->revision : 0,bytes,offset,size,true);
       }
       auto& entry=impl->nativeBuffers[source.get()];
       if (!entry.data || entry.owner.expired() || entry.revision!=source->revision) {
@@ -391,6 +390,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         entry.owner=source;
         entry.revision=source->revision;
         ++impl->nativeCreates;
+        if (impl->measureBuffers) { ++impl->uploads.creates;impl->uploads.bytes+=bytes.size(); }
       }
       return {entry.data,offset};
     };

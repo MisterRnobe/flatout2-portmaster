@@ -5,10 +5,25 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_native_races import check_gpu
+from check_native_races import buffer_windows, check_gpu
 
 
 class CapabilitiesTest(unittest.TestCase):
+    def test_upload_ranges(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / 'ranges'
+            source = Path(__file__).with_name('render_upload_ranges_check.cpp')
+            subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
+            subprocess.run([exe], check=True)
+
+    def test_upload_windows(self):
+        def line(frame, racing):
+            return (f'[FO2 BUFFERS] frame={frame} racing={racing} pooled=1 creates=2 '
+                    'pages=3 reused=4 bytes=1200 hits=5 saved=600\n')
+        log = line(120, 0) + line(240, 1) + line(360, 1) + line(600, 1) + line(720, 0)
+        self.assertEqual(buffer_windows(log, True), [[2, 3, 4, 1200, 5, 600]])
+        self.assertFalse(buffer_windows(log, False))
+
     def test_texture_selection(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / 'capabilities'

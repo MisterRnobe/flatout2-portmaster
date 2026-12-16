@@ -126,7 +126,22 @@ def check_model_arrays(text, reference):
     return arrays == expected and sorted(deleted) == [(k, '3') for k in sorted({a[0] for a in expected})]
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
+def buffer_windows(text, pooled):
+    rows = re.findall(r'\[FO2 BUFFERS\] frame=(\d+) racing=(\d) pooled=(\d) creates=(\d+) '
+                      r'pages=(\d+) reused=(\d+) bytes=(\d+) hits=(\d+) saved=(\d+)', text)
+    previous = None
+    windows = []
+    for row in rows:
+        frame, racing, enabled, *counts = map(int, row)
+        if enabled != pooled:
+            return []
+        if racing and previous == frame-120:
+            windows.append(counts)
+        previous = frame if racing else None
+    return windows
+
+
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -152,6 +167,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_TEST_PAUSE'] = '1'
         if intro:
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
+        if buffers:
+            env['FO2_BUFFER_STATS'] = '1'
+            if buffers == 'baseline':
+                env['FO2_BUFFER_BASELINE'] = '1'
         if texture_memory:
             env['FO2_TEXTURE_STATS'] = '1'
             if texture_memory == 'eager':
@@ -233,6 +252,15 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['pause menu'] = '[FO2 PAUSE] open frame=' in text and '[FO2 PAUSE] resumed frame=' in text
     if intro:
         checks['startup video'] = bool(re.search(r'\[FO2 VIDEO\] decoded [1-9]', text))
+    if buffers:
+        windows_gpu = buffer_windows(text, buffers == 'pooled')
+        checks['geometry uploads'] = bool(windows_gpu) and sum(row[3] for row in windows_gpu) > 0
+        if windows_gpu:
+            frames_gpu = 120*len(windows_gpu)
+            creates, pages, reused, copied, hits, saved = (sum(col)/frames_gpu for col in zip(*windows_gpu))
+            print(f'{name}: {buffers} per frame ({frames_gpu} frames) buffers={creates:.2f} pages={pages:.2f} '
+                  f'reused={reused:.2f} geometry={copied/1024:.2f} KiB hits={hits:.2f} saved={saved/1024:.2f} KiB',
+                  flush=True)
     if texture_memory:
         rows = re.findall(r'\[FO2 TEXMEM\] live=(\d+) peak=(\d+) raw=(\d+) rgba=(\d+) restored=(\d+) blocks=(\d+)', text)
         checks['texture counters'] = bool(rows) and int(rows[-1][1]) > 0
@@ -357,6 +385,7 @@ def main():
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
+    parser.add_argument('--buffers', choices=('baseline', 'pooled'), help='Measure geometry uploads per race frame')
     parser.add_argument('--texture-memory', choices=('eager', 'lazy'), help='Report CPU texture mip storage')
     parser.add_argument('--pause', action='store_true', help='Open and close the pause menu after race start')
     parser.add_argument('--intro', action='store_true', help='Keep startup movies and require decoded frames')
@@ -368,7 +397,7 @@ def main():
         parser.error('Content pack does not exist')
     if args.require_astc and not args.verify_content:
         parser.error('--require-astc needs --verify-content')
-    if 'garage' in (args.case or []) and (args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
+    if 'garage' in (args.case or []) and (args.buffers or args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
         parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
@@ -378,7 +407,7 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

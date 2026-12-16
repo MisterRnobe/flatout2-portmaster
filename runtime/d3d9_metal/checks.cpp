@@ -1220,8 +1220,8 @@ static void checkGeometryVersions(Renderer& renderer) {
     struct Vertex { float x,y,z; uint32_t color; float u,v; };
     Vertex v[]={{-1,-1,.5f,0xffff0000,0,0},{3,-1,.5f,0xffff0000,0,0},{-1,3,.5f,0xffff0000,0,0}};
     uint16_t indices[]={0,1,2};
-    GeometryStorage vb(sizeof v,0,true),ib(sizeof indices,2,true);
-    auto draw=[&] {
+    GeometryStorage vb(sizeof v+2*sizeof(Vertex),0,true),ib(sizeof indices+4,2,true);
+    auto draw=[&](bool indexed=true) {
         Draw d;
         d.color=image();
         d.raster.depthOn=d.raster.depthWrite=false;
@@ -1230,25 +1230,39 @@ static void checkGeometryVersions(Renderer& renderer) {
         d.textures[0]->rgba[0]={255,255,255,255};
         d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
         fo2BindSpriteFixture(d,fo2scene::Sprite::Modulate);
-        MaterialGeometry geometry{vb.data,ib.data,0,sizeof(Vertex),ib.indexBytes};
-        if (!geometry.bind(d,{1,0,0,1,0,0,3})) throw std::runtime_error("Geometry binding failed");
+        d.origin=Draw::Origin::Scene;
+        MaterialGeometry geometry{vb.data,ib.data,sizeof(Vertex),sizeof(Vertex),ib.indexBytes};
+        if (!geometry.bind(d,{unsigned(indexed),0,indexed ? 2u : 1u,1,1,0,3}))
+            throw std::runtime_error("Geometry binding failed");
         float clear[]={0,0,1,1};
         renderer.clear(d.color,{},1,clear,1,0);
         renderer.draw(d);
         return d.color;
     };
-    vb.upload(0,v,sizeof v,true);
-    ib.upload(0,indices,sizeof indices,true);
+    vb.upload(2*sizeof(Vertex),v,sizeof v,true);
+    ib.upload(4,indices,sizeof indices,true);
     auto first=draw();
     for (auto& vertex:v) vertex.color=0xff00ff00;
-    vb.upload(0,v,sizeof v,true);
+    vb.upload(2*sizeof(Vertex),v,sizeof v,true);
     auto second=draw();
-    ib.upload(4,indices,2,false); // Degenerate triangle, leaving the blue clear.
+    ib.upload(8,indices,2,false); // Degenerate triangle, leaving the blue clear.
     auto third=draw();
     // Only synchronize after encoding all three draws.
     nearPixel(renderer.read(first),8,8,{255,0,0,255},"Original GPU vertex version");
     nearPixel(renderer.read(second),8,8,{0,255,0,255},"Replacement vertices, original indices");
     nearPixel(renderer.read(third),8,8,{0,0,255,255},"Updated index range");
+    // Alternate versions after completion, including an unchanged draw in
+    // each new command buffer. No cached offset may survive a submission.
+    for (unsigned i=0;i<4;++i) {
+        ib.upload(8,indices+2,2,false);
+        auto green=draw();
+        ib.upload(8,indices,2,false);
+        auto blue=draw();
+        auto direct=draw(false);
+        nearPixel(renderer.read(green),8,8,{0,255,0,255},"Recycled page vertex data");
+        nearPixel(renderer.read(blue),8,8,{0,0,255,255},"Recycled page index data");
+        nearPixel(renderer.read(direct),8,8,{0,255,0,255},"Non-indexed vertex start");
+    }
     std::puts("[Metal check] Ordered vertex and index uploads passed");
 }
 

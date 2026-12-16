@@ -17,6 +17,7 @@
 #include "../render/trace_capture.h"
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
+#include "../render/upload_ranges.h"
 #include "debug_views.h"
 #include "car_probe.h"
 #include "vehicle_finish.h"
@@ -513,6 +514,7 @@ struct Renderer::Impl {
       pendingShift={d.effects[20],d.effects[21]};}
   }
 
+  // Constants and streamed geometry share command-scoped upload pages.
   struct UniformPage {
     id<MTLBuffer> buffer;
     size_t used = 0;
@@ -520,11 +522,35 @@ struct Renderer::Impl {
   struct UniformPool {
     std::mutex mutex;
     std::vector<std::shared_ptr<UniformPage>> free;
+    size_t cachedBytes=0;
   };
   struct UniformSlice {
     id<MTLBuffer> buffer;
     NSUInteger offset;
   };
+  const bool streamGeometry=std::getenv("FO2_BUFFER_BASELINE")==nullptr;
+  const bool measureBuffers=std::getenv("FO2_BUFFER_STATS")!=nullptr;
+  struct BufferStats {
+    uint64_t creates=0,bytes=0,pages=0,reused=0,hits=0,saved=0;
+  } uploads;
+  UploadRanges<UniformSlice> ranges;
+
+  template<class T>
+  UniformSlice stream(const std::shared_ptr<T>& owner,uint64_t version,const Bytes& bytes,
+                      size_t offset,size_t size,bool scene=false) {
+    if (offset>bytes.size() || size>bytes.size()-offset || !size)
+      throw error("Invalid geometry upload range");
+    auto copy=[&] {
+      if (scene) nativeBytes+=size;
+      if (measureBuffers) uploads.bytes+=size;
+      return uniforms(bytes.data()+offset,size);
+    };
+    if (!streamGeometry || !owner) return copy();
+    bool copied=false;
+    auto slice=ranges.bind(owner,version,offset,size,[&] { copied=true;return copy(); });
+    if (measureBuffers && !copied) { ++uploads.hits;uploads.saved+=size; }
+    return slice;
+  }
   std::shared_ptr<UniformPool> uniformPool = std::make_shared<UniformPool>();
   std::vector<std::shared_ptr<UniformPage>> uniformPages;
   UniformSlice uniforms(const void *bytes, size_t size) {
@@ -541,6 +567,8 @@ struct Renderer::Impl {
         });
         if (found != free.end()) {
           page = *found;
+          uniformPool->cachedBytes-=page->buffer.length;
+          if (measureBuffers) ++uploads.reused;
           free.erase(found);
         }
       }
@@ -551,7 +579,8 @@ struct Renderer::Impl {
                                 options:MTLResourceStorageModeShared];
         if (!page->buffer)
           throw error("Metal uniform page allocation");
-        page->buffer.label = @"FlatOut 2 frame uniforms";
+        page->buffer.label = @"FlatOut 2 frame uploads";
+        if (measureBuffers) ++uploads.pages;
       }
       page->used = 0;
       uniformPages.push_back(page);
@@ -648,8 +677,12 @@ struct Renderer::Impl {
     id<MTLCommandBuffer> submitted = command;
     auto sem = slots;
     auto stats = metrics;
+    ranges.clear();
     auto pages = std::move(uniformPages);
     uniformPages.clear();
+    // A readback can split a frame before motion replay. Never recycle
+    // these pages: retained slices and Metal keep the buffers alive instead.
+    if (!moving.empty()) pages.clear();
     auto pool = uniformPool;
 #ifdef FO2_IOS
     const bool measureGpu = benchmarking;
@@ -674,8 +707,11 @@ struct Renderer::Impl {
       stats->completed.fetch_add(1);
       {
         std::lock_guard<std::mutex> lock(pool->mutex);
-        for (auto &page : pages)
+        for (auto &page : pages) {
+          if (page->buffer.length>(16u<<20)-pool->cachedBytes) continue;
+          pool->cachedBytes+=page->buffer.length;
           pool->free.push_back(page);
+        }
       }
       dispatch_semaphore_signal(sem);
 #ifdef FO2_IOS
@@ -710,6 +746,7 @@ struct Renderer::Impl {
                                     options:MTLResourceStorageModeShared];
       if (!p->value)
         throw error("Metal buffer allocation");
+      if (measureBuffers) { ++uploads.creates;uploads.bytes+=b->bytes.size(); }
       p->version = b->version;
     }
     return p->value;
@@ -1307,7 +1344,7 @@ void Renderer::draw(const Draw &input) {
         impl->poolOverlayReported=true;
       }
     }
-    validateDrawBuffers(d);
+    const auto streamEnd=validateDrawBuffers(d);
     if(impl->traceCapture.enabled()&&fo2MetalRaceActive()&&d.captureMaterial&&impl->sceneDraw(d)&&
        !d.raster.blendOn&&!d.effects[0]&&!d.raster.fill)
       impl->traceCapture.record(d);
@@ -1398,14 +1435,26 @@ void Renderer::draw(const Draw &input) {
     uint32_t streams = 0;
     for (auto &a : d.attributes)
       streams |= 1u << a.stream;
+    auto vertexStart=d.vertexStart;
+    auto baseVertex=d.baseVertex;
     for (unsigned i = 0; i < 16; ++i) {
       if (streams & (1u << i)) {
-        if (d.streams[i]->transient) {
-          auto slice = impl->uniforms(d.streams[i]->bytes.data(),
-                                      d.streams[i]->bytes.size());
-          [e setVertexBuffer:slice.buffer
-                      offset:slice.offset + d.offsets[i]
-                     atIndex:i + 1];
+        const auto& source=d.streams[i];
+        if (source->transient || (impl->streamGeometry && source->streamed)) {
+          size_t start=0,end=source->bytes.size(),binding=d.offsets[i];
+          // Single-stream scene materials use stage-in attributes. Rebase
+          // only these draws; preserve IDs and rates for arbitrary programs.
+          if (impl->streamGeometry && streams==1 && !d.perInstanceMask &&
+              d.origin==Draw::Origin::Scene && streamEnd && d.strides[0]) {
+            const size_t first=d.indices ? std::max(0,d.baseVertex) : d.vertexStart;
+            start=binding+first*d.strides[0];
+            binding=0;
+            end=streamEnd;
+            if (d.indices) baseVertex=std::min(0,d.baseVertex);
+            else vertexStart=0;
+          }
+          auto slice=impl->stream(source,source->version,source->bytes,start,end-start);
+          [e setVertexBuffer:slice.buffer offset:slice.offset+binding atIndex:i+1];
         } else
           [e setVertexBuffer:impl->buffer(d.streams[i])
                       offset:d.offsets[i]
@@ -1439,19 +1488,24 @@ void Renderer::draw(const Draw &input) {
         : d.primitive == Primitive::LineStrip ? MTLPrimitiveTypeLineStrip
         : d.primitive == Primitive::Triangles ? MTLPrimitiveTypeTriangle
                                               : MTLPrimitiveTypeTriangleStrip;
-    if (d.indices)
+    if (d.indices) {
+      const auto& source=d.indices;
+      const size_t offset=size_t(d.indexStart)*d.indexSize;
+      auto slice=impl->streamGeometry && (source->streamed || source->transient)
+          ? impl->stream(source,source->version,source->bytes,offset,size_t(d.count)*d.indexSize)
+          : Impl::UniformSlice{impl->buffer(source),offset};
       [e drawIndexedPrimitives:primitive
                     indexCount:d.count
                      indexType:d.indexSize == 4 ? MTLIndexTypeUInt32
                                                 : MTLIndexTypeUInt16
-                   indexBuffer:impl->buffer(d.indices)
-             indexBufferOffset:size_t(d.indexStart) * d.indexSize
+                   indexBuffer:slice.buffer
+             indexBufferOffset:slice.offset
                  instanceCount:d.instanceCount
-                    baseVertex:d.baseVertex
+                    baseVertex:baseVertex
                   baseInstance:0];
-    else
+    } else
       [e drawPrimitives:primitive
-            vertexStart:d.vertexStart
+            vertexStart:vertexStart
             vertexCount:d.count
           instanceCount:d.instanceCount];
     if (d.origin==Draw::Origin::Renderer) {
@@ -1732,6 +1786,7 @@ struct O{float4 p [[position]];float2 uv;float4 c;};fragment float4 overlayPS(O 
                   {2, 0, 16, Element::Float4}};
   d.strides[0] = sizeof(Vertex);
   d.streams[0] = std::make_shared<Buffer>();
+  d.streams[0]->streamed=true;
   d.streams[0]->bytes.resize(vertices.size() * sizeof(Vertex));
   std::memcpy(d.streams[0]->bytes.data(), vertices.data(),
               d.streams[0]->bytes.size());
@@ -2294,6 +2349,13 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
     }
     impl->submit(false);
     ++impl->frames;
+    if (impl->measureBuffers && !(impl->frames%120)) {
+      const auto& s=impl->uploads;
+      std::fprintf(stderr,"[FO2 BUFFERS] frame=%llu racing=%d pooled=%d creates=%llu pages=%llu reused=%llu bytes=%llu hits=%llu saved=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->streamGeometry),
+          s.creates,s.pages,s.reused,s.bytes,s.hits,s.saved);
+      impl->uploads={};
+    }
     if (fo2scene::coverage::enabled() || fo2scene::coverage::inventory())
       fo2scene::coverage::window.present(fo2MetalRaceActive());
     if (fo2scene::live()) {

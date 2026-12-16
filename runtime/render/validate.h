@@ -4,9 +4,10 @@
 #include <cstring>
 #include <stdexcept>
 namespace fo2render {
-inline void validateDrawBuffers(const Draw &draw) {
+// Return the exclusive byte end of stream zero while validating the draw.
+inline size_t validateDrawBuffers(const Draw &draw) {
   if (!draw.count || !draw.instanceCount)
-    return;
+    return 0;
   int64_t first = draw.vertexStart, last = first + draw.count - 1;
   if (draw.indices) {
     if (draw.indexSize != 2 && draw.indexSize != 4)
@@ -31,7 +32,7 @@ inline void validateDrawBuffers(const Draw &draw) {
       found = true;
     }
     if (!found)
-      return;
+      return 0;
     first = int64_t(minimum) + draw.baseVertex;
     last = int64_t(maximum) + draw.baseVertex;
   }
@@ -39,6 +40,7 @@ inline void validateDrawBuffers(const Draw &draw) {
     throw std::runtime_error("Negative Metal vertex index after baseVertex");
   static const unsigned sizes[] = {4, 8, 12, 16, 4, 4, 4, 8,
                                    4, 4, 8,  4,  8, 4, 8};
+  size_t streamEnd = 0;
   for (auto a : draw.attributes) {
     if (a.stream >= draw.streams.size() || !draw.streams[a.stream])
       throw std::runtime_error("Metal draw has an unbound vertex stream");
@@ -55,6 +57,8 @@ inline void validateDrawBuffers(const Draw &draw) {
           "Metal vertex stream " + std::to_string(a.stream) + " needs " +
           std::to_string(end) + " bytes, buffer has " +
           std::to_string(draw.streams[a.stream]->bytes.size()));
+    if (!a.stream) streamEnd=std::max(streamEnd,size_t(end));
   }
+  return streamEnd;
 }
 } // namespace fo2render
