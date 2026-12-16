@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import struct
-import subprocess
+from check_renderer_dependencies import check_player
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,11 +53,8 @@ def main():
         raise ValueError('Stale iOS content pack')
     entries, draws = check(content)
     print(f'FAC1: {entries} records, {draws} surface ranges')
-    symbols = subprocess.check_output(['nm', str(binary)], text=True)
-    for symbol in ('d3dx_recomp_dispatch_table', 'fo2_plan_effect_pass', 'fo2_effect_sequence',
-                   'fo2_effect_scope', 'fo2_effect_program', 'fo2_start_material_pass'):
-        if symbol in symbols:
-            raise SystemExit(f'Legacy D3DX symbol in iOS executable: {symbol}')
+    # Release iOS binaries can be stripped.
+    dependencies = check_player(binary, require_symbols=False)
     paths = [binary, *sorted((build / 'build').rglob('*.o')),
              *sorted((build / 'video').rglob('*.o'))]
     if len(paths) < 90:
@@ -65,8 +62,6 @@ def main():
     for path in paths:
         if platform(path) != expected:
             raise SystemExit(f'Wrong Mach-O platform: {path}')
-    libraries = subprocess.check_output(['otool', '-L', str(binary)], text=True)
-    dependencies = [line.strip().split(' (')[0] for line in libraries.splitlines()[1:]]
     for dependency in dependencies:
         if not dependency.startswith(('/System/Library/', '/usr/lib/')) or 'AppKit' in dependency:
             raise SystemExit(f'Unexpected non-iOS dependency: {dependency}')

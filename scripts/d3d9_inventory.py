@@ -45,7 +45,7 @@ def summarize(lines):
     return frames, calls, active
 
 
-def race_windows(text):
+def race_windows(text, *, audit=False):
     """Direct producer counters for complete 120-present windows wholly in a race."""
     phases = re.findall(r'\[FO2 D3D9\] frame=\d+ (race|frontend)', text)
     # Counters precede the frame marker. Discard an unfinished final Present.
@@ -56,6 +56,9 @@ def race_windows(text):
     totals = {}
     fields = [('STATE', 'direct'), ('STATE', 'blocks'), ('MATERIAL PASS', 'packets'),
               ('RESOURCES', 'locks'), ('SURFACES', 'targets')]
+    if audit:
+        fields.extend(('STATE', key) for key in ('legacy', 'directBlocks', 'reads'))
+        fields.extend(('FRAME', key) for key in ('oldPresent', 'oldClear', 'oldSurfaceRefs'))
     # Older captures predate native material snapshots.
     if re.search(r'\[FO2 MATERIAL PASS\].*?\b(?:captures|restores)=', text):
         fields.extend([('MATERIAL PASS', 'captures'), ('MATERIAL PASS', 'restores')])

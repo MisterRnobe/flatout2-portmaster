@@ -7,6 +7,44 @@ from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
+    def test_zero_dispatches_requires_both_phases(self):
+        from check_native_races import check_dispatches
+        rows = ['[FO2 D3D9] frame=1 frontend', '[FO2 D3D9] frame=2 race']
+        self.assertTrue(check_dispatches(*summarize(rows)[:2]))
+        self.assertFalse(check_dispatches(*summarize(rows[:1])[:2]))
+        self.assertFalse(check_dispatches({'race': 1}, {}))
+        for phase in ('frontend', 'race'):
+            for route in ('sync', 'shortcut', 'factory', 'deferred'):
+                self.assertFalse(check_dispatches({'frontend': 1, 'race': 1}, {(phase, route, 3, 19): 1}))
+
+    def test_legacy_frame_counters_require_complete_windows(self):
+        rows = []
+        for n in range(1, 241):
+            if n % 120 == 0:
+                rows.extend([f'[FO2 STATE] direct=2 blocks=0 directBlocks=0 legacy=0 reads={n}',
+                             f'[FO2 FRAME] oldPresent={n} oldClear=2 oldSurfaceRefs=3',
+                             '[FO2 MATERIAL PASS] packets=1', '[FO2 RESOURCES] locks=3',
+                             '[FO2 SURFACES] targets=4'])
+            phase = 'frontend' if n == 1 else 'race'
+            rows.append(f'[FO2 D3D9] frame={n} {phase}')
+        log = '\n'.join(rows)
+        frames, totals = race_windows(log, audit=True)
+        self.assertEqual(frames, 120)
+        self.assertEqual((totals['reads'], totals['oldPresent'], totals['oldClear']), (240, 240, 2))
+        with self.assertRaisesRegex(ValueError, 'FRAME'):
+            race_windows(log.replace(' oldClear=2', '', 1), audit=True)
+
+    def test_production_symbols_and_libraries(self):
+        from check_renderer_dependencies import check_dependencies
+        check_dependencies('backendReadBinding fo2_material_textures', ['@rpath/libSDL2-2.0.0.dylib'])
+        for symbol in ('_d3dx_recomp_dispatch_table', '_MOJOSHADER_parse', '_Direct3DCreate9',
+                       'backendBindStreamRate(DeviceHandle*, unsigned int)', 'backendPixelConstantsB('):
+            with self.assertRaisesRegex(ValueError, symbol.split('(')[0].lstrip('_')):
+                check_dependencies(symbol, [])
+        for path in ('@rpath/libGLESv2.dylib', 'OpenGL.framework/OpenGL', 'libd3d9.1.dylib'):
+            with self.assertRaises(ValueError):
+                check_dependencies('', [path])
+
     def test_stunt_register_comparison(self):
         from check_native_races import check_registers
         row = '[FO2 REGISTERS] transforms=2 vector=3 rejected=0 verified=6 mismatch=0 stunt=1'

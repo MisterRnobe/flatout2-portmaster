@@ -22,6 +22,10 @@ CASES = {
 }
 
 
+def check_dispatches(frames, calls):
+    return all(frames.get(phase, 0) > 0 for phase in ('frontend', 'race')) and not any(calls.values())
+
+
 def check_registers(text, stunt, verify):
     rows = re.findall(r'\[FO2 REGISTERS\] transforms=(\d+) vector=(\d+) rejected=(\d+) '
                       r'verified=(\d+) mismatch=(\d+) stunt=(\d+)', text)
@@ -120,7 +124,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
             prepare_scene(ROOT / f'scripts/scenes/{grid}.json', game,
                           source_archive=ROOT / 'gamedata/data.bfs')
         env = {k: v for k, v in os.environ.items() if not k.startswith(('FO2_', 'NFSU2_'))}
-        env.update(settings, FO2_METAL_SESSION_DIR=str(root), FO2_SCENARIO_STATUS=str(status),
+        # Keep the game's audio callbacks running without opening the system output.
+        env.update(settings, SDL_AUDIODRIVER='dummy', FO2_METAL_SESSION_DIR=str(root), FO2_SCENARIO_STATUS=str(status),
                    FO2_TEST_SCENARIO='auto-race', FO2_TEST_LEVEL=level, FO2_REFLECTION_MODE='standard',
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
@@ -176,6 +181,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
     windows = re.findall(r'\[FO2 STRICT\] frame=(\d+) frames=120 dropped=(\d+)', text)
     reports = text.count('[FO2 STRICT DROP]')
     checks = {
+        'silent audio': 'SDL audio driver: dummy' in text and 'SDL2 stereo float audio started:' in text,
         'scenario': completed and process.returncode == 0,
         'race rendering': completed and any(int(frame) >= result['frame'] + 120 for frame, _ in windows),
         'strict draws': not reports and all(int(n) == 0 for _, n in windows),
@@ -188,18 +194,19 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
     if audit_graphics:
         from d3d9_inventory import race_windows, summarize
         frames, calls, _ = summarize(text.splitlines())
-        samples, totals = race_windows(text)
+        samples, totals = race_windows(text, audit=True)
         checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
+        if audit_graphics in ('player', 'verified'):
+            checks['no indirect graphics dispatches'] = check_dispatches(frames, calls)
+            checks['no race state blocks'] = totals['blocks'] == totals['directBlocks'] == 0
+            checks['native frame operations'] = not any(
+                totals[key] for key in ('legacy', 'oldPresent', 'oldClear', 'oldSurfaceRefs'))
         checks['material bindings'] = 0 < totals.get('captures', 0) == totals.get('restores')
         checks['packed material selection'] = totals.get('binds', 0) > 0
         if audit_graphics == 'verified':
             checks['Box4 program'] = '[FO2 PROGRAMS] Box4 shader verified' in text
         if audit_graphics in ('player', 'registers'):
             checks['vertex registers'] = check_registers(text, name == 'stunt', audit_graphics == 'registers')
-            if audit_graphics == 'player' and name == 'stunt':
-                checks['direct Stunt constants'] = not any(
-                    phase == 'race' and kind == 2 and slot == 94 and n
-                    for (phase, _, kind, slot), n in calls.items())
         for phase, count in frames.items():
             total = sum(n for (section, *_), n in calls.items() if section == phase)
             print(f'{name}: {phase} frames={count} dispatches={total}', flush=True)
@@ -288,6 +295,9 @@ def main():
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
     player = ROOT / 'work/production/fo2'
+    if args.audit_graphics:
+        from check_renderer_dependencies import check_player
+        check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics)

@@ -11,7 +11,7 @@ Build the macOS production player and run the standard 960×540 scenarios.
 ```sh
 python3 scripts/build_macos.py --production
 python3 scripts/check_native_races.py --audit-graphics
-python3 scripts/check_native_races.py --audit-graphics player --case rocket
+python3 scripts/check_native_races.py --audit-graphics player
 ```
 
 The first audit keeps material verification enabled. The second disables
@@ -184,6 +184,48 @@ The verified macOS audit covered 4465 race frames (1083 Stunt, 1224
 Rocket, 1082 Derby and 1076 Impact) with no indirect graphics dispatches
 or strict drops. The diagnostic build also passed the Metal checks with
 `FO2_ASYNC_TARGETS=0`.
+
+## Stage 12.31 audit
+
+The race runner sets `SDL_AUDIODRIVER=dummy` in the child process and
+checks the driver and callback startup in each log. This preserves the
+audio clock. Manual launches and the system audio settings are unchanged.
+
+Run `python3 scripts/check_renderer_dependencies.py` to check the macOS
+player without launching it. The graphics audit runs this check first.
+The production binary linked 10 libraries, including Metal and MetalFX.
+No legacy graphics library, lifted D3DX dispatch table, MojoShader parser
+or retired state writer was detected. As negative controls, the check
+rejected `fo2-effects` for its D3DX table and `fo2-metal` for its shader
+parser. The iOS build audit shares the exclusion checks. Stripped builds
+can hide local symbols, so this is not proof of on-device behavior.
+
+The following macOS player runs used lazy shader creation. Counts after
+the sample column are averages per frame over complete race windows.
+
+| Scenario | Frontend | Race | Sample | Direct state | Material packets | Locks | Targets |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 599 | 1200 | 1080 | 281.1 | 284.2 | 82.2 | 2 |
+| Derby | 377 | 1015 | 720 | 185.6 | 150.8 | 75.3 | 2 |
+| Impact | 376 | 1082 | 960 | 175.3 | 138.9 | 69.0 | 2 |
+| Stunt | 370 | 956 | 840 | 326.0 | 843.0 | 55.0 | 2 |
+
+There were zero indirect dispatches across 1722 frontend and 4253 race
+frames. The 3600 sampled race frames also had zero state blocks, legacy
+frame operations, ignored fixed-function setters and synchronous state
+reads. The previous four verified logs passed the same counter checks.
+The player and verified audits now fail on indirect calls in either phase
+or legacy state and frame operations in sampled windows. Synchronous reads
+are reported separately because explicit queries can legitimately wait.
+Register comparison mode keeps its diagnostic calls visible.
+
+Keep the guest dispatcher for unmeasured paths. The original executable
+still supplies direct state writes, register indices and resource handles.
+The shared render headers have no DirectX SDK includes. The Metal adapter
+still interprets original state keys, vertex formats and shader identities.
+The offline effects compiler and diagnostic shader translator can stay
+outside the player. Before removing direct writers, move their inputs into
+prepared content or native scene submissions and repeat the coverage audit.
 
 ## Remaining dependencies
 
