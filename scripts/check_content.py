@@ -3,7 +3,7 @@ import argparse
 import track_geometry
 from pathlib import Path
 import struct
-from prepare_content import HEADER, ENTRY, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
+from prepare_content import ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -13,23 +13,13 @@ def require(condition, label):
 
 def check(path):
     programs = material_programs()
-    entries = {}
     surfaces = 0
     prefixes = {}
     tails = {}
     native = set()
+    variants = {}
     with path.open('rb') as f:
-        magic, count, checksum = HEADER.unpack(f.read(HEADER.size))
-        end = path.stat().st_size-count*ENTRY.size
-        require(magic == b'FAC1' and 0 < count <= 100000 and end >= HEADER.size, 'header')
-        f.seek(end)
-        directory = f.read()
-        require(digest(directory) == checksum, 'directory checksum')
-        for *fields, sha, offset, length in ENTRY.iter_unpack(directory):
-            key = tuple(fields)
-            require(key not in entries and HEADER.size <= offset <= end-length and
-                    offset % 16 == 0 and 0 < length <= 32 << 20, 'entry')
-            entries[key] = (offset, length, sha)
+        entries = read_directory(f)
 
         def read(key):
             require(key in entries, 'stream reference')
@@ -147,6 +137,9 @@ def check(path):
                                      (8 if mode == 1 else 16) for i in range(n))
                 require(flags in (0, 1) and offset >= 24 and 0 < stored <= 32 << 20 and
                         (flags or stored == raw) and raw == expected <= 32 << 20, 'BC extent')
+                variants[(ASTC_4X4, mode, w, h, data[44:76])] = (expected-128)*(2 if mode == 1 else 1)
+            elif kind == ASTC_4X4:
+                require(variants.get(key) == len(data), 'ASTC source or mip extent')
             elif kind == TEXTURE_PATH:
                 require(a == b == c == 0 and len(data) >= 24, 'texture path')
                 tag, mode, w, h, levels, length = struct.unpack_from('<4s5I', data)
@@ -171,7 +164,7 @@ def check(path):
                 require(a in (1, 3, 5) and 0 < b <= 2048 and 0 < c <= 2048 and len(data) == b*c*4, 'pixels')
             else:
                 require(kind == MATERIAL and programs.get(source) == data, 'program')
-    return count, surfaces
+    return len(entries), surfaces
 
 
 if __name__ == '__main__':

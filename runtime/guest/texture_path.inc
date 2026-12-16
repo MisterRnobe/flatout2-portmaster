@@ -6,9 +6,15 @@ extern "C" void* fo2_texture_open(uint32_t name,uint32_t desc) {
     const auto length=strnlen(path,260);
     if (!length || length==260) return nullptr;
     auto chain=fo2content::readTexturePath(fo2content::assets(),std::string(path,length));
-    if (!chain && rt::deviceHandle && rt::rememberDevice(rt::deviceHandle) &&
-        backendTexturePolicy(static_cast<DeviceHandle*>(rt::deviceNative)).select(true,false)==fo2render::TexturePath::BC)
-        chain=fo2content::readBlockPath(fo2content::assets(),std::string(path,length),std::getenv("FO2_ASSET_ROOT"));
+    if (!chain && rt::deviceHandle && rt::rememberDevice(rt::deviceHandle)) {
+        const auto policy=backendTexturePolicy(static_cast<DeviceHandle*>(rt::deviceNative));
+        // Probe only the preferred variant. A missing or invalid chain returns
+        // to the original DDS loader, which can decode to RGBA on any backend.
+        const auto route=policy.select(true,true);
+        if (route!=fo2render::TexturePath::RGBA)
+            chain=fo2content::readBlockPath(fo2content::assets(),std::string(path,length),
+                    std::getenv("FO2_ASSET_ROOT"),route==fo2render::TexturePath::ASTC4x4);
+    }
     if (!chain) return nullptr;
     if (fo2content::verify() && !chain->levels.front().pixels.empty()) {
         auto w=chain->width,h=chain->height;
@@ -55,6 +61,7 @@ extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
             if (blocks.size()!=size_t(shadow->pitch(i))*((shadow->mipHeight(i)+3)/4))
                 throw std::runtime_error("Invalid BC mip extent");
             upload->levels.push_back(std::move(blocks));
+            if (!chain->astc.empty()) upload->astc.push_back(std::move(chain->astc.at(base+i)));
             rt::texTouched.insert((uint64_t(handle)<<32)|i);
         }
         rt::Cmd cmd{};
@@ -62,8 +69,8 @@ extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
         cmd.obj=upload.release();
         rt::push(cmd);
         if (std::getenv("FO2_CONTENT_TRACE"))
-            std::fprintf(stderr,"[FO2 BC] %ux%u mode=%u levels=%u path=FTX2\n",
-                         shadow->width,shadow->height,shadow->mode(),shadow->levels);
+            std::fprintf(stderr,"[FO2 %s] %ux%u mode=%u levels=%u path=FTX2\n",
+                         chain->astc.empty() ? "BC" : "ASTC",shadow->width,shadow->height,shadow->mode(),shadow->levels);
         return;
     }
     for (unsigned i=0;i<shadow->levels;++i) {

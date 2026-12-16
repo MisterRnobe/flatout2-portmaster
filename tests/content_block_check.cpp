@@ -7,6 +7,21 @@ int main(int argc,char** argv) {
     using namespace fo2content;
     assert(argc>=4);
     Pack pack(argv[1],sha);
+    if (std::string(argv[3])=="--astc") {
+        assert(argc==5);
+        auto chain=readBlockPath(pack,argv[4],argv[2],true);
+        assert(chain && chain->astc.size()==chain->levels.size());
+        for (size_t i=0;i<chain->levels.size();++i) {
+            const auto& level=chain->levels[i];
+            assert(chain->astc[i].size()==level.blocks.size()*(chain->mode==1 ? 2 : 1));
+        }
+        return 0;
+    }
+    if (std::string(argv[3])=="--no-astc") {
+        assert(argc==5 && !readBlockPath(pack,argv[4],argv[2],true));
+        assert(readBlockPath(pack,argv[4],argv[2]));
+        return 0;
+    }
     if (std::string(argv[3])=="--missing") {
         assert(argc==5 && !readBlockPath(pack,argv[4],argv[2]));
         return 0;

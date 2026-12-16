@@ -9,6 +9,7 @@ struct TextureLevel { Bytes blocks,pixels; };
 struct TextureChain {
     uint32_t mode,width,height;
     std::vector<TextureLevel> levels;
+    std::vector<Bytes> astc{}; // GPU-only variant. levels keeps the original DXT.
 };
 
 inline bool normalizeTexturePath(std::string& path) {

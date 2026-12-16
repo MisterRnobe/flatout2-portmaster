@@ -16,11 +16,33 @@ import track_geometry
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK = range(1, 14)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4 = range(1, 15)
 
 
 def digest(data):
     return hashlib.sha256(data).digest()
+
+
+def read_directory(f):
+    def require(condition, label):
+        if not condition:
+            raise ValueError(f'Invalid content pack {label}')
+
+    entries = {}
+    header = f.read(HEADER.size)
+    require(len(header) == HEADER.size, 'header')
+    magic, count, checksum = HEADER.unpack(header)
+    end = f.seek(0, 2)-count*ENTRY.size
+    require(magic == b'FAC1' and 0 < count <= 100000 and end >= HEADER.size, 'header')
+    f.seek(end)
+    directory = f.read()
+    require(digest(directory) == checksum, 'directory checksum')
+    for *fields, sha, offset, length in ENTRY.iter_unpack(directory):
+        key = tuple(fields)
+        require(key not in entries and HEADER.size <= offset <= end-length and
+                offset % 16 == 0 and 0 < length <= 32 << 20, 'entry')
+        entries[key] = (offset, length, sha)
+    return entries
 
 
 def archive_entries(path, *, stored=False):
@@ -315,7 +337,7 @@ def material_programs():
     return programs
 
 
-def build(game, output, max_side=128, catalog=None):
+def build(game, output, max_side=128, catalog=None, *, astc=False):
     if not 0 <= max_side <= 2048:
         raise ValueError('Texture bound must be in 0..2048')
     if not (game/'data.bfs').is_file():
@@ -326,7 +348,7 @@ def build(game, output, max_side=128, catalog=None):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*14
+    counts = [0]*15
     tracks = {}
     textures = {}
     paths = {}
@@ -417,6 +439,11 @@ def build(game, output, max_side=128, catalog=None):
                 add((MODEL_PATH, 0, 0, 0, digest(path)), target + path)
             for path, (kind, target) in sorted(textures.items()):
                 add((kind, 0, 0, 0, digest(path)), target)
+            if astc:
+                from astc_cook import cook
+                descriptors = (data for kind, data in textures.values() if kind == BLOCK_PATH)
+                for key, encoded in cook(game, descriptors, Path(tmp), output):
+                    add((ASTC_4X4, *key), encoded)
             for key, table in tracks.values():
                 if (TRACK, *key) in index:
                     if ENTRY.unpack(index[(TRACK, *key)])[-3] != digest(table):
@@ -436,13 +463,13 @@ def build(game, output, max_side=128, catalog=None):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {output.stat().st_size} bytes')
 
 
-def prepare_player(binary, game, max_side=128):
+def prepare_player(binary, game, max_side=128, *, astc=False):
     from prepare_effects import prepare
     prepare(binary, game)
-    build(game, binary.parent / 'fo2-content.bin', max_side)
+    build(game, binary.parent / 'fo2-content.bin', max_side, astc=astc)
 
 
 if __name__ == '__main__':
@@ -452,12 +479,13 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, help='Build only FAC1 without the game or effect compiler')
     parser.add_argument('--catalog', type=Path, help='Write model keys and texture slots to JSON with --output')
     parser.add_argument('--max-side', type=int, default=128, help='Largest decoded mip side, 0 to omit pixels')
+    parser.add_argument('--astc', action='store_true', help='Cook ASTC 4x4 variants of FTX2 textures')
     args = parser.parse_args()
     if bool(args.output) == bool(args.player):
         parser.error('Choose either a player path or --output')
     if args.output:
-        build(args.game.resolve(), args.output.resolve(), args.max_side, args.catalog)
+        build(args.game.resolve(), args.output.resolve(), args.max_side, args.catalog, astc=args.astc)
     else:
         if args.catalog:
             parser.error('--catalog requires --output')
-        prepare_player(args.player.resolve(), args.game.resolve(), args.max_side)
+        prepare_player(args.player.resolve(), args.game.resolve(), args.max_side, astc=args.astc)

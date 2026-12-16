@@ -63,6 +63,7 @@ def main():
     parser.add_argument('--team', default='')
     parser.add_argument('--bundle-id', default='com.misterrnobe.flatout2.ios')
     parser.add_argument('--sign', action='store_true')
+    parser.add_argument('--astc', action='store_true', help='Cook ASTC 4x4 texture variants')
     parser.add_argument('--content-max-side', type=int, default=128, help='Largest prepared RGBA mip side, 0 to omit pixels')
     parser.add_argument('--jobs', type=int, default=6)
     parser.add_argument('--target', choices=('FlatOut2', 'FlatOut2MemoryProbe'), default='FlatOut2')
@@ -115,7 +116,7 @@ def main():
             subprocess.run([sys.executable, ROOT / 'scripts/build_macos.py', '--production'], check=True)
         prepare(player, game, output_dir=build)
         from prepare_content import build as build_content
-        build_content(game, build / 'fo2-content.bin', args.content_max_side)
+        build_content(game, build / 'fo2-content.bin', args.content_max_side, astc=args.astc)
         bundled.extend([build / 'fo2-materials.bin', build / 'fo2-content.bin'])
         refresh_guest_hooks(ROOT / 'work/gen')
         icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)

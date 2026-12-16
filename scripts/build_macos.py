@@ -12,6 +12,7 @@ parser.add_argument('--production',action='store_true',help='Build the player-fa
 parser.add_argument('--host-only',action='store_true')
 parser.add_argument('--graphics-sites',action='store_true',help='Build a separate instrumented production binary for graphics_sites.py')
 parser.add_argument('--sanitize-address',action='store_true',help='Build an isolated Metal host memory diagnostic executable')
+parser.add_argument('--astc', action='store_true', help='Cook ASTC 4x4 texture variants')
 parser.add_argument('--content-max-side',type=int,default=128,help='Largest prepared RGBA mip side, 0 to omit pixels')
 assets=parser.add_mutually_exclusive_group()
 assets.add_argument('--prepare-content',type=Path,metavar='GAMEDATA',
@@ -155,4 +156,4 @@ for name in ['libavcodec.62.dylib','libavutil.60.dylib']:
 print('Built '+str(binary))
 from prepare_content import prepare_player
 prepare_player(binary, (args.prepare_content or args.prepare_effects or root/"gamedata").resolve(),
-               args.content_max_side)
+               args.content_max_side, astc=args.astc)

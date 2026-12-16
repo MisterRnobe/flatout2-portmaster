@@ -5,7 +5,7 @@
 namespace fo2content {
 // FTX2 is a validated slice of an existing archive. Only the cooker
 // interprets the archive index and DDS layout.
-inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,const char* root) {
+inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,const char* root,bool astc=false) {
     if (!root || !*root || !normalizeTexturePath(path)) return {};
     const auto id=pack.fingerprint(path.data(),path.size());
     const auto data=pack.read({BlockPath,0,0,0,id},76+1023+255);
@@ -29,6 +29,20 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
     for (unsigned i=0;i<count;++i)
         expected+=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);
     if (expected!=raw) return {};
+    TextureChain result{mode,w,h,{}};
+    if (astc) {
+        Digest source;
+        std::memcpy(source.data(),data.data()+44,source.size());
+        const size_t total=(expected-128)*(mode==1 ? 2 : 1);
+        auto payload=pack.read({Astc4x4,mode,w,h,source},total);
+        if (payload.size()!=total) return {};
+        size_t start=0;
+        for (unsigned i=0;i<count;++i) {
+            const size_t n=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*16;
+            result.astc.emplace_back(payload.begin()+start,payload.begin()+start+n);
+            start+=n;
+        }
+    }
     Bytes bytes(stored);
     if (!pack.readArchive(std::string(root)+"/"+name,offset,bytes)) return {};
     if (flags) {
@@ -39,7 +53,6 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
     }
     const auto sha=pack.fingerprint(bytes.data(),bytes.size());
     if (std::memcmp(data.data()+44,sha.data(),sha.size())) return {};
-    TextureChain result{mode,w,h,{}};
     size_t pos=128;
     for (unsigned i=0;i<count;++i) {
         size_t size=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);

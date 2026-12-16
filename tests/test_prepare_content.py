@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import sys
 import unittest
+from unittest.mock import patch
 import zlib
 from pathlib import Path
 
@@ -93,6 +94,30 @@ class AssetsTest(unittest.TestCase):
                 self.assertEqual(check(pack), (1, 0))
                 if exe.exists():
                     subprocess.run([exe, pack, folder, 'A\\B'], check=True)
+                    subprocess.run([exe, pack, folder, '--no-astc', 'a/b'], check=True)
+                # Exercise the entire pack format without fetching the optional encoder.
+                with patch('astc_cook.encoder', return_value=lambda *args: 0):
+                    build(folder, pack, astc=True)
+                self.assertEqual(check(pack), (2, 0))
+                if exe.exists():
+                    subprocess.run([exe, pack, folder, '--astc', 'a/b'], check=True)
+                original = pack.read_bytes()
+                with patch('astc_cook.encoder', side_effect=AssertionError('Expected cached ASTC')):
+                    build(folder, pack, astc=True)
+                self.assertEqual(pack.read_bytes(), original)
+                damaged = bytearray(pack.read_bytes())
+                offset = ENTRY.unpack(damaged[-ENTRY.size:])[-2]
+                damaged[offset] ^= 1
+                pack.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, 'payload checksum'):
+                    check(pack)
+                if exe.exists():
+                    subprocess.run([exe, pack, folder, '--no-astc', 'a/b'], check=True)
+                with patch('astc_cook.encoder', return_value=lambda *args: 0) as encoder:
+                    build(folder, pack, astc=True)
+                    encoder.assert_called_once()
+                self.assertEqual(pack.read_bytes(), original)
+                if exe.exists():
                     (folder/'data.bfs.new').write_bytes(data[:-1]+b'X')
                     subprocess.run([exe, pack, folder, '--replace', 'a/b'], check=True)
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)

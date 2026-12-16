@@ -79,6 +79,11 @@ Both Apple builds generate `fo2-content.bin` from local archives. The
 are also usable from a separate C++17 renderer. Use `--content-max-side 0`
 to omit predecoded texture levels on storage-constrained targets.
 
+Pass `--astc` to `scripts/build_ios.py` or `scripts/build_macos.py` to
+include [ASTC 4×4 variants](docs/renderer-dependencies.md#cooked-astc-textures-134)
+for GPUs without BC support. The first such build downloads and compiles
+Arm astcenc locally. This option increases the size of the game bundle.
+
 The macOS and iOS players omit the lifted D3DX code and run without a DLL file, including `--check-runtime`. Keep the original `d3dx9_30.dll` for lifting and material preparation on the Mac. The build creates a separate local compiler beside the player. Run `./work/metal/fo2-metal-effects gamedata --check-runtime` for the additional D3DX compiler tests.
 
 The runtime and Metal checks exercise guest memory, GPU rendering and SSR. The iOS build audit checks the platform and architecture of the executable and objects. The iOS guide includes separate tests for the launcher, an isolated race and physical-device acceptance.

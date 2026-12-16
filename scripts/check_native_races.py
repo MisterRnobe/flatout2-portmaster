@@ -127,7 +127,7 @@ def check_model_arrays(text, reference):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
-             texture_memory=None, intro=False, disable_bc=False, pause=False):
+             texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
     session.mkdir()
@@ -156,6 +156,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_TEXTURE_STATS'] = '1'
             if texture_memory == 'eager':
                 env['FO2_EAGER_TEXTURES'] = '1'
+        if content_pack:
+            env['FO2_CONTENT_PACK'] = str(content_pack.resolve())
         if disable_bc:
             env['FO2_DISABLE_BC'] = '1'
         if audit_graphics:
@@ -306,9 +308,15 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['prepared pixels'] = hits > 0 and 'Cooked texture mismatch' not in text
         paths = text.count('[FO2 TEXTURE PATH] ')
         direct = text.count(' path=FTX1')
-        bc = text.count(' path=FTX2')
+        bc = text.count('[FO2 BC] ')
+        astc = text.count('[FO2 ASTC] ')
+        astc_levels = text.count('[FO2 METAL ASTC] ')
+        checks['ASTC uploads'] = bool(astc) == bool(astc_levels) and not (bc_enabled and astc)
+        if require_astc:
+            checks['required ASTC'] = astc > 0 and astc_levels > 0
+        print(f'{name}: {astc} ASTC chains, {astc_levels} Metal ASTC levels', flush=True)
         sampled = text.count('[FO2 METAL BC] ')
-        checks['texture paths'] = 0 < paths <= direct + bc and direct <= hits
+        checks['texture paths'] = 0 < paths <= direct + bc + astc and direct <= hits
         checks['block uploads'] = (bc > 0 and sampled > 0) if bc_enabled else (bc == sampled == 0)
         print(f'{name}: {bc} BC chains, {sampled} Metal BC levels', flush=True)
         print(f'{name}: {paths} direct texture requests, {direct} FTX1 uploads', flush=True)
@@ -352,8 +360,14 @@ def main():
     parser.add_argument('--texture-memory', choices=('eager', 'lazy'), help='Report CPU texture mip storage')
     parser.add_argument('--pause', action='store_true', help='Open and close the pause menu after race start')
     parser.add_argument('--intro', action='store_true', help='Keep startup movies and require decoded frames')
-    parser.add_argument('--disable-bc', action='store_true', help='Exercise the CPU DXT decode path on Mac')
+    parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
+    parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
+    parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
     args = parser.parse_args()
+    if args.content_pack and not args.content_pack.is_file():
+        parser.error('Content pack does not exist')
+    if args.require_astc and not args.verify_content:
+        parser.error('--require-astc needs --verify-content')
     if 'garage' in (args.case or []) and (args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
         parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
@@ -365,7 +379,8 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
-                        texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause)
+                        texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
+                        content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]
     return 0 if all(results) else 1
 

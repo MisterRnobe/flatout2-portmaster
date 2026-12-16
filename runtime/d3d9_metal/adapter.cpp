@@ -282,15 +282,24 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
            !(usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)) &&
            !mappings[face*image->levels+level];
   }
-  bool uploadBlocks() override {
-    if (!renderer || !renderer->texturePolicy().bc123 || !guestDXT || guestDXT->faces!=1 ||
+  bool uploadBlocks(std::vector<Bytes> astc={}) override {
+    if (!renderer || !guestDXT || guestDXT->faces!=1 ||
         image->faces!=1 || guestDXT->levels!=image->levels || guestDXT->width!=image->width ||
         guestDXT->height!=image->height || format!=D3DFMT_A8B8G8R8) return false;
-    for (unsigned i=0;i<image->levels;++i)
+    const auto policy=renderer->texturePolicy();
+    if (astc.empty() ? !policy.bc123 : (!policy.astcLdr4x4 || astc.size()!=image->levels)) return false;
+    for (unsigned i=0;i<image->levels;++i) {
       if (!accessible(0,i)) return false;
-    image->blockFormat=guestDXT->mode()==1 ? Image::Blocks::BC1 :
-                       guestDXT->mode()==3 ? Image::Blocks::BC2 : Image::Blocks::BC3;
-    image->blocks=std::shared_ptr<const std::vector<Bytes>>(guestDXT,&guestDXT->data);
+      if (!astc.empty() && astc[i].size()!=size_t((width(i)+3)/4)*((height(i)+3)/4)*16) return false;
+    }
+    if (astc.empty()) {
+      image->blockFormat=guestDXT->mode()==1 ? Image::Blocks::BC1 :
+                         guestDXT->mode()==3 ? Image::Blocks::BC2 : Image::Blocks::BC3;
+      image->blocks=std::shared_ptr<const std::vector<Bytes>>(guestDXT,&guestDXT->data);
+    } else {
+      image->blockFormat=Image::Blocks::ASTC4x4;
+      image->blocks=std::make_shared<const std::vector<Bytes>>(std::move(astc));
+    }
     for (auto& bytes:raw) Bytes().swap(bytes);
     for (auto& bytes:image->rgba) Bytes().swap(bytes);
     if (auto* stats=textureStats()) ++stats->blocks;
@@ -315,7 +324,9 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
       return;
     }
     for (unsigned i=0;i<image->levels;++i) {
-      const auto& blocks=image->blocks->at(i);
+      // ASTC is lossy and only used for GPU sampling. CPU operations must
+      // observe the original DXT values, including all untouched levels.
+      const auto& blocks=guestDXT->data.at(i);
       raw[i]=decodeDXT(guestDXT->mode(),width(i),height(i),blocks.data(),blocks.size());
       image->rgba[i]=raw[i];
     }
@@ -3997,6 +4008,25 @@ int fo2CheckMetalAdapter() {
     if (!t->uploadRGBA(0,4,4,pixels.data(),pixels.size()) || t->raw[0]!=pixels)
       throw std::runtime_error("Materialized texture update failed");
     std::puts("[Metal check] Lazy decoded texture, readback and subsequent update passed");
+  }
+  if (device->renderer->texturePolicy().astcLdr4x4) {
+    auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer,
+                                         TextureInit::BlockChain);
+    t->guestDXT=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,3,1);
+    t->guestDXT->bytes(0,0)[1]=0xf8;
+    t->guestDXT->bytes(0,2)[0]=31;
+    if (t->uploadBlocks({Bytes(16)}) || t->uploadBlocks({Bytes(16),Bytes(16),Bytes(15)}))
+      throw std::runtime_error("Invalid ASTC chain accepted");
+    // Opaque green on GPU, deliberately distinct from red and blue DXT mips.
+    Bytes green={0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,0,0,255,255,0,0,255,255};
+    if (!t->uploadBlocks({green,green,green}) || !t->raw[0].empty() ||
+        device->renderer->read(t->image).at(1)!=255)
+      throw std::runtime_error("ASTC sampling failed");
+    uint8_t pixel[4]{};
+    if (!t->readLevel(0,2,pixel,sizeof pixel,4) || t->image->blocks || pixel[2]!=255 ||
+        t->raw[0][0]!=255 || device->renderer->read(t->image).at(0)!=255)
+      throw std::runtime_error("ASTC readback failed to restore DXT pixels");
+    std::puts("[Metal check] ASTC sampling and original DXT readback passed");
   }
   if (device->renderer->texturePolicy().bc123) {
     auto t=std::make_shared<TextureData>(4,4,3,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,device->renderer,

@@ -322,7 +322,7 @@ void finishPresent() {
 struct BlockUpload {
     std::shared_ptr<fo2render::PixelStorage> target;
     std::shared_ptr<CompressedTexture> shadow;
-    std::vector<std::vector<uint8_t>> levels;
+    std::vector<std::vector<uint8_t>> levels,astc;
 };
 void exec(const Cmd& c){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
@@ -377,8 +377,8 @@ void exec(const Cmd& c){
             if (src.size()!=dst.size()) throw std::runtime_error("Invalid BC level");
             std::memcpy(dst.data(),src.data(),src.size());
         }
-        if (!upload->target->uploadBlocks())
-            throw std::runtime_error("Invalid BC chain upload");
+        if (!upload->target->uploadBlocks(std::move(upload->astc)))
+            throw std::runtime_error("Invalid compressed chain upload");
         break;
     }
     case OpTexUpload:

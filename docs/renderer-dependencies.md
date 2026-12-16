@@ -275,9 +275,8 @@ not change the selected reflection mode.
 The texture policy is independent of hardware detection. CPU inspection
 requires decoded pixels. Otherwise prefer the original BC chain, then
 an available ASTC 4×4 variant, then RGBA. Explicit FTX1 entries still take
-precedence. FTX2 contains BC only. The Metal check exercises a synthetic
-ASTC block with known color and alpha. Shipping ASTC variants still need a
-cooker, a content entry and a way to restore CPU pixels for guest reads.
+precedence. FTX2 references the source BC data. The Metal check exercises
+a synthetic ASTC block with known color and alpha.
 
 Run the same level twice to compare the selected policy with queued FTX2
 chains and actual Metal uploads. Both runs also verify prepared content.
@@ -293,6 +292,54 @@ allows an empty slot 0. Metal supplies opaque black so the cube reflection
 and highlight remain visible. Missing cubes and unresolved handles still
 fail validation. The draw-state test covers these cases and the Metal
 check reads back the resulting pixel independently of race timing.
+
+## Cooked ASTC textures (13.4)
+
+Use `--astc` when targeting devices that sample ASTC but lack BC. The first
+build uses curl, tar, CMake and Clang to build Arm astcenc 5.3.0 under
+`work/astc`. The archive SHA-256 is pinned in `scripts/astc_cook.py`.
+The helper uses the guest DXT decoder and the encoder's fastest LDR preset.
+The transcode is lossy. Compare alpha edges and normal maps before shipping.
+
+FAC1 type 14 uses the key `(14, DXT mode, width, height, DDS SHA-256)`.
+The payload concatenates the ASTC 4×4 blocks of each original mip, largest
+first, with 16 bytes per block even for the final 2×2 and 1×1 levels.
+The matching FTX2 descriptor supplies the level count and archive location.
+The cooker resolves archive overrides before deduplicating by source digest.
+Subsequent builds at the same output path reuse matching chains after
+checking the directory, expected size and payload hash. Use a fresh output
+path to force re-encoding. A zero texture bound omits both FTX2 and ASTC.
+
+The loader checks the original archive data and retains DXT for CPU reads
+and partial updates. Metal samples the ASTC variant until CPU access restores
+writable pixels from DXT. Missing or corrupt variants use the ordinary DDS
+loader when BC is unavailable. The Metal check uses distinct ASTC and DXT
+colors to verify the switch.
+
+To exercise the ASTC path on a BC-capable Mac without replacing the default pack,
+run the following after building the production player.
+
+```sh
+python3 scripts/prepare_content.py gamedata --output work/astc/fo2-content.bin --astc
+python3 scripts/check_content.py work/astc/fo2-content.bin
+python3 scripts/check_native_races.py --case rocket --verify-content --audit-graphics verified \
+  --content-pack work/astc/fo2-content.bin --disable-bc --require-astc
+```
+
+In the local game archives, 3,112 FTX2 paths shared 2,497 ASTC chains.
+The optional pack grew from 272,312,404 to 2,001,043,616 bytes. The original
+BFS files are still required.
+
+Single verified Rocket runs on macOS at 960×540 with standard reflections
+gave the following results. Starting positions varied. The CPU mip counter
+excludes compressed blocks, including the additional ASTC copy. Process RSS
+includes other allocations. These samples do not predict iOS frame times.
+
+| Selected path | CPU mip peak (MiB) | Process peak RSS (MiB) | Chains | Metal compressed mip uploads |
+| --- | ---: | ---: | ---: | ---: |
+| Original BC | 195.38 | 1139.94 | 187 | 926 |
+| ASTC with BC disabled | 195.38 | 1250.25 | 187 | 816 |
+| RGBA with BC disabled and no ASTC payload | 421.31 | 1511.67 | 0 | 0 |
 
 ## Remaining dependencies
 
