@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <array>
 #include <tuple>
 
 namespace fo2guest {
@@ -12,6 +13,9 @@ struct SceneLoopAudit {
     using Key=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const char*>;
     std::map<Key,unsigned> loops;
     std::map<std::tuple<uint32_t,uint32_t,bool>,unsigned> ranges;
+    using Chain=std::array<uintptr_t,6>;
+    std::map<std::tuple<unsigned,uintptr_t,Chain>,unsigned> callers;
+    std::map<uintptr_t,unsigned> targets;
     // The host cleanup token lives only inside NFS_RT_SCOPE. Slot 20 means
     // unresolved material, 21 means outside the 557060 scope. Save the
     // outer slot alongside the program so nested groups restore both.
@@ -35,6 +39,15 @@ struct SceneLoopAudit {
                          va,slot,shader,family,blend,result,count);
             calls+=count;
         }
+        for (const auto& [key,count]:callers) {
+            const auto& [program,target,chain]=key;
+            unsigned id=target ? targets.emplace(target,unsigned(targets.size()+1)).first->second : 0;
+            std::fprintf(stderr,"[FO2 CALLER] program=%u target=%u count=%u stack=%llx,%llx,%llx,%llx,%llx,%llx\n",
+                program,id,count,(unsigned long long)chain[0],(unsigned long long)chain[1],
+                (unsigned long long)chain[2],(unsigned long long)chain[3],
+                (unsigned long long)chain[4],(unsigned long long)chain[5]);
+        }
+        callers.clear();
         for (auto& [key,count]:ranges) {
             auto [scope,program,accepted]=key;
             std::fprintf(stderr,"[FO2 RANGE] scope=%u program=%u accepted=%d count=%u\n",

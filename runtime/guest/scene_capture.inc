@@ -89,6 +89,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             ++audit->loops[{va,slot,ids[0],ids[1],blend,result}];
         }
     } visit{audit,va};
+    bool startedProjection=false;
     try {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
@@ -251,6 +252,22 @@ extern "C" void fo2_scene_observe(uint32_t va) {
             const bool snapshot=preview && *preview && c.number==59;
             bool direct=fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load();
             visit.reason="policy";
+            if (direct && c.slot==4 && !snapshot &&
+                (sceneGroupProgram==fo2scene::GroupProgram::ShadowProjection ||
+                 sceneGroupProgram==fo2scene::GroupProgram::Modulate) &&
+                memory->writable(c.queues+0x14c,4)) {
+                auto invoke=[&](uint32_t renderer,uint32_t method,const std::vector<uint32_t>& args) {
+                    startedProjection=true;
+                    const auto saved=g_ecx;
+                    g_ecx=renderer;
+                    auto result=callGuest(method,args);
+                    g_ecx=saved;
+                    return result;
+                };
+                sceneSubmitted=fo2guest::projectionGroup(c.frame,c.queues,read,
+                    [](uint32_t a,uint32_t v){write32(a,v);},invoke);
+                if (sceneSubmitted) return;
+            }
             if (direct || snapshot) {
                 fo2scene::Packet packet;
                 static const bool normals=[] {
@@ -438,6 +455,7 @@ extern "C" void fo2_scene_observe(uint32_t va) {
 #endif
         }
     } catch (...) {
+        if (startedProjection) throw; // Never fall back after material side effects.
         visit.reason="exception";
         c.disabled=true;
         std::fprintf(stderr,"[FO2 SCENE] Capture disabled after read failure\n");

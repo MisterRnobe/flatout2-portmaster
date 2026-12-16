@@ -1853,6 +1853,9 @@ uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint
         ? rt::deviceDescriptor : 0;
 }
 
+uintptr_t fo2AuditColorTarget() {
+    return rt::colorBinding.known ? uintptr_t(rt::colorBinding.storage.get()) : 0;
+}
 uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& batch) {
     if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
     const auto stride=rt::shadow->buffers.streams[0].stride;

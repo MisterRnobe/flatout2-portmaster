@@ -1,5 +1,7 @@
 """Summarize complete primary-camera windows from check_native_races.py --audit-loops."""
 import argparse
+from bisect import bisect_right
+import subprocess
 from collections import Counter
 import json
 from pathlib import Path
@@ -11,13 +13,40 @@ RANGE = re.compile(r'\[FO2 RANGE\] scope=(\d+) program=(\d+) accepted=([01]) cou
 WINDOW = re.compile(r'\[FO2 LOOP WINDOW\] id=(\d+) frames=(\d+) calls=(\d+) ranges=(\d+)')
 
 
-def summarize(text):
+CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
+
+
+def symbolizer(binary):
+    output = subprocess.check_output(['nm', '-n', binary], text=True)
+    symbols = sorted((int(address, 16), name) for address, name in
+                     re.findall(r'^([0-9a-fA-F]+) [tT] _(\S+)', output, re.M))
+    if not symbols:
+        raise ValueError('Missing text symbols')
+    addresses, names = zip(*symbols)
+
+    def resolve(pc):
+        index = bisect_right(addresses, pc) - 1
+        return names[index] if index >= 0 else '?'
+    return resolve
+
+
+def summarize(text, resolve=None):
     if 'Capture disabled after read failure' in text:
         raise ValueError('Capture was disabled')
     loops, ranges = Counter(), Counter()
     pending, draws = Counter(), Counter()
     frames = windows = 0
+    callers, chains = Counter(), Counter()
     for line in text.splitlines():
+        if '[FO2 CALLER]' in line:
+            row = CALLER.search(line)
+            if not row:
+                raise ValueError('Malformed caller record')
+            program, target, count, stack = row.groups()
+            if resolve:
+                stack = '/'.join(resolve(int(pc, 16)) for pc in stack.split(',') if pc != '0')
+            chains[f'{program}/{target}/{stack}'] += int(count)
+            continue
         if '[FO2 LOOP' not in line and '[FO2 RANGE]' not in line:
             continue
         if row := LOOP.search(line):
@@ -33,6 +62,10 @@ def summarize(text):
             if (index != windows+1 or length != 120 or calls != sum(pending.values())
                     or submissions != sum(draws.values())):
                 raise ValueError(f'Incomplete scene loop window {index}')
+            if chains and sum(chains.values()) != sum(n for (scope, _, _), n in draws.items() if scope == 21):
+                raise ValueError('Caller count mismatch')
+            callers.update(chains)
+            chains.clear()
             windows += 1
             frames += length
             loops.update(pending)
@@ -56,7 +89,7 @@ def summarize(text):
             programs[program] += count
             scopes[scope] += count
             by_scope.setdefault(scope, Counter())[program] += count
-    return dict(frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
+    return dict(callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)
@@ -65,5 +98,7 @@ def summarize(text):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', type=Path, nargs='+')
+    parser.add_argument('--binary', type=Path, help='Exact unstripped macOS player used by the run')
     args = parser.parse_args()
-    print(json.dumps({str(log): summarize(log.read_text(errors='replace')) for log in args.logs}, indent=2))
+    resolve = symbolizer(args.binary) if args.binary else None
+    print(json.dumps({str(log): summarize(log.read_text(errors='replace'), resolve) for log in args.logs}, indent=2))

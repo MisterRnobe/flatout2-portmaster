@@ -97,3 +97,45 @@ order, target and state restoration. Compare captures and rerun all four
 cases. Expect the corresponding original entries to disappear without
 losing shadows. Keep the sorters until their queue and state side effects
 are covered. Empty tree invocations alone do not justify a rendering change.
+
+## Stage 15.2 — caller attribution and slot 4
+
+On macOS, use the exact binary from the run before rebuilding it.
+
+```sh
+python3 scripts/scene_loop_audit.py --binary work/production/fo2 work/production/races-XXXXXXXX/*/session.log
+```
+
+With loop auditing enabled, outside ranges include six host return addresses
+adjusted for ASLR. Lifted calls share a guest return sentinel. The symbolized
+keys are program / color target ID / innermost to outermost host functions.
+Target IDs are process-local storage identities, with zero for unknown or
+unbound. Reused storage addresses can share an ID. The trace is expensive
+and unsuitable for timing. Logs from 15.1 still work without caller data.
+
+The Stunt trace identifies 1,442 ranges per camera frame on one target
+through 4C9DC0 → 554380 → 557320 → 5ABA70 → (5ACF00 or 5B10C0) → 5AD450.
+Static2x accounts for 776, Diffuse for 474 and Texture for 192. Rocket
+also uses 557320 (110.77 ranges per frame in this sample). The camera
+calls sorter 554380 with slots 19 and 6. The trace alone cannot separate
+these slots. 557320 changes material fields and traverses the list in
+reverse before another pass. Preserve both traversals and the state
+transitions when replacing it.
+
+For the two slot 4 variants, projection_group.h now owns iteration over
+passes and validated frame instances. It updates the cached transform key
+before binding or resetting the world matrix. Effect setup, mesh draw and
+cleanup still use the renderer's original methods. A failure before the
+first callback can retain the original loop. A failure after that point
+must propagate to avoid duplicate rendering. For these groups, queued in
+the audit means the host loop handled the entry via material ranges, not
+that a direct scene packet was constructed.
+
+Across 4,320 complete camera frames (1,200 Rocket, 1,080 Stunt, 960
+Impact and 1,080 Derby) both programs retained the baseline per-frame
+counts, 27,000 accepted ranges each. No slot 4 entry fell back. In
+Impact and Derby only the empty leaf queue still entered an original
+body among the four monitored functions. Comparisons of the captured
+Stunt and arena views showed shadows under the cars. Race timing,
+vehicles and lighting vary between runs, especially in Rocket, so these
+are visual checks, not pixel-exact comparisons.

@@ -10,6 +10,17 @@ from scene_loop_audit import summarize
 
 
 class LoopAuditTest(unittest.TestCase):
+    def test_outside_callers(self):
+        log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=120
+[FO2 CALLER] program=3 target=1 count=240 stack=123,456,0,0,0,0
+[FO2 RANGE] scope=21 program=3 accepted=1 count=240
+[FO2 LOOP WINDOW] id=1 frames=120 calls=120 ranges=240
+"""
+        names = {0x123: 'draw', 0x456: 'caller'}
+        self.assertEqual(summarize(log, names.get)['callers'], {'3/1/draw/caller': 240})
+        with self.assertRaises(ValueError):
+            summarize(log.replace('count=240 stack', 'count=239 stack'))
+
     def test_producer_windows(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work)/'windows'

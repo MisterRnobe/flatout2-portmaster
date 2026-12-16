@@ -1,4 +1,6 @@
 #if defined(FO2_METAL) && defined(__APPLE__)
+#include <execinfo.h>
+#include <mach-o/dyld.h>
 #include "../content/apple_assets.h"
 #include "../content/model_tables.h"
 #ifndef FO2_DIRECT_MODELS
@@ -19,6 +21,7 @@
 #include "water_semantic_trace.h"
 #include "offcamera_car_scene.h"
 #include "scene_shadows.h"
+#include "projection_group.h"
 #include "scene_pose.h"
 #include "state_update.h"
 #include "../scene/puddle.h"
@@ -2977,6 +2980,7 @@ extern "C" uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t bu
     return table;
 }
 
+uintptr_t fo2AuditColorTarget();
 uint32_t fo2QueueMaterialBatch(uint32_t device,const fo2scene::MaterialBatch& batch);
 extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
                               uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices) {
@@ -3004,8 +3008,21 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
     if (batch.program==fo2scene::GroupProgram::Unknown)
         batch.program=fo2guest::activeProgram(readSceneGuest);
     const auto table=fo2QueueMaterialBatch(device,batch);
-    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
         ++audit->ranges[{audit->slot,uint32_t(batch.program),table!=0}];
+#if defined(FO2_METAL) && defined(__APPLE__)
+        if (audit->slot==21) {
+            // Lifted calls push a shared return sentinel. Recover the host
+            // call chain and remove ASLR before symbolizing with nm.
+            void* stack[7]{};
+            const int count=backtrace(stack,7);
+            fo2guest::SceneLoopAudit::Chain chain{};
+            for (int i=1;i<count;++i)
+                chain[i-1]=uintptr_t(stack[i])-_dyld_get_image_vmaddr_slide(0)-1;
+            ++audit->callers[{uint32_t(batch.program),fo2AuditColorTarget(),chain}];
+        }
+#endif
+    }
     if (table) qpcStreak=0;
     return table;
 }
