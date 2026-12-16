@@ -16,7 +16,7 @@ import track_geometry
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = struct.Struct('<4sI32s')
 ENTRY = struct.Struct('<4I32s32sQI')
-MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4, FONT_ATLAS = range(1, 16)
+MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, ASTC_4X4, FONT_ATLAS, HOT_DDS = range(1, 17)
 
 
 def digest(data):
@@ -181,6 +181,38 @@ def block_path(blob, path, archive, extent):
         return None
     return (struct.pack('<4s10I32s', b'FTX2', chain[0][0], w, h, count, len(path), len(name),
                         flags, offset, stored, len(blob), digest(blob)) + path + name)
+
+
+def block_source(game, descriptor):
+    length, _, flags, offset, stored, raw = struct.unpack_from('<6I', descriptor, 20)
+    with (game/descriptor[76+length:].decode('utf8')).open('rb') as f:
+        f.seek(offset)
+        blob = f.read(stored)
+    if flags:
+        dec = zlib.decompressobj()
+        blob = dec.decompress(blob, raw+1)
+        if not dec.eof or dec.unused_data or dec.unconsumed_tail:
+            raise ValueError('Bad compressed texture')
+    if len(blob) != raw or digest(blob) != descriptor[44:76]:
+        raise ValueError('BFS changed during texture build')
+    return blob
+
+
+def hot_textures(game, textures, paths, budget=20 << 20):
+    # Only final mounted descriptors. Keep the DDS header so the source
+    # fingerprint doubles as the payload checksum, including for aliases.
+    seen = set()
+    for path in paths:
+        kind, data = textures.get(path, (None, None))
+        if kind != BLOCK_PATH:
+            continue
+        flags, _, _, raw = struct.unpack_from('<4I', data, 28)
+        sha = data[44:76]
+        if not flags or raw > budget or sha in seen:
+            continue
+        yield (HOT_DDS, 0, 0, 0, sha), block_source(game, data)
+        seen.add(sha)
+        budget -= raw
 
 
 def object_table(tail, surfaces, native=None):
@@ -383,7 +415,7 @@ def mounted_archives(game):
     return [name for name in archives if (game/name).exists()]
 
 
-def build(game, output, max_side=128, catalog=None, *, astc=False):
+def build(game, output, max_side=128, catalog=None, *, astc=False, hot_list=None):
     if not 0 <= max_side <= 2048:
         raise ValueError('Texture bound must be in 0..2048')
     if not (game/'data.bfs').is_file():
@@ -394,7 +426,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
     models = []
     programs = material_programs()
     index = {}
-    counts = [0]*(FONT_ATLAS+1)
+    counts = [0]*(HOT_DDS+1)
     tracks = {}
     textures = {}
     paths = {}
@@ -478,6 +510,9 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
                 add((MODEL_PATH, 0, 0, 0, digest(path)), target + path)
             for path, (kind, target) in sorted(textures.items()):
                 add((kind, 0, 0, 0, digest(path)), target)
+            hot_paths = (hot_list or ROOT/'config/hot_textures.txt').read_bytes().splitlines()
+            for key, payload in hot_textures(game, textures, hot_paths):
+                add(key, payload)
             if astc:
                 from astc_cook import cook
                 descriptors = (data for kind, data in textures.values() if kind == BLOCK_PATH)
@@ -502,7 +537,7 @@ def build(game, output, max_side=128, catalog=None, *, astc=False):
                                                models=models), indent=2)+'\n')
     print(f'{counts[1]} materials, {counts[2]} RGBA levels, {counts[3]} vertex and '
           f'{counts[4]} index streams, {counts[5]} meshes, {counts[6]} model files, '
-          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {counts[FONT_ATLAS]} font atlases, {output.stat().st_size} bytes')
+          f'{counts[7]} material tables, {counts[8]} object tables, {counts[9]} model paths, {counts[10]} native tables, {counts[11]} texture paths, {counts[12]} BC paths, {counts[13]} tracks, {counts[14]} ASTC chains, {counts[FONT_ATLAS]} font atlases, {counts[HOT_DDS]} hot DDS, {output.stat().st_size} bytes')
 
 
 def prepare_player(binary, game, max_side=128, *, astc=False):
@@ -516,6 +551,7 @@ if __name__ == '__main__':
     parser.add_argument('game', type=Path)
     parser.add_argument('player', type=Path, nargs='?')
     parser.add_argument('--output', type=Path, help='Build only FAC1 without the game or effect compiler')
+    parser.add_argument('--hot-list', type=Path, help='Override common DDS paths with --output. Use an empty file for profiling')
     parser.add_argument('--catalog', type=Path, help='Write model keys and texture slots to JSON with --output')
     parser.add_argument('--max-side', type=int, default=128, help='Largest decoded mip side, 0 to omit pixels')
     parser.add_argument('--astc', action='store_true', help='Cook ASTC 4x4 variants of FTX2 textures')
@@ -523,8 +559,8 @@ if __name__ == '__main__':
     if bool(args.output) == bool(args.player):
         parser.error('Choose either a player path or --output')
     if args.output:
-        build(args.game.resolve(), args.output.resolve(), args.max_side, args.catalog, astc=args.astc)
+        build(args.game.resolve(), args.output.resolve(), args.max_side, args.catalog, astc=args.astc, hot_list=args.hot_list)
     else:
-        if args.catalog:
-            parser.error('--catalog requires --output')
+        if args.catalog or args.hot_list:
+            parser.error('--catalog and --hot-list require --output')
         prepare_player(args.player.resolve(), args.game.resolve(), args.max_side, astc=args.astc)

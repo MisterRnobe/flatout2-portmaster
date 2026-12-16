@@ -32,9 +32,9 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
         expected+=std::max(1u,w>>(i+2))*std::max(1u,h>>(i+2))*(mode==1 ? 8 : 16);
     if (expected!=raw) return {};
     TextureChain result{mode,w,h,{}};
+    Digest source;
+    std::memcpy(source.data(),data.data()+44,source.size());
     if (astc) {
-        Digest source;
-        std::memcpy(source.data(),data.data()+44,source.size());
         const size_t total=(expected-128)*(mode==1 ? 2 : 1);
         auto payload=pack.read({Astc4x4,mode,w,h,source},total);
         if (payload.size()!=total) return {};
@@ -49,18 +49,25 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
     static const bool trace=std::getenv("FO2_CONTENT_TRACE")!=nullptr;
     auto stamp=[] { return trace ? Clock::now() : Clock::time_point{}; };
     const auto start=stamp();
-    Bytes bytes(stored);
-    if (!pack.readArchive(std::string(root)+"/"+name,offset,bytes)) return {};
-    const auto loaded=stamp();
-    if (flags) {
-        Bytes decoded(raw);
-        uLongf dst=raw,src=stored;
-        if (uncompress2(decoded.data(),&dst,bytes.data(),&src)!=Z_OK || dst!=raw || src!=stored) return {};
-        bytes.swap(decoded);
+    // Hot payloads are byte-identical to inflated DDS spans. Pack::read
+    // verifies the source digest. Older or damaged packs use the BFS route.
+    Bytes bytes;
+    if (flags) bytes=pack.read({HotDDS,0,0,0,source},raw);
+    const bool hot=bytes.size()==raw;
+    auto loaded=start,inflated=start;
+    if (!hot) {
+        bytes.resize(stored);
+        if (!pack.readArchive(std::string(root)+"/"+name,offset,bytes)) return {};
+        loaded=stamp();
+        if (flags) {
+            Bytes decoded(raw);
+            uLongf dst=raw,src=stored;
+            if (uncompress2(decoded.data(),&dst,bytes.data(),&src)!=Z_OK || dst!=raw || src!=stored) return {};
+            bytes.swap(decoded);
+        }
+        inflated=stamp();
+        if (pack.fingerprint(bytes.data(),bytes.size())!=source) return {};
     }
-    const auto inflated=stamp();
-    const auto sha=pack.fingerprint(bytes.data(),bytes.size());
-    if (std::memcmp(data.data()+44,sha.data(),sha.size())) return {};
     const auto verified=stamp();
     size_t pos=128;
     for (unsigned i=0;i<count;++i) {
@@ -72,7 +79,11 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
         auto us=[](Clock::duration d) -> long long {
             return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
         };
-        std::fprintf(stderr,"[FO2 BFS TEXTURE] stored=%u raw=%u compressed=%u read_us=%lld inflate_us=%lld sha_us=%lld split_us=%lld path=%s\n",
+        if (hot)
+            std::fprintf(stderr,"[FO2 HOT DDS] raw=%u read_sha_us=%lld split_us=%lld path=%s\n",
+                         raw,us(verified-start),us(stamp()-verified),path.c_str());
+        else
+            std::fprintf(stderr,"[FO2 BFS TEXTURE] stored=%u raw=%u compressed=%u read_us=%lld inflate_us=%lld sha_us=%lld split_us=%lld path=%s\n",
                      stored,raw,flags,us(loaded-start),flags ? us(inflated-loaded) : 0LL,
                      us(verified-inflated),us(stamp()-verified),path.c_str());
     }

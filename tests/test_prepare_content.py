@@ -9,7 +9,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from prepare_content import font_atlas, levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, MODEL_TABLES, object_table
+from prepare_content import HOT_DDS, BLOCK_PATH, hot_textures, block_path, font_atlas, levels, model, MESH, VERTICES, INDICES, build, digest, HEADER, ENTRY, MODEL_FILE, MODEL_MATERIALS, MODEL_TABLES, object_table
 from check_content import check
 from audit_content import inventory, trace
 from bfs_names import archive_paths
@@ -79,6 +79,11 @@ class AssetsTest(unittest.TestCase):
                        '[FO2 DXT DECODE] width=4 height=8 mode=5 bytes=32\n')
         self.assertEqual(report['groups']['cars']['requests'], 2)
         self.assertEqual(report['bfs']['inflate_us'], 6)
+        self.assertEqual(report['ftx2_us'], 20)
+        hot = trace('[FO2 HOT DDS] raw=128 read_sha_us=2 split_us=1 path=data/cars/car a.dds')
+        self.assertEqual(hot['ftx2_us'], 3)
+        self.assertEqual(hot['hot']['requests'], 1)
+        self.assertFalse(hot['bfs'])
         self.assertEqual(report['unique_paths'], 1)
         self.assertEqual(report['decoded_rgba_bytes'], 128)
         self.assertEqual(report['misses'], {'hud.dds': 1})
@@ -143,6 +148,53 @@ class AssetsTest(unittest.TestCase):
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
                     archive.unlink()
                     subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
+
+    def test_hot_texture(self):
+        # A compressed source and an alias cost one payload. Uncompressed
+        # records and paths masked by a later archive do not consume budget.
+        header = bytearray(128)
+        struct.pack_into('<4sI', header, 0, b'DDS ', 124)
+        struct.pack_into('<5I', header, 12, 4, 256, 0, 0, 1)
+        header[84:88] = b'DXT3'
+        dds = bytes(header) + bytes(range(256))*4
+        payload = zlib.compress(dds)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            pack, archive = folder/'pack', folder/'data.bfs'
+            original = (struct.pack('<6I', 0x31736662, 0, 48, 1, 1, 24) +
+                        struct.pack('<6I', 1, 48, len(dds), len(payload), 0, 7) + payload)
+            archive.write_bytes(original)
+            paths = [b'raw', b'masked', b'a/b', b'alias']
+            records = {p: (BLOCK_PATH, block_path(dds, p, archive.name, (int(p != b'raw'), 48, len(payload))))
+                       for p in paths if p != b'masked'}
+            self.assertFalse(list(hot_textures(folder, records, paths, len(dds)-1)))
+            self.assertEqual(list(hot_textures(folder, records, paths)),
+                             [((HOT_DDS, 0, 0, 0, digest(dds)), dds)])
+            profile = folder/'paths'
+            with patch('prepare_content.archive_paths', return_value={7: b'a/b'}):
+                profile.write_bytes(b'')
+                build(folder, pack, hot_list=profile)
+                self.assertEqual(check(pack), (1, 0))
+                profile.write_bytes(b'\n'.join(paths))
+                build(folder, pack, hot_list=profile)
+            self.assertEqual(check(pack), (2, 0))
+            data = bytearray(pack.read_bytes())
+            offset = ENTRY.unpack(data[-ENTRY.size:])[-2]
+            self.assertEqual(data[offset:offset+len(dds)], dds)
+            exe = folder/'bc'
+            if sys.platform == 'darwin':
+                subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_block_check.cpp'),
+                                '-lz', '-o', exe], check=True)
+                archive.unlink()
+                subprocess.run([exe, pack, folder, 'a/b'], check=True)
+            data[offset] ^= 1
+            pack.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'payload checksum'):
+                check(pack)
+            if exe.exists():
+                subprocess.run([exe, pack, folder, '--missing', 'a/b'], check=True)
+                archive.write_bytes(original)
+                subprocess.run([exe, pack, folder, 'a/b'], check=True)
 
     def test_font_atlas(self):
         # Transparent top mip, opaque second mip. The latter is the last

@@ -7,10 +7,9 @@ import platform
 import struct
 import subprocess
 import tempfile
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from prepare_content import ASTC_4X4, read_directory
+from prepare_content import ASTC_4X4, block_source, read_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = '5.3.0'
@@ -59,14 +58,8 @@ def cook(game, descriptors, tmp, output):
 
     def convert(item):
         sha, data = item
-        mode, w, h, count, length, _, flags, offset, stored, raw = struct.unpack_from('<10I', data, 4)
-        with (game/data[76+length:].decode('utf8')).open('rb') as f:
-            f.seek(offset)
-            blob = f.read(stored)
-        if flags:
-            blob = zlib.decompressobj().decompress(blob, raw+1)
-        if len(blob) != raw or hashlib.sha256(blob).digest() != sha:
-            raise ValueError('BFS changed during ASTC build')
+        mode, w, h, count = struct.unpack_from('<4I', data, 4)
+        blob = block_source(game, data)
         key = (mode, w, h, sha)
         encoded = bytearray()
         pos = 128

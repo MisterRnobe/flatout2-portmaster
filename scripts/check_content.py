@@ -3,7 +3,7 @@ import argparse
 import track_geometry
 from pathlib import Path
 import struct
-from prepare_content import FONT_ATLAS, is_font, ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
+from prepare_content import HOT_DDS, FONT_ATLAS, is_font, ASTC_4X4, read_directory, MATERIAL, RGBA, VERTICES, INDICES, MESH, MODEL_FILE, MODEL_MATERIALS, MODEL_OBJECTS, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH, BLOCK_PATH, TRACK, model, object_table, digest, material_programs
 
 
 def require(condition, label):
@@ -18,6 +18,7 @@ def check(path):
     tails = {}
     native = set()
     variants = {}
+    compressed = {}
     with path.open('rb') as f:
         entries = read_directory(f)
 
@@ -144,7 +145,12 @@ def check(path):
                                      (8 if mode == 1 else 16) for i in range(n))
                 require(flags in (0, 1) and offset >= 24 and 0 < stored <= 32 << 20 and
                         (flags or stored == raw) and raw == expected <= 32 << 20, 'BC extent')
+                if flags:
+                    compressed[data[44:76]] = raw
                 variants[(ASTC_4X4, mode, w, h, data[44:76])] = (expected-128)*(2 if mode == 1 else 1)
+            elif kind == HOT_DDS:
+                require(a == b == c == 0 and compressed.get(source) == len(data)
+                        and entries[key][2] == source, 'hot DDS source')
             elif kind == ASTC_4X4:
                 require(variants.get(key) == len(data), 'ASTC source or mip extent')
             elif kind == TEXTURE_PATH:

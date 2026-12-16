@@ -75,12 +75,19 @@ def trace(text):
         paths[path] += 1
         group = path.removeprefix('data/').split('/')[0]
         groups.setdefault(group, Counter()).update(row)
-    if not totals and '[FO2 TEXTURE MISS]' not in text and '[FO2 TEXTURE PATH]' not in text:
+    hot = Counter()
+    for raw, read, split, path in re.findall(
+            r'\[FO2 HOT DDS\] raw=(\d+) read_sha_us=(\d+) split_us=(\d+) path=([^\r\n]+)', text):
+        hot.update(requests=1, raw=int(raw), read_sha_us=int(read), split_us=int(split))
+        paths[path] += 1
+    elapsed = sum(totals[key] for key in ('read_us', 'inflate_us', 'sha_us', 'split_us'))
+    elapsed += hot['read_sha_us'] + hot['split_us']
+    if not hot and not totals and '[FO2 TEXTURE MISS]' not in text and '[FO2 TEXTURE PATH]' not in text:
         raise ValueError('No texture trace. Use --trace-content')
     misses = Counter(re.findall(r'\[FO2 TEXTURE MISS\] ([^\r\n]+)', text))
     tracks = re.findall(r'\[FO2 TRACK\] format=FTG1 found=(\d+) surfaces=(\d+) eligible=(\d+) native=(\d+)', text)
     decoded = re.findall(r'\[FO2 DXT DECODE\] width=(\d+) height=(\d+)', text)
-    return dict(bfs=totals, groups=groups, unique_paths=len(paths), misses=misses,
+    return dict(bfs=totals, hot=hot, ftx2_us=elapsed, groups=groups, unique_paths=len(paths), misses=misses,
                 atlas_uploads=text.count(' path=FAT1'),
                 direct=text.count('[FO2 TEXTURE PATH] '),
                 decoded_mips=len(decoded),
@@ -96,7 +103,19 @@ if __name__ == '__main__':
     parser.add_argument('game', type=Path)
     parser.add_argument('pack', type=Path)
     parser.add_argument('logs', nargs='*', type=Path, help='session.log files from --trace-content')
+    parser.add_argument('--write-common', type=Path, help='Write compressed BFS paths present in every baseline session')
     args = parser.parse_args()
     report = inventory(args.game, args.pack)
     report['sessions'] = {str(log): trace(log.read_text(errors='replace')) for log in args.logs}
+    if args.write_common:
+        if any(session['hot'] for session in report['sessions'].values()):
+            parser.error('--write-common needs logs recorded without packed hot textures')
+        if not args.logs:
+            parser.error('--write-common needs baseline logs')
+        groups = [set(re.findall(r'\[FO2 BFS TEXTURE\] .*?compressed=1 .*?path=([^\r\n]+)',
+                                 log.read_text(errors='replace'))) for log in args.logs]
+        common = set.intersection(*groups)
+        if not common:
+            parser.error('No shared compressed texture paths')
+        args.write_common.write_text(''.join(path+'\n' for path in sorted(common)), encoding='utf8')
     print(json.dumps(report, indent=2))

@@ -115,3 +115,57 @@ With a fresh surface cache, Rocket and Stunt each logged five FAT1 uploads,
 zero named texture misses and three remaining 1024×1024 BC1 software decodes.
 Cumulative decoded output fell from 92 to 12 MiB. Peak memory and startup latency need separate measurements.
 The Stunt run with BC disabled passed with zero FAT1 uploads.
+
+## Stage 14.3 — common textures
+
+Only 2–4 ms of inflate time per session came from repeated reads of the same
+path in the 14.2 traces. A persistent RAM cache would miss the first load.
+Instead, `config/hot_textures.txt` lists the 54 compressed FTX2 paths used in
+all three cases. The cooker resolves overrides before selection, skips raw
+archive entries and limits extra payloads to 20 MiB in list order.
+
+Each HotDDS record contains the original inflated DDS including its 128-byte
+header. Its key and checksum both match the FTX2 source SHA-256. Identical
+files under different names share a record, including the Stunt and Forest
+skid marks. The player reads on demand and uses the existing mip split,
+upload, CPU shadow and optional ASTC routes. An absent or damaged record
+falls back to the verified archive slice. Rebuild the pack after changing
+the mounted game files.
+
+The local pack grew by 17,184,200 bytes (16.39 MiB) to 310,468,888 bytes.
+This trades more disk space and larger reads for less CPU work. GPU formats
+and texture dimensions are unchanged. No persistent pixel cache is added.
+Peak process memory and time to first video were not measured.
+
+On this Mac, comparing the same 54 paths once each with warm filesystem
+caches gave median times of 30.4 ms from BFS and 13.7 ms from FAC1. The
+test alternated the order over 11 pairs of runs of readBlockPath with an
+FTX2-only directory and the full pack. All mip bytes matched, including
+when the packed reader had no access to the game archives. The benchmark
+excludes GPU uploads. Cold storage and mobile results may differ.
+
+To refresh the list, build a baseline pack with an empty list. Use the same
+game data for every case and substitute the directory printed by the runner.
+
+```sh
+python3 scripts/prepare_content.py gamedata --output work/production/baseline.bin --hot-list /dev/null
+SDL_AUDIODRIVER=dummy python3 scripts/check_native_races.py --trace-content --audit-graphics player \
+    --content-pack work/production/baseline.bin --case rocket --case stunt --case impact
+python3 scripts/audit_content.py gamedata work/production/baseline.bin \
+    work/production/races-XXXXXXXX/*/session.log --write-common config/hot_textures.txt
+```
+
+Rebuild normally and trace again. The audit reports archive and packed
+requests separately. The combined FTX2 time includes reading, validation,
+any zlib decompression and splitting levels across the whole session.
+
+| macOS case | BFS requests before → after | Packed requests | Total FTX2 ms before → after |
+| --- | ---: | ---: | ---: |
+| Rocket | 187 → 109 | 78 | 292 → 239 |
+| Stunt | 161 → 90 | 71 | 150 → 98 |
+| Impact | 140 → 68 | 72 | 201 → 164 |
+
+These are single production sessions with identical request counts per
+case. Background work and filesystem caching can change timings for the
+remaining archive reads. Use the paired measurement above to isolate the
+effect on the selected set.
