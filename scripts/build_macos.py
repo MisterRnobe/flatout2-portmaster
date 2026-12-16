@@ -67,7 +67,7 @@ if reuse_guest:
     # Observer changes must also reach incremental builds.
     refreshed_units=list(refreshed_units)
     for unit in guest_sources:
-        if unit.stem in ('recomp_0010','recomp_0020','recomp_0023') and unit not in refreshed_units:
+        if unit.stem in ('recomp_0010','recomp_0020','recomp_0021','recomp_0023') and unit not in refreshed_units:
             refreshed_units.append(unit)
     # Recompile refreshed hooks and reuse the other guest objects.
     guest_objects=[guestobj/(p.stem+'.o') for p in guest_sources if p not in refreshed_units]
@@ -82,17 +82,24 @@ units += [(p,[f for f in guestflags if f != '-DNFS_X87_LW']+['-DNFS_NATIVE_TAIL'
 runtime=rt/'guest/guest_runtime.cpp'
 compiler_unit=(runtime,next(flags for src,flags in units if src==runtime)+['-DFO2_D3DX_LIFTED'])
 units.append(compiler_unit)
-# Keep the diagnostic guest object in the shared cache. Only the player
-# gets a separately generated FAC1-only model constructor.
-model_unit = None
+# The reference and effects binaries keep the lifted constructor and its
+# BFS callbacks. Replace all three objects together for the direct player.
+direct_objects = {}
 if args.production:
-    model_unit = (gen/'recomp_0023.c',guestflags)
-    units.append(model_unit)
+    for src, flags in list(units):
+        if src in (gen/'recomp_0021.c', gen/'recomp_0023.c', runtime) and '-DFO2_D3DX_LIFTED' not in flags:
+            original = (guestobj if src.parent==gen else obj)/(src.stem+'.o')
+            direct_objects[original] = obj/'models'/original.name
+            units.append((src, flags+['-DFO2_DIRECT_MODELS']))
+    if len(direct_objects)!=3:
+        raise RuntimeError('Missing FAC1 model input')
 def compile_unit(unit):
     src,flags=unit
     unitobj=guestobj if src.parent==gen else obj
     if unit is compiler_unit: unitobj=obj/'effects'
-    if unit is model_unit: unitobj=obj/'models'
+    direct = '-DFO2_DIRECT_MODELS' in flags
+    if direct: unitobj=obj/'models'
+    model_unit = direct and src.name=='recomp_0023.c'
     unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
     if src.parent==gen and src.name in (STATE_UNITS | REFERENCE_UNITS | SURFACE_UNITS):
         flags=flags+['-DFO2_STATE_HOOKS=1']
@@ -103,12 +110,12 @@ def compile_unit(unit):
     deps=[src,Path(__file__),rt/'guest/arm64_guest.h',rt/'guest/graphics_descriptor.h',rt/'host/macos_compat.h',*list((out/'include').glob('*.h')),*list(gen.glob('*.h'))]
     # Host headers change often during porting; generated sources are stable between lifts.
     material_unit = src.parent == gen and src.name == 'recomp_0024.c'
-    if unit is model_unit: deps.append(root/'scripts/model_calls.py')
+    if model_unit: deps.append(root/'scripts/model_calls.py')
     if material_unit: deps.append(root/'scripts/material_calls.py')
     if args.graphics_sites: deps.append(rt/'guest/graphics_sites.h')
     if src.parent==gen and dest.exists() and dest.stat().st_mtime>max(p.stat().st_mtime for p in deps): return dest
     compile_src=src
-    if unit is model_unit:
+    if model_unit:
         from model_calls import direct_model_calls
         compile_src=unitobj/'recomp_0023_models.c'
         compile_src.write_text(direct_model_calls(src.read_text()))
@@ -141,13 +148,12 @@ def link(target, inputs):
     subprocess.run(['codesign','--force','--sign','-',str(target)],check=True)
 
 compiler=binary.with_name(binary.name+'-effects')
-direct_model=obj/'models/recomp_0023.o'
-reference=[o for o in objects if o!=direct_model]
+reference=[o for o in objects if o not in direct_objects.values()]
 link(compiler, [o for o in reference if o != obj/'guest_runtime.o'])
 player=[o for o in reference if o != obj/'effects/guest_runtime.o' and not o.name.startswith('d3dx_')]
-if model_unit:
+if direct_objects:
     link(binary.with_name(binary.name+'-model-reference'), player)
-    player=[direct_model if o==guestobj/'recomp_0023.o' else o for o in player]
+    player=[direct_objects.get(o,o) for o in player]
 link(binary,player)
 (binary.parent/'lib').mkdir(exist_ok=True)
 for name in ['libavcodec.62.dylib','libavutil.60.dylib']:

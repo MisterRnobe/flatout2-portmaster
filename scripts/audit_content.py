@@ -7,12 +7,14 @@ import re
 import struct
 
 from bfs_names import archive_paths
-from prepare_content import FONT_ATLAS, BLOCK_PATH, MODEL_PATH, TEXTURE_PATH, digest, mounted_archives, read_directory
+from prepare_content import (FONT_ATLAS, BLOCK_PATH, MODEL_PATH, MODEL_TABLES, TEXTURE_PATH,
+                             digest, mounted_archives, read_directory)
 
 
 def inventory(game, pack):
     names = {path for name in mounted_archives(game) for path in archive_paths(game/name).values()}
     covered = set()
+    native_models, reference_only = set(), set()
     compressed = {}
     counts, sizes = Counter(), Counter()
     compressed_paths = 0
@@ -44,7 +46,22 @@ def inventory(game, pack):
                 length, = struct.unpack_from('<I', data, 20)
                 path = data[24:24+length]
             else:
+                if len(data) <= 40:
+                    raise ValueError('Bad model path')
+                raw, packed, sha = struct.unpack_from('<II32s', data)
                 path = data[40:]
+                # A path lookup can serve the comparison reader even when
+                # no FMD1 table exists for the production constructor.
+                target = (MODEL_TABLES, raw, packed, 0, sha)
+                if target not in entries:
+                    reference_only.add(path)
+                else:
+                    start, length, checksum = entries[target]
+                    f.seek(start)
+                    table = f.read(length)
+                    if len(table) != length or not table.startswith(b'FMD1') or digest(table) != checksum:
+                        raise ValueError(f'Bad native model table for {path!r}')
+                    native_models.add(path)
             if digest(path) != key or path not in names:
                 raise ValueError(f'Bad or unmounted content path {path!r}')
             covered.add(path)
@@ -54,6 +71,8 @@ def inventory(game, pack):
         gaps[ext.decode()] = dict(total=len(paths), indexed=len(paths & covered),
                                   missing=sorted(p.decode(errors='replace') for p in paths-covered))
     return dict(pack_bytes=pack.stat().st_size, records=counts, payload_bytes=sizes,
+                native_model_paths=len(native_models),
+                reference_only_models=sorted(p.decode(errors='replace') for p in reference_only),
                 named_paths=gaps, tga_paths=sum(p.endswith(b'.tga') for p in names),
                 compressed_paths=compressed_paths, unique_compressed_chains=len(compressed),
                 unique_compressed_block_bytes=sum(compressed.values()))

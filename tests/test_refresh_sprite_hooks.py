@@ -29,6 +29,16 @@ L_00560647:
         self.assertEqual(updated.count('fo2_model_window(edi, 0)'), 1)
         self.assertEqual(updated.count('fo2_model_window(ecx, 1)'), 1)
         self.assertEqual(updated.count('fo2_model_scalar(edi, ebp)'), 1)
+        previous = updated.replace('#if defined(__APPLE__) && !defined(FO2_DIRECT_MODELS)', '#ifdef __APPLE__')
+        self.assertEqual(model_windows(previous), updated)
+        for direct in (True, False):
+            flags = ['-DFO2_DIRECT_MODELS'] if direct else []
+            code = subprocess.check_output(['cc', '-E', '-P', '-D__APPLE__', *flags, '-x', 'c', '-'],
+                                           input=updated, text=True)
+            for hook in ('fo2_model_window', 'fo2_model_scalar'):
+                self.assertEqual(hook in code, not direct)
+            for instruction in ('SET_LO8', 'PUSH32', 'RECOMP_CALL'):
+                self.assertIn(instruction, code)
         legacy = updated
         for call in ('fo2_model_window(edi, 0)', 'fo2_model_scalar(edi, ebp)'):
             guarded = 'MEM8(edi + 0x4070) && ' + call

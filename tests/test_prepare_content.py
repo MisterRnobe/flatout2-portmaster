@@ -295,6 +295,9 @@ class AssetsTest(unittest.TestCase):
             pack = folder/'model.bin'
             build(folder, pack, 0)
             check(pack)
+            coverage = inventory(folder, pack)
+            self.assertEqual(coverage['native_model_paths'], 0)
+            self.assertEqual(coverage['reference_only_models'], ['a/b'])
             if sys.platform == 'darwin':
                 exe = folder/'model'
                 subprocess.run(['c++', '-std=c++17', Path(__file__).with_name('content_model_check.cpp'),
@@ -391,6 +394,14 @@ class AssetsTest(unittest.TestCase):
             (folder/'data.bfs').write_bytes(archive + packed + blob + blob)
             build(folder, pack, 0)
             self.assertEqual(check(pack), (9, 1))
+            aliases = {0: b'first.bgm', 1: b'second.bgm', 2: b'third.bgm'}
+            with patch('prepare_content.archive_paths', return_value=aliases), \
+                    patch('audit_content.archive_paths', return_value=aliases):
+                named = folder/'named.bin'
+                build(folder, named, 0)
+                coverage = inventory(folder, named)
+                self.assertEqual(coverage['native_model_paths'], 3)
+                self.assertEqual(coverage['reference_only_models'], [])
             content = pack.read_bytes()
             directory = len(content) - HEADER.unpack_from(content)[1] * ENTRY.size
             keys = {(a,b,sha) for kind,a,b,_,sha,*_ in ENTRY.iter_unpack(content[directory:])

@@ -1,6 +1,9 @@
 #if defined(FO2_METAL) && defined(__APPLE__)
 #include "../content/apple_assets.h"
 #include "../content/model_tables.h"
+#ifndef FO2_DIRECT_MODELS
+#include "../content/model_file.h"
+#endif
 #include "model_surfaces.h"
 #include "../scene/model_bindings.h"
 #endif

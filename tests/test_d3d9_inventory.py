@@ -53,8 +53,10 @@ class InventoryTest(unittest.TestCase):
 
     def test_production_symbols_and_libraries(self):
         from check_renderer_dependencies import check_dependencies
-        check_dependencies('backendReadBinding fo2_material_textures', ['@rpath/libSDL2-2.0.0.dylib'])
-        for symbol in ('_d3dx_recomp_dispatch_table', '_MOJOSHADER_parse', '_Direct3DCreate9',
+        check_dependencies('backendReadBinding fo2_material_textures fo2_model_build_nodes fo2_construct_model', ['@rpath/libSDL2-2.0.0.dylib'])
+        for symbol in ('_fo2_model_window', '_fo2_model_scalar', '_fo2_model_version', '_fo2_model_material',
+                       '_fo2_model_stream', '_fo2_model_surfaces', '_fo2_model_node',
+                       '_d3dx_recomp_dispatch_table', '_MOJOSHADER_parse', '_Direct3DCreate9',
                        'backendBindStreamRate(DeviceHandle*, unsigned int)', 'backendPixelConstantsB('):
             with self.assertRaisesRegex(ValueError, symbol.split('(')[0].lstrip('_')):
                 check_dependencies(symbol, [])

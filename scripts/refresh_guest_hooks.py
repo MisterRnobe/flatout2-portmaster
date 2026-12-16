@@ -860,6 +860,11 @@ def model_surfaces(source):
 
 
 def model_windows(source):
+    # The FAC1 constructor bypasses BFS. Only the reference parser needs
+    # these callbacks on generic reads, seeks and closes.
+    old = '#ifdef __APPLE__\n    { extern int fo2_model_'
+    guarded = '#if defined(__APPLE__) && !defined(FO2_DIRECT_MODELS)\n    { extern int fo2_model_'
+    source = source.replace(guarded, old)
     # Both synchronous reads and forward seeks use the same refill helper.
     # Preserve the original open/close routines and their zlib ownership.
     # Refresh pre-12.11 generated sources as well as clean lifts. Both
@@ -891,7 +896,7 @@ def model_windows(source):
     if source.count(anchor) != 1 or source.count('\nL_00560647:\n') != 1:
         raise ValueError('Missing or ambiguous BFS scalar read or epilogue')
     source = source.replace(block + anchor, anchor).replace(anchor, block + anchor)
-    return source
+    return source.replace(old, guarded)
 
 
 def texture_paths(source):

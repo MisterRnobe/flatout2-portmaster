@@ -1,5 +1,6 @@
 #include "../runtime/guest/model_surfaces.h"
 #include "../runtime/content/model_tables.h"
+#include "../runtime/content/model_file.h"
 #include "../runtime/scene/model_upload.h"
 #include "../runtime/scene/model_bindings.h"
 #include <cassert>

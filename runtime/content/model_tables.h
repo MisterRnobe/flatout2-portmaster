@@ -1,9 +1,10 @@
 #pragma once
-#include "model_file.h"
+#include "model.h"
+#include "model_path.h"
+#include <cmath>
 
 namespace fo2content {
-// Only the FAC1 decoder uses the original byte layout. These owning rows
-// survive destruction of the verified prefix, stream headers and tail.
+// The player reads FMD1 directly, without reconstructing the BGM file.
 struct MaterialRow {
     std::array<std::string,4> names;
     std::array<uint8_t,92> parameters;

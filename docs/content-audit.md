@@ -215,3 +215,60 @@ includes geometry comparison work in verification mode.
 | Rocket | 2,773 | 411 | 86 |
 | Stunt | 786 | 111 | 53 |
 | Impact | 465 | 134 | 54 |
+
+## Stage 14.5 — isolate the model comparison reader
+
+The direct constructor receives a model path and reads FMD1 tables from
+FAC1. The original constructor reads a logical BGM file through a 16 KiB
+window. Before this change, generic archive reads, seeks and closes still
+consulted the model comparison reader even in the direct player. Those
+callbacks could acquire the guest machine lock, look up an open model or
+check a file's sizes against the model directory.
+
+The macOS production build now substitutes three objects together. The
+direct guest runtime excludes `model_reference.inc`, the generic file
+reader in `recomp_0021.c` omits the callbacks and `recomp_0023.c` still
+uses the FAC1-only constructor. The iOS CMake targets set the same
+`FO2_DIRECT_MODELS` definition for both guest and host. The game still
+drains outstanding I/O before constructing resources. Ordinary BFS reads
+and the guest ABI remain available.
+
+The diagnostic macOS build, offline effects tool and `fo2-model-reference`
+retain the comparison path. The shared content pack retains the model
+reconstruction metadata (836,880 payload bytes here) used by the independent
+validator and reference player. The production loader does not read it.
+The asset audit distinguishes `native_model_paths` from
+`reference_only_models`. Rebuild FAC1 after changing the mounted archives.
+
+### Coverage and retained paths
+
+* The local pack has 111 named models with FMD1 tables and zero paths with
+  only a reference record. The independent model checker compared all 111
+  against reconstructed models. `data/global/overlay/overlayarrow.bgm` has
+  version 0x10004. The cooker expects 0x20000. It remains unindexed.
+  Neither the executable nor the other 2,699 scanned non-media archive
+  entries up to 32 MiB contained the literal name. A dynamically composed
+  path remains possible. An unsupported model reaching the direct
+  constructor still reports a model error.
+* Keep the texture fallback for RGBA devices, absent ASTC variants,
+  unsupported formats and damaged records. BC-disabled runs exercise it.
+  The three additional startup BC1 conversions also use the surface cache.
+* Keep verified BFS slices for texture chains outside the common set, and
+  for recovery when an optional HotDDS payload fails validation.
+* Keep runtime track binding and the shadow index builder for older packs,
+  changed streams and incomplete live surface sets. The comparison mode
+  also needs the original calculations.
+
+Use `python3 scripts/check_renderer_dependencies.py` on the unstripped
+macOS player. It requires the direct constructor and rejects the seven
+reference callbacks. For live comparisons use `--verify-content` with
+Rocket, Stunt and Impact. This selects the reference binary only for
+Impact. Repeat Impact with `--audit-graphics player --trace-content` to
+exercise the same scene in the production binary.
+
+On macOS, the release check passed for the player and rejected the reference
+binary as expected. Rocket, Stunt and Impact opened 18, 3 and 18 models
+respectively with zero comparison reads. In the separate reference run,
+Impact opened 18 models and logged 196 comparison reads. All four runs
+passed. These checks cover path selection and correctness. They do not
+establish an FPS or load-time gain.
