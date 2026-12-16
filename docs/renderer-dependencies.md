@@ -731,6 +731,66 @@ Visible batches vary across runs. Use the saved column for the effect of
 packing within each run. Packing adds a CPU validation pass and changes
 GPU vertex reads. These byte counters do not establish a frame time gain.
 
+## Frame timing (13.16)
+
+Use the production Mac build and run each command separately, with the
+game window visible. The runner uses SDL dummy audio, a 960×540 window,
+standard reflections and the existing scene counters. The profile mode
+turns off reference material verification. It saves a profile.json file
+beside each session log.
+
+```sh
+python3 scripts/check_native_races.py --profile --case stunt --case rocket --case impact
+python3 scripts/check_native_races.py --profile --case stunt --profile-cap 240
+python3 scripts/check_native_races.py --profile --case stunt --profile-cap 240 --profile-size 1920x1080
+```
+
+The game and render threads sample their own CPU clocks once per successful
+frame. Wall time spans consecutive game presents including pacing. Pace
+measures the elapsed duration of the frame limiter, including wakeup delay.
+The render thread also measures drawable acquisition and command slot
+waits. GPU time sums Metal command buffer execution durations by frame,
+including any earlier submissions for that frame. Completion callbacks may
+arrive out of order. Other GPU queues and display latency are outside this
+measurement. CPU threads, waits and GPU execution overlap.
+
+The analysis skips 120 frames after scenario readiness, checks render
+dimensions and requires samples from both CPU threads and all numbered
+submissions. At least 120 complete frames and 99% coverage are required.
+FPS is the reciprocal of mean wall time. The 120 and 240 profiling caps
+disable display sync on the Mac Metal layer. The standard runner stays
+at 60 with normal display sync. High-cap runs measure game throughput,
+not physical display refresh.
+
+Mac results use milliseconds (median / p95). CPU columns measure the
+individual threads. The 240 column setting is a requested upper bound.
+
+| Race | Size | Cap | Frames | FPS | Wall | Game CPU | Render CPU | GPU |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| Stone Skipping | 960×540 | 60 | 931 | 60.0 | 16.64 / 19.80 | 2.32 / 4.43 | 3.50 / 7.44 | 4.37 / 5.89 |
+| Rocket | 960×540 | 60 | 933 | 60.0 | 16.61 / 19.62 | 2.20 / 3.29 | 1.57 / 2.20 | 4.16 / 6.77 |
+| Impact | 960×540 | 60 | 908 | 59.1 | 16.59 / 19.54 | 2.06 / 2.97 | 1.59 / 2.29 | 2.97 / 5.81 |
+| Impact repeat | 960×540 | 60 | 1168 | 60.0 | 16.63 / 19.27 | 2.65 / 3.76 | 1.79 / 2.44 | 3.35 / 5.44 |
+| Stone Skipping | 960×540 | 240 | 1616 | 100.0 | 9.95 / 11.40 | 3.11 / 4.60 | 4.89 / 6.68 | 4.34 / 6.50 |
+| Stone Skipping | 1920×1080 | 240 | 1631 | 100.0 | 10.02 / 10.88 | 3.66 / 4.34 | 4.38 / 5.28 | 6.51 / 9.30 |
+| Stone Skipping repeat | 960×540 | 240 | 1627 | 100.0 | 9.77 / 11.01 | 2.33 / 2.66 | 3.53 / 3.92 | 4.32 / 5.98 |
+| Rocket | 960×540 | 240 | 1604 | 100.0 | 9.99 / 11.34 | 2.60 / 4.34 | 1.56 / 3.19 | 3.76 / 6.56 |
+
+Median frame pacing was 12.77–14.28 ms at 60 and below one microsecond
+at 240. The last two runs also enabled the existing physics log. Repeat with
+`python3 scripts/check_native_races.py --profile --case stunt --case rocket --profile-cap 240`.
+Rocket had one counted physics step in all 1605 measured intervals. The
+stunt launch screen counted zero steps in 1627 intervals and still ran
+at 100 FPS. This suggests checking the game loop timer before changing
+physics or spending more time reducing GPU work at this resolution.
+
+The first Impact run included one 225.87 ms frame (621). Game CPU was
+2.77 ms, render CPU 3.47 ms and GPU 4.08 ms with no frame limiter wait.
+The stall remains unexplained. The repeat peaked at 20.38 ms. The two
+high-cap runs with physics logging also had isolated slow frames of
+53.34 and 26.41 ms. The report retains the slowest matched frame and
+counts intervals over 25 ms to expose spikes outside p95.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

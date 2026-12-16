@@ -153,6 +153,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
+             profile=False, profile_cap=60, profile_size="960x540",
              batch_baseline=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
@@ -177,6 +178,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if profile:
+            env.update(FO2_FRAME_PROFILE='1', FO2_FRAME_LOG='1', FO2_RENDER=profile_size)
+            if profile_cap > 60:
+                env['FO2_PROFILE_NO_VSYNC'] = '1'
+            env.pop('FO2_VERIFY_MATERIALS', None)
         if pause:
             env['FO2_TEST_PAUSE'] = '1'
         if intro:
@@ -219,7 +225,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env['FO2_EFFECT_EVAL'] = 'verify'
             if audit_graphics in ('player', 'registers'):
                 # Player runs keep lazy program creation even for Box4.
-                del env['FO2_VERIFY_MATERIALS']
+                env.pop('FO2_VERIFY_MATERIALS', None)
         if verify_content:
             env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
             if name == 'impact':
@@ -235,7 +241,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env['FO2_STRICT_MODELS'] = '1'
                 env['FO2_VERIFY_MODEL_ARRAYS'] = '1'
         with log.open('wb') as stream:
-            process = subprocess.Popen([player, game, '--windowed', '--cap=60'], env=env,
+            process = subprocess.Popen([player, game, '--windowed', f'--cap={profile_cap}'], env=env,
                                        stdout=stream, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + 195
             ready = False
@@ -280,6 +286,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text
                    and '[FO2 MODEL ERROR]' not in text,
     }
+    if profile and completed:
+        from frame_profile import summarize_frames
+        report = summarize_frames(text, result['frame'], tuple(map(int, profile_size.split('x'))))
+        report['cap'] = profile_cap
+        (session / 'profile.json').write_text(json.dumps(report, indent=2) + '\n')
+        checks['complete timings'] = report['samples'] >= max(120, .99*report['eligible'])
+        if report['samples']:
+            fields = ' '.join(f"{key}={report[key]['median']:.2f}/{report[key]['p95']:.2f}"
+                              for key in ('wall', 'game', 'render', 'gpu', 'pace', 'drawable', 'slot'))
+            print(f"{name}: {report['samples']}/{report['eligible']} frames {report['fps']:.1f} FPS "
+                  f"median/p95 ms {fields}", flush=True)
     if name != 'garage':
         checks['race rendering'] = completed and any(int(frame) >= result['frame'] + 120 for frame, _ in windows)
     if pause:
@@ -526,6 +543,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after race warmup')
+    parser.add_argument('--profile-cap', type=int, choices=(60, 120, 240), default=60,
+                        help='Caps above 60 also disable Metal display sync for profiling')
+    parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
@@ -548,6 +569,10 @@ def main():
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
+    if not args.profile and (args.profile_cap != 60 or args.profile_size != '960x540'):
+        parser.error('profile options require --profile')
+    if args.profile and ('garage' in (args.case or []) or args.verify_content or args.audit_graphics in ('verified', 'registers')):
+        parser.error('--profile requires a race without reference verification')
     if args.fifo_baseline and (not args.audit_graphics or 'garage' in (args.case or [])):
         parser.error('--fifo-baseline requires --audit-graphics and race cases')
     if args.material_baseline and not args.buffers:
@@ -581,6 +606,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics,
+                        profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,
                         index_baseline=args.index_baseline,

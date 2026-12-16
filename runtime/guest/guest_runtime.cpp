@@ -690,6 +690,21 @@ static void finishGuestPresent(uint32_t result){
         // machine while this thread waits. Late frames incur no extra delay.
         if(deadline>now)yieldGuestMachine(0,deadline);
 #endif
+        static const bool profile=std::getenv("FO2_FRAME_PROFILE")!=nullptr;
+        if (profile) {
+            static uint64_t frame=0;
+            static long long previousCpu=-1;
+            static auto previous=now;
+            const auto end=std::chrono::steady_clock::now();
+            const auto cpu=startupThreadCpuUs();
+            ++frame;
+            if (previousCpu>=0 && cpu>=previousCpu)
+                std::fprintf(stderr,"[FO2 GAME TIME] frame=%llu wall=%lld cpu=%lld pace=%lld\n",
+                    (unsigned long long)frame,(long long)std::chrono::duration_cast<std::chrono::microseconds>(end-previous).count(),
+                    cpu-previousCpu, (long long)std::chrono::duration_cast<std::chrono::microseconds>(end-now).count());
+            previous=end;
+            previousCpu=cpu;
+        }
         static unsigned frames=0;static uint64_t totalFrames=0;static auto since=std::chrono::steady_clock::now();
         ++totalFrames;
         if(++frames==120){serviceGuestSound();auto now=std::chrono::steady_clock::now();double seconds=std::chrono::duration<double>(now-since).count();

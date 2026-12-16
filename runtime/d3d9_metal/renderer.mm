@@ -357,6 +357,8 @@ struct Renderer::Impl {
   }
 #endif
   uint64_t draws = 0, encodeNs = 0;
+  const bool profileFrames=std::getenv("FO2_FRAME_PROFILE")!=nullptr;
+  uint64_t profileCpu=0,profileDrawable=0,profileSlot=0,profileSubmissions=0;
   uint64_t cpuReportNs=0,cpuReportFrame=0,drawableWaitNs=0,slotWaitNs=0;
   std::chrono::steady_clock::time_point lastReport =
       std::chrono::steady_clock::now();
@@ -783,6 +785,8 @@ struct Renderer::Impl {
     const bool measureGpu = benchmarking;
     dispatch_semaphore_t benchmarkSubmitted = reportBenchmark ? dispatch_semaphore_create(0) : nullptr;
 #endif
+    const uint64_t profileFrame=profileFrames ? frames+1 : 0;
+    const uint64_t submission=profileFrames ? ++profileSubmissions : 0;
     [submitted addCompletedHandler:^(id<MTLCommandBuffer> b) {
       if (b.status == MTLCommandBufferStatusError) {
         stats->failed.fetch_add(1);
@@ -792,6 +796,9 @@ struct Renderer::Impl {
       if (b.GPUEndTime > b.GPUStartTime) {
         const auto ns = uint64_t((b.GPUEndTime - b.GPUStartTime) * 1e9);
         stats->gpuNs.fetch_add(ns);
+        if (profileFrame)
+            std::fprintf(stderr,"[FO2 GPU TIME] frame=%llu submission=%llu ns=%llu\n",
+                         profileFrame,submission,ns);
 #ifdef FO2_IOS
         if (measureGpu && b.status == MTLCommandBufferStatusCompleted) {
           stats->benchmarkGpuNs.fetch_add(ns);
@@ -1276,6 +1283,8 @@ void Renderer::attach(void *window) {
     // With two command slots, leave a third drawable available while the
     // display compositor still owns the previous frame.
     impl->layer.maximumDrawableCount = reflectionMode()==ReflectionMode::SSR ? 3 : 2;
+    if (impl->profileFrames && std::getenv("FO2_PROFILE_NO_VSYNC"))
+        impl->layer.displaySyncEnabled=NO;
 #endif
   }
 }
@@ -2469,6 +2478,18 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
     }
     impl->submit(false);
     ++impl->frames;
+    if (impl->profileFrames) {
+      auto cpu=threadCpuNs();
+      if (impl->profileCpu && cpu>=impl->profileCpu)
+        std::fprintf(stderr,"[FO2 RENDER TIME] frame=%llu racing=%d cpu=%llu drawable=%llu slot=%llu submissions=%llu width=%u height=%u\n",
+            impl->frames,int(fo2MetalRaceActive()),(cpu-impl->profileCpu)/1000,
+            (impl->drawableWaitNs-impl->profileDrawable)/1000,(impl->slotWaitNs-impl->profileSlot)/1000,
+            impl->profileSubmissions,unsigned(impl->width),unsigned(impl->height));
+      impl->profileCpu=cpu;
+      impl->profileDrawable=impl->drawableWaitNs;
+      impl->profileSlot=impl->slotWaitNs;
+      impl->profileSubmissions=0;
+    }
     if (impl->measureBuffers && !(impl->frames%120)) {
       if (auto* stats=geometryMetrics()) stats->report(impl->frames,fo2MetalRaceActive());
       const auto& s=impl->uploads;
@@ -2574,6 +2595,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       std::printf("[FO2 METAL WAIT] ms/frame: raster GPU %.2f, drawable %.2f, command slot %.2f; system load 1m %.1f 5m %.1f\n",
         ns/300e6,impl->drawableWaitNs/300e6,impl->slotWaitNs/300e6,nload>=1?load[0]:-1.,nload>=2?load[1]:-1.);
       impl->drawableWaitNs=impl->slotWaitNs=0;
+      impl->profileDrawable=impl->profileSlot=0;
       const auto cpuNow=threadCpuNs();
       if(impl->cpuReportNs&&cpuNow>=impl->cpuReportNs&&impl->frames>impl->cpuReportFrame)
         std::printf("[FO2 METAL CPU] render-thread %.3f ms/frame; interval wall %.3f ms/frame (draw encode above measures wall time, including nested water replays)\n",
