@@ -2390,8 +2390,8 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
           impl->frames,int(fo2MetalRaceActive()),int(impl->streamGeometry),
           s.creates,s.pages,s.reused,s.bytes,s.hits,s.saved);
       const auto& b=impl->batches;
-      std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu joined=%llu runs=%llu indexBytes=%llu\n",
-          impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips,b.joined,b.runs,b.indexBytes);
+      std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu joined=%llu runs=%llu indexBytes=%llu indexHits=%llu indexSaved=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips,b.joined,b.runs,b.indexBytes,b.indexHits,b.indexSaved);
       const auto& c=impl->culling;
       std::fprintf(stderr,"[FO2 CULL] frame=%llu racing=%d enabled=%d objects=%llu hidden=%llu triangles=%llu casters=%llu unused=%llu tiles=%llu shadowTriangles=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->cullEnabled),c.objects,c.hidden,c.triangles,
@@ -2405,6 +2405,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       fo2scene::coverage::window.present(fo2MetalRaceActive());
     if (fo2scene::live()) {
       if (!(impl->frames%60)) {
+        impl->staticCache.prune();
         auto& buffers=impl->nativeBuffers;
         for(auto it=buffers.begin();it!=buffers.end();)
           if(it->second.owner.expired()) it=buffers.erase(it); else ++it;

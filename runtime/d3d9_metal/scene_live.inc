@@ -430,18 +430,40 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       if (!vb.buffer) return false;
       Pair pair{vb,{}};
       if (join && i>=runEnd) {
-          auto n=fo2scene::staticRun(packet.items,i,impl->staticIndices);
-          if (n>1) {
-              runEnd=i+n;
-              pair.run=n;
-              pair.count=impl->staticIndices.size();
-              size_t bytes=pair.count*sizeof(uint16_t);
-              pair.merged=impl->uniforms(impl->staticIndices.data(),bytes);
-              impl->nativeBytes+=bytes;
+          auto run=fo2scene::staticRun(packet.items,i);
+          if (run.length>1) {
+              runEnd=i+run.length;
+              pair.run=run.length;
+              pair.count=run.count;
+              size_t bytes=run.count*sizeof(uint16_t);
+              auto slot=impl->cacheStatic ? impl->staticCache.find(&item,run) : nullptr;
+              if (slot && *slot) {
+                  pair.merged={*slot,0};
+                  if (impl->measureBuffers) {
+                      ++impl->batches.indexHits;
+                      impl->batches.indexSaved+=bytes;
+                  }
+              } else {
+                  fo2scene::assembleIndices(packet.items,i,run,impl->staticIndices);
+                  auto data=impl->staticIndices.data();
+                  if (slot) {
+                      // Encoded command buffers retain their immutable resources
+                      // even if the cache evicts this entry before completion.
+                      *slot=[impl->device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
+                      if (*slot) {
+                          ++impl->nativeCreates;
+                          if (impl->measureBuffers) ++impl->uploads.creates;
+                      }
+                  }
+                  pair.merged=slot && *slot ? Slice{*slot,0} : impl->uniforms(data,bytes);
+                  impl->nativeBytes+=bytes;
+                  if (impl->measureBuffers) {
+                      impl->uploads.bytes+=bytes;
+                      impl->batches.indexBytes+=bytes;
+                  }
+              }
               if (impl->measureBuffers) {
-                  impl->uploads.bytes+=bytes;
-                  impl->batches.indexBytes+=bytes;
-                  impl->batches.joined+=n;
+                  impl->batches.joined+=run.length;
                   ++impl->batches.runs;
               }
           }

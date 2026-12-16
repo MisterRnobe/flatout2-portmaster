@@ -152,7 +152,7 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False, static_baseline=False,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False, cull_baseline=False, static_baseline=False, index_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
@@ -191,6 +191,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env['FO2_GATHER_BASELINE'] = '1'
             if cull_baseline:
                 env['FO2_CULL_BASELINE'] = '1'
+            if index_baseline:
+                env['FO2_INDEX_BASELINE'] = '1'
             if static_baseline:
                 env['FO2_STATIC_BASELINE'] = '1'
             if batch_baseline:
@@ -289,19 +291,23 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                   flush=True)
         batches = geometry_windows(text, 'BATCH')
         checks['draw batches'] = bool(batches) and len(batches) == len(windows_gpu) and all(
-            row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips', 'joined', 'runs', 'indexBytes'} and
+            row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved'} and
             row['enabled'] == int(not batch_baseline) and
             0 <= row['sceneCalls'] <= row['scene'] and 0 <= row['shadowCalls'] <= row['shadow'] and
             2*row['runs'] <= row['joined'] <= row['scene'] and
             row['sceneCalls'] + row['joined'] - row['runs'] <= row['scene'] and
-            bool(row['runs']) == bool(row['joined']) == bool(row['indexBytes']) and
+            bool(row['runs']) == bool(row['joined']) and
+            row['indexHits'] <= row['runs'] and
+            bool(row['indexHits']) == bool(row['indexSaved']) and
+            bool(row['runs'] - row['indexHits']) == bool(row['indexBytes']) and
+            (not index_baseline or not row['indexHits']) and
             (not (batch_baseline or static_baseline) or not row['joined']) and
             (not batch_baseline or (row['sceneCalls'] == row['scene'] and
                                     row['shadowCalls'] == row['shadow'] and not row['skips']))
             for row in batches)
         if checks['draw batches']:
             fields = ' '.join(f'{key}={sum(r[key] for r in batches)/frames_gpu:.2f}'
-                              for key in ('scene', 'sceneCalls', 'shadow', 'shadowCalls', 'sets', 'skips', 'joined', 'runs', 'indexBytes'))
+                              for key in ('scene', 'sceneCalls', 'shadow', 'shadowCalls', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved'))
             print(f'{name}: batches per frame {fields}', flush=True)
         cull = geometry_windows(text, 'CULL')
         keys = ('objects', 'hidden', 'triangles', 'casters', 'unused', 'tiles', 'shadowTriangles')
@@ -496,6 +502,7 @@ def main():
     parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
     parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
+    parser.add_argument('--index-baseline', action='store_true', help='Rebuild joined indices every frame')
     parser.add_argument('--static-baseline', action='store_true', help='Disable static index joining only')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
     parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
@@ -512,6 +519,8 @@ def main():
         parser.error('--gather-baseline requires --buffers')
     if args.cull_baseline and not args.buffers:
         parser.error('--cull-baseline requires --buffers')
+    if args.index_baseline and not args.buffers:
+        parser.error('--index-baseline requires --buffers')
     if args.static_baseline and not args.buffers:
         parser.error('--static-baseline requires --buffers')
     if args.batch_baseline and not args.buffers:
@@ -531,7 +540,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
-                        static_baseline=args.static_baseline, gather_baseline=args.gather_baseline, material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline, small_fifo=args.small_fifo,
+                        index_baseline=args.index_baseline, static_baseline=args.static_baseline, gather_baseline=args.gather_baseline, material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline, small_fifo=args.small_fifo,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

@@ -624,6 +624,39 @@ Rocket and Impact have no paired control. Joined items minus runs measures
 consolidation before accounting for any prior instancing. Draw counts alone
 cannot establish a frame time improvement.
 
+## Joined index buffer reuse (13.13)
+
+The scene planner determines run boundaries and sizes before copying any
+indices. A first sighting uses the frame arena. A second matching request
+creates an immutable Metal buffer, and later hits skip assembly and upload.
+The key covers topology and ordered index slices. Each hit verifies source
+ownership, revision, offset and count. Vertex and material bindings are
+resolved independently. Normal Metal command buffers retain the encoded
+resources through completion, so eviction never overwrites in-flight data.
+
+The LRU holds up to 512 runs and charges up to 4 MiB for index payloads
+and range records. Driver allocation granularity, container overhead and
+resources retained by outstanding GPU work are outside that budget.
+Expired sources are pruned every 60 frames. Oversized runs and allocation
+failures keep the frame upload path.
+
+Use the 13.12 command with and without `--index-baseline`. Both modes
+join the same geometry. The Mac measurements below average complete
+120-frame racing windows. Hit rates count runs. Saved bytes measure
+joined indices reused directly from the cache.
+
+| Scene | Frames | Runs/frame | Hit rate | Uploaded KiB/frame | Saved KiB/frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stone Skipping control | 960 | 90 | 0% | 115.01 | 0 |
+| Stone Skipping | 960 | 90 | 100% | 0 | 115.01 |
+| Rocket | 1200 | 39.89 | 96.8% | 4.34 | 129.49 |
+| Impact | 960 | 20.60 | 95.8% | 2.16 | 39.11 |
+
+Stone Skipping kept 542 scene calls for 1430 items with either setting.
+The first partial window includes warm-up and is excluded. Rocket and
+Impact use counters from moving scenes without paired control runs.
+These results do not measure frame time.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
