@@ -2869,7 +2869,7 @@ static bool drawMaterialBatch(RenderContext& device,const fo2scene::MaterialBatc
   else if (pass==Pass::Glass || pass==Pass::Window || lit==fo2scene::LitMaterial::Window) ++particleCounters.glass;
   else if (mask) ++particleCounters.shadowMasks;
   else if (pass==Pass::FadedPaint) ++particleCounters.fadedPaint;
-  else if (lit==fo2scene::LitMaterial::Driver) ++particleCounters.fadedDriver;
+  else if (lit==fo2scene::LitMaterial::Driver && state.pipeline.raster.blendOn) ++particleCounters.fadedDriver;
   else if (pass==Pass::ShadowProjection) ++particleCounters.projections;
   else if (lit==fo2scene::LitMaterial::Texture || lit==fo2scene::LitMaterial::Diffuse || lit==fo2scene::LitMaterial::Sheared || lit==fo2scene::LitMaterial::Scaled ||
            lit==fo2scene::LitMaterial::Directional) ++particleCounters.diffuse;

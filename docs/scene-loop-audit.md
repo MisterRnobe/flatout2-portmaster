@@ -314,3 +314,42 @@ The repeat passed with the same threshold. Race positions and collisions
 vary between runs. The same-frame comparison checks order and grouping,
 not pixels or frame rate. The fully culled leaf case is covered by a
 synthetic test. The rare nonempty leaf fallback from 15.5 was not reproduced.
+
+## Stage 15.7 — producer-owned lists and geometry writes
+
+The four primary sorters hand each consumer a synchronous view into the
+sorted entries. SceneGroup validates the source queue and each record
+before capture. The view expires on return. No pointers to the plan are
+queued for rendering. The producer preserves the material audit scope,
+world cache and depth restore. Only a declined group materializes the
+original pointer vector and enters the guest pass, skipping a duplicate
+capture. Original callers and sort verification still read the guest list.
+The player audit checks cumulative direct and fallback group counts.
+
+Packed deformations and ring uploads use fo2UploadGroupGeometry. It checks
+bounds and lock ownership, maintains any existing readable guest mirror,
+tracks the revision and hands the bytes to the render FIFO. This avoids
+creating a guest mirror just to perform the write. Buffer handles and ring
+cursors are still shared with original code. Other producers still lock
+buffers. Run the production player with `--metal-check-memory` to exercise
+out-of-bounds writes, discard, partial updates, source reuse and handle
+retirement with and without a mirror.
+
+The macOS audit covered 4,200 primary frames across Rocket, Stunt, Impact
+and Derby, with 437,977 groups dispatched directly and zero fallbacks from
+the four sorters. The sorted lists held 3,210,614 entries. No audited
+loop or range was declined. In an intermediate run before direct writes,
+Impact missed the projection coverage floor in one window. The final
+four-case run passed the original thresholds. The reported buffer locks
+per frame changed from 82.0 to 49.8 in Rocket, 55.0 to 51.0 in Stunt,
+68.8 to 42.7 in Impact and 67.4 to 34.4 in Derby. These are separate
+runs with different player positions and collisions. The groupWrites
+counter measures direct uploads independently from lock counts.
+
+Forcing the original driver loop with FO2_SCENE_DRIVERS=0 exposed a
+separate rejection of opaque drivers with depth writes and no blending
+in both sort modes. The driver shader now accepts that state as well
+as faded drivers with blending and no depth writes. Both require alpha
+testing off. A forced Rocket run exercised 6,232 fallback groups in
+1,200 frames with zero strict draw rejections. This diagnostic intentionally
+uses the original pass and is separate from the direct group totals.

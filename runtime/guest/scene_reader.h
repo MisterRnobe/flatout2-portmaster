@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/live.h"
+#include "scene_sort.h"
 #include "../render/material_metrics.h"
 #include "../scene/material_batch.h"
 #include <cmath>
@@ -66,23 +67,48 @@ template<class Read> bool transform(Read read, uint32_t addr, fo2scene::Matrix& 
     for (float v : out) if (!std::isfinite(v)) return false;
     return true;
 }
+// A synchronous view into the producer's sort plan. Guest passes without a
+// host plan supply their list through the original queue descriptor.
+struct SceneGroup {
+    const SceneSort::Entry* entries=nullptr;
+    uint32_t count=0;
+    uint32_t list=0,lo=0,hi=0;
+
+    template<class Read> bool bind(Read read,uint32_t queues,uint32_t slot) {
+        if (!queues || queues>UINT32_MAX-0x147 || slot>=20) return false;
+        uint32_t range[2];
+        if (!read(queues+16*slot,range,8)) return false;
+        lo=range[0]; hi=range[1];
+        if (!lo || hi<=lo || (hi-lo)%16) return false;
+        if (!entries) {
+            uint32_t group[2];
+            if (!read(queues+0x140,group,8) || !group[0] || group[1]<=group[0] ||
+                (group[1]-group[0])%4) return false;
+            list=group[0];
+            count=(group[1]-list)/4;
+        }
+        return count && count<=(hi-lo)/16;
+    }
+    template<class Read> bool record(Read read,uint32_t i,uint32_t (&words)[4]) const {
+        if (i>=count) return false;
+        uint32_t address;
+        if (entries) address=entries[i].address;
+        else if (!read(list+4*i,&address,4)) return false;
+        return address>=lo && address<hi && !((address-lo)%16) && read(address,words,16);
+    }
+};
+
 template<class Read>
 bool appendGroup(fo2scene::Frame& frame, Read read, uint32_t queues,
-                 uint32_t slot, uint32_t material) {
-    if (!queues || queues > UINT32_MAX-0x147 || slot >= 20 || !material) return false;
-    uint32_t group[2], range[2];
-    if (!read(queues+0x140,group,8) || !read(queues+16*slot,range,8)) return false;
-    auto begin=group[0], end=group[1], lo=range[0], hi=range[1];
-    if (!begin || end<=begin || (end-begin)%4 || !lo || hi<=lo || (hi-lo)%16 ||
-        (hi-lo)/16>8192) return false;
-    uint32_t n=(end-begin)/4;
-    if (n>(hi-lo)/16 || frame.instances.size()+n>32768) return false;
+                 uint32_t slot, uint32_t material,SceneGroup group={}) {
+    if (!material || !group.bind(read,queues,slot) || (group.hi-group.lo)/16>8192) return false;
+    auto n=group.count;
+    if (frame.instances.size()+n>32768) return false;
     auto first=uint32_t(frame.instances.size());
-    for (uint32_t p=begin;p<end;p+=4) {
-        uint32_t entry=0, words[4];
+    for (uint32_t i=0;i<n;++i) {
+        uint32_t words[4];
         fo2scene::Matrix world=fo2scene::identity;
-        if (!read(p,&entry,4) || entry<lo || entry>=hi || (entry-lo)%16 ||
-            !read(entry,words,16) || !words[0] ||
+        if (!group.record(read,i,words) || !words[0] ||
             // Slot 17 has a palette descriptor instead of a world matrix.
             (slot!=17 && words[1] && !transform(read,words[1],world))) {
             frame.instances.resize(first);

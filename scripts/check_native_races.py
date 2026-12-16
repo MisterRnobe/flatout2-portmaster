@@ -444,6 +444,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             if sorts:
                 actual, queues, records, declined = sorts[-1]
                 print(f'{name}: sort={actual} queues={queues} records={records} declined={declined}', flush=True)
+            if mode == 'native':
+                groups = re.findall(r'\[FO2 SORT\].*? direct=(\d+) fallback=(\d+)', text)
+                checks['host groups'] = bool(groups and len(groups) == len(sorts) and
+                                             int(groups[-1][0]) and all(f == '0' for _, f in groups))
             routes = loops['group_routes']
             print(f"{name}: packed groups {dict(routes)}", flush=True)
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==

@@ -571,6 +571,38 @@ void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
 }
 #endif
 #ifdef FO2_METAL
+// A complete producer write needs no mapped guest pointer. Keep any existing
+// mapping coherent for later reads, and let the FIFO own the submitted bytes.
+bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,uint32_t bytes,bool discard) {
+    if (!rt::enabled || rt::recordingBlock || !source || !bytes) return false;
+    auto* obj=rt::cachedObject(handle);
+    if (!obj || !obj->geometry || obj->staging.guest ||
+        (obj->kind!=Kind::VertexBuffer && obj->kind!=Kind::IndexBuffer)) return false;
+    auto* storage=obj->geometry;
+    if (offset>storage->size || bytes>storage->size-offset) return false;
+    auto& mirror=rt::bufferShadows[handle];
+    if (mirror.locked || mirror.temp) return false;
+    mirror.size=storage->size;
+    mirror.touched=true;
+    if (mirror.guest) {
+        auto* base=static_cast<uint8_t*>(pointer(mirror.guest));
+        if (discard) {
+            const auto cleared=mirror.written.discard(base);
+            if (auto* s=fo2render::geometryMetrics()) s->guestZero+=cleared;
+        }
+        std::memmove(base+offset,source,bytes);
+        mirror.written.include(offset,bytes);
+    }
+    rt::BufferShadow span;
+    span.offset=offset;
+    span.lockSize=bytes;
+    span.flags=discard ? D3DLOCK_DISCARD : 0;
+    auto pin=trackGeometry(handle,storage,offset,source,bytes,discard);
+    rt::queueBufferUpload(storage,span,source,std::move(pin));
+    ++rt::resourceStats.groupWrites;
+    return true;
+}
+
 void fo2SetMaterialTexture(std::shared_ptr<BackendTexture>& current,uint32_t handle) {
     auto* entry=handle ? rt::cachedObject(handle) : nullptr;
     auto* storage=entry ? entry->texture : nullptr;
@@ -1195,14 +1227,23 @@ int fo2CheckMetalBridgeResetCPU(){
             if(!o.geometry || o.geometry->indexBytes!=(index ? 2u : 0u))
                 throw std::runtime_error("Missing native geometry binding");
             auto storage=o.geometry->data;
-            rt::BufferShadow sh;
-            sh.size=16;sh.offset=4;sh.lockSize=4;sh.flags=D3DLOCK_DISCARD;
             uint8_t bytes[]={1,2,3,4};
-            rt::queueBufferUpload(o.geometry,sh,bytes);
-            bytes[0]=9;
-            sh.offset=8;sh.flags=D3DLOCK_NOOVERWRITE;
-            rt::queueBufferUpload(o.geometry,sh,bytes);
             rt::enabled=true;
+            auto& mirror=rt::bufferShadows[handle];
+            if (index) {
+                mirror.guest=allocateGuest(16);
+                mirror.dynamic=true;
+                std::memset(pointer(mirror.guest),0xff,16);
+                mirror.written.include(0,16);
+            }
+            if (fo2UploadGroupGeometry(handle,13,bytes,4,false) ||
+                !fo2UploadGroupGeometry(handle,4,bytes,4,true))
+                throw std::runtime_error("Invalid geometry write bounds");
+            bytes[0]=9;
+            const uint8_t expected[16]={0,0,0,0,1,2,3,4,9,2,3,4};
+            if (!fo2UploadGroupGeometry(handle,8,bytes,4,false) ||
+                (index ? std::memcmp(pointer(mirror.guest),expected,sizeof expected)!=0 : mirror.guest!=0))
+                throw std::runtime_error("Incorrect geometry mirror after producer write");
             checkRefs(handle);
             --o.references;
             rt::retireQueued(handle);

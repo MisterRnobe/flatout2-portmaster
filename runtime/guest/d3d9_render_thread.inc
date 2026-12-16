@@ -333,7 +333,7 @@ struct StateStats { unsigned direct=0,noTable=0,noSlot=0,tableHits=0,tableMisses
 StateStats stateStats;
 struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; };
 ReferenceStats referenceStats;
-struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0; };
+struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0,groupWrites=0; };
 ResourceStats resourceStats;
 struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0; };
 SurfaceStats surfaceStats;
@@ -1469,9 +1469,9 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 REFS] added=%u released=%u shortcut=%u finalRelease=%u\n",
                      referenceStats.added,referenceStats.released,referenceStats.shortcut,referenceStats.finalRelease);
         referenceStats={};
-        std::fprintf(stderr,"[FO2 RESOURCES] buffers=%u textures=%u locks=%u unlocks=%u rects=%u uploads=%u slow=%u openRects=%zu\n",
+        std::fprintf(stderr,"[FO2 RESOURCES] buffers=%u textures=%u locks=%u unlocks=%u rects=%u uploads=%u slow=%u openRects=%zu groupWrites=%u\n",
                      resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
-                     resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size());
+                     resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites);
         resourceStats={};
         std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u\n",
                      surfaceStats.queries,surfaceStats.levels,surfaceStats.locks,surfaceStats.copies,

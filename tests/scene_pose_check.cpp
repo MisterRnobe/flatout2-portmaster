@@ -41,11 +41,11 @@ int main() {
     Packet result;
     bool accept=false;
     size_t budget=210;
-    auto submit=[&] {
+    auto submit=[&](fo2guest::SceneGroup group={}) {
         Packet packet;
         return fo2guest::submitDrivers(read,[](uint32_t a,size_t n){return a==1204 && n==4;},
             [&](Packet&& p){if (!accept) return false;result=std::move(p);return true;},
-            [&](uint32_t a,uint32_t b){mem[a/4]=b;},queues,material,packet,budget);
+            [&](uint32_t a,uint32_t b){mem[a/4]=b;},queues,material,packet,budget,group);
     };
     assert(!submit() && !h[1] && budget==210);
     accept=true;
@@ -59,6 +59,11 @@ int main() {
     assert(!submit() && !h[1]);
     h[0]=material;
     assert(submit() && h[1]==1400 && budget==0);
+    q[80]=q[81]=0;
+    h[1]=0;
+    budget=210;
+    fo2guest::SceneSort::Entry entry{1024,material};
+    assert(submit({&entry,1}) && h[1]==1400 && budget==0);
     auto& driver=result.items.at(0);
     assert(driver.valid() && driver.mesh.strip && driver.mesh.world[12]==10);
     auto d=firstVertex(driver);

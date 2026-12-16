@@ -200,6 +200,22 @@ int main() {
     fo2scene::Frame frame;
     auto append=[&]{return fo2guest::appendGroup(frame,read,q,slot,11);};
     assert(append());
+    // Native groups own the order even when the guest list is absent.
+    fo2guest::SceneSort::Entry entries[2]={{1040,11},{1024,11}};
+    fo2scene::Frame direct;
+    auto native=[&] {
+        auto source=[&](uint32_t a,void* out,size_t n) {
+            assert(a!=q+0x140 && a!=512 && a!=516);
+            return read(a,out,n);
+        };
+        return fo2guest::appendGroup(direct,source,q,slot,11,{entries,2});
+    };
+    assert(native());
+    assert(direct.instances.size()==2 && direct.instances[0].object==9 && direct.instances[1].object==7);
+    entries[1].address=1025;
+    assert(!native() && direct.instances.size()==2 && direct.batches.size()==1);
+    entries[1].address=1056;
+    assert(!native() && direct.instances.size()==2);
     mem[256]=10;
     mem[129]=1025;
     assert(!append());

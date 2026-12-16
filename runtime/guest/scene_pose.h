@@ -18,16 +18,12 @@ template<class Read> bool poseSpring(Read read,uint32_t object,fo2scene::Item& i
 // passes its count and matrix array to 5AB090 for transposition.
 template<class Read,class Writable,class Submit,class Write>
 bool submitDrivers(Read read,Writable writable,Submit submit,Write write,
-                   uint32_t queues,uint32_t material,fo2scene::Packet& packet,size_t& remaining) {
+                   uint32_t queues,uint32_t material,fo2scene::Packet& packet,size_t& remaining,SceneGroup group={}) {
     using namespace fo2scene;
     if (!queues || queues>UINT32_MAX-0x147 || !packet.items.empty() ||
         vehiclePart(read,17,material)!=VehiclePart::Driver) return false;
-    uint32_t group[2],range[2];
-    if (!read(queues+0x140,group,8) || !read(queues+17*16,range,8) ||
-        !group[0] || group[1]<=group[0] || (group[1]-group[0])%4 ||
-        !range[0] || range[1]<=range[0] || (range[1]-range[0])%16) return false;
-    unsigned count=(group[1]-group[0])/4;
-    if (count>128 || count>(range[1]-range[0])/16) return false;
+    if (!group.bind(read,queues,17) || group.count>128) return false;
+    const auto count=group.count;
     packet.material.part=VehiclePart::Driver;
     packet.material.baseColor=baseColor(read,material);
     packet.material.cubes[0]=baseColor(read,material+4);
@@ -35,9 +31,8 @@ bool submitDrivers(Read read,Writable writable,Submit submit,Write write,
     size_t budget=remaining;
     std::array<std::array<uint32_t,2>,128> updates;
     for (unsigned i=0;i<count;++i) {
-        uint32_t entry,words[4],owner,descriptor[2];
-        if (!read(group[0]+4*i,&entry,4) || entry<range[0] || entry>=range[1] ||
-            (entry-range[0])%16 || !read(entry,words,16)) return false;
+        uint32_t words[4],owner,descriptor[2];
+        if (!group.record(read,i,words)) return false;
         uint32_t object=words[0],pose=words[1];
         if (!object || object>UINT32_MAX-51 || !read(object,&owner,4) || owner!=material ||
             !writable(object+4,4) || !pose || pose>UINT32_MAX-7 || !read(pose,descriptor,8)) return false;

@@ -10,7 +10,7 @@ inline LitMaterial validateLighting(LitMaterial kind,bool write,bool blend,bool 
     switch (kind) {
         case K::Texture: return write!=blend && (write || test) ? kind : K::None;
         case K::Window: return write && blend && test ? kind : K::None;
-        case K::Driver:
+        case K::Driver: return !test && (write!=blend) ? kind : K::None;
         case K::Lamp:
         case K::Directional: return !write && blend && !test ? kind : K::None;
         case K::Scaled: return !write && blend ? kind : K::None;

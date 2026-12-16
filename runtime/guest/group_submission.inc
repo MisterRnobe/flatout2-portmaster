@@ -1,3 +1,4 @@
+bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,uint32_t bytes,bool discard);
 // Producer-only bridge from a validated sorted group to the packed material
 // and buffer queues. Resolve the whole group before changing any live state.
 namespace {
@@ -13,12 +14,8 @@ struct PackedGroup {
         const auto flags=read32(g.object+8);
         if (!(flags&0x4000)) return;
         const auto out=g.update+48;
-        const uint32_t args[12]={g.stream,g.updateOffset,g.vertexBytes,out,0};
-        const auto lock=fo2SubmitResource(0,11,args,true);
-        if (!lock || uint32_t(lock) || !read32(out)) throw GuestStop("Group update lock rejected");
-        std::memmove(ptr(read32(out),g.vertexBytes),ptr(g.vertexData,g.vertexBytes),g.vertexBytes);
-        const auto unlock=fo2SubmitResource(0,12,args,true);
-        if (!unlock || uint32_t(unlock)) throw GuestStop("Group update unlock rejected");
+        if (!fo2UploadGroupGeometry(g.stream,g.updateOffset,ptr(g.vertexData,g.vertexBytes),g.vertexBytes,false))
+            throw GuestStop("Group deformation rejected");
         write32(out,0);
         write32(out+12,g.vertexBytes);
         *static_cast<uint8_t*>(ptr(g.update+32,1))=0;
@@ -45,12 +42,8 @@ struct PackedGroup {
             write32(ring+28,stride);
             write32(tail+8,capacity/stride);
         }
-        const uint32_t args[12]={handle,cursor.offset,bytes,tail,cursor.offset ? 0x1000u : 0x2000u};
-        const auto lock=fo2SubmitResource(0,11,args,true);
-        if (!lock || uint32_t(lock) || !read32(tail)) throw GuestStop("Group upload lock rejected");
-        std::memcpy(ptr(read32(tail),bytes),ptr(data,bytes),bytes);
-        const auto unlock=fo2SubmitResource(0,12,args,true);
-        if (!unlock || uint32_t(unlock)) throw GuestStop("Group upload unlock rejected");
+        if (!fo2UploadGroupGeometry(handle,cursor.offset,ptr(data,bytes),bytes,cursor.offset==0))
+            throw GuestStop("Group upload rejected");
         first=cursor.first;
         write32(tail,0);
         write32(tail+12,bytes);
@@ -213,7 +206,7 @@ struct PackedGroup {
         if (!fo2_draw_range(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices))
             throw GuestStop("Group range rejected");
     }
-    void depth(uint32_t mode) { write32(0x8e56b8,mode); }
+    void depth(uint32_t mode) { setSceneDepth(mode); }
     void pass(uint32_t index) {
         fo2_bind_material(proxy,index);
         write32(wrapper+0x8c,index);
@@ -224,12 +217,7 @@ struct PackedGroup {
         write32(0x8e5698,0);
         write32(0x8e569c,0);
     }
-    void world(uint32_t key) {
-        if (!key && read32(0x69be14)) return;
-        std::memmove(ptr(0x8e5e80,64),ptr(key ? key : 0x8e5e40,64),64);
-        write32(0x69be14,!key);
-        write32(0x8e5df4,1);
-    }
+    void world(uint32_t key) { setSceneWorld(key); }
 };
 }
 static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started) {

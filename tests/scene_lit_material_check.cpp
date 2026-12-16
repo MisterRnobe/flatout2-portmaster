@@ -28,7 +28,9 @@ int main() {
     assert(litProgram(0xa345e42ad3d8a7a9ull,232,lit,104,true,true,false)==Kind::Diffuse);
     assert(litProgram(0x9995ea40b0116298ull,284,0x12ac2783e5b09938ull,32,false,true,false)==Kind::Directional);
     assert(litProgram(0x9995ea40b0116298ull,284,0x12ac2783e5b09938ull,32,true,true,false)==Kind::None);
-    assert(litProgram(0x04cd46f44722a583ull,472,lit,104,false,true,false)==Kind::Driver);
+    for (unsigned flags=0;flags<8;++flags)
+        assert(litProgram(0x04cd46f44722a583ull,472,lit,104,flags&1,flags&2,flags&4)==
+               (flags==1 || flags==2 ? Kind::Driver : Kind::None));
     assert(litProgram(0x04cd46f44722a583ull,472,lit,104,true,true,false)==Kind::None);
     assert(litProgram(0x3812bc5f3d75c402ull,260,lit,104,false,true,true)==Kind::Scaled);
     assert(litProgram(0x5a49d70dac0475aaull,512,0xb20adcd636eb7f43ull,128,true,true,true)==Kind::Window);
