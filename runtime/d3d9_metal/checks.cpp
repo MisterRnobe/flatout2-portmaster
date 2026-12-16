@@ -1328,7 +1328,23 @@ static void checkUnlitScene(Renderer& renderer) {
     renderer.clear(color,depth,3,black,1,0);
     require(submission && renderer.drawScene(*submission,color,depth),"Unlit scene pipeline");
     nearPixel(renderer.read(color),8,8,{36,128,210,255},"Unlit XYZ+UV texture sampling");
-    std::puts("[Metal check] Unlit scene texture passed");
+    // Identical resident slices, two transforms. Reading instance zero
+    // twice would leave the right hand triangle black.
+    auto& left=submission->items.front();
+    left.vertex=registry.upload(10,false,sizeof vertices,0,vertices,sizeof vertices,false,false);
+    left.index=registry.upload(11,true,6,0,left.mesh.updatedIndices.data(),6,false,false);
+    require(left.vertex && left.index,"Instance fixture buffers");
+    left.mesh.world[12]=-1;
+    auto right=left;
+    right.mesh.world[12]=1;
+    submission->items.push_back(std::move(right));
+    renderer.clear(color,depth,3,black,1,0);
+    require(renderer.drawScene(*submission,color,depth),"Instanced scene pipeline");
+    auto pixels=renderer.read(color);
+    nearPixel(pixels,4,8,{36,128,210,255},"First instance");
+    nearPixel(pixels,12,8,{36,128,210,255},"Second instance");
+    nearPixel(pixels,8,8,{0,0,0,0},"Between instances");
+    std::puts("[Metal check] Unlit scene texture and independent instance transforms passed");
 }
 
 static void checkVehicleParts(Renderer& renderer) {

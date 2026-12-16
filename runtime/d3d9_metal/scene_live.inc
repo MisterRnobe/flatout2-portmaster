@@ -53,14 +53,18 @@ bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_pt
 using namespace metal;
 struct SunParams {float4x4 world; uint stride,minimum;};
 vertex float4 sunVS(uint id [[vertex_id]],device const uint* data [[buffer(0)]],
-                    constant SunParams& u [[buffer(1)]],constant float4x4& sun [[buffer(2)]]) {
+                    constant SunParams* instances [[buffer(1)]],constant float4x4& sun [[buffer(2)]],
+                    uint instance [[instance_id]]) {
+    constant SunParams& u=instances[instance];
     uint i=(id-u.minimum)*u.stride;
     float3 p=as_type<float3>(uint3(data[i],data[i+1],data[i+2]));
     return sun*(u.world*float4(p,1));
 }
 struct LeafDepth {float4 position [[position]];float2 uv;float alpha;};
 vertex LeafDepth leafVS(uint id [[vertex_id]],device const uint* data [[buffer(0)]],
-                    constant SunParams& u [[buffer(1)]],constant float4x4& sun [[buffer(2)]]) {
+                    constant SunParams* instances [[buffer(1)]],constant float4x4& sun [[buffer(2)]],
+                    uint instance [[instance_id]]) {
+    constant SunParams& u=instances[instance];
     uint i=(id-u.minimum)*u.stride;
     float3 p=as_type<float3>(uint3(data[i],data[i+1],data[i+2]));
     float2 uv=as_type<float2>(uint2(data[i+4],data[i+5]));
@@ -79,7 +83,8 @@ float4 sceneClip(float3 p,constant Params& u) {
     return u.projection*float4(view,1);
 }
 vertex V nativeVS(uint id [[vertex_id]],device const uint* data [[buffer(0)]],
-                  constant Params& u [[buffer(1)]]) {
+                  constant Params* instances [[buffer(1)]],uint instance [[instance_id]]) {
+    constant Params& u=instances[instance];
     uint i=(id-u.minimum)*u.stride;
     float3 p=as_type<float3>(uint3(data[i],data[i+1],data[i+2]));
     float3 worldPos=(u.world*float4(p,1)).xyz;
@@ -472,7 +477,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         impl->atmosphereView=fo2scene::skyView(packet.camera,packet.projection,packet.lighting,density);
         if (!sky) impl->atmosphereView.sun[3]=0;
     }
-    [e setRenderPipelineState:pipeline];
+    impl->setPipeline(pipeline);
     if (texture) {
       auto& l=packet.lighting;
       auto& surface=packet.material.surface;
@@ -482,7 +487,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       }();
       auto finish=hdr && environment && !body && !packet.material.unlit ? fo2scene::finish(surface.environment) : fo2scene::Finish{};
       if (puddle) {
-          [e setFragmentTexture:z atIndex:0];
+          impl->setTexture(0,z);
           [e setFragmentBytes:packet.camera.data() length:64 atIndex:2];
           impl->puddleDraws+=packet.items.size();
       } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=packet.items.size();
@@ -495,18 +500,18 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           puddle ? packet.projection[10]/packet.projection[11] : finish.metallic,
           puddle ? packet.projection[14] : finish.height,finish.transmission};
       [e setFragmentBytes:lighting length:sizeof(lighting) atIndex:0];
-      if (!puddle) [e setFragmentTexture:texture atIndex:0];
-      if (part) [e setFragmentTexture:impl->image(bodyMaps[1]) atIndex:3];
+      if (!puddle) impl->setTexture(0,texture);
+      if (part) impl->setTexture(3,impl->image(bodyMaps[1]));
       if (body) for (unsigned j=0;j<3;j++)
-          [e setFragmentTexture:impl->image(bodyMaps[j]) atIndex:j+2];
-      if (body) [e setFragmentTexture:impl->cubeReady==6 ? impl->trackCube : impl->image(bodyMaps[1]) atIndex:5];
-      if (terrain) [e setFragmentTexture:tiled atIndex:2];
+          impl->setTexture(j+2,impl->image(bodyMaps[j]));
+      if (body) impl->setTexture(5,impl->cubeReady==6 ? impl->trackCube : impl->image(bodyMaps[1]));
+      if (terrain) impl->setTexture(2,tiled);
       if (useShadow) {
-        [e setFragmentTexture:impl->sunMap atIndex:1];
+        impl->setTexture(1,impl->sunMap);
         [e setFragmentBytes:packet.shadow->projections.data() length:128 atIndex:1];
       }
     }
-    if (!puddle) [e setDepthStencilState:impl->nativeDepth];
+    if (!puddle) impl->setDepth(impl->nativeDepth);
     [e setFrontFacingWinding:MTLWindingClockwise];
     [e setCullMode:part ? MTLCullModeBack : MTLCullModeNone];
     [e setTriangleFillMode:MTLTriangleFillModeFill];
@@ -515,6 +520,9 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
     auto rasterTarget=hdr ? impl->hdrLayer : target;
     [e setViewport:MTLViewport{impl->jitterX,impl->jitterY,double(rasterTarget.width),double(rasterTarget.height),0,1}];
     [e setScissorRect:MTLScissorRect{0,0,rasterTarget.width,rasterTarget.height}];
+    static_assert(sizeof(Impl::SceneParams)==208);
+    InstanceBatch<Impl::SceneParams> sceneBatch;
+    const bool combine=impl->batchEnabled && !part && !puddle;
     for (size_t i=0;i<packet.items.size();++i) {
       const auto& item=packet.items[i];
       auto& m=item.mesh;
@@ -557,11 +565,11 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           impl->cubeDraws.push_back({params,buffers.vb,buffers.ib,texture,tiled,item.count(),m.strip,
                                      packet.material.tree,packet.material.cutout,item.bounded,item.staticBox});
       }
-      [e setVertexBuffer:buffers.vb.buffer offset:buffers.vb.offset atIndex:0];
-      [e setVertexBytes:&params length:sizeof(params) atIndex:1];
-      [e drawIndexedPrimitives:m.strip?MTLPrimitiveTypeTriangleStrip:MTLPrimitiveTypeTriangle
-           indexCount:item.count() indexType:MTLIndexTypeUInt16
-           indexBuffer:buffers.ib.buffer indexBufferOffset:buffers.ib.offset];
+      const auto key=Impl::geometryKey(buffers,item);
+      const bool more=combine && i+1<packet.items.size();
+      const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
+      if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
+          impl->drawBatch(e,buffers,key,sceneBatch,false);
       if (fo2scene::coverage::enabled()) fo2scene::coverage::window.recordNative(m.triangles,terrain);
     }
     if (driver) impl->driverDraws+=packet.items.size();

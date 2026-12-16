@@ -141,10 +141,10 @@ def buffer_windows(text, pooled):
     return windows
 
 
-def geometry_windows(text):
+def geometry_windows(text, label="GEOMETRY"):
     previous = None
     windows = []
-    for frame, racing, fields in re.findall(r'\[FO2 GEOMETRY\] frame=(\d+) racing=(\d) ([^\n]+)', text):
+    for frame, racing, fields in re.findall(rf'\[FO2 {re.escape(label)}\] frame=(\d+) racing=(\d) ([^\n]+)', text):
         frame = int(frame)
         if racing == '1' and previous == frame-120:
             windows.append({k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', fields)})
@@ -152,7 +152,7 @@ def geometry_windows(text):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None, batch_baseline=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -180,6 +180,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
         if buffers:
             env['FO2_BUFFER_STATS'] = '1'
+            if batch_baseline:
+                env['FO2_BATCH_BASELINE'] = '1'
             if buffers == 'baseline':
                 env['FO2_BUFFER_BASELINE'] = '1'
         if texture_memory:
@@ -272,6 +274,18 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             print(f'{name}: {buffers} per frame ({frames_gpu} frames) buffers={creates:.2f} pages={pages:.2f} '
                   f'reused={reused:.2f} geometry={copied/1024:.2f} KiB hits={hits:.2f} saved={saved/1024:.2f} KiB',
                   flush=True)
+        batches = geometry_windows(text, 'BATCH')
+        checks['draw batches'] = bool(batches) and len(batches) == len(windows_gpu) and all(
+            row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips'} and
+            row['enabled'] == int(not batch_baseline) and
+            0 <= row['sceneCalls'] <= row['scene'] and 0 <= row['shadowCalls'] <= row['shadow'] and
+            (not batch_baseline or (row['sceneCalls'] == row['scene'] and
+                                    row['shadowCalls'] == row['shadow'] and not row['skips']))
+            for row in batches)
+        if checks['draw batches']:
+            fields = ' '.join(f'{key}={sum(r[key] for r in batches)/frames_gpu:.2f}'
+                              for key in ('scene', 'sceneCalls', 'shadow', 'shadowCalls', 'sets', 'skips'))
+            print(f'{name}: batches per frame {fields}', flush=True)
         cpu = geometry_windows(text)
         keys = ('arena', 'mesh', 'matched', 'pose', 'strip', 'repair')
         zeros = ('guestZero', 'storageZero', 'registryZero')
@@ -413,7 +427,10 @@ def main():
     parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
     parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
+    parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
     args = parser.parse_args()
+    if args.batch_baseline and not args.buffers:
+        parser.error('--batch-baseline requires --buffers')
     if args.content_pack and not args.content_pack.is_file():
         parser.error('Content pack does not exist')
     if args.require_astc and not args.verify_content:
@@ -428,7 +445,7 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers,
+    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, buffers=args.buffers, batch_baseline=args.batch_baseline,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
                for case in dict.fromkeys(args.case or CASES)]

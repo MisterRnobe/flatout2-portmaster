@@ -39,6 +39,7 @@ void finishAtmosphere(id<MTLTexture> color) {
           destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
     [copy endEncoding];
     auto e=pass(color,nil,false,nil,true);
+    bindings={};
     [e setRenderPipelineState:atmospherePipeline];
     [e setFragmentTexture:atmosphereScratch atIndex:0];
     [e setFragmentTexture:depth atIndex:1];

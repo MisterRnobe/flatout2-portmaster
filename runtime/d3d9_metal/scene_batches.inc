@@ -1,0 +1,55 @@
+// Encoder state is local to one pass. A blit or a fullscreen pass can
+// change bindings outside the scene setters and must invalidate the cache.
+struct Bindings {
+    id<MTLRenderPipelineState> pipeline=nil;
+    id<MTLDepthStencilState> depth=nil;
+    id<MTLTexture> textures[16]{};
+    id<MTLSamplerState> samplers[16]{};
+} bindings;
+const bool batchEnabled=std::getenv("FO2_BATCH_BASELINE")==nullptr;
+struct BatchStats {
+    uint64_t scene=0,sceneCalls=0,shadow=0,shadowCalls=0,sets=0,skips=0;
+} batches;
+
+template<class T> bool changeBinding(T& old,T value) {
+    if (batchEnabled && value && old==value) {
+        if (measureBuffers) ++batches.skips;
+        return false;
+    }
+    old=value;
+    if (measureBuffers) ++batches.sets;
+    return true;
+}
+void setPipeline(id<MTLRenderPipelineState> pipeline) {
+    if (changeBinding(bindings.pipeline,pipeline)) [encoder setRenderPipelineState:pipeline];
+}
+void setDepth(id<MTLDepthStencilState> depth) {
+    if (changeBinding(bindings.depth,depth)) [encoder setDepthStencilState:depth];
+}
+void setTexture(unsigned slot,id<MTLTexture> texture) {
+    if (changeBinding(bindings.textures[slot],texture)) [encoder setFragmentTexture:texture atIndex:slot];
+}
+void setSampler(unsigned slot,id<MTLSamplerState> state) {
+    if (changeBinding(bindings.samplers[slot],state)) [encoder setFragmentSamplerState:state atIndex:slot];
+}
+
+template<class Pair>
+static InstanceGeometry geometryKey(const Pair& buffers,const fo2scene::Item& item,unsigned cutout=0) {
+    return {uintptr_t((__bridge void*)buffers.vb.buffer),uintptr_t((__bridge void*)buffers.ib.buffer),
+            buffers.vb.offset,buffers.ib.offset,item.count(),item.mesh.strip,cutout};
+}
+
+template<class Params,class Pair>
+void drawBatch(id<MTLRenderCommandEncoder> e,const Pair& buffers,const InstanceGeometry& key,
+               InstanceBatch<Params>& batch,bool shadow) {
+    const auto count=batch.finish();
+    [e setVertexBuffer:buffers.vb.buffer offset:buffers.vb.offset atIndex:0];
+    [e setVertexBytes:batch.data length:sizeof(Params)*count atIndex:1];
+    [e drawIndexedPrimitives:key.strip ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle
+         indexCount:key.count indexType:MTLIndexTypeUInt16 indexBuffer:buffers.ib.buffer
+         indexBufferOffset:buffers.ib.offset instanceCount:count];
+    if (measureBuffers) {
+        if (shadow) { batches.shadow+=count; ++batches.shadowCalls; }
+        else { batches.scene+=count; ++batches.sceneCalls; }
+    }
+}

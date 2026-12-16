@@ -421,6 +421,38 @@ The strip counter measures candidate bytes and repair measures the subset
 copied for corrections. Pose output, command arena copies and dynamic
 uploads remain separate.
 
+## Metal instancing and binding cache (13.7)
+
+The color pass combines consecutive draws in a single submission with
+identical resolved vertex and index buffer addresses, byte offsets, index
+count and topology. Vehicle parts and puddles retain individual draws.
+Motion history, environment capture and coverage still visit every object.
+The two depth-only sun tiles each sort their own visible list by cutout
+texture and geometry. Alpha-tested leaves never share a batch with solid
+casters. The vertex shader selects a separate transform and layout per
+instance. Inline parameters fit 19 scene or 51 shadow instances per call.
+
+Pipeline, depth state, fragment texture and sampler bindings are cached
+within the active encoder. Pass changes, blits and atmosphere draws invalidate
+the cache. Shadow encoder state is independent.
+
+Use the 13.6 race command with and without `--batch-baseline`. The control
+sets `FO2_BATCH_BASELINE=1` to issue one draw per item and disable the
+binding cache. Both modes use the same shaders and geometry upload pool.
+The following Mac averages use complete 120-frame racing windows with
+batching enabled. Each pair compares logical items to encoded draw calls
+in the same frames. Binding counts cover only the four cached state types.
+
+| Run | Frames | Scene items → calls | Sun items → calls | Bindings issued | Bindings skipped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1200 | 576.98 → 507.27 | 434.89 → 427.58 | 308.41 | 1355.68 |
+| Impact | 960 | 357.55 → 344.64 | 345.51 → 330.56 | 225.89 | 474.05 |
+| Derby | 840 | 513.04 → 504.06 | 480.19 → 476.35 | 245.00 | 605.82 |
+
+Traffic varies with camera position and collisions. Draw counts exclude
+post-processing, motion replays and other encoders. Sorting costs CPU time
+and its net frame-time effect needs separate measurement on the target device.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

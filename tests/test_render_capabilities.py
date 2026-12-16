@@ -16,9 +16,9 @@ class CapabilitiesTest(unittest.TestCase):
             subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
             subprocess.run([exe], check=True)
 
-    def test_geometry_copies(self):
+    def test_geometry_and_instancing(self):
         with tempfile.TemporaryDirectory() as work:
-            for name in ('render_geometry_copies_check', 'scene_reader_check'):
+            for name in ('render_geometry_copies_check', 'scene_reader_check', 'render_instance_batch_check'):
                 with self.subTest(name=name):
                     exe = Path(work) / name
                     source = Path(__file__).with_name(name + '.cpp')

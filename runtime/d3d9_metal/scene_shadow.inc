@@ -69,10 +69,31 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
             [shadowEncoder setScissorRect:MTLScissorRect{tile*size,0,size,size}];
             [shadowEncoder setVertexBytes:packet.shadow->projections[tile].data() length:64 atIndex:2];
             int current=-1;
+            // Depth-only less-equal writes commute. Keep each alpha map
+            // separate and filter skipped casters before looking ahead.
+            auto keyFor=[&](size_t i) {
+                return Impl::geometryKey(geometry[i],packet.shadow->items[i],packet.shadow->cutouts[i]);
+            };
+            std::vector<size_t> order;
+            order.reserve(packet.shadow->draws[tile].size());
             for (size_t i:packet.shadow->draws[tile]) {
                 unsigned leaf=packet.shadow->cutouts[i];
                 if (leavesOnly && !leaf) continue;
                 if (leaf>2 || (leaf && !alphaMaps[leaf-1])) continue;
+                order.push_back(i);
+            }
+            if (impl->batchEnabled)
+                std::sort(order.begin(),order.end(),[&](size_t a,size_t b){return keyFor(a)<keyFor(b);});
+            struct alignas(16) SunParams {
+                fo2scene::Matrix world;
+                uint32_t stride,minimum,pad[2];
+            };
+            static_assert(sizeof(SunParams)==80);
+            InstanceBatch<SunParams> batch;
+            for (size_t j=0;j<order.size();++j) {
+                size_t i=order[j];
+                const auto key=keyFor(i);
+                unsigned leaf=key.cutout;
                 if (current!=int(leaf)) {
                     [shadowEncoder setRenderPipelineState:(leaf ? impl->leafPipeline : impl->sunPipeline)];
                     if (leaf) [shadowEncoder setFragmentTexture:alphaMaps[leaf-1] atIndex:0];
@@ -80,17 +101,11 @@ if (useShadow && impl->sunView.lock()!=packet.shadow) {
                 }
                 auto& item=packet.shadow->items[i];
                 auto& m=item.mesh;
-                auto& vb=geometry[i].vb;
-                auto& ib=geometry[i].ib;
-                struct alignas(16) SunParams {
-                    fo2scene::Matrix world;
-                    uint32_t stride,minimum,pad[2];
-                } params{m.world,m.stride/4,m.minimum,{}};
-                [shadowEncoder setVertexBuffer:vb.buffer offset:vb.offset atIndex:0];
-                [shadowEncoder setVertexBytes:&params length:sizeof(params) atIndex:1];
-                [shadowEncoder drawIndexedPrimitives:m.strip?MTLPrimitiveTypeTriangleStrip:MTLPrimitiveTypeTriangle
-                    indexCount:item.count() indexType:MTLIndexTypeUInt16
-                    indexBuffer:ib.buffer indexBufferOffset:ib.offset];
+                SunParams params{m.world,m.stride/4,m.minimum,{}};
+                const bool more=j+1<order.size();
+                const auto next=more ? keyFor(order[j+1]) : InstanceGeometry{};
+                if (!batch.append(params,impl->batchEnabled,key,more ? &next : nullptr))
+                    impl->drawBatch(shadowEncoder,geometry[i],key,batch,true);
             }
         }
         [shadowEncoder endEncoding];

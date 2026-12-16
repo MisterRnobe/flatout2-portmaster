@@ -1,3 +1,4 @@
+#include "../render/instance_batch.h"
 #include "../scene/submission.h"
 #include "../scene/coverage.h"
 #include "../scene/diagnostics.h"
@@ -640,6 +641,7 @@ struct Renderer::Impl {
       command.label = @"FlatOut 2 frame";
     }
   }
+#include "scene_batches.inc"
 #include "scene_post.inc"
 #include "scene_smaa.inc"
 #include "scene_taa.inc"
@@ -653,6 +655,7 @@ struct Renderer::Impl {
   void endPass() {
     if (encoder) {
       [encoder endEncoding];
+      bindings={};
       if (hdrOutput) {resolveLayer();unifiedActive=false;}
       encoder = nil;
       passColor = nil;
@@ -1094,6 +1097,7 @@ struct Renderer::Impl {
       blitPipelines[key] = pipeline;
     }
     auto encoder = pass(target, nil, false, nil, clearOutside);
+    bindings={};
     [encoder setRenderPipelineState:pipeline];
     [encoder setFragmentTexture:source atIndex:0];
     float uv[4] = {0, 0, 1, 1};
@@ -1380,8 +1384,8 @@ void Renderer::draw(const Draw &input) {
     auto pipeline = impl->pipeline(d,pixelShader,materialTarget,body,bool(linear));
     auto e = impl->pass(linear ? impl->hdrLayer : impl->formatImage(d.color, d.colorSrgb),
                         linear ? impl->sceneDepth(impl->image(d.depth)) : impl->image(d.depth), d.depth && d.depth->stencil,impl->image(materialTarget));
-    [e setRenderPipelineState:pipeline];
-    [e setDepthStencilState:impl->depth(d.raster)];
+    impl->setPipeline(pipeline);
+    impl->setDepth(impl->depth(d.raster));
     [e setStencilReferenceValue:d.raster.stencilRef];
     auto &r = d.raster;
     double sx=linear ? double(impl->hdrLayer.width)/d.color->width : 1;
@@ -1469,18 +1473,16 @@ void Renderer::draw(const Draw &input) {
             auto hd=i==0 ? d.vehicleMaps->paint : d.vehicleMaps->damage;
             if (hd) texture=hd;
         }
-        [e setFragmentTexture:impl->formatImage(
-                                  texture, bool(d.textureSrgbMask & (1u << i)))
-                      atIndex:i];
-        [e setFragmentSamplerState:impl->sampler(d.samplers[i]) atIndex:i];
+        impl->setTexture(i,impl->formatImage(texture,bool(d.textureSrgbMask & (1u << i))));
+        impl->setSampler(i,impl->sampler(d.samplers[i]));
       }
     }
     if (body) {
         auto maps=d.vehicleMaps.get();
         uint32_t mask=(maps && maps->normal ? 1u : 0u)|(maps && maps->parameters ? 2u : 0u);
         [e setFragmentBytes:&mask length:sizeof(mask) atIndex:28];
-        [e setFragmentTexture:impl->image(mask&1 ? maps->normal : d.textures[0]) atIndex:4];
-        [e setFragmentTexture:impl->image(mask&2 ? maps->parameters : d.textures[0]) atIndex:5];
+        impl->setTexture(4,impl->image(mask&1 ? maps->normal : d.textures[0]));
+        impl->setTexture(5,impl->image(mask&2 ? maps->parameters : d.textures[0]));
     }
     MTLPrimitiveType primitive =
         d.primitive == Primitive::Points      ? MTLPrimitiveTypePoint
@@ -2355,6 +2357,10 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       std::fprintf(stderr,"[FO2 BUFFERS] frame=%llu racing=%d pooled=%d creates=%llu pages=%llu reused=%llu bytes=%llu hits=%llu saved=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->streamGeometry),
           s.creates,s.pages,s.reused,s.bytes,s.hits,s.saved);
+      const auto& b=impl->batches;
+      std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips);
+      impl->batches={};
       impl->uploads={};
     }
     if (fo2scene::coverage::enabled() || fo2scene::coverage::inventory())
