@@ -1631,27 +1631,11 @@ extern "C" void fo2_verify_effect_registers(uint32_t cx,uint32_t dx,uint32_t ax,
     probe={};
 }
 
-bool fo2ComparePackedShader(uint32_t handle,bool vertex,const std::vector<uint32_t>& code) {
-    auto* entry=rt::cachedObject(handle);
-    if (!entry || entry->kind!=(vertex ? Kind::VertexShader : Kind::PixelShader)) return false;
-    auto* shader=static_cast<ShaderHandle*>(entry->native);
-    UINT size=0;
-    if (shader->GetFunction(nullptr,&size) || size!=code.size()*4) return false;
-    std::vector<uint32_t> actual(code.size());
-    return !shader->GetFunction(actual.data(),&size) && actual==code;
-}
-
-uint32_t fo2CreatePackedShader(bool vertex,const std::vector<uint32_t>& code) {
-    if (vertex) {
-        VertexShaderHandle* shader=nullptr;
-        return backendCreateVertexShader(code.data(),&shader) ? 0 : wrap(shader,Kind::VertexShader);
-    }
-    PixelShaderHandle* shader=nullptr;
-    return backendCreatePixelShader(code.data(),&shader) ? 0 : wrap(shader,Kind::PixelShader);
-}
-
 void fo2ReleaseMaterialBindings(fo2render::MaterialBindings* saved) {
     if (!rt::running.load()) return backendDestroyMaterialBindings(saved);
+    // Native programs have no guest retirement epoch. Forget borrowed
+    // addresses before the render thread can recycle the storage.
+    if (rt::shadow) rt::shadow->vsValid=rt::shadow->psValid=false;
     rt::Cmd c{};
     c.op=rt::OpRelease;
     c.obj=saved;
@@ -1684,10 +1668,10 @@ static void applyMaterialSync(uint32_t device,Apply apply) {
 }
 
 void fo2BindPackedMaterial(uint32_t device,const fo2guest::PackedPrograms& programs,
-                           const std::array<uint32_t,4>& bound,uint32_t vs,uint32_t ps) {
+                           const std::array<uint32_t,4>& bound,const fo2render::MaterialBindings* bindings) {
     const bool queued=sceneDeviceCurrent(device,true);
     auto bind=[&](fo2render::CommandContext* context) {
-        programs.emit(bound,vs,ps,[&](const fo2render::StateUpdate& u,uint32_t handle) {
+        programs.emit(bound,backendMaterialPrograms(bindings),[&](const fo2render::StateUpdate& u,uint32_t handle) {
             using F=fo2render::StateField;
             if (u.field==F::VertexFloat || u.field==F::PixelFloat) {
                 if (queued) rt::queueParameters(u.field==F::VertexFloat,u.slot,u.value,u.data,context);

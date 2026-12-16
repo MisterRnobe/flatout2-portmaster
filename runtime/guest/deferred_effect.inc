@@ -9,7 +9,6 @@ struct GameMaterial {
     std::array<uint32_t,4> bound{};
     fo2guest::PackedPrograms programs;
     fo2scene::GroupProgram program=fo2scene::GroupProgram::Unknown;
-    uint32_t vertex=0,pixel=0;
 };
 static std::map<uint32_t,GameMaterial> gameMaterials;
 static uint32_t materialTable=0;
@@ -83,11 +82,7 @@ static uint32_t installGameMaterial(uint32_t device,fo2scene::GroupProgram progr
     material.program=program;
     material.programs=std::move(record.programs);
     if (record.technique==2 && std::getenv("FO2_VERIFY_MATERIALS")) {
-        const auto& pixel=material.programs.pixel;
-        const auto shader=fo2CreatePackedShader(false,pixel);
-        const bool valid=shader && fo2ComparePackedShader(shader,false,pixel);
-        packedReference(shader,true);
-        if (!valid) throw GuestStop("Box4 shader round trip failed");
+        preparePackedMaterial(proxy,material);
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","Box4 shader verified");
     }
     return proxy;

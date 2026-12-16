@@ -130,7 +130,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
             if audit_graphics == 'registers':
                 env['FO2_EFFECT_EVAL'] = 'verify'
             if audit_graphics in ('player', 'registers'):
-                # The verification-only Box4 round trip creates and releases a shader.
+                # Player runs keep lazy program creation even for Box4.
                 del env['FO2_VERIFY_MATERIALS']
         if verify_content:
             env.update(FO2_VERIFY_CONTENT='1', FO2_CONTENT_TRACE='1')
@@ -192,6 +192,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None)
         checks['graphics inventory'] = frames['frontend'] > 0 and samples > 0
         checks['material bindings'] = 0 < totals.get('captures', 0) == totals.get('restores')
         checks['packed material selection'] = totals.get('binds', 0) > 0
+        if audit_graphics == 'verified':
+            checks['Box4 program'] = '[FO2 PROGRAMS] Box4 shader verified' in text
         if audit_graphics in ('player', 'registers'):
             checks['vertex registers'] = check_registers(text, name == 'stunt', audit_graphics == 'registers')
             if audit_graphics == 'player' and name == 'stunt':

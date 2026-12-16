@@ -1,4 +1,5 @@
 #include "../runtime/guest/material_record.h"
+#include "../runtime/render/backend.h"
 #include <cassert>
 
 int main() {
@@ -20,10 +21,12 @@ int main() {
     program.writes.front().value=2;
     program.writes.push_back({W::VertexRow,22,0,0,{0,1,2,3}});
     using F=fo2render::StateField;
+    BackendPipelineResource pixel{F::PixelProgram};
     for (auto texture:{42u,0u}) {
         unsigned n=0;
-        program.emit({5,6,texture,8},0,73,[&](const fo2render::StateUpdate& u,uint32_t handle) {
-            assert(!u.resource);
+        program.emit({5,6,texture,8},{nullptr,&pixel},[&](const fo2render::StateUpdate& u,uint32_t handle) {
+            assert(!handle || u.field==F::Texture);
+            if (u.field!=F::PixelProgram) assert(!u.resource);
             switch (n++) {
             case 0: assert(u.field==F::Texture && u.slot==0 && handle==texture);break;
             case 1: assert(u.field==F::Sampler && !u.slot && u.key==5 && u.value==2 && !handle);break;
@@ -32,7 +35,7 @@ int main() {
             case 3: assert(u.field==F::VertexFloat && u.slot==22 && u.value==1 && !handle);
                     assert(!std::memcmp(u.data,program.writes[3].row.data(),16));break;
             case 4: assert(u.field==F::VertexProgram && !handle);break;
-            case 5: assert(u.field==F::PixelProgram && handle==73);break;
+            case 5: assert(u.field==F::PixelProgram && u.resource==&pixel && !handle);break;
             default: assert(false);
             }
         });

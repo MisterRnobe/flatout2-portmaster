@@ -4,6 +4,7 @@
 #include "state_update.h"
 #include "material_pass.h"
 #include "pixel_storage.h"
+#include <vector>
 
 namespace fo2render {
 // Backend-owned objects. Commands borrow them until ordered retirement.
@@ -33,7 +34,11 @@ void backendPresent(fo2render::CommandContext*);
 void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);
 void backendSubmit(fo2render::CommandContext*,const fo2render::DrawPacket&,const void* vertices=nullptr,const void* indices=nullptr);
 void backendMaterialPass(fo2render::CommandContext*,const fo2render::MaterialPass&);
-fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots);
+fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots,const std::vector<uint32_t>& vertex,
+                                                         const std::vector<uint32_t>& pixel);
+fo2render::ProgramPair backendMaterialPrograms(const fo2render::MaterialBindings*);
+bool backendVerifyMaterialPrograms(const fo2render::MaterialBindings*,const std::vector<uint32_t>& vertex,
+                                   const std::vector<uint32_t>& pixel);
 void backendDestroyMaterialBindings(fo2render::MaterialBindings*);
 void backendMaterialBindings(fo2render::CommandContext*,fo2render::MaterialBindings*,bool restore);
 void backendStateBlock(fo2render::CommandContext*,fo2render::StateSnapshot*,fo2render::BlockAction,

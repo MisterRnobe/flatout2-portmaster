@@ -671,9 +671,10 @@ struct ShaderStorage final : PipelineStorage<ShaderStorage> {
 #ifndef FO2_NATIVE_ONLY
   std::map<uint64_t, std::shared_ptr<Shader>> variants;
 #endif
-  ShaderStorage(const DWORD *tokens, bool v)
+  ShaderStorage(const DWORD *tokens, bool v) : ShaderStorage(shaderBytes(tokens),v) {}
+  ShaderStorage(Bytes bytes, bool v)
       : PipelineStorage(v ? StateField::VertexProgram : StateField::PixelProgram),
-        bytecode(shaderBytes(tokens)), vertex(v),codeHash(shaderHash(bytecode.data(),bytecode.size())) {
+        bytecode(std::move(bytes)), vertex(v),codeHash(shaderHash(bytecode.data(),bytecode.size())) {
     captureShader(bytecode.data(), bytecode.size());
   }
 #ifndef FO2_NATIVE_ONLY
@@ -3279,10 +3280,35 @@ struct fo2render::MaterialBindings {
     std::array<DWORD,materialSamplerKeys> sampler;
   };
   std::vector<Slot> slots;
+  std::shared_ptr<fo2metal::ShaderStorage> vertex,pixel;
 };
-fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots) {
-  if (!slots || slots>16) throw std::invalid_argument("Invalid material texture count");
-  return new fo2render::MaterialBindings{std::vector<fo2render::MaterialBindings::Slot>(slots)};
+
+fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots,const std::vector<uint32_t>& vertex,
+                                                         const std::vector<uint32_t>& pixel) {
+  if (slots>16 || pixel.empty()) throw std::invalid_argument("Invalid material bindings");
+  // The pack reader verified both token streams. Copy their bounded ranges
+  // directly, without scanning for end tokens or allocating guest wrappers.
+  auto make=[](const std::vector<uint32_t>& code,bool vs) {
+    const auto* data=reinterpret_cast<const uint8_t*>(code.data());
+    return std::make_shared<fo2metal::ShaderStorage>(fo2render::Bytes(data,data+code.size()*4),vs);
+  };
+  auto saved=std::make_unique<fo2render::MaterialBindings>();
+  saved->slots.resize(slots);
+  if (!vertex.empty()) saved->vertex=make(vertex,true);
+  saved->pixel=make(pixel,false);
+  return saved.release();
+}
+fo2render::ProgramPair backendMaterialPrograms(const fo2render::MaterialBindings* saved) {
+  return {saved->vertex.get(),saved->pixel.get()};
+}
+bool backendVerifyMaterialPrograms(const fo2render::MaterialBindings* saved,const std::vector<uint32_t>& vertex,
+                                   const std::vector<uint32_t>& pixel) {
+  auto matches=[](const auto& owner,const auto& code,bool vs) {
+    if (!owner) return vs && code.empty();
+    return owner->vertex==vs && owner->bytecode.size()==code.size()*4 &&
+           !std::memcmp(owner->bytecode.data(),code.data(),code.size()*4);
+  };
+  return matches(saved->vertex,vertex,true) && matches(saved->pixel,pixel,false);
 }
 void backendDestroyMaterialBindings(fo2render::MaterialBindings* saved) { delete saved; }
 void backendMaterialBindings(fo2render::CommandContext* context,fo2render::MaterialBindings* saved,bool restore) {
@@ -4129,6 +4155,42 @@ int fo2CheckMetalAdapter() {
   }
   {
     auto& live=static_cast<Device*>(raw)->state;
+    // A prepared program needs no wrapper until the guest explicitly queries it.
+    const std::vector<uint32_t> vs={0xfffe0101,0x1fffe,0xffff,0xffff},ps={0xffff0101,0xffff};
+    std::unique_ptr<MaterialBindings,decltype(&backendDestroyMaterialBindings)> saved(
+        backendCreateMaterialBindings(0,vs,ps),backendDestroyMaterialBindings);
+    const auto pair=backendMaterialPrograms(saved.get());
+    if (!backendVerifyMaterialPrograms(saved.get(),vs,ps) || saved->vertex->wrapper || saved->pixel->wrapper)
+      throw std::runtime_error("Prepared program storage or ownership mismatch");
+    std::weak_ptr<ShaderStorage> v=saved->vertex,pix=saved->pixel;
+    fo2render::MaterialPass pass{};
+    if (!pass.append({Field::VertexProgram,0,0,0,pair.vertex}) ||
+        !pass.append({Field::PixelProgram,0,0,0,pair.pixel}))
+      throw std::runtime_error("Prepared program pair rejected");
+    backendMaterialPass(backendCommandContext(raw),pass);
+    saved.reset();
+    if (v.expired() || pix.expired() || live.vs.get()!=pair.vertex || live.ps.get()!=pair.pixel ||
+        live.vs->wrapper || live.ps->wrapper)
+      throw std::runtime_error("Program lifetime after material retirement");
+    VertexShaderHandle* queried=nullptr;
+    check(device->GetVertexShader(&queried));
+    auto owner=adopt(queried);
+    if (!owner || backendPipelineResource(queried)!=pair.vertex)
+      throw std::runtime_error("Queried program changed storage");
+    owner.reset();
+    saved.reset(backendCreateMaterialBindings(4,{},ps));
+    const auto box=backendMaterialPrograms(saved.get());
+    if (box.vertex || !backendVerifyMaterialPrograms(saved.get(),{},ps))
+      throw std::runtime_error("Pixel-only material has a vertex program");
+    backendApplyState(backendCommandContext(raw),{Field::VertexProgram,0,0,0,box.vertex});
+    backendApplyState(backendCommandContext(raw),{Field::PixelProgram,0,0,0,box.pixel});
+    if (!v.expired() || !pix.expired() || live.vs || live.ps.get()!=box.pixel)
+      throw std::runtime_error("Prepared shader replacement retained stale state");
+    check(device->SetPixelShader(nullptr));
+    std::puts("[Metal check] Prepared program lifetime, lazy query and pixel-only replacement passed");
+  }
+  {
+    auto& live=static_cast<Device*>(raw)->state;
     // A recorded shader can be identified and restored without translating it.
     const DWORD vcode[]={0xfffe0200,0x0000ffff},pcode[]={0xffff0200,0x0000ffff};
     auto vertex=adopt(new VertexShader(vcode,true));
@@ -4283,7 +4345,7 @@ int fo2CheckMetalAdapter() {
     {
       auto* context=backendCommandContext(raw);
       std::unique_ptr<MaterialBindings,decltype(&backendDestroyMaterialBindings)> saved(
-          backendCreateMaterialBindings(4),backendDestroyMaterialBindings);
+          backendCreateMaterialBindings(4,{},{0xffff0101,0xffff}),backendDestroyMaterialBindings);
       check(backendBindTexture(raw,3,cube));
       backendMaterialBindings(context,saved.get(),false);
       check(backendBindTexture(raw,3,nullptr));

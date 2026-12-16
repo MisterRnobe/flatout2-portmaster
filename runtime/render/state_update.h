@@ -3,7 +3,12 @@
 #include <cstring>
 #include <type_traits>
 
+struct BackendPipelineResource;
 namespace fo2render {
+struct ProgramPair {
+    BackendPipelineResource* vertex=nullptr;
+    BackendPipelineResource* pixel=nullptr;
+};
 struct Viewport {
     uint32_t x=0,y=0,width=0,height=0;
     float minDepth=0,maxDepth=1;

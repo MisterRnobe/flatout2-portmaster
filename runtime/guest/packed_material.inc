@@ -6,26 +6,16 @@ static void releasePackedMaterial(GameMaterial& material) {
         texture=0;
     }
     material.bindings.reset();
-    packedReference(material.vertex,true);
-    packedReference(material.pixel,true);
-    material.vertex=material.pixel=0;
     material.active=false;
 }
 
 static void preparePackedMaterial(uint32_t proxy,GameMaterial& material) {
-    // A linked pair always has a pixel program, including Box4.
-    if (material.pixel) return;
+    if (material.bindings) return;
     const auto& programs=material.programs;
-    const auto vs=programs.nullVertex ? 0u : fo2CreatePackedShader(true,programs.vertex);
-    const auto ps=fo2CreatePackedShader(false,programs.pixel);
-    if ((!vs && !programs.nullVertex) || !ps) {
-        packedReference(vs,true);
-        packedReference(ps,true);
-        throw GuestStop("Cannot create packed shader pair");
-    }
-    material.vertex=vs;
-    material.pixel=ps;
-    if (programs.textures) material.bindings.reset(backendCreateMaterialBindings(programs.textures));
+    material.bindings.reset(backendCreateMaterialBindings(programs.textures,programs.vertex,programs.pixel));
+    if (std::getenv("FO2_VERIFY_MATERIALS") &&
+        !backendVerifyMaterialPrograms(material.bindings.get(),programs.vertex,programs.pixel))
+        throw GuestStop("Prepared shader round trip failed "+hex(proxy));
     if (std::getenv("FO2_D3DX_TRACE"))
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","native object=%x textures=%u",proxy,programs.textures);
 }
@@ -50,7 +40,7 @@ extern "C" void fo2_capture_material(uint32_t proxy) {
     auto& material=gameMaterials.at(proxy);
     if (material.active) throw GuestStop("Overlapping material capture "+hex(proxy));
     preparePackedMaterial(proxy,material);
-    if (material.bindings)
+    if (material.programs.textures)
         fo2MaterialBindings(material.device,material.bindings.get(),material.programs.textures,false);
     material.active=true;
 }
@@ -58,8 +48,7 @@ extern "C" void fo2_capture_material(uint32_t proxy) {
 extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active || pass) throw GuestStop("Invalid material selection "+hex(proxy));
-    fo2BindPackedMaterial(material.device,material.programs,material.bound,
-                          material.vertex,material.pixel);
+    fo2BindPackedMaterial(material.device,material.programs,material.bound,material.bindings.get());
     static const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
     if (trace) {
         static thread_local uint64_t count=0;
@@ -71,7 +60,7 @@ extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
 extern "C" void fo2_restore_material(uint32_t proxy) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active) throw GuestStop("Inactive material restore "+hex(proxy));
-    if (material.bindings)
+    if (material.programs.textures)
         fo2MaterialBindings(material.device,material.bindings.get(),material.programs.textures,true);
     material.active=false;
 }

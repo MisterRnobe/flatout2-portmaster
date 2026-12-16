@@ -2249,8 +2249,9 @@ and physical device builds use the bundled assets directly.
 The game still calls its original loader import. The adapter hashes the
 source, selects the prepared record and exposes the technique, parameter
 names and stream format through the existing game interface. A single
-material owns its texture references and shader handles. Device loss and
-release drop them. GPU resource creation waits for first use.
+material holds its guest texture references and owns its native program
+pair. Device loss and release drop them. Program creation waits for first
+use unless material verification explicitly exercises Box4.
 
 The T0 converter accepts explicit texture assignments, clamp, point and
 linear filtering and literal float4 constants. A parameter may feed
@@ -2289,8 +2290,16 @@ the texture storage and sampler keys 1–12 for each selected slot. Restore
 refreshes derived image views and invalidates only the matching entries
 in the producer cache. The snapshot releases its texture references on
 restore. On reset or destruction its storage retires after the last queued
-operation. The same FIFO now handles final vertex and pixel shader
-releases, including the Box4 verification shader.
+operation. The same FIFO retires the program pair after pending commands.
+
+Program storage is created directly from the bounded bytecode ranges in
+the prepared record. The queue borrows those pointers until retirement.
+Live state and saved blocks share ownership. A guest shader query can
+create a compatibility interface over the same storage on demand. The
+producer compares program storage identities for both direct and guest
+setters and invalidates the cache before retirement. A pixel-only pass
+explicitly clears the previous vertex program. A pass without texture
+slots owns programs but queues no capture or restore.
 
 With scene inventory enabled, `[FO2 MATERIAL PASS]` reports `captures`,
 `restores` and `binds` separately from general state block operations.
@@ -2301,4 +2310,5 @@ differ from the number of snapshots. The
 `FO2_D3DX_TRACE=1` logs `prepared=1` at load and `[FO2 PROGRAMS] native`
 at first use. The direct bind counter reports every 10,000 submissions.
 `FO2_VERIFY_MATERIALS=1` checks the active material program
-and reads back the Box4 shader even when the pass is never drawn.
+and compares the bytes and stage of each prepared program against the
+loaded record, including Box4 even when the pass is never drawn.

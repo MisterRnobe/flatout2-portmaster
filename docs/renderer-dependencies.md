@@ -14,8 +14,8 @@ python3 scripts/check_native_races.py --audit-graphics
 python3 scripts/check_native_races.py --audit-graphics player --case rocket
 ```
 
-The first audit keeps material verification enabled. The second isolates
-player traffic by disabling the Box4 verification round trip. Both collect
+The first audit keeps material verification enabled. The second disables
+it and leaves Box4 creation until first use. Both collect
 per-frame dispatch counts and direct producer counters. Resolve individual
 methods with `python3 scripts/d3d9_inventory.py path/to/session.log`.
 See [the rendering guide](scene-preview.md#remaining-guest-d3d9-calls)
@@ -117,12 +117,28 @@ prepared material writes moved out of that counter. Both builds emitted
 843 packets per frame with 1819 fields. These counts measure routing.
 Use a separate run without inventory logging for performance comparisons.
 
+## Native program ownership
+
+Prepared materials now own backend program storage alongside the texture
+snapshot. Program bindings borrow its stage pointers in FIFO order.
+Neither shader needs a guest object at creation or selection. The Metal
+check exercises a material without texture slots, retires it while both
+programs are live, queries the vertex program through the old interface
+and replaces the pair with a pixel-only material. The old interface is
+also still used for shaders created directly by the lifted game.
+
+The four-way audit checks the prepared bytes on creation and forces
+Box4 through that check even when its pass is unused. The verified macOS
+runs covered 4369 race frames with no indirect dispatches or strict drops.
+The original shader tokens are still needed for program identity and
+guest queries.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
   Unhandled cases can still execute the original loop. Compare capture
   attempts, queued draws and strict drops before retiring each loop.
-- The material producer still resolves guest resource handles and submits individual fields.
+- The material producer still resolves guest texture handles and submits individual fields.
   Move each input into the scene submission that consumes it. Verify draw
   ordering, shader selection and visible results before removing its writer.
 - Dynamic buffer locks, texture uploads and target changes still depend

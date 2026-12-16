@@ -146,7 +146,10 @@ extern uint32_t g_cpuid_edx1;   // the lifted code's CPUID leaf 1 EDX (recomp_ty
 }
 
 namespace fo2render { struct MaterialBindings; }
-fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned);
+fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned,const std::vector<uint32_t>&,
+                                                         const std::vector<uint32_t>&);
+bool backendVerifyMaterialPrograms(const fo2render::MaterialBindings*,const std::vector<uint32_t>&,
+                                   const std::vector<uint32_t>&);
 void fo2ReleaseMaterialBindings(fo2render::MaterialBindings*);
 void fo2MaterialBindings(uint32_t,fo2render::MaterialBindings*,unsigned,bool);
 uint64_t fo2ResourceRef(uint32_t,bool);
@@ -154,9 +157,7 @@ bool fo2QueueState(uint32_t,const uint32_t*);
 bool fo2QueueBlock(uint32_t,const uint32_t*);
 void packedReference(uint32_t,bool);
 void fo2BindPackedMaterial(uint32_t,const fo2guest::PackedPrograms&,const std::array<uint32_t,4>&,
-                           uint32_t,uint32_t);
-bool fo2ComparePackedShader(uint32_t,bool,const std::vector<uint32_t>&);
-uint32_t fo2CreatePackedShader(bool,const std::vector<uint32_t>&);
+                           const fo2render::MaterialBindings*);
 namespace {
 std::atomic<uint32_t> displayWidth{1280},displayHeight{720};
 std::atomic<uint32_t> renderWidth{0},renderHeight{0};

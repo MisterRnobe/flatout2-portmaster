@@ -52,7 +52,7 @@ struct Shadow {
     uint32_t ss[16][16];bool ssValid[16][16];
     uint32_t tss[8][33];bool tssValid[8][33];
     uint32_t tex[16];uint64_t texEpoch[16];bool texValid[16];
-    uint32_t vs,ps,decl,fvf;uint64_t vsE,psE,declE;bool vsValid,psValid,declValid,fvfValid;
+    void *vs,*ps;uint32_t decl,fvf;uint64_t vsE,psE,declE;bool vsValid,psValid,declValid,fvfValid;
     fo2guest::BufferBindings buffers;
     float vsc[256][4];bool vscValid[256];
     float psc[32][4];bool pscValid[32];
@@ -908,19 +908,19 @@ inline bool queueParameters(bool vertex,uint32_t first,uint32_t rows,const void*
 inline bool redundantBinding(const fo2render::StateUpdate& u,uint32_t handle) {
     using F=fo2render::StateField;
     auto& sh=*shadow;
-    auto same=[&](uint32_t& previous,uint64_t& epoch,bool& valid) {
+    auto same=[&](auto& previous,uint64_t& epoch,bool& valid,auto value) {
         const auto current=handlesRetiredEpoch.load(std::memory_order_acquire);
-        if (valid && previous==handle && epoch==current) return true;
-        previous=handle;
+        if (valid && previous==value && epoch==current) return true;
+        previous=value;
         epoch=current;
         valid=true;
         return false;
     };
     switch (u.field) {
     case F::Texture:
-        return u.slot<16 && same(sh.tex[u.slot],sh.texEpoch[u.slot],sh.texValid[u.slot]);
-    case F::VertexProgram: return same(sh.vs,sh.vsE,sh.vsValid);
-    case F::PixelProgram: return same(sh.ps,sh.psE,sh.psValid);
+        return u.slot<16 && same(sh.tex[u.slot],sh.texEpoch[u.slot],sh.texValid[u.slot],handle);
+    case F::VertexProgram: return same(sh.vs,sh.vsE,sh.vsValid,u.resource);
+    case F::PixelProgram: return same(sh.ps,sh.psE,sh.psValid,u.resource);
     case F::Sampler:
         if (u.slot<16 && u.key<16) {
             auto& valid=sh.ssValid[u.slot][u.key];

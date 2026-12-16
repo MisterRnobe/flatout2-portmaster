@@ -24,7 +24,7 @@ struct PackedPrograms {
     // Values borrow the compiled rows only for the duration of emit().
     // Keep guest handles separate from the backend resource pointer.
     template<class Emit>
-    void emit(const std::array<uint32_t,4>& bound,uint32_t vs,uint32_t ps,Emit write) const {
+    void emit(const std::array<uint32_t,4>& bound,fo2render::ProgramPair pair,Emit write) const {
         using F=fo2render::StateField;
         for (const auto& w:writes) {
             switch (w.kind) {
@@ -37,8 +37,8 @@ struct PackedPrograms {
             }
         }
         // A null vertex program explicitly unbinds the previous one.
-        write({F::VertexProgram},vs);
-        write({F::PixelProgram},ps);
+        write({F::VertexProgram,0,0,0,pair.vertex},0);
+        write({F::PixelProgram,0,0,0,pair.pixel},0);
     }
 
     // Box4 uses sampler_state expressions and an inline PS with a CTAB
