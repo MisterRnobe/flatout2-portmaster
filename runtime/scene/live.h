@@ -1,5 +1,7 @@
 #pragma once
 #include "geometry.h"
+#include "../render/geometry_metrics.h"
+#include "../render/written_range.h"
 #include <array>
 #include <optional>
 #include "shadow.h"
@@ -59,6 +61,7 @@ struct Resource {
     bool index=false;
     bool dynamic=false;
     std::optional<std::array<uint8_t,32>> contentID;
+    fo2render::WrittenRange written;
 };
 using Snapshot=std::shared_ptr<const Resource>;
 
@@ -107,16 +110,25 @@ public:
             return {};
         }
         auto& current=entries[key];
-        if (!current || discard || current->bytes.size()!=size || current->index!=index) {
+        if (!current || current->bytes.size()!=size || current->index!=index ||
+            (current.use_count()!=1 && (discard || length==size))) {
             current=std::make_shared<Resource>();
             current->bytes.resize(size);
+            if (auto* s=fo2render::geometryMetrics()) s->registryZero+=size;
             current->index=index;
         } else if (current.use_count()!=1) {
             current=std::make_shared<Resource>(*current);
+            if (auto* s=fo2render::geometryMetrics()) s->clone+=size;
         }
+        if (discard) {
+            const auto cleared=current->written.discard(current->bytes.data(),offset,length);
+            if (auto* s=fo2render::geometryMetrics()) s->registryZero+=cleared;
+        }
+        current->written.include(offset,length);
         ++current->revision;
         current->dynamic=dynamic;
         std::memcpy(current->bytes.data()+offset,src,length);
+        if (auto* s=fo2render::geometryMetrics()) s->registry+=length;
         current->contentID.reset();
         if (id && !dynamic && !offset && length==size) current->contentID=*id;
         return current;
@@ -151,6 +163,18 @@ public:
             } else ++it;
         }
     }
+    // Guest storage is borrowed only for the comparison. Return owned bytes
+    // and require a full match even when the object address hasn't changed.
+    Snapshot match(uint32_t object,bool index,const void* data,size_t n) {
+        auto it=entries.find(uint64_t(object)*2+index);
+        if (it==entries.end() || !data || !n) return {};
+        auto& e=it->second;
+        if ((!e.stable && e.frame==frame) || e.resource->bytes.size()!=n ||
+            std::memcmp(data,e.resource->bytes.data(),n)) return {};
+        e.frame=frame;
+        e.stable=true;
+        return e.resource;
+    }
     Snapshot resolve(uint32_t object,bool index,std::vector<uint8_t>& data) {
         uint64_t key=uint64_t(object)*2+index;
         auto found=entries.find(key);
@@ -171,6 +195,7 @@ public:
         if (data.size()+bytes<=(16u<<20) && entries.size()<8192) {
             auto r=std::make_shared<Resource>();
             r->bytes=data;
+            if (auto* s=fo2render::geometryMetrics()) s->cache+=data.size();
             r->index=index;
             bytes+=data.size();
             entries.emplace(key,Entry{r,frame,false});
@@ -290,8 +315,8 @@ struct Packet {
     Lighting lighting;
     Matrix camera=identity,projection{};
     std::vector<Item> items;
-    bool add(Mesh&& m, Streams* streams=nullptr,uint32_t object=0) {
-        Item item{std::move(m),{},{}};
+    bool add(Mesh&& m, Streams* streams=nullptr,uint32_t object=0,Snapshot vertex={},Snapshot index={}) {
+        Item item{std::move(m),std::move(vertex),std::move(index)};
         if (item.mesh.vb) item.vertex=resources.get(item.mesh.vb,false);
         if (item.mesh.ib) item.index=resources.get(item.mesh.ib,true);
         if (!item.valid()) return false;

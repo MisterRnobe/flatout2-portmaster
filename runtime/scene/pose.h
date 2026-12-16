@@ -15,6 +15,7 @@ template<class Pose> bool poseVertices(Item& item,size_t& budget,Pose pose) {
     auto stream=std::make_shared<Resource>();
     stream->dynamic=true;
     stream->bytes.resize(bytes);
+    if (auto* s=fo2render::geometryMetrics()) s->pose+=bytes;
     auto src=item.vertices().data()+size_t(item.first())*m.stride;
     for (unsigned i=0;i<m.vertices;++i,src+=m.stride) {
         PosedVertex v;

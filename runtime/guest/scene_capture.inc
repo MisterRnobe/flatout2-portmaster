@@ -16,9 +16,14 @@ extern "C" uint32_t fo2_exchange_material(uint32_t key) {
     sceneGroupProgram=static_cast<fo2scene::GroupProgram>(key);
     return static_cast<uint32_t>(previous);
 }
+static const void* viewSceneGuest(uint32_t a,size_t n) {
+    if (!a || !memory || !n || n-1>UINT32_MAX-a || !memory->readable(a,n)) return nullptr;
+    return ptr(a,n);
+}
 static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
-    if (!a || !memory || !n || n-1>UINT32_MAX-a || !memory->readable(a,n)) return false;
-    std::memcpy(dst,ptr(a,n),n);
+    auto* data=viewSceneGuest(a,n);
+    if (!data) return false;
+    std::memcpy(dst,data,n);
     return true;
 }
 static thread_local bool sceneSubmitted=false;
@@ -279,7 +284,8 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                         }
                     }
                     fo2scene::Mesh mesh;
-                    if (!fo2guest::readMesh(read,c.frame.instances[i],i,mesh,c.remaining)) {
+                    fo2guest::MeshReuse reuse{direct ? &c.streams : nullptr,viewSceneGuest};
+                    if (!fo2guest::readMesh(read,c.frame.instances[i],i,mesh,c.remaining,&reuse)) {
                         if (direct) ++c.meshFailed;
                         return;
                     }
@@ -288,8 +294,9 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                         direct=false;
                         if (!snapshot) return;
                     }
-                    c.remaining-=mesh.updatedVertices.size()+mesh.updatedIndices.size();
-                    if (!packet.add(std::move(mesh),direct?&c.streams:nullptr,c.frame.instances[i].object)) {
+                    c.remaining-=reuse.matched+mesh.updatedVertices.size()+mesh.updatedIndices.size();
+                    if (!packet.add(std::move(mesh),direct?&c.streams:nullptr,c.frame.instances[i].object,
+                                    std::move(reuse.vertex),std::move(reuse.index))) {
                         if (direct) ++c.packetFailed;
                         return;
                     }
@@ -335,7 +342,8 @@ extern "C" void fo2_scene_observe(uint32_t va) {
                                 return !mode || std::strcmp(mode,"0");
                             }();
                             c.shadow=fo2guest::shadowView(read,c.queues,packet.camera,packet.lighting,
-                                                           outside?c.context:0,c.camera,outside?&c.track:nullptr,&c.owners);
+                                                           outside?c.context:0,c.camera,outside?&c.track:nullptr,&c.owners,
+                                                           &c.streams,viewSceneGuest);
                             if (c.number%120==0 && std::getenv("FO2_SCENE_STATS"))
                                 std::fprintf(stderr,"[FO2 SHADOW] casters=%zu near=%zu far=%zu offscreen=%u surfaces=%u indexed=%zu static=%u leaves=%u selection_failed=%d gather_ms=%.3f\n",
                                     c.shadow?c.shadow->items.size():0,

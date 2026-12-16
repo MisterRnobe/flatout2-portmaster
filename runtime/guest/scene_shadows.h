@@ -32,7 +32,8 @@ template<class Read>
 std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues,
         const fo2scene::Matrix& camera,const fo2scene::Lighting& light,
         uint32_t context=0,uint32_t cameraAddress=0,const Track* track=nullptr,
-        std::unordered_map<uint32_t,uint8_t>* owners=nullptr) {
+        std::unordered_map<uint32_t,uint8_t>* owners=nullptr,
+        fo2scene::Streams* streams=nullptr,const void* (*borrow)(uint32_t,size_t)=nullptr) {
     if (!light.valid || !queues || queues>UINT32_MAX-319) return {};
     fo2scene::Packet casters;
     auto view=std::make_shared<fo2scene::ShadowView>();
@@ -44,12 +45,13 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         if (!object || object>UINT32_MAX-51 || !read(object,&material,4) ||
             !basicMaterial(read,material) || (outside && (!read(object+8,&flags,4) || (flags&0x10000)))) return;
         fo2scene::Mesh mesh;
-        if (!readMesh(read,{object,0,0,world},0,mesh,bytes)) return;
-        bytes-=mesh.updatedVertices.size()+mesh.updatedIndices.size();
+        MeshReuse reuse{streams,borrow};
+        if (!readMesh(read,{object,0,0,world},0,mesh,bytes,&reuse)) return;
+        bytes-=reuse.matched+mesh.updatedVertices.size()+mesh.updatedIndices.size();
         unsigned count=mesh.strip ? mesh.triangles+2 : mesh.triangles*3;
         if (count>indices) return;
         indices-=count;
-        if (!casters.add(std::move(mesh))) return;
+        if (!casters.add(std::move(mesh),nullptr,0,std::move(reuse.vertex),std::move(reuse.index))) return;
         auto& item=casters.items.back();
         auto mask=fo2scene::cascadeMask(item,view->projections);
         if (!mask) { casters.items.pop_back(); return; }

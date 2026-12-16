@@ -2350,6 +2350,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
     impl->submit(false);
     ++impl->frames;
     if (impl->measureBuffers && !(impl->frames%120)) {
+      if (auto* stats=geometryMetrics()) stats->report(impl->frames,fo2MetalRaceActive());
       const auto& s=impl->uploads;
       std::fprintf(stderr,"[FO2 BUFFERS] frame=%llu racing=%d pooled=%d creates=%llu pages=%llu reused=%llu bytes=%llu hits=%llu saved=%llu\n",
           impl->frames,int(fo2MetalRaceActive()),int(impl->streamGeometry),

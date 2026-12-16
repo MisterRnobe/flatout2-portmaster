@@ -83,6 +83,7 @@ struct MotionHistory {
             snapshot=owned;
             offset=0;
             copied+=size;
+            if (auto* s=fo2render::geometryMetrics()) s->motion+=size;
         };
         pin(pose.vertex,pose.vertexOffset,bytes,item.vertices());
         pin(pose.index,pose.indexOffset,indices,item.indices());

@@ -2629,16 +2629,25 @@ static std::shared_ptr<Buffer> particleStream(const State& source,bool strip,
           auto e = std::getenv("FO2_PARTICLE_JUMP");
           return e ? std::atof(e) : 4.0;
         }();
-        particleSnapshot = std::make_shared<Buffer>();
-        particleSnapshot->transient = true;
-        particleSnapshot->bytes.assign(vb.data->bytes.begin() + offset,
-                                       vb.data->bytes.begin() + offset +
-                                           bytes);
+        const auto* original=vb.data->bytes.data()+offset;
+        auto snapshot=[&] {
+          particleSnapshot=std::make_shared<Buffer>();
+          particleSnapshot->transient=true;
+          particleSnapshot->bytes.assign(original,original+bytes);
+          return particleSnapshot->bytes.data();
+        };
         ++particleCounters.strips;
-        const size_t changed = repairParticleStrip(particleSnapshot->bytes.data(), bytes / 24, jump);
+        const size_t changed=repairParticleStrip(original,bytes/24,jump,snapshot);
         if (changed) { ++particleCounters.corrected; particleCounters.vertices += changed; }
-        captureParticleStrip(source, vb.data->bytes.data() + offset,
-                             particleSnapshot->bytes, changed);
+        static const bool capture=std::getenv("FO2_PARTICLE_CAPTURE")!=nullptr;
+        if (capture) {
+          if (!particleSnapshot) snapshot();
+          captureParticleStrip(source,original,particleSnapshot->bytes,changed);
+        }
+        if (auto* stats=geometryMetrics()) {
+          stats->strip+=bytes;
+          if (particleSnapshot) stats->repair+=bytes;
+        }
       }
     }
   }

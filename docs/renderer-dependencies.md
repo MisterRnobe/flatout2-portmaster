@@ -387,6 +387,40 @@ scenario readiness. The runs vary in visible geometry and race placement.
 | Rocket baseline | 1080 | 62.49 | 82.35 | 0 | 6.45 |
 | Rocket pooled | 1080 | 2.37 | 0.27 | 1 | 2.17 |
 
+## CPU geometry copies (13.6)
+
+Scene and sun-shadow capture compare the entire incoming vertex and index
+ranges independently against owned snapshots. A match counts against the
+capture budget and pins the snapshot. Changed bytes are copied immediately,
+including deformation at an unchanged address. Guest pointers stay on the
+producer thread. Particle strips allocate scratch space on the first repair
+or when diagnostic capture needs a copy.
+
+On discard, clear the previously written span. Storage and registry uploads
+can skip the part they immediately overwrite. Guest locks expose zeroed
+bytes before writing. Readers holding an old snapshot keep its contents.
+The GPU upload pool and completion rules are unchanged.
+
+Run `python3 scripts/check_native_races.py --case rocket --case impact --audit-graphics player --buffers pooled`.
+With `FO2_BUFFER_STATS=1`, each 120-frame report separates CPU geometry
+traffic from Metal uploads. The table uses complete racing windows on Mac
+with the same upload pool before and after the CPU changes. All byte counts
+are KiB per frame. Clearing includes the guest mirror, backend storage and
+scene registry. Matched bytes still incur comparison reads.
+
+| Run | Frames | Mesh copied | Mesh matched | Cleared |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket before | 960 | 2021.07 | — | 3458.40 |
+| Rocket after | 1080 | 348.28 | 1902.98 | 1785.42 |
+| Impact before | 960 | 1909.37 | — | 3456.00 |
+| Impact after | 960 | 427.15 | 1712.17 | 663.23 |
+
+Race trajectories and visible geometry vary. These counters measure logical
+writes at specific boundaries. They cannot establish a frame-time improvement.
+The strip counter measures candidate bytes and repair measures the subset
+copied for corrections. Pose output, command arena copies and dynamic
+uploads remain separate.
+
 ## Remaining dependencies
 
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.

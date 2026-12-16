@@ -364,6 +364,7 @@ void exec(const Cmd& c){
     case OpRelease:c.retire(c.obj);break;
     case OpBufferUpdate: {
         auto* geometry=static_cast<BackendGeometry*>(c.obj);
+        if (auto* s=fo2render::geometryMetrics()) s->storage+=c.a[1];
         if (!geometry->upload(c.a[0],c.p0,c.a[1],c.detail!=0))
             throw std::runtime_error("Invalid queued geometry upload");
         break;
@@ -502,7 +503,7 @@ Object* cachedObject(uint32_t address){
 }
 // Dynamic buffers retain a guest mirror. Static uploads initially use a temporary.
 // Unlock copies the modified range into the frame arena for ordered consumption.
-struct BufferShadow {uint32_t guest=0,size=0,offset=0,lockSize=0,flags=0;bool locked=false;bool dynamic=false;bool touched=false;uint32_t temp=0;};
+struct BufferShadow {uint32_t guest=0,size=0,offset=0,lockSize=0,flags=0;bool locked=false;bool dynamic=false;bool touched=false;uint32_t temp=0;fo2render::WrittenRange written;};
 std::unordered_map<uint32_t,BufferShadow> bufferShadows;
 void forgetBufferShadow(uint32_t address){
     auto it=bufferShadows.find(address);if(it==bufferShadows.end())return;
@@ -529,6 +530,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
         if(sh.dynamic){
             sh.guest=allocateGuest(size);if(!sh.guest)return false;
             readBufferShadow(o->geometry,pointer(sh.guest),size);
+            sh.written.include(0,size);
         }
         it=bufferShadows.emplace(args[0],sh).first;
     }
@@ -551,6 +553,7 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
             sh.guest=allocateGuest(sh.size);
             if(sh.guest){
                 readBufferShadow(o->geometry,pointer(sh.guest),sh.size);
+                sh.written.include(0,sh.size);
                 sh.dynamic=true;
                 return lockBufferAsync(kind,args,count,result);
             }
@@ -571,7 +574,11 @@ bool lockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t
     if(!size)size=sh.size-offset;
     // DISCARD invalidates the whole vertex/index buffer, not just the lock
     // interval. Otherwise the permanent guest mirror re-uploads stale slots.
-    if(args[4]&D3DLOCK_DISCARD)std::memset(pointer(sh.guest),0,sh.size);
+    if(args[4]&D3DLOCK_DISCARD) {
+        const auto cleared=sh.written.discard(pointer(sh.guest));
+        if (auto* s=fo2render::geometryMetrics()) s->guestZero+=cleared;
+    }
+    sh.written.include(offset,size);
     sh.offset=offset;sh.lockSize=size;sh.flags=args[4];sh.locked=true;
     write(args[3],sh.guest+offset);*result=D3D_OK;return true;
 }
@@ -585,7 +592,10 @@ void queueBufferUpload(BackendGeometry* geometry,const BufferShadow& sh,const vo
     if (pin) {
         c.p0=pin->bytes.data();
         uploadPins[arenaIndex].push_back(std::move(pin));
-    } else c.p0=copyData(source,sh.lockSize);
+    } else {
+        c.p0=copyData(source,sh.lockSize);
+        if (auto* s=fo2render::geometryMetrics()) s->arena+=sh.lockSize;
+    }
     push(c);
 }
 bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32_t* result){

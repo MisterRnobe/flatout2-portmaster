@@ -1,5 +1,7 @@
 #pragma once
 #include "commands.h"
+#include "written_range.h"
+#include "geometry_metrics.h"
 #include <algorithm>
 #include <cstring>
 
@@ -11,10 +13,7 @@ class GeometryStorage {
     bool valid(uint32_t offset,uint32_t bytes) const {
         return offset<=size && bytes<=size-offset;
     }
-    void discard() {
-        std::fill(data->bytes.begin(),data->bytes.end(),0);
-        ++discards;
-    }
+    WrittenRange written;
 public:
     const uint32_t size;
     const unsigned indexBytes; // 0 for vertices
@@ -32,7 +31,12 @@ public:
 
     bool upload(uint32_t offset,const void* source,uint32_t bytes,bool replace) {
         if (!valid(offset,bytes) || (bytes && !source)) return false;
-        if (replace) discard();
+        if (replace) {
+            const auto cleared=written.discard(data->bytes.data(),offset,bytes);
+            if (auto* s=geometryMetrics()) s->storageZero+=cleared;
+            ++discards;
+        }
+        written.include(offset,bytes);
         if (bytes) std::memcpy(data->bytes.data()+offset,source,bytes);
         if (bytes || replace) ++data->version;
         return true;

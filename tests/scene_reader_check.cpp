@@ -5,7 +5,7 @@
 #include <cstdio>
 
 int main() {
-    uint32_t mem[2048]{};
+    static uint32_t mem[2048]{};
     auto read=[&](uint32_t a, void* dst, size_t n) {
         if (uint64_t(a)+n>sizeof mem) return false;
         std::memcpy(dst,reinterpret_cast<char*>(mem)+a,n);
@@ -238,6 +238,27 @@ int main() {
     fo2render::TraceScene scene;
     assert(fo2scene::appendTriangles(scene,mesh,frame.camera,mesh.updatedVertices,mesh.updatedIndices));
     assert((scene.indices==std::vector<uint32_t>{0,1,2,2,1,3}));
+    fo2scene::Streams streams;
+    fo2scene::Packet original;
+    assert(original.add(std::move(mesh),&streams,instance.object));
+    streams.advance();
+    auto borrow=[](uint32_t a,size_t n)->const void* {
+        return uint64_t(a)+n<=sizeof mem ? reinterpret_cast<char*>(mem)+a : nullptr;
+    };
+    fo2guest::MeshReuse same{&streams,borrow};
+    assert(!fo2guest::readMesh(read,instance,3,mesh,71,&same));
+    fo2guest::MeshReuse hit{&streams,borrow};
+    assert(fo2guest::readMesh(read,instance,3,mesh,72,&hit));
+    assert(hit.matched==72 && hit.vertex && hit.index);
+    assert(mesh.updatedVertices.empty() && mesh.updatedIndices.empty());
+    fo2scene::Packet frozen;
+    assert(frozen.add(std::move(mesh),&streams,instance.object,hit.vertex,hit.index));
+    mem[1024]^=1; // Same address and topology, changed vertex bytes.
+    fo2guest::MeshReuse changed{&streams,borrow};
+    assert(fo2guest::readMesh(read,instance,3,mesh,72,&changed));
+    assert(changed.matched==8 && !changed.vertex && changed.index==hit.index);
+    assert(mesh.updatedVertices.size()==64 && frozen.items[0].vertices()!=mesh.updatedVertices);
+    assert(frozen.items[0].vertices()==original.items[0].vertices());
     h[11]=UINT32_MAX;
     assert(!fo2guest::readMesh(read,instance,3,mesh,72));
     frame.clear();

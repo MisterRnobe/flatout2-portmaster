@@ -1,5 +1,5 @@
 #pragma once
-#include "../scene/geometry.h"
+#include "../scene/live.h"
 #include "../scene/material_batch.h"
 #include <cmath>
 #include <cstring>
@@ -226,8 +226,14 @@ inline uint32_t uvOffset(uint32_t fvf,uint32_t stride) {
 
 // 5AD450 uses wrappers for resident buffers and CPU bytes for streaming
 // and pending deformations. Copy only the latter while their owner is live.
+struct MeshReuse {
+    fo2scene::Streams* streams;
+    const void* (*view)(uint32_t,size_t);
+    fo2scene::Snapshot vertex{},index{};
+    size_t matched=0;
+};
 template<class Read> bool readMesh(Read read,const fo2scene::Instance& item,
-                                   uint32_t id,fo2scene::Mesh& mesh,size_t budget) {
+                                   uint32_t id,fo2scene::Mesh& mesh,size_t budget,MeshReuse* reuse=nullptr) {
     uint32_t h[13];
     if (!item.object || item.object>UINT32_MAX-51 || !read(item.object,h,sizeof h)) return false;
     const uint32_t vertices=h[6]&65535, triangles=h[6]>>16, indices=h[7]&65535;
@@ -237,14 +243,29 @@ template<class Read> bool readMesh(Read read,const fo2scene::Instance& item,
     mesh={vertices,triangles,h[4],h[7]>>16,h[8]&65535,h[8]>>16,0,0,id,item.world};
     mesh.strip=strip;
     mesh.uvOffset=uvOffset(h[3],mesh.stride);
-    auto copy=[&](uint32_t addr,size_t n,std::vector<uint8_t>& bytes) {
+    auto copy=[&](uint32_t addr,size_t n,std::vector<uint8_t>& bytes,bool index) {
         if (!addr || n>budget || n-1>UINT32_MAX-addr) return false;
         budget-=n;
+        if (reuse && reuse->streams && reuse->view) {
+            const void* data=reuse->view(addr,n);
+            if (!data) return false;
+            auto& pin=index ? reuse->index : reuse->vertex;
+            pin=reuse->streams->match(item.object,index,data,n);
+            if (pin) {
+                reuse->matched+=n;
+                if (auto* s=fo2render::geometryMetrics()) s->matched+=n;
+                return true;
+            }
+            bytes.assign(static_cast<const uint8_t*>(data),static_cast<const uint8_t*>(data)+n);
+            if (auto* s=fo2render::geometryMetrics()) s->mesh+=n;
+            return true;
+        }
+        if (auto* s=fo2render::geometryMetrics()) s->mesh+=n;
         bytes.resize(n);
         return read(addr,bytes.data(),n);
     };
     if (!h[9] || ((h[2]&0x4000) && h[11])) {
-        if (!copy(h[11],size_t(vertices)*mesh.stride,mesh.updatedVertices)) return false;
+        if (!copy(h[11],size_t(vertices)*mesh.stride,mesh.updatedVertices,false)) return false;
         mesh.base=0;
     } else {
         uint32_t v[10];
@@ -252,7 +273,7 @@ template<class Read> bool readMesh(Read read,const fo2scene::Instance& item,
         mesh.vb=v[9];
     }
     if (!h[10]) {
-        if (!copy(h[12],indices*2,mesh.updatedIndices)) return false;
+        if (!copy(h[12],indices*2,mesh.updatedIndices,true)) return false;
         mesh.start=0;
     } else if (h[10]>UINT32_MAX-31 || !read(h[10]+28,&mesh.ib,4) || !mesh.ib) return false;
     return true;

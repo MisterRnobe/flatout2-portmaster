@@ -141,6 +141,17 @@ def buffer_windows(text, pooled):
     return windows
 
 
+def geometry_windows(text):
+    previous = None
+    windows = []
+    for frame, racing, fields in re.findall(r'\[FO2 GEOMETRY\] frame=(\d+) racing=(\d) ([^\n]+)', text):
+        frame = int(frame)
+        if racing == '1' and previous == frame-120:
+            windows.append({k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', fields)})
+        previous = frame if racing == '1' else None
+    return windows
+
+
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, buffers=None,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
@@ -261,6 +272,16 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             print(f'{name}: {buffers} per frame ({frames_gpu} frames) buffers={creates:.2f} pages={pages:.2f} '
                   f'reused={reused:.2f} geometry={copied/1024:.2f} KiB hits={hits:.2f} saved={saved/1024:.2f} KiB',
                   flush=True)
+        cpu = geometry_windows(text)
+        keys = ('arena', 'mesh', 'matched', 'pose', 'strip', 'repair')
+        zeros = ('guestZero', 'storageZero', 'registryZero')
+        checks['CPU geometry counters'] = bool(cpu) and len(cpu) == len(windows_gpu) and all(
+            row.keys() >= set(keys + zeros) for row in cpu)
+        if checks['CPU geometry counters']:
+            def kib(key):
+                return sum(row[key] for row in cpu)/(120*len(cpu)*1024)
+            fields = ' '.join(f'{key}={kib(key):.2f}' for key in keys)
+            print(f'{name}: CPU geometry KiB/frame cleared={sum(map(kib, zeros)):.2f} {fields}', flush=True)
     if texture_memory:
         rows = re.findall(r'\[FO2 TEXMEM\] live=(\d+) peak=(\d+) raw=(\d+) rgba=(\d+) restored=(\d+) blocks=(\d+)', text)
         checks['texture counters'] = bool(rows) and int(rows[-1][1]) > 0
