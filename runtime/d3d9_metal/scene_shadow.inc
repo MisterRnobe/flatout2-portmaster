@@ -63,14 +63,17 @@ auto refreshSun=[&]()->bool {
         pass.depthAttachment.clearDepth=1;
         pass.depthAttachment.storeAction=MTLStoreActionStore;
         if (impl->inventory.enabled) impl->inventory.declare("sun",{},{impl->sunMap},{},FramePlan::Operation::Render,true);
-        auto shadowEncoder=[impl->command renderCommandEncoderWithDescriptor:pass];
-        if (!shadowEncoder) {
+        id<MTLRenderCommandEncoder> shadowEncoder=nil;
+        if (!impl->liveFrame.beginRender(impl->attachments("sun",pass),[&] {
+            shadowEncoder=[impl->command renderCommandEncoderWithDescriptor:pass];
+            return shadowEncoder!=nil;
+        })) {
             if (impl->inventory.enabled) impl->inventory.declarations.cancelStream();
             return false;
         }
         shadowEncoder.label=@"Native sun shadows";
-        impl->pendingGeometry={"sun",FramePlan::Operation::Render,false,{},{},{impl->frameImage(impl->sunMap)}};
         impl->inventory.render("sun",pass);
+        impl->inventory.tag("graph-stream");
         [shadowEncoder setRenderPipelineState:impl->sunPipeline];
         [shadowEncoder setDepthStencilState:impl->nativeDepth];
         [shadowEncoder setDepthBias:1 slopeScale:1.25f clamp:0];
@@ -136,9 +139,8 @@ auto refreshSun=[&]()->bool {
                     impl->drawBatch(shadowEncoder,geometry[i],key,batch,true);
             }
         }
-        [shadowEncoder endEncoding];
-        impl->frameUploads.publish(impl->liveFrame,impl->pendingGeometry.samples);
-        impl->liveFrame.seal(impl->pendingGeometry);
+        impl->frameUploads.publish(impl->liveFrame,impl->liveFrame.renderInputs());
+        impl->liveFrame.endRender([&]{[shadowEncoder endEncoding];});
         if (impl->inventory.enabled) impl->inventory.composition("graph-sun",{},impl->sunMap);
         return true;
     };

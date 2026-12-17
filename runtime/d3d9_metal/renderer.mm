@@ -505,59 +505,21 @@ struct Renderer::Impl {
         debugDepth->height=debugSource->height;debugDepth->depth=true;debugDepth->stencil=debugSource->stencil;
       }
       endPass();begin();
-      auto source=image(debugSource),target=image(debugDepth);
-      FramePlan::Description snapshot{"snapshot",FramePlan::Operation::Copy,false,{frameImage(source)},{},{frameImage(target)}};
-      if (inventory.enabled) inventory.declare("snapshot",{source},{target},{},FramePlan::Operation::Copy,true);
-      auto blit=[command blitCommandEncoder];
-      inventory.transfer("snapshot",source,target);
-      [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                 sourceSize:MTLSizeMake(debugSource->width,debugSource->height,1)
-                  toTexture:target destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
-      if(debugCaptureColor&&debugColorSource){
-        if(!debugScene||debugScene->width!=width||debugScene->height!=height){
-          debugScene=std::make_shared<Image>();debugScene->width=width;debugScene->height=height;
-          debugScene->rgba={Bytes(size_t(width)*height*4)};
-        }
-        auto src=image(debugColorSource),dst=image(debugScene);
-        snapshot.samples.push_back(frameImage(src));
-        snapshot.writes.push_back(frameImage(dst));
-        inventory.input(src);
-        inventory.output(dst);
-        inventory.sample(src);
-        inventory.write(dst);
-        [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                   sourceSize:MTLSizeMake(width,height,1) toTexture:dst
-             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+      std::vector<TexturePair> images{{image(debugSource),image(debugDepth)}};
+      if (debugCaptureColor && debugColorSource) {
+        if (!debugScene || debugScene->width!=width || debugScene->height!=height) debugScene=colorImage();
+        images.emplace_back(image(debugColorSource),image(debugScene));
       }
       vehicleSelected=vehicleWritten;
-      if(vehicleWritten){
-        if(!vehicleSaved||vehicleSaved->width!=width||vehicleSaved->height!=height)vehicleSaved=colorImage();
-        auto src=image(vehicleLive),dst=image(vehicleSaved);
-        snapshot.samples.push_back(frameImage(src));
-        snapshot.writes.push_back(frameImage(dst));
-        inventory.input(src);
-        inventory.output(dst);
-        inventory.sample(src);
-        inventory.write(dst);
-        [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                   sourceSize:MTLSizeMake(width,height,1) toTexture:dst
-             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+      if (vehicleWritten) {
+        if (!vehicleSaved || vehicleSaved->width!=width || vehicleSaved->height!=height) vehicleSaved=colorImage();
+        images.emplace_back(image(vehicleLive),image(vehicleSaved));
       }
-      if(debugCaptureMaterials&&materialLive){
-        if(!materialSaved||materialSaved->width!=width||materialSaved->height!=height)materialSaved=colorImage();
-        auto src=image(materialLive),dst=image(materialSaved);
-        snapshot.samples.push_back(frameImage(src));
-        snapshot.writes.push_back(frameImage(dst));
-        inventory.input(src);
-        inventory.output(dst);
-        inventory.sample(src);
-        inventory.write(dst);
-        [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                   sourceSize:MTLSizeMake(width,height,1) toTexture:dst
-             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+      if (debugCaptureMaterials && materialLive) {
+        if (!materialSaved || materialSaved->width!=width || materialSaved->height!=height) materialSaved=colorImage();
+        images.emplace_back(image(materialLive),image(materialSaved));
       }
-      [blit endEncoding];
-      liveFrame.seal(snapshot);
+      copyImages("snapshot",images,"graph-snapshot",FramePlan::Lifetime::Imported);
       bestWeight=pendingWeight;selectedColorSource=debugColorSource;selectedDepthSource=debugSource;selectedProjection=pendingProjection;selectedShift=pendingShift;debugValid=true;
       selectedWaterTrace=rtWaterOn&&waterTraceRequested.load()?waterTraceScene.copyDisplayFrame(frames,selectedColorSource,selectedDepthSource,selectedProjection.values):std::nullopt;
     }
@@ -724,7 +686,7 @@ struct Renderer::Impl {
         page->buffer.label = @"FlatOut 2 frame uploads";
         if (measureBuffers) ++uploads.pages;
       }
-      if (!presenting) frameUploads.checkout(bufferKey(page->buffer));
+      if (!liveFrame.inPresentation()) frameUploads.checkout(bufferKey(page->buffer));
       if (inventory.enabled) inventory.checkout(page->buffer);
       page->used = 0;
       uniformPages.push_back(page);
@@ -798,8 +760,7 @@ struct Renderer::Impl {
 #include "vehicle_body.inc"
   void endPass(bool resumeLayer=false) {
     if (encoder) {
-      [encoder endEncoding];
-      sealGeometry();
+      finishGeometry();
       bindings={};
       if (hdrOutput && !resumeLayer) {resolveLayer();unifiedActive=false;}
       encoder = nil;
@@ -823,8 +784,11 @@ struct Renderer::Impl {
     if (!command)
       return;
     endPass();
-    if (!presenting) liveFrame.seal({wait ? "wait" : "submit",
-        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit,true});
+    if (liveFrame.inPresentation()) commitCommands(wait);
+    else liveFrame.issue({wait ? "wait" : "submit",
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit,true},[&]{commitCommands(wait);});
+  }
+  void commitCommands(bool wait) {
     id<MTLCommandBuffer> submitted = command;
     if (inventory.enabled) inventory.declare(wait ? "wait" : "submit",{},{},{},
         wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
@@ -991,22 +955,32 @@ struct Renderer::Impl {
                   format==Image::Blocks::ASTC4x4 ? "ASTC" : "BC",unsigned(target.pixelFormat),mip,blocks.size());
           }
         };
-        if (presenting) upload();
+        if (liveFrame.inPresentation()) upload();
         else liveFrame.deferTexture(frameImage(target,FramePlan::Lifetime::Transient),std::move(upload));
       } else if (!image->depth) {
-        bool uploaded=false;
-        for (uint32_t face=0;face<image->faces;++face)
-          for (uint32_t mip=0;mip<image->levels;++mip) {
-            size_t i=face*image->levels+mip;
-            uint32_t w=std::max(1u,image->width>>mip),h=std::max(1u,image->height>>mip);
-            if (i>=image->rgba.size() || image->rgba[i].size()<size_t(w)*h*4) continue;
-            uploaded=true;
-            [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip slice:face
-                          withBytes:image->rgba[i].data() bytesPerRow:w*4 bytesPerImage:w*h*4];
+        auto upload=[&] {
+          for (uint32_t face=0;face<image->faces;++face)
+            for (uint32_t mip=0;mip<image->levels;++mip) {
+              size_t i=face*image->levels+mip;
+              uint32_t w=std::max(1u,image->width>>mip),h=std::max(1u,image->height>>mip);
+              if (i>=image->rgba.size() || image->rgba[i].size()<size_t(w)*h*4) continue;
+              [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip slice:face
+                            withBytes:image->rgba[i].data() bytesPerRow:w*4 bytesPerImage:w*h*4];
+            }
+        };
+        bool populated=false;
+        for (size_t i=0;i<image->rgba.size() && i<size_t(image->faces)*image->levels;++i) {
+          auto mip=i%image->levels;
+          if (image->rgba[i].size()>=size_t(std::max(1u,image->width>>mip))*std::max(1u,image->height>>mip)*4) {
+            populated=true;
+            break;
           }
-        if (uploaded && !presenting)
-          liveFrame.seal({"texture-upload",FramePlan::Operation::Upload,false,{},{},
-                          {frameImage(p->value,FramePlan::Lifetime::Transient)}});
+        }
+        if (populated) {
+          if (liveFrame.inPresentation()) upload();
+          else liveFrame.issue({"texture-upload",FramePlan::Operation::Upload,false,{},{},
+                                {frameImage(p->value,FramePlan::Lifetime::Transient)}},upload);
+        }
       }
       p->srgb = nil;
       p->version = image->version;
@@ -1210,7 +1184,7 @@ struct Renderer::Impl {
     return state;
   }
   id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, id<MTLTexture> depth,
-                                   bool stencil, id<MTLTexture> material=nil, bool clearColor=false,id<MTLTexture> vehicle=nil,bool sampleDepth=false) {
+                                   bool stencil, id<MTLTexture> material=nil, bool clearColor=false,id<MTLTexture> vehicle=nil,bool sampleDepth=false,bool copying=false) {
     begin();
     using Targets=GeometryGraph::Targets<id<MTLTexture>>;
     using Transition=GeometryGraph::Transition;
@@ -1266,10 +1240,15 @@ struct Renderer::Impl {
         p.stencilAttachment.storeAction = MTLStoreActionStore;
       }
     }
-    if (!presenting)
-      pendingGeometry=attachments(sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw",p);
-    encoder = [command renderCommandEncoderWithDescriptor:p];
-    inventory.render(sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw",p);
+    const char* name=sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw";
+    auto open=[&] {
+      encoder=[command renderCommandEncoderWithDescriptor:p];
+      return encoder!=nil;
+    };
+    if (!(liveFrame.inPresentation() ? open() : liveFrame.beginRender(attachments(copying ? "surface-copy" : name,p),open)))
+      throw error("Failed to open render encoder");
+    inventory.render(name,p);
+    if (!liveFrame.inPresentation()) inventory.tag("graph-stream");
     passColor = color;
     passMaterial = material;
     passVehicle = vehicle;
@@ -1300,9 +1279,8 @@ struct Renderer::Impl {
         throw error("Blit pipeline", e);
       blitPipelines[key] = pipeline;
     }
-    auto encoder = pass(target, nil, false, nil, clearOutside);
-    if (!presenting) {
-      pendingGeometry.name="surface-copy";
+    auto encoder = pass(target,nil,false,nil,clearOutside,nil,false,true);
+    if (!liveFrame.inPresentation()) {
       // A filtered or partial rectangle is a render pass and preserves the target.
       sampleGeometry(source);
       inventory.tag("graph-copy");
@@ -1479,10 +1457,13 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
       bool loadDepth=!(flags & 2) || (depth && depth->stencil && !(flags & 4));
       impl->inventory.declare("clear",{},{c,zTarget},{flags & 1 ? nil : c,loadDepth ? zTarget : nil});
     }
-    auto e = [impl->command renderCommandEncoderWithDescriptor:p];
-    if (!impl->presenting) impl->liveFrame.seal(impl->attachments("clear",p));
-    impl->inventory.render("clear",p);
-    [e endEncoding];
+    auto clearTarget=[&] {
+      auto e=[impl->command renderCommandEncoderWithDescriptor:p];
+      impl->inventory.render("clear",p);
+      [e endEncoding];
+    };
+    if (impl->liveFrame.inPresentation()) clearTarget();
+    else impl->liveFrame.issue(impl->attachments("clear",p),clearTarget);
   }
 }
 void Renderer::validateShader(const std::shared_ptr<Shader> &s) {
@@ -1819,17 +1800,7 @@ void Renderer::draw(const Draw &input) {
       auto copyWater=[&](const char* name,const auto& source,const auto& destination) {
         impl->endPass();
         impl->begin();
-        auto src=impl->image(source),dst=impl->image(destination);
-        impl->liveFrame.seal({name,FramePlan::Operation::Copy,false,
-                              {impl->frameImage(src)},{},{impl->frameImage(dst,FramePlan::Lifetime::Transient)}});
-        if (impl->inventory.enabled) impl->inventory.declare(name,{src},{dst},{},FramePlan::Operation::Copy);
-        auto blit=[impl->command blitCommandEncoder];
-        impl->inventory.transfer(name,src,dst);
-        impl->inventory.tag("graph-water-copy");
-        [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-             sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:dst
-             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
-        [blit endEncoding];
+        impl->copyImages(name,{{impl->image(source),impl->image(destination)}},"graph-water-copy");
       };
       auto replay=[&] {
         Draw surface=input;surface.scheduledEffect=false;surface.color=layer.normals;surface.depth=layer.depth;
@@ -2209,14 +2180,15 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
     Bytes data(size_t(image->width) * image->height * 4);
     if (impl->inventory.enabled) impl->inventory.declare("readback",{texture},{},{},FramePlan::Operation::Readback);
     impl->inventory.transfer("readback",texture,nil,FramePlan::Operation::Readback);
-    if (!impl->presenting) {
-      impl->liveFrame.seal({"readback",FramePlan::Operation::Readback,true,{impl->frameImage(texture)}});
+    auto readPixels=[&] {
+      [texture getBytes:data.data() bytesPerRow:image->width * 4
+              fromRegion:MTLRegionMake2D(0,0,image->width,image->height) mipmapLevel:0];
+    };
+    if (impl->liveFrame.inPresentation()) readPixels();
+    else {
+      impl->liveFrame.issue({"readback",FramePlan::Operation::Readback,true,{impl->frameImage(texture)}},readPixels);
       impl->inventory.tag("graph-readback");
     }
-    [texture getBytes:data.data()
-          bytesPerRow:image->width * 4
-           fromRegion:MTLRegionMake2D(0, 0, image->width, image->height)
-          mipmapLevel:0];
     return data;
   }
 }
@@ -2290,7 +2262,7 @@ void Renderer::traceReflections(const std::shared_ptr<Image>& base,bool mask,Dra
   auto water=impl->selectedWater();
   auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
   const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
-  if(!impl->presenting && impl->ssrHalf && impl->sharedFrameImage(impl->image(impl->ssrHalf))) impl->ssrHalf.reset();
+  if(!impl->liveFrame.inPresentation() && impl->ssrHalf && impl->sharedFrameImage(impl->image(impl->ssrHalf))) impl->ssrHalf.reset();
   if(!impl->ssrHalf||impl->ssrHalf->width!=w||impl->ssrHalf->height!=h)impl->ssrHalf=makeImage(w,h);
   if(!impl->debugOutput||impl->debugOutput->width!=impl->width||impl->debugOutput->height!=impl->height)impl->debugOutput=makeImage(impl->width,impl->height);
   if(!impl->ssrPS){
@@ -2777,7 +2749,6 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
       if (draw.detail) cubeInputs.push_back(impl->frameImage(draw.detail));
     }
   }
-  impl->presenting=true;
   impl->liveFrame.execute(PresentationGraph::get(route,bool(capture),cube,layer),bind,[&](Step step,const FramePlan::Pass& pass) {
     auto selected=[&]() -> const std::shared_ptr<Image>& {
       return pass.reads.front().version.resource==PresentationGraph::View ? view : base;

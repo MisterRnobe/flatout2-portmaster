@@ -1002,3 +1002,49 @@ run timed out on the tutorial screen and is excluded. Its standalone
 repeat passed on 1,070 race frames. Standard and SSR Metal checks, CPU
 memory checks and the sanitized frame graph test passed. Of 169 tests,
 168 passed and one lacked a real capture pair.
+
+## 17.22 Frame dispatch and encoder ownership
+
+The live graph owns dispatch for the main frame. The former public
+`seal` path and the scheduler that ignored a prefix of the plan have
+been removed. The independent verification traversal always sees the
+complete plan. Each live node belongs to one of four categories.
+
+| Counter | What completes the node |
+|---|---|
+| `direct` | A scheduled callback for a single pass or publication of CPU buffer writes |
+| `streams` | Closing a graph-owned render encoder after all bindings are known |
+| `segments` | Post-processing or presentation callbacks on the frame timeline |
+| `deferred` | An owned immutable texture upload |
+
+A render stream fixes its attachments before Metal opens the encoder.
+A failed open publishes no versions. Material and geometry reads arrive
+during drawing. The graph checks the final inputs and runs required
+uploads before closing the encoder. Only uploads to fresh independent
+storage may enter the graph while a stream is open. Submissions,
+readbacks, another render stream and nested graph dispatch are rejected.
+The presentation scope follows the scheduled segment ending in Present
+and clears automatically on exit. Resource binding can itself publish
+uploads, so segment indices are assigned after binding.
+
+Depth, color, vehicle and material snapshots now declare all participating
+textures before opening a single blit encoder. Water, atmosphere and
+pre-HUD copies use the same path. The audit compares the number of
+streamed passes against the Metal inventory, checks snapshot coverage
+and requires the four counters to sum to the number of live nodes.
+
+The graph controls pass boundaries. Draws inside a shared encoder still
+follow their original blending order. CPU buffer writes are published
+when their bindings are known. Work internal to a presentation callback,
+diagnostic captures and private ray tracing operations is not split into
+independently schedulable commands.
+
+Seven muted macOS runs covered 11,013 frames including 6,623 race frames.
+All 399,947 nodes were accounted for across 123,436 streamed passes,
+194,065 single passes, 81,822 segment steps and 624 deferred texture
+uploads. The audit verified 3,737,750 dependencies. Rocket cube and
+Impact TAA used the minimum 1,024-entry FIFO. There were no strict
+rejections. Standard and SSR Metal checks, memory checks and the frame
+graph test with ASan and UBSan passed. Of 170 tests, 169 passed and
+one lacked a real capture pair. No iOS builds or FPS measurements were
+made.

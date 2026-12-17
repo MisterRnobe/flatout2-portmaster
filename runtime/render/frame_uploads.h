@@ -58,7 +58,7 @@ public:
     }
     void publish(LiveFrameGraph& graph,std::vector<Id>& samples) {
         if (!writes.empty()) {
-            graph.seal({"cpu-upload",FramePlan::Operation::Upload,false,{},{},std::move(writes)});
+            graph.issue({"cpu-upload",FramePlan::Operation::Upload,false,{},{},std::move(writes)},[]{});
             writes.clear();
         }
         samples.insert(samples.end(),inputs.begin(),inputs.end());

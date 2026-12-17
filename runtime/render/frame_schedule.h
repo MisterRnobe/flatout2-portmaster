@@ -9,28 +9,26 @@ struct FrameSchedule {
     using Id=FramePlan::Id;
     std::vector<std::vector<Id>> waves;
 
-    // Earlier submissions have already finished encoding. Only dependencies
-    // inside the newly available interval can restrict its waves.
-    static FrameSchedule build(const FramePlan& plan,Id first=0) {
+    // Independent traversal for complete plans, including the live timeline audit.
+    static FrameSchedule build(const FramePlan& plan) {
         const auto& passes=plan.passes();
-        if (first>passes.size()) throw std::out_of_range("Invalid schedule boundary");
-        const auto count=passes.size()-first;
+        const auto count=passes.size();
         std::vector<std::vector<Id>> successors(count);
         std::vector<size_t> incoming(count);
         auto link=[&](Id from,Id to) {
-            successors[from-first].push_back(to);
-            ++incoming[to-first];
+            successors[from].push_back(to);
+            ++incoming[to];
         };
         // Parallel edges (e.g. simultaneous RAW and WAW) each contribute
         // one incoming count and one release. Imports are already available.
         for (const auto& edge:plan.edges())
-            if (edge.source!=FramePlan::external && edge.source>=first) link(edge.source,edge.destination);
+            if (edge.source!=FramePlan::external) link(edge.source,edge.destination);
 
         // A visible effect drains the preceding interval and gates the next.
         // Include consecutive effects even if neither touches a resource.
-        Id start=first;
-        for (Id i=first;i<passes.size();++i) {
-            if (start>first) link(start-1,i);
+        Id start=0;
+        for (Id i=0;i<passes.size();++i) {
+            if (start>0) link(start-1,i);
             if (!passes[i].sideEffect) continue;
             for (Id j=start;j<i;++j) link(j,i);
             start=i+1;
@@ -39,7 +37,7 @@ struct FrameSchedule {
         FrameSchedule result;
         std::vector<Id> ready;
         for (Id i=0;i<incoming.size();++i)
-            if (!incoming[i]) ready.push_back(first+i);
+            if (!incoming[i]) ready.push_back(i);
         size_t remaining=count;
         while (!ready.empty()) {
             std::sort(ready.begin(),ready.end());
@@ -47,8 +45,8 @@ struct FrameSchedule {
             result.waves.emplace_back();
             result.waves.back().swap(ready);
             for (auto src:result.waves.back())
-                for (auto dst:successors[src-first])
-                    if (!--incoming[dst-first]) ready.push_back(dst);
+                for (auto dst:successors[src])
+                    if (!--incoming[dst]) ready.push_back(dst);
         }
         if (remaining) throw std::logic_error("Cycle in frame schedule");
         return result;

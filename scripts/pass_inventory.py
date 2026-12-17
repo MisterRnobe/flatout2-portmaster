@@ -359,7 +359,8 @@ def verify_live_graph(lines):
     pattern = re.compile(r'\[FO2 LIVE GRAPH\] frame=(\d+) race=([01]) nodes=(\d+) edges=(\d+) '
                          r'scene=(\d+) overlay=(\d+) shadows=(\d+)(?: transfers=(\d+))?'
                          r'(?: buffers=(\d+) textures=(\d+) copies=(\d+) reads=(\d+) replay=(\d+))?'
-                         r'(?: waves=(\d+) encoded=(\d+) width=(\d+) moved=(\d+) deferred=(\d+))?\s*$')
+                         r'(?: waves=(\d+) encoded=(\d+) width=(\d+) moved=(\d+) deferred=(\d+))?'
+                         r'(?: streams=(\d+) direct=(\d+) segments=(\d+))?\s*$')
     expected = {}
     totals = Counter()
     for line in lines:
@@ -375,14 +376,22 @@ def verify_live_graph(lines):
                                sum('graph-copy' in e.tags for e in events),
                                sum('graph-readback' in e.tags for e in events),
                                sum(len(ids) for e in events if e.name in ('hdr', 'water-depth', 'sun')
-                                   for _, ids in e.pages.values()))
+                                   for _, ids in e.pages.values()),
+                               sum('graph-stream' in e.tags for e in events),
+                               all(('graph-stream' in e.tags or e.name not in ('sun', 'hdr', 'water-depth'))
+                                   and (('graph-snapshot' in e.tags) == (e.name == 'snapshot')) for e in events))
         if '[FO2 LIVE GRAPH]' not in line:
             continue
         match = pattern.search(line)
         if not match:
             raise ValueError('Malformed live frame graph')
         (frame, race, nodes, edges, scene, overlay, shadows, transfers,
-         buffers, textures, copies, reads, replay, waves, encoded, width, moved, deferred) = map(int, match.groups("0"))
+         buffers, textures, copies, reads, replay, waves, encoded, width, moved, deferred,
+         streams, direct, segments) = map(int, match.groups("0"))
+        if match.group(19) is not None:
+            if not segments or streams + direct + segments + deferred != nodes:
+                raise ValueError(f'Unaccounted frame pass at frame {frame}')
+            totals.update(dispatched_frames=1, streams=streams, direct=direct, segments=segments)
         if match.group(14) is not None:
             if not (1 <= waves <= encoded <= nodes and 1 <= width <= nodes and
                     waves * width >= nodes and moved <= nodes and moved != 1 and deferred <= nodes):
@@ -393,6 +402,8 @@ def verify_live_graph(lines):
         required = expected.pop(frame, None)
         if not required or race != required[0] or nodes < 2 or not edges:
             raise ValueError(f'Unexpected live graph at frame {frame}')
+        if match.group(19) is not None and (streams != required[7] or not required[8]):
+            raise ValueError(f'Encoder dispatch mismatch at frame {frame}')
         if (required[1] and not scene) or (required[2] and not shadows) or (required[3] and not overlay):
             raise ValueError(f'Missing scene dependencies at frame {frame}')
         # Older captures lack transfer counters. New captures must represent

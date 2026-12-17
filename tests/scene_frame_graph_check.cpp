@@ -75,9 +75,9 @@ static void checkLiveFrame() {
     LiveFrameGraph frame;
     auto hdr=frame.image(),depth=frame.image(),output=frame.image(),atlas=frame.image();
     auto cube=frame.image(FramePlan::Lifetime::History);
-    frame.seal({"sun",Op::Render,false,{},{},{atlas}});
-    frame.seal({"hdr",Op::Render,false,{atlas,cube},{depth},{hdr,depth}});
-    frame.seal({"water-depth",Op::Render,false,{depth},{hdr},{hdr}});
+    frame.issue({"sun",Op::Render,false,{},{},{atlas}},[]{});
+    frame.issue({"hdr",Op::Render,false,{atlas,cube},{depth},{hdr,depth}},[]{});
+    frame.issue({"water-depth",Op::Render,false,{depth},{hdr},{hdr}},[]{});
     auto bind=[&](FramePlan::Id slot,const FramePlan::Resource&)->FramePlan::Id {
         if (slot==P::Scene) return hdr;
         if (slot==P::Depth) return depth;
@@ -89,7 +89,7 @@ static void checkLiveFrame() {
     frame.execute(post,bind,[&](P::Step,const auto& pass){executed.push_back(pass.name);});
     assert(executed.size()==post.description().passes().size());
     assert(executed.front()=="camera-motion" && executed.back()=="SMAA neighbourhood blend");
-    frame.seal({"hud",Op::Render,false,{},{output},{output}});
+    frame.issue({"hud",Op::Render,false,{},{output},{output}},[]{});
     auto& show=D::get(D::Route::Base,true,true);
     frame.execute(show,[&](FramePlan::Id slot,const FramePlan::Resource&)->FramePlan::Id {
         if (slot==D::Base) return output;
@@ -108,7 +108,7 @@ static void checkLiveFrame() {
     assert(has("hdr","cube-face",FramePlan::Hazard::WAR));
     assert(has("overlay","screenshot") && has("overlay","display"));
     assert(executed.back()=="display");
-    assert(FrameSchedule::build(plan,plan.passes().size()).waves.empty());
+    assert(FrameSchedule::build(plan).waves==frame.schedule().waves);
     bool rejected=false;
     try {
         LiveFrameGraph invalid;
@@ -125,15 +125,15 @@ static void checkFrameStorage() {
     LiveFrameGraph frame;
     auto hdr=frame.sharedImage(1),weights=frame.sharedImage(1),scratch=frame.sharedImage(1);
     auto reflection=frame.sharedImage(1),color=frame.image(),depth=frame.image();
-    frame.seal({"seed",Op::Render,false,{color},{},{hdr}});
-    frame.seal({"hdr",Op::Render,false,{},{hdr},{hdr}});
+    frame.issue({"seed",Op::Render,false,{color},{},{hdr}},[]{});
+    frame.issue({"hdr",Op::Render,false,{},{hdr},{hdr}},[]{});
     frame.execute(P(false,true,P::Route::Spatial,false),[&](auto slot,auto) {
         return slot==P::Scene ? hdr : slot==P::Depth ? depth : slot==P::Output ? color :
                slot==P::WeightMap ? weights : 0u;
     },[](auto,auto&){});
     assert(frame.storageTransfers()==1);
-    frame.seal({"copy",Op::Copy,false,{color},{},{scratch}});
-    frame.seal({"lighting",Op::Render,false,{scratch,depth},{},{color}});
+    frame.issue({"copy",Op::Copy,false,{color},{},{scratch}},[]{});
+    frame.issue({"lighting",Op::Render,false,{scratch,depth},{},{color}},[]{});
     frame.execute(D::get(D::Route::Reflections,true),[&](auto slot,auto) {
         return slot==D::Reflected ? reflection : slot==D::Depth ? depth : slot==D::View ? 0u : color;
     },[](auto,auto&){});
@@ -143,12 +143,12 @@ static void checkFrameStorage() {
     for (bool load:{false,true}) {
         auto stale=frame;
         try {
-            if (load) stale.seal({"load",Op::Render,false,{},{hdr},{hdr}});
-            else stale.seal({"sample",Op::Render,false,{weights}});
+            if (load) stale.issue({"load",Op::Render,false,{},{hdr},{hdr}},[]{});
+            else stale.issue({"sample",Op::Render,false,{weights}},[]{});
             assert(false);
         } catch (const std::logic_error&) {}
     }
-    frame.seal({"clear",Op::Render,false,{},{},{hdr}});
+    frame.issue({"clear",Op::Render,false,{},{},{hdr}},[]{});
     assert(frame.storageTransfers()==4);
     frame.verify();
     // Two independent writes in a single ready wave cannot share storage.
@@ -275,6 +275,54 @@ static void checkPlacement() {
     catch (const std::invalid_argument&) {}
 }
 
+static void checkDispatch() {
+    using namespace fo2render;
+    using Op=FramePlan::Operation;
+    using Life=FramePlan::Lifetime;
+    LiveFrameGraph graph;
+    auto color=graph.image(Life::Transient),texture=graph.image(Life::Transient);
+    FramePlan::Description pass{"geometry",Op::Render,false,{},{},{color}};
+    auto rejected=[](auto run) {
+        try { run();assert(false); } catch (const std::logic_error&) {}
+    };
+    rejected([&]{graph.endRender([]{assert(false);});});
+    assert(!graph.beginRender(pass,[]{return false;}));
+    assert(graph.description().passes().empty());
+    rejected([&]{graph.beginRender({"invalid",Op::Render,false,{},{color},{color}},[]{assert(false);return true;});});
+    assert(graph.beginRender(pass,[]{return true;}));
+    rejected([&]{graph.verify();});
+    rejected([&]{graph.beginRender(pass,[]{assert(false);return true;});});
+    rejected([&]{graph.issue({"wait",Op::Wait},[]{assert(false);});});
+    rejected([&]{graph.issue({"upload",Op::Upload,false,{},{},{color}},[]{assert(false);});});
+    bool ready=false,closed=false;
+    graph.deferTexture(texture,[&]{ready=true;});
+    graph.renderInputs().push_back(texture);
+    graph.endRender([&]{assert(ready);closed=true;});
+    graph.issue({"read",Op::Readback,false,{color}},[&]{assert(closed);});
+    using D=PresentationGraph;
+    graph.execute(D::get(D::Route::Base,false),[&](auto,auto){return color;},
+        [&](auto,const auto&) {
+            assert(graph.inPresentation());
+            rejected([&]{graph.issue({"extra",Op::Submit},[]{assert(false);});});
+        });
+    assert(!graph.inPresentation() && graph.streamedPasses()==1 && graph.directPasses()==1);
+    assert(graph.segmentPasses()==2 && graph.completedUploads()==1);
+    graph.verify();
+
+    LiveFrameGraph lazy;
+    unsigned encoded=0;
+    lazy.execute(D::get(D::Route::Base,false),[&](auto,auto) {
+        auto slot=lazy.image(Life::Transient);
+        lazy.issue({"texture-upload",Op::Upload,false,{},{},{slot}},[&]{++encoded;});
+        return slot;
+    },[&](D::Step step,const auto&) {
+        assert(encoded==(step==D::Step::Overlay ? 1u : 2u));
+        ++encoded;
+    });
+    assert(encoded==3 && lazy.directPasses()==1 && lazy.segmentPasses()==2);
+    lazy.verify();
+}
+
 static void checkWholeFrame() {
     using namespace fo2render;
     using P=PostGraph;
@@ -284,8 +332,8 @@ static void checkWholeFrame() {
     auto color=frame.image(Life::Transient),depth=frame.image(),output=frame.image();
     bool ready=false;
     frame.deferTexture(color,[&]{assert(!ready);ready=true;});
-    frame.seal({"depth clear",Op::Render,false,{},{},{depth}});
-    frame.seal({"depth draw",Op::Render,false,{},{depth},{depth}});
+    frame.issue({"depth clear",Op::Render,false,{},{},{depth}},[]{});
+    frame.issue({"depth draw",Op::Render,false,{},{depth},{depth}},[]{});
     assert(!ready);
     try { frame.deferTexture(color,[]{}); assert(false); }
     catch (const std::invalid_argument&) {}
@@ -302,11 +350,11 @@ static void checkWholeFrame() {
 
     LiveFrameGraph heap;
     auto a=heap.sharedImage(1),b=heap.sharedImage(1),other=heap.image();
-    heap.seal({"init",Op::Render,false,{},{},{a}});
-    heap.seal({"dependency",Op::Render,false,{a},{},{other}});
-    heap.seal({"long reader",Op::Render,false,{a,other}});
-    heap.seal({"short reader",Op::Render,false,{a}});
-    heap.seal({"reuse",Op::Render,false,{},{},{b}});
+    heap.issue({"init",Op::Render,false,{},{},{a}},[]{});
+    heap.issue({"dependency",Op::Render,false,{a},{},{other}},[]{});
+    heap.issue({"long reader",Op::Render,false,{a,other}},[]{});
+    heap.issue({"short reader",Op::Render,false,{a}},[]{});
+    heap.issue({"reuse",Op::Render,false,{},{},{b}},[]{});
     assert(heap.schedule().waves.size()==4 && heap.schedule().waves.back().front()==4);
     heap.verify();
 
@@ -317,7 +365,7 @@ static void checkWholeFrame() {
         queue.deferTexture(texture,[&]{++runs;});
         FramePlan::Description stop{"stop",op};
         if (op==Op::Render) stop.samples.push_back(texture);
-        queue.seal(stop);
+        queue.issue(stop,[]{});
         assert(runs==1);
         queue.flushUploads();
         assert(runs==1);
@@ -343,7 +391,7 @@ static void checkUploads() {
     FramePlan::Description draw{"draw"};
     uploads.publish(graph,draw.samples);
     assert(draw.samples.size()==3);
-    graph.seal(draw);
+    graph.issue(draw,[]{});
     assert(graph.description().passes()[0].writes.size()==2);
     assert(graph.description().resources()[imported-1].lifetime==FramePlan::Lifetime::Imported);
 
@@ -352,9 +400,9 @@ static void checkUploads() {
     assert(resident==uploads.bind(graph,2,4));
     FramePlan::Description replay{"replay"};
     uploads.publish(graph,replay.samples);
-    graph.seal(replay);
+    graph.issue(replay,[]{});
     assert(graph.description().passes()[2].writes.size()==1);
-    graph.seal({"wait",Op::Wait});
+    graph.issue({"wait",Op::Wait},[]{});
     uploads.checkout(1);
     uploads.append(1,0,32,512);
     assert(first!=uploads.bind(graph,1,0));
@@ -362,12 +410,12 @@ static void checkUploads() {
     assert(resident!=uploads.bind(graph,2,0));
     FramePlan::Description next{"next"};
     uploads.publish(graph,next.samples);
-    graph.seal(next);
+    graph.issue(next,[]{});
 
     auto texture=graph.image(FramePlan::Lifetime::Transient),target=graph.image();
-    graph.seal({"texture-upload",Op::Upload,false,{},{},{texture}});
-    graph.seal({"surface-copy",Op::Render,false,{texture},{target},{target}});
-    graph.seal({"readback",Op::Readback,false,{target}});
+    graph.issue({"texture-upload",Op::Upload,false,{},{},{texture}},[]{});
+    graph.issue({"surface-copy",Op::Render,false,{texture},{target},{target}},[]{});
+    graph.issue({"readback",Op::Readback,false,{target}},[]{});
     graph.verify();
     const auto& passes=graph.description().passes();
     assert(passes.back().sideEffect && passes.back().reads.front().version.number==1);
@@ -375,6 +423,7 @@ static void checkUploads() {
 }
 
 int main() {
+    checkDispatch();
     checkWholeFrame();
     checkUploads();
     checkFrameStorage();

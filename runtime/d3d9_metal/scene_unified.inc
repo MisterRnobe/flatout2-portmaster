@@ -30,16 +30,17 @@ bool seedScene(id<MTLTexture> output) {
     p.colorAttachments[0].texture=hdrLayer;
     p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
-    liveFrame.seal({"background",FramePlan::Operation::Render,false,{frameImage(output)},{},{frameImage(hdrLayer)}});
-    if (inventory.enabled) inventory.declare("background",{output},{hdrLayer});
-    auto e=[command renderCommandEncoderWithDescriptor:p];
-    e.label=@"Decode scene background";
-    inventory.render("background",p);
-    inventory.sample(output);
-    [e setRenderPipelineState:seedPipeline];
-    [e setFragmentTexture:output atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [e endEncoding];
+    liveFrame.issue({"background",FramePlan::Operation::Render,false,{frameImage(output)},{},{frameImage(hdrLayer)}},[&] {
+        if (inventory.enabled) inventory.declare("background",{output},{hdrLayer});
+        auto e=[command renderCommandEncoderWithDescriptor:p];
+        e.label=@"Decode scene background";
+        inventory.render("background",p);
+        inventory.sample(output);
+        [e setRenderPipelineState:seedPipeline];
+        [e setFragmentTexture:output atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [e endEncoding];
+    });
     ++passes;
     ++seeds;
     return true;

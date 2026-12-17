@@ -8,15 +8,15 @@ static uintptr_t bufferKey(id<MTLBuffer> buffer) {
     return uintptr_t((__bridge void*)buffer);
 }
 void copiedBuffer(id<MTLBuffer> buffer) {
-    if (buffer && !presenting) frameUploads.copied(bufferKey(buffer));
+    if (buffer && !liveFrame.inPresentation()) frameUploads.copied(bufferKey(buffer));
     inventory.copied(buffer);
 }
 void copiedSlice(id<MTLBuffer> buffer,size_t offset,size_t size) {
-    if (!presenting) frameUploads.append(bufferKey(buffer),offset,size,buffer.length);
+    if (!liveFrame.inPresentation()) frameUploads.append(bufferKey(buffer),offset,size,buffer.length);
     inventory.copiedRange(buffer,offset,size);
 }
 void bindBuffer(id<MTLBuffer> buffer,size_t offset,const char* role,size_t length=1) {
-    if (buffer && !presenting) frameUploads.bind(liveFrame,bufferKey(buffer),offset,length);
+    if (buffer && !liveFrame.inPresentation()) frameUploads.bind(liveFrame,bufferKey(buffer),offset,length);
     inventory.bind(buffer,offset,role,length);
 }
 template<class Range>
@@ -27,8 +27,7 @@ void replayInputs(const Range& draws,std::vector<FramePlan::Id>& inputs) {
     }
     frameUploads.publish(liveFrame,inputs);
 }
-bool presenting=false,frameSun=false,frameProbe=false;
-FramePlan::Description pendingGeometry;
+bool frameSun=false,frameProbe=false;
 
 FramePlan::Id frameImage(id<MTLTexture> texture,FramePlan::Lifetime life=FramePlan::Lifetime::Imported) {
     if (!texture) return 0;
@@ -62,21 +61,56 @@ FramePlan::Description attachments(const char* name,MTLRenderPassDescriptor* p) 
 void sampleGeometry(id<MTLTexture> texture) {
     if (!texture) return;
     auto id=frameImage(texture,texture==trackCube ? FramePlan::Lifetime::History : FramePlan::Lifetime::Imported);
-    auto& reads=pendingGeometry.samples;
+    auto& reads=liveFrame.renderInputs();
     if (std::find(reads.begin(),reads.end(),id)==reads.end()) reads.push_back(id);
 }
 
 // One node per shared encoder. All draws have arrived by this point,
 // including alpha draws, HUD and material packets sharing its targets.
-void sealGeometry() {
-    if (presenting) return;
-    auto& desc=pendingGeometry;
-    if (passSamplesDepth) desc.samples.push_back(frameImage(passDepth));
-    if (frameSun) desc.samples.push_back(frameImage(sunMap));
-    if (frameProbe) desc.samples.push_back(frameImage(trackCube,FramePlan::Lifetime::History));
-    frameUploads.publish(liveFrame,desc.samples);
-    liveFrame.seal(desc);
+void finishGeometry() {
+    if (liveFrame.inPresentation()) {
+        [encoder endEncoding];
+        return;
+    }
+    auto& samples=liveFrame.renderInputs();
+    if (passSamplesDepth) samples.push_back(frameImage(passDepth));
+    if (frameSun) samples.push_back(frameImage(sunMap));
+    if (frameProbe) samples.push_back(frameImage(trackCube,FramePlan::Lifetime::History));
+    frameUploads.publish(liveFrame,samples);
+    liveFrame.endRender([&]{[encoder endEncoding];});
     frameSun=frameProbe=false;
+}
+
+// Full-surface copies use one encoder. Resolve all sources and targets
+// before issuing the pass, including optional snapshot attachments.
+using TexturePair=std::pair<id<MTLTexture>,id<MTLTexture>>;
+void copyImages(const char* name,const std::vector<TexturePair>& images,const char* tag,
+                FramePlan::Lifetime life=FramePlan::Lifetime::Transient) {
+    FramePlan::Description desc{name,FramePlan::Operation::Copy};
+    for (const auto& pair:images) {
+        auto src=pair.first,dst=pair.second;
+        if (!src || !dst || src.width<dst.width || src.height<dst.height)
+            throw error("Invalid full surface copy");
+        desc.samples.push_back(frameImage(src));
+        desc.writes.push_back(frameImage(dst,life));
+    }
+    liveFrame.issue(std::move(desc),[&] {
+        if (inventory.enabled) inventory.declare(name,{},{},{},FramePlan::Operation::Copy,true);
+        auto blit=[command blitCommandEncoder];
+        inventory.transfer(name,nil,nil);
+        inventory.tag(tag);
+        for (const auto& pair:images) {
+            auto src=pair.first,dst=pair.second;
+            inventory.input(src);
+            inventory.output(dst);
+            inventory.sample(src);
+            inventory.write(dst);
+            [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                       sourceSize:MTLSizeMake(dst.width,dst.height,1)
+                        toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        }
+        [blit endEncoding];
+    });
 }
 
 void finishLiveFrame() {
@@ -114,12 +148,12 @@ void finishLiveFrame() {
             if (dst=="overlay") ++display;
             if (src=="sun" && (dst=="hdr" || dst=="water-depth")) ++shadow;
         }
-        std::fprintf(stderr,"[FO2 LIVE GRAPH] frame=%llu race=%d nodes=%zu edges=%zu scene=%u overlay=%u shadows=%u transfers=%zu buffers=%u textures=%u copies=%u reads=%u replay=%u waves=%zu encoded=%zu width=%zu moved=%zu deferred=%zu\n",
+        std::fprintf(stderr,"[FO2 LIVE GRAPH] frame=%llu race=%d nodes=%zu edges=%zu scene=%u overlay=%u shadows=%u transfers=%zu buffers=%u textures=%u copies=%u reads=%u replay=%u waves=%zu encoded=%zu width=%zu moved=%zu deferred=%zu streams=%zu direct=%zu segments=%zu\n",
             (unsigned long long)frames,int(fo2MetalRaceActive()),plan.passes().size(),plan.edges().size(),scene,display,shadow,liveFrame.storageTransfers(),
-            buffers,textures,copies,reads,replay,waves.size(),encoded.size(),width,moved,liveFrame.completedUploads());
+            buffers,textures,copies,reads,replay,waves.size(),encoded.size(),width,moved,liveFrame.completedUploads(),
+            liveFrame.streamedPasses(),liveFrame.directPasses(),liveFrame.segmentPasses());
     }
     liveFrame={};
     frameImages.clear();
     frameUploads={};
-    presenting=false;
 }

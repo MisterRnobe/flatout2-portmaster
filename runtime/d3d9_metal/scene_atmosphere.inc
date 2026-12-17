@@ -32,26 +32,15 @@ bool copyAtmosphere(id<MTLTexture> color,id<MTLTexture> depth) {
     }
     endPass();
     begin();
-    if (inventory.enabled) {
-        inventory.key(atmosphereScratch,PassInventory::Life::Transient);
-        inventory.declare("atmosphere-copy",{color},{atmosphereScratch},{},FramePlan::Operation::Copy);
-    }
-    liveFrame.seal({"atmosphere-copy",FramePlan::Operation::Copy,false,
-                    {frameImage(color)},{},{frameImage(atmosphereScratch,FramePlan::Lifetime::Transient)}});
-    auto copy=[command blitCommandEncoder];
-    inventory.transfer("atmosphere-copy",color,atmosphereScratch);
-    [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-          sourceSize:MTLSizeMake(color.width,color.height,1) toTexture:atmosphereScratch
-          destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
-    [copy endEncoding];
-    inventory.tag("graph-atmosphere-copy");
+    if (inventory.enabled) inventory.key(atmosphereScratch,PassInventory::Life::Transient);
+    copyImages("atmosphere-copy",{{color,atmosphereScratch}},"graph-atmosphere-copy");
     return true;
 }
 
 void resolveAtmosphere(id<MTLTexture> color,id<MTLTexture> depth) {
     auto e=pass(color,nil,false,nil,true);
-    pendingGeometry.samples.push_back(frameImage(atmosphereScratch));
-    pendingGeometry.samples.push_back(frameImage(depth));
+    liveFrame.renderInputs().push_back(frameImage(atmosphereScratch));
+    liveFrame.renderInputs().push_back(frameImage(depth));
     inventory.tag("atmosphere");
     inventory.tag("graph-atmosphere");
     inventory.input(atmosphereScratch);
@@ -96,16 +85,7 @@ void prepareHud(const Draw& d) {
         if (!full || !debugValid || selectedColorSource!=d.color) break;
         if(!lateScene||lateScene->width!=width||lateScene->height!=height)lateScene=colorImage();
         endPass();begin();
-        auto copySrc=image(d.color),copyDst=image(lateScene);
-        if (inventory.enabled) inventory.declare("pre-hud",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
-        liveFrame.seal({"pre-hud",FramePlan::Operation::Copy,false,
-                        {frameImage(copySrc)},{},{frameImage(copyDst,FramePlan::Lifetime::Transient)}});
-        auto blit=[command blitCommandEncoder];
-        inventory.transfer("pre-hud",copySrc,copyDst);
-        inventory.tag("graph-pre-hud");
-        [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                  sourceSize:MTLSizeMake(width,height,1) toTexture:copyDst
-            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
+        copyImages("pre-hud",{{image(d.color),image(lateScene)}},"graph-pre-hud");
         lateSceneColorSource=selectedColorSource;lateSceneDepthSource=selectedDepthSource;lateSceneReady=true;
         break;
       }
