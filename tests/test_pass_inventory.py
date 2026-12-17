@@ -7,6 +7,26 @@ from pass_inventory import capture_lines, check_buffers, check_phase, dependenci
 
 
 class PassInventoryTest(unittest.TestCase):
+    def test_hud_inputs(self):
+        events = ['atmosphere-copy|1,||3,|graph-atmosphere-copy,',
+                  'draw|3,2,||1,|graph-atmosphere,atmosphere,',
+                  'pre-hud|1,||4,|graph-pre-hud,',
+                  'draw|5,|1,|1,|hud,graph-screen,graph-hud,',
+                  'draw|4,||6,|graph-trace,', 'draw|4,6,||7,|graph-composite,']
+        def check(records):
+            line = f'[FO2 PASS INVENTORY] frame=1 race=1 count={len(records)} ' + ';'.join(records)
+            summarize([line], require_geometry=True)
+        check(events)
+        check(events[2:])
+        check(events[:2]+[events[3]])
+        for i, old, new in [(1, '3,2,', '3,'), (1, '3,2,', '2,'), (2, 'graph-pre-hud,', ''),
+                            (3, 'graph-screen,', ''), (3, '|1,|1,', '|2,|1,'), (4, '4,', '1,'),
+                            (5, '4,6,', '6,')]:
+            with self.subTest(i=i, new=new), self.assertRaises(ValueError):
+                check(events[:i]+[events[i].replace(old,new)]+events[i+1:])
+        with self.assertRaises(ValueError):
+            check(events[:2]+[events[3],events[2]]+events[4:])
+
     def test_effect_graph_inputs(self):
         trace = ('[FO2 PASS INVENTORY] frame=1 race=1 count=6 '
                  'hdr|||21,22,|graph-sprite,sprites,graph-additive,blend,graph-transparent,graph-pool,water,;'

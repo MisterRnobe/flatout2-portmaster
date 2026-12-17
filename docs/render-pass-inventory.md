@@ -900,3 +900,35 @@ Two additional SSR runs with 1,024 FIFO entries covered 1,185 Rocket and
 1,076 Stunt race frames with zero rejection reports. Normal and SSR Metal
 checks and CPU memory checks passed. Of 166 tests, 165 passed and one
 lacked a real capture pair.
+
+## 17.19 HUD, screen effects and frontend draws
+
+EffectGraph now schedules screen materials and frontend draws in addition
+to the three scene effect families. Frontend geometry validation selects
+the program for the menu, movie or garage draw. The program depends on
+that selection. All five families track their sampled textures on the
+shared Metal encoder. The presentation overlay remains a separate pass.
+
+HudBoundaryGraph runs before a qualifying HUD draw. If the unified HDR
+resolve has already applied atmosphere, it consumes the pending depth
+and the graph omits the separate atmosphere passes. Otherwise the graph
+copies scene color and resolves atmosphere from that copy and depth.
+When scene capture is enabled, depth selection precedes the snapshot.
+Only a matching full-viewport target can publish a pre-HUD image.
+The live frame graph records the copy, the HUD load and the presentation
+reads of the saved image. HUD recognition still uses the existing
+orthographic material and texture checks.
+
+The inventory audit checks copy targets, atmosphere inputs, HUD loads and
+the pre-HUD texture sampled by reflection tracing and composition. CPU
+tests cover all four atmosphere and capture combinations and all fifteen
+material family and depth combinations.
+
+Final macOS runs recorded HUD draws on all 4,412 race frames across
+Rocket, Stunt, Stunt SSR and Derby TAA. All 1,061 Stunt SSR frames
+recorded the pre-HUD copy. The garage run recorded frontend draws on
+1,687 of 1,688 frames. No strict rejections were reported. Unified HDR
+handled atmosphere in these runs. The separate path has CPU graph and
+synthetic inventory coverage. Metal, SSR, memory and sanitized frame
+graph checks passed. Of 167 tests, 166 passed and one lacked a real
+capture pair.

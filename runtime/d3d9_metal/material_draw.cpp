@@ -175,6 +175,11 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   }
 }
 
+static EffectGraph::Depth effectDepth(bool attached,const Raster& r) {
+  if (!attached || (!r.depthOn && !r.stencilOn)) return EffectGraph::Depth::Off;
+  return (r.depthOn && r.depthWrite) || r.stencilOn ? EffectGraph::Depth::Write : EffectGraph::Depth::Test;
+}
+
 bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const DrawTrace* diagnostic) {
   const auto& state=object.bindings;
   const auto& params=object.properties;
@@ -274,11 +279,10 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
     }
     return !failure;
   };
-  if (screen==O::None && (sprite!=Sprite::None || water || d.raster.blendOn)) {
-    const auto kind=water ? Graph::Kind::Water : sprite!=Sprite::None ? Graph::Kind::Sprite : Graph::Kind::Transparent;
-    const auto& r=d.raster;
-    const auto depth=!d.depth || (!r.depthOn && !r.stencilOn) ? Graph::Depth::Off :
-                     (r.depthOn && r.depthWrite) || r.stencilOn ? Graph::Depth::Write : Graph::Depth::Test;
+  if (screen!=O::None || sprite!=Sprite::None || water || d.raster.blendOn) {
+    const auto kind=screen!=O::None ? Graph::Kind::Screen : water ? Graph::Kind::Water :
+                    sprite!=Sprite::None ? Graph::Kind::Sprite : Graph::Kind::Transparent;
+    const auto depth=effectDepth(bool(d.depth),d.raster);
     d.scheduledEffect=true;
     if (!Graph::get(kind,depth).run([&](Step step,const auto&){return execute(step);})) return reject(failure);
   } else if (!execute(Step::Geometry) || !execute(Step::Program) || !execute(Step::Raster)) return reject(failure);
@@ -333,7 +337,27 @@ bool drawFrontend(Renderer& renderer,const DrawState& state,const MaterialState&
   using P=fo2scene::FrontendPass;
   if (!fo2scene::live() || !fo2scene::materialRoutes().overlays || fo2MetalRaceActive()) return false;
   Draw d;
-  auto pass=fo2scene::prepareFrontend(state,params.clip(),range,d);
+  using G=EffectGraph;
+  const auto depth=effectDepth(bool(state.depthTarget),state.pipeline.raster);
+  P pass=P::None;
+  const bool drawn=G::get(G::Kind::Frontend,depth).run([&](G::Step step,const auto&) {
+    switch (step) {
+    case G::Step::Geometry:
+      pass=fo2scene::prepareFrontend(state,params.clip(),range,d);
+      return pass!=P::None;
+    case G::Step::Program:
+      bindSelectedProgram(d,fo2scene::frontendMaterial(pass),params);
+      return true;
+    case G::Step::Raster:
+      if (diagnostic && (pass==P::Color || pass==P::Modulate)) diagnostic->hud(d);
+      d.scheduledFrontend=true;
+      renderer.setDebugCapture(false,false,false);
+      renderer.draw(d);
+      return true;
+    case G::Step::PrepareSprite: return false;
+    }
+    return false;
+  });
   const bool inventory=fo2scene::coverage::inventory();
   if (inventory) {
     switch (pass) {
@@ -345,12 +369,7 @@ bool drawFrontend(Renderer& renderer,const DrawState& state,const MaterialState&
     case P::Diffuse: ++frontendStats.diffuse; break;
     }
   }
-  if (pass==P::None) return false;
-  bindSelectedProgram(d,fo2scene::frontendMaterial(pass),params);
-  if (diagnostic && (pass==P::Color || pass==P::Modulate)) diagnostic->hud(d);
-  renderer.setDebugCapture(false,false,false);
-  renderer.draw(d);
-  return true;
+  return drawn;
 }
 
 }

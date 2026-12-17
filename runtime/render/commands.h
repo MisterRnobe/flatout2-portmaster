@@ -165,7 +165,7 @@ struct Draw {
   Origin origin=Origin::Device;
   enum class StreamKind { Other, Sprites, Overlay };
   StreamKind streamKind=StreamKind::Other;
-  bool scheduledEffect=false;
+  bool scheduledEffect=false,scheduledFrontend=false;
   bool rayOnly=false;
   bool rayOnlyDetached=false;
   uint32_t physicalWaterAsset=0; // Semantic collision identity captured with this draw.

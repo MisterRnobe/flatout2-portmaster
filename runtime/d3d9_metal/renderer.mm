@@ -1505,28 +1505,7 @@ void Renderer::draw(const Draw &input) {
     std::array<float,64> materialEffects;
     const float* effectValues=d.effects.data();
     if(!input.color||!input.count)return;
-    if (impl->atmosphereDepth && d.hudBoundary && d.color->width==impl->width &&
-        d.color->height==impl->height && d.raster.viewport[0]==0 && d.raster.viewport[1]==0 &&
-        d.raster.viewport[2]==impl->width && d.raster.viewport[3]==impl->height)
-        impl->finishAtmosphere(impl->image(d.color));
-    // Capture completed scene color before the first qualified native HUD draw.
-    // Earlier water/opaque snapshots can precede lightmaps and postprocessing.
-    if(d.hudBoundary&&!impl->lateSceneReady&&impl->debugEnabled&&impl->debugCaptureColor){
-      impl->saveDebugDepth();
-      if(impl->debugValid&&impl->selectedColorSource==d.color&&d.color->width==impl->width&&d.color->height==impl->height&&
-         d.raster.viewport[0]==0&&d.raster.viewport[1]==0&&d.raster.viewport[2]==impl->width&&d.raster.viewport[3]==impl->height){
-        if(!impl->lateScene||impl->lateScene->width!=impl->width||impl->lateScene->height!=impl->height)impl->lateScene=impl->colorImage();
-        impl->endPass();impl->begin();
-        auto copySrc=impl->image(d.color),copyDst=impl->image(impl->lateScene);
-        if (impl->inventory.enabled) impl->inventory.declare("pre-hud",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
-        auto blit=[impl->command blitCommandEncoder];
-        impl->inventory.transfer("pre-hud",copySrc,copyDst);
-        [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                  sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:copyDst
-            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
-        impl->lateSceneColorSource=impl->selectedColorSource;impl->lateSceneDepthSource=impl->selectedDepthSource;impl->lateSceneReady=true;
-      }
-    }
+    if (d.hudBoundary) impl->prepareHud(d);
     // Preserve the previous segment before replacing any material attachment.
     if(impl->materialSceneDraw(input)){
       ++impl->materialDraws[unsigned(input.material.cue)];
@@ -1590,8 +1569,12 @@ void Renderer::draw(const Draw &input) {
     if (impl->inventory.enabled) {
       auto& trace=impl->inventory;
       trace.tag(d.origin==Draw::Origin::Renderer ? "renderer" : "material");
+      if (d.scheduledFrontend) trace.tag("graph-frontend");
       if (d.scheduledEffect) {
-          if (d.streamKind==Draw::StreamKind::Sprites) {
+          if (d.streamKind==Draw::StreamKind::Overlay) {
+              trace.tag("graph-screen");
+              if (d.hudBoundary) trace.tag("graph-hud");
+          } else if (d.streamKind==Draw::StreamKind::Sprites) {
               trace.tag("graph-sprite");
               if (d.raster.blendOn && d.raster.dst==Blend::One && d.raster.blend==BlendOp::Add)
                   trace.tag("graph-additive");
@@ -1706,7 +1689,7 @@ void Renderer::draw(const Draw &input) {
             if (hd) texture=hd;
         }
         auto bound=impl->formatImage(texture,bool(d.textureSrgbMask & (1u << i)));
-        if (d.scheduledEffect && !impl->presenting) impl->sampleEffect(bound);
+        if ((d.scheduledEffect || d.scheduledFrontend) && !impl->presenting) impl->sampleEffect(bound);
         impl->setTexture(i,bound);
         impl->setSampler(i,impl->sampler(d.samplers[i]));
       }

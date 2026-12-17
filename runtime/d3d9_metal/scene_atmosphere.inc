@@ -5,12 +5,10 @@ uint64_t atmospherePasses=0;
 bool atmosphereDone=false;
 fo2scene::SkyView atmosphereView{};
 
-void finishAtmosphere(id<MTLTexture> color) {
-    if (unifiedActive) endPass();
-    auto depth=atmosphereDepth;
+bool copyAtmosphere(id<MTLTexture> color,id<MTLTexture> depth) {
     atmosphereDepth=nil;
     if (!depth || color.pixelFormat!=MTLPixelFormatRGBA8Unorm ||
-        depth.width!=color.width || depth.height!=color.height) return;
+        depth.width!=color.width || depth.height!=color.height) return false;
     if (!atmospherePipeline) {
         auto desc=[MTLRenderPipelineDescriptor new];
         desc.vertexFunction=[nativeLibrary newFunctionWithName:@"resolveVS"];
@@ -20,7 +18,7 @@ void finishAtmosphere(id<MTLTexture> color) {
         atmospherePipeline=[device newRenderPipelineStateWithDescriptor:desc error:&err];
         if (!atmospherePipeline) {
             NSLog(@"Scene atmosphere unavailable: %@",err);
-            return;
+            return false;
         }
     }
     if (!atmosphereScratch || atmosphereScratch.width!=color.width || atmosphereScratch.height!=color.height) {
@@ -30,7 +28,7 @@ void finishAtmosphere(id<MTLTexture> color) {
         desc.usage=MTLTextureUsageShaderRead;
         atmosphereScratch=frameTexture(desc,"atmosphere");
         if (!atmosphereScratch) atmosphereScratch=[device newTextureWithDescriptor:desc];
-        if (!atmosphereScratch) return;
+        if (!atmosphereScratch) return false;
     }
     endPass();
     begin();
@@ -46,10 +44,16 @@ void finishAtmosphere(id<MTLTexture> color) {
           sourceSize:MTLSizeMake(color.width,color.height,1) toTexture:atmosphereScratch
           destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
     [copy endEncoding];
+    inventory.tag("graph-atmosphere-copy");
+    return true;
+}
+
+void resolveAtmosphere(id<MTLTexture> color,id<MTLTexture> depth) {
     auto e=pass(color,nil,false,nil,true);
     pendingGeometry.samples.push_back(frameImage(atmosphereScratch));
     pendingGeometry.samples.push_back(frameImage(depth));
     inventory.tag("atmosphere");
+    inventory.tag("graph-atmosphere");
     inventory.input(atmosphereScratch);
     inventory.input(depth);
     inventory.sample(atmosphereScratch);
@@ -63,4 +67,48 @@ void finishAtmosphere(id<MTLTexture> color) {
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     atmosphereDone=true;
     ++atmospherePasses;
+}
+
+void prepareHud(const Draw& d) {
+    const auto& viewport=d.raster.viewport;
+    const bool full=d.color->width==width && d.color->height==height &&
+        viewport[0]==0 && viewport[1]==0 && viewport[2]==width && viewport[3]==height;
+    // A unified HDR resolve may already apply atmosphere and consume its depth.
+    if (full && atmosphereDepth && unifiedActive) endPass();
+    auto depth=atmosphereDepth;
+    const bool atmosphere=depth && full;
+    const bool capture=!lateSceneReady && debugEnabled && debugCaptureColor;
+    if (!atmosphere && !capture) return;
+    bool copied=false;
+    using H=HudBoundaryGraph;
+    H::get(atmosphere,capture).run([&](H::Step step,const FramePlan::Pass&) {
+      switch (step) {
+      case H::Step::CopyScene:
+        copied=copyAtmosphere(image(d.color),depth);
+        break;
+      case H::Step::Atmosphere:
+        if (copied) resolveAtmosphere(image(d.color),depth);
+        break;
+      case H::Step::SelectDepth:
+        saveDebugDepth();
+        break;
+      case H::Step::Snapshot: {
+        if (!full || !debugValid || selectedColorSource!=d.color) break;
+        if(!lateScene||lateScene->width!=width||lateScene->height!=height)lateScene=colorImage();
+        endPass();begin();
+        auto copySrc=image(d.color),copyDst=image(lateScene);
+        if (inventory.enabled) inventory.declare("pre-hud",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
+        liveFrame.seal({"pre-hud",FramePlan::Operation::Copy,false,
+                        {frameImage(copySrc)},{},{frameImage(copyDst,FramePlan::Lifetime::Transient)}});
+        auto blit=[command blitCommandEncoder];
+        inventory.transfer("pre-hud",copySrc,copyDst);
+        inventory.tag("graph-pre-hud");
+        [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                  sourceSize:MTLSizeMake(width,height,1) toTexture:copyDst
+            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
+        lateSceneColorSource=selectedColorSource;lateSceneDepthSource=selectedDepthSource;lateSceneReady=true;
+        break;
+      }
+      }
+    });
 }

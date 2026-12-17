@@ -7,7 +7,7 @@ namespace fo2render {
 // vertex stream and program within that draw, before any subsequent upload.
 class EffectGraph {
 public:
-    enum class Kind { Transparent, Sprite, Water };
+    enum class Kind { Transparent, Sprite, Water, Screen, Frontend };
     enum class Depth { Off, Test, Write };
     enum class Step { PrepareSprite, Geometry, Program, Raster };
     enum Slot : FramePlan::Id { Color=1, Z, Source, Material, SpriteStream, BoundGeometry, Program };
@@ -28,8 +28,12 @@ private:
         bool sprite=kind==Kind::Sprite;
         if (sprite) add(Step::PrepareSprite,{"sprite stream",O::Compute,false,{Source,Material},{},{SpriteStream}});
         add(Step::Geometry,{"effect geometry",O::Compute,false,{sprite ? SpriteStream : Source},{},{BoundGeometry}});
-        add(Step::Program,{"effect program",O::Compute,false,{Material},{},{Program}});
-        FramePlan::Description raster{kind==Kind::Water ? "water" : sprite ? "sprite" : "transparent",
+        FramePlan::Description program{"effect program",O::Compute,false,{Material},{},{Program}};
+        // Frontend geometry validation also selects the menu or garage program.
+        if (kind==Kind::Frontend) program.samples.push_back(BoundGeometry);
+        add(Step::Program,std::move(program));
+        FramePlan::Description raster{kind==Kind::Screen ? "screen" : kind==Kind::Frontend ? "frontend" :
+                                      kind==Kind::Water ? "water" : sprite ? "sprite" : "transparent",
                                       O::Render,false,{BoundGeometry,Program},{Color},{Color}};
         if (depth!=Depth::Off) raster.loads.push_back(Z);
         if (depth==Depth::Write) raster.writes.push_back(Z);
@@ -41,7 +45,7 @@ public:
     static const EffectGraph& get(Kind kind,Depth depth) {
         static const auto variants=[] {
             std::vector<EffectGraph> graphs;
-            for (auto k:{Kind::Transparent,Kind::Sprite,Kind::Water})
+            for (auto k:{Kind::Transparent,Kind::Sprite,Kind::Water,Kind::Screen,Kind::Frontend})
                 for (auto z:{Depth::Off,Depth::Test,Depth::Write}) graphs.push_back(EffectGraph(k,z));
             return graphs;
         }();
@@ -52,6 +56,47 @@ public:
             for (auto id:wave)
                 if (!execute(steps[id],plan.passes()[id])) return false;
         return true;
+    }
+};
+
+// Resolve the scene before the first eligible HUD draw. Depth selection can
+// discard a candidate, in which case the backend skips its color snapshot.
+class HudBoundaryGraph {
+public:
+    enum class Step { CopyScene, Atmosphere, SelectDepth, Snapshot };
+    enum Slot : FramePlan::Id { Color=1, Depth, Scratch, SelectedDepth, Scene };
+private:
+    FramePlan plan;
+    FrameSchedule schedule;
+    std::vector<Step> steps;
+    HudBoundaryGraph(bool atmosphere,bool capture) {
+        using L=FramePlan::Lifetime;
+        using O=FramePlan::Operation;
+        for (unsigned i=Color;i<=Scene;++i)
+            plan.resource(FramePlan::Kind::Image,i<=Depth ? L::Imported : L::Transient);
+        auto add=[&](Step step,FramePlan::Description desc) {
+            plan.append(desc);
+            steps.push_back(step);
+        };
+        if (atmosphere) {
+            add(Step::CopyScene,{"atmosphere-copy",O::Copy,false,{Color},{},{Scratch}});
+            add(Step::Atmosphere,{"atmosphere",O::Render,false,{Scratch,Depth},{},{Color}});
+        }
+        if (capture) {
+            add(Step::SelectDepth,{"select scene",O::Copy,false,{Color,Depth},{},{SelectedDepth}});
+            add(Step::Snapshot,{"pre-hud",O::Copy,false,{Color},{},{Scene},{FramePlan::Id(steps.size()-1)}});
+        }
+        schedule=FrameSchedule::build(plan);
+        schedule.verify(plan);
+    }
+public:
+    static const HudBoundaryGraph& get(bool atmosphere,bool capture) {
+        static const HudBoundaryGraph variants[]={{false,false},{false,true},{true,false},{true,true}};
+        return variants[2*unsigned(atmosphere)+unsigned(capture)];
+    }
+    template<class Execute> void run(Execute&& execute) const {
+        for (const auto& wave:schedule.waves)
+            for (auto id:wave) execute(steps[id],plan.passes()[id]);
     }
 };
 

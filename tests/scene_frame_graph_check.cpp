@@ -165,7 +165,7 @@ static void checkEffects() {
     using namespace fo2render;
     using E=EffectGraph;
     using S=E::Step;
-    for (auto kind:{E::Kind::Transparent,E::Kind::Sprite,E::Kind::Water})
+    for (auto kind:{E::Kind::Transparent,E::Kind::Sprite,E::Kind::Water,E::Kind::Screen,E::Kind::Frontend})
         for (auto depth:{E::Depth::Off,E::Depth::Test,E::Depth::Write}) {
             const auto& graph=E::get(kind,depth);
             bool prepared=false,bound=false,program=false,drawn=false;
@@ -176,7 +176,10 @@ static void checkEffects() {
                     assert(pass.reads.front().version.resource==(prepared ? E::SpriteStream : E::Source));
                     bound=true;
                 }
-                if (step==S::Program) program=true;
+                if (step==S::Program) {
+                    if (kind==E::Kind::Frontend) assert(bound);
+                    program=true;
+                }
                 if (step==S::Raster) {
                     assert(program && bound && !drawn);
                     assert(pass.reads.front().loaded && pass.reads.front().version.resource==E::Color);
@@ -190,6 +193,24 @@ static void checkEffects() {
             ok=graph.run([](S step,const auto&){assert(step!=S::Raster); return step!=S::Geometry;});
             assert(!ok);
         }
+    using H=HudBoundaryGraph;
+    for (bool atmosphere:{false,true}) for (bool capture:{false,true}) {
+        std::vector<H::Step> expected,actual;
+        if (atmosphere) expected={H::Step::CopyScene,H::Step::Atmosphere};
+        if (capture) {
+            expected.push_back(H::Step::SelectDepth);
+            expected.push_back(H::Step::Snapshot);
+        }
+        H::get(atmosphere,capture).run([&](H::Step step,const FramePlan::Pass& pass) {
+            actual.push_back(step);
+            if (step==H::Step::Snapshot) {
+                assert(pass.reads.front().version.resource==H::Color);
+                assert(pass.reads.front().version.number==unsigned(atmosphere));
+                assert(pass.writes.front().resource==H::Scene);
+            }
+        });
+        assert(actual==expected);
+    }
     using W=WaterCaptureGraph;
     for (bool fresh:{false,true}) for (bool legacy:{false,true}) {
         std::vector<W::Step> steps;

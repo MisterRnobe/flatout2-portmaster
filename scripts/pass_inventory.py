@@ -409,6 +409,42 @@ def verify_geometry(event):
         raise ValueError('Unexpected probe reader')
 
 
+def verify_hud(events):
+    atmosphere = snapshot = None
+    hud_targets = set()
+    for event in events:
+        tags = event.tags
+        if ('hud' in tags) != ('graph-hud' in tags) or ('hud' in tags and 'graph-screen' not in tags):
+            raise ValueError('Unexpected HUD graph coverage')
+        if ('atmosphere' in tags) != ('graph-atmosphere' in tags):
+            raise ValueError('Unexpected atmosphere coverage')
+        for name in ('atmosphere-copy', 'pre-hud'):
+            if (event.name == name) != (f'graph-{name}' in tags):
+                raise ValueError(f'Unexpected {name} coverage')
+        if event.name in ('atmosphere-copy', 'pre-hud'):
+            images = event.samples - event.buffers
+            if len(images) != 1 or len(event.writes) != 1 or images & (event.writes | hud_targets):
+                raise ValueError('Invalid scene copy before HUD')
+            if event.name == 'atmosphere-copy':
+                atmosphere = (images, event.writes)
+            else:
+                snapshot = (images, event.writes)
+        if 'graph-atmosphere' in tags:
+            if not atmosphere or not atmosphere[0] <= event.writes or not atmosphere[1] <= event.samples or not (
+                    event.samples - event.buffers - atmosphere[1]):
+                raise ValueError('Missing atmosphere color or depth')
+            atmosphere = None
+        if 'hud' in tags:
+            if atmosphere or (snapshot and not snapshot[0] <= event.loads):
+                raise ValueError('HUD did not load the completed scene')
+            hud_targets.update(event.writes)
+        if snapshot and ('graph-trace' in tags or 'graph-composite' in tags):
+            if not snapshot[0] <= hud_targets or not snapshot[1] <= event.samples:
+                raise ValueError('Reflection did not sample the pre-HUD scene')
+    if atmosphere or (snapshot and not snapshot[0] <= hud_targets):
+        raise ValueError('Unfinished HUD boundary')
+
+
 def verify_effects(events):
     layers = {}
     pending = None
@@ -460,6 +496,7 @@ def summarize(lines, require_post=False, require_presentation=False, require_geo
         report = phases[phase]
         if require_geometry:
             verify_effects(events)
+            verify_hud(events)
         if require_presentation:
             verify_presentation(events)
         report['frames'] += 1

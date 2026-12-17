@@ -739,7 +739,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['upload ranges'] = bool(phase['page_ranges'].get('RAW') and
                                        not any(phase['page_ranges'].get(k) for k in ('import', 'WAR', 'WAW')))
         checks['buffer inventory'] = check_buffers(phase, pass_inventory, name == 'garage')
-        if name != 'garage':
+        if name == 'garage':
+            checks['frontend graph'] = bool(phase['tags'].get('graph-frontend'))
+        else:
+            checks['HUD graph'] = bool(phase['tags'].get('graph-hud'))
+            if pass_inventory == 'ssr':
+                checks['pre-HUD capture'] = bool(phase['tags'].get('graph-pre-hud'))
             edges = phase['edges']
             tags = phase['tags']
             if name == 'rocket':
