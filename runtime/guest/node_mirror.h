@@ -62,6 +62,19 @@ struct NodeMirror {
     }
 
     template<class Read>
+    bool levels(Read read,uint32_t table,fo2scene::CandidateNode& candidate) {
+        if (table>UINT32_MAX-31 || !read(table+24,&candidate.count,4) ||
+            candidate.count>candidate.levels.size() || !read(table+28,&candidate.forced,4)) return false;
+        for (unsigned i=0;i<candidate.count;++i) {
+            auto& level=candidate.levels[i];
+            uint32_t address;
+            if (!read(table+i*8,&address,4) || !read(table+4+i*8,&level.threshold,4) ||
+                (i && !std::isfinite(level.threshold)) || !model(read,address,level)) return false;
+        }
+        return true;
+    }
+
+    template<class Read>
     bool begin(Read read,uint32_t node,uint32_t stack) {
         if (!queues) return false;
         ++stats.visits;
@@ -80,20 +93,14 @@ struct NodeMirror {
         if (view.nodes.size()>=16384 || !camera || camera>UINT32_MAX-0x11f ||
             !read(camera+0x80,current.data(),64) || !read(camera+0x11c,&scale,4) ||
             (!view.nodes.empty() && (current!=view.camera || scale!=view.scale)) ||
-            !read(node+0x80,candidate.world.data(),64) || !read(node+12,&candidate.flags,4) ||
-            !read(node+0x108,&candidate.count,4) || candidate.count>3 ||
-            !read(node+0x10c,&candidate.forced,4)) return invalid();
+            !read(node+0x80,candidate.world.data(),64) || !read(node+12,&candidate.flags,4)) return invalid();
         for (auto v:current) if (!std::isfinite(v)) return invalid();
         for (auto v:candidate.world) if (!std::isfinite(v)) return invalid();
         view.camera=current;
         view.scale=scale;
         candidate.id=handle(node);
-        for (unsigned i=0;i<candidate.count;++i) {
-            auto& level=candidate.levels[i];
-            uint32_t address;
-            if (!read(node+0xf0+i*8,&address,4) || !read(node+0xf4+i*8,&level.threshold,4) ||
-                (i && !std::isfinite(level.threshold)) || !model(read,address,level)) return invalid();
-        }
+        candidate.transform=handle(node+0x80);
+        if (!levels(read,node+0xf0,candidate)) return invalid();
         uint32_t lod;
         float depth;
         if (!view.select(candidate,lod,depth) || queues>UINT32_MAX-sizeof(before)+1 ||
@@ -152,6 +159,7 @@ struct NodeMirror {
         draw.material=handle(material);
         draw.depthKey=words[2];
         draw.flags=words[3];
+        draw.transform=handle(words[1]);
         auto matrix=[&](uint32_t p,fo2scene::Matrix& out) {
             if (!p || p>UINT32_MAX-63 || !read(p,out.data(),64)) return false;
             for (float v:out) if (!std::isfinite(v)) return false;

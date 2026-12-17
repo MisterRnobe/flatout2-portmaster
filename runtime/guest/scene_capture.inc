@@ -305,6 +305,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             const auto q=(two || depth) ? g_esi : arg(4);
             if (fo2_mirror_nodes && q && q==c.queues && !nodeMirror.counted) {
                 nodeMirror.inventory(read);
+                trackAudit.instances.compare(read,c.context,nodeMirror);
                 fo2scene::Matrix projection{};
                 if (fo2guest::transform(read,0x8e5f40,projection))
                     trackAudit.compare(read,c.track,nodeMirror,projection);

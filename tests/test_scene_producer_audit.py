@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from scene_producer_audit import check_selection, node_samples, race, selection_samples, writers
+from scene_producer_audit import check_instances, check_selection, node_samples, race, selection_samples, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
@@ -47,6 +47,27 @@ class ProducerAuditTest(unittest.TestCase):
             self.assertFalse(check_selection(selection_samples(bad)[0], nodes))
         with self.assertRaises(ValueError):
             selection_samples(log.split('[FO2 NODES]')[0])
+
+    def test_instances_are_counted_once_and_require_full_slot_coverage(self):
+        log = """[FO2 SELECTION] views=120 invalid=0 skipped=3 mismatches=0 wrongKeys=0
+[FO2 INSTANCES] views=120 instances=10 empty=1 invalid=0 predicted=12 matched=12 lod=5,4,1
+[FO2 INSTANCE SLOT] slot=1 records=9
+[FO2 INSTANCE SLOT] slot=6 records=3
+[FO2 TRACK VIEW] kind=track surfaces=10 visible=6 queued=5 shared=4 duplicates=0
+[FO2 TRACK VIEW] kind=trees surfaces=9 visible=3 queued=4 shared=2 duplicates=0
+[FO2 OTHER] slot=15 records=2
+[FO2 NODES]"""
+        nodes = dict(views=120, unmatched=23)
+        sample = selection_samples(log)[0]
+        self.assertTrue(check_selection(sample, nodes))
+        self.assertTrue(check_instances(sample, 'stunt'))
+        for bad in (log.replace('matched=12', 'matched=11'), log.replace('records=9', 'records=8'),
+                    log.replace('lod=5', 'lod=6'), log.replace('instances=10', 'instances=11')):
+            self.assertFalse(check_selection(selection_samples(bad)[0], nodes))
+        for bad in (log.replace('slot=15', 'slot=6'), log.replace('slot=6', 'slot=7')):
+            self.assertFalse(check_instances(selection_samples(bad)[0], 'stunt'))
+        with self.assertRaises(ValueError):
+            selection_samples(log.replace('slot=6', 'slot=1'))
 
     def test_independent_ticks_and_fallback(self):
         log = """[FO2 VIEWS] primary=240 secondary=1 multi=0 invalid=0 views=1

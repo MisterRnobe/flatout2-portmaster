@@ -15,7 +15,9 @@ struct CandidateModel {
     float threshold=0;
 };
 struct CandidateNode {
-    uint32_t id=0, flags=0, count=0, forced=UINT32_MAX;
+    enum class Source { Regular, TrackInstance };
+    Source source=Source::Regular;
+    uint32_t id=0, transform=0, flags=0, count=0, forced=UINT32_MAX;
     Matrix world=identity;
     std::array<CandidateModel,3> levels{};
 };
@@ -23,7 +25,7 @@ struct CandidateNode {
 // alternatives. Skinned draws index the view's palette instead of a matrix.
 struct CandidateDraw {
     uint32_t node=UINT32_MAX, mesh=0, material=0, depthKey=0, flags=0;
-    uint32_t surface=UINT32_MAX;
+    uint32_t surface=UINT32_MAX, transform=0;
     Matrix world=identity;
     uint32_t firstBone=0, boneCount=0;
 };

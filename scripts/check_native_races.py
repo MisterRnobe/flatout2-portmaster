@@ -520,11 +520,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
     if mirror_nodes:
-        from scene_producer_audit import check_selection, node_samples, selection_samples
+        from scene_producer_audit import check_instances, check_selection, node_samples, selection_samples
         rows = node_samples(text)
         track = selection_samples(text)
         checks['track selection'] = bool(track) and len(track) == len(rows) and all(
             check_selection(sample, nodes) for sample, nodes in zip(track, rows))
+        checks['instance coverage'] = bool(track) and all(check_instances(sample, name) for sample in track)
         if track:
             print(f'{name}: track selection {track[-1]}', flush=True)
         checks['node mirror'] = bool(rows) and all(

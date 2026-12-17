@@ -66,19 +66,29 @@ def selection_samples(text):
                 raise ValueError('Incomplete selection counters')
             pending['other'] = {}
         elif pending is not None:
-            if '[FO2 TRACK VIEW]' in line:
+            if '[FO2 INSTANCES]' in line:
+                fields = dict(re.findall(r'(\w+)=(\d+)', line.split(' lod=')[0]))
+                lod = re.search(r' lod=(\d+),(\d+),(\d+)\b', line)
+                required = {'views', 'instances', 'empty', 'invalid', 'predicted', 'matched'}
+                if 'instances' in pending or not lod or not required <= fields.keys():
+                    raise ValueError('Incomplete instance report')
+                pending['instances'] = {key: int(v) for key, v in fields.items()}
+                pending['instances']['lod'] = tuple(map(int, lod.groups()))
+                pending['instances']['slots'] = {}
+            elif '[FO2 TRACK VIEW]' in line:
                 kind = re.search(r'kind=(track|trees)\b', line)
                 if not kind or kind[1] in pending:
                     raise ValueError('Invalid track group')
                 pending[kind[1]] = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
-            elif '[FO2 OTHER]' in line:
+            elif '[FO2 OTHER]' in line or '[FO2 INSTANCE SLOT]' in line:
+                target = pending['other'] if '[FO2 OTHER]' in line else pending.get('instances', {}).get('slots')
                 match = re.search(r'slot=(\d+) records=(\d+)', line)
                 if not match:
                     raise ValueError('Malformed track slot')
                 slot, count = map(int, match.groups())
-                if slot >= 20 or slot in pending['other']:
+                if target is None or slot >= 20 or slot in target:
                     raise ValueError('Invalid track slot')
-                pending['other'][slot] = count
+                target[slot] = count
             elif '[FO2 NODES]' in line:
                 rows.append(pending)
                 pending = None
@@ -87,10 +97,27 @@ def selection_samples(text):
     return rows
 
 
+def check_instances(sample, case):
+    # The race suite must exercise this producer and leave no unexplained
+    # entries in the two target slots, even if a visible node is skipped.
+    data = sample.get('instances')
+    if not data or data['empty'] > data['instances'] or not data['slots'].get(1):
+        return False
+    if case == 'stunt' and not data['slots'].get(6):
+        return False
+    return not any(sample['other'].get(i) for i in (1, 6))
+
+
 def check_selection(sample, nodes):
     if (sample['views'] != nodes['views'] or sample['invalid'] or sample['mismatches'] or sample['wrongKeys']):
         return False
     total = sum(sample['other'].values())
+    if 'instances' in sample:
+        data = sample['instances']
+        if (data['views'] != sample['views'] or data['invalid'] or data['instances'] != sum(data['lod']) or
+                data['predicted'] != data['matched'] or data['matched'] != sum(data['slots'].values())):
+            return False
+        total += data['matched']
     for name in ('track', 'trees'):
         group = sample.get(name)
         if not group or not {'surfaces', 'queued', 'visible', 'shared', 'duplicates'} <= group.keys():

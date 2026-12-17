@@ -245,3 +245,49 @@ The remaining Stunt records are concentrated in slots 1 and 6 with
 727,680 and 319,680 entries. Identify those producers before replacing
 queue ordering. The comparison covers only the first matching sorter
 of each primary view.
+
+## Stage 18.4 — track instances in slots 1 and 6
+
+The primary loop reads eight-byte entries between context+0x1ac and
+context+0x1a8 at 004CA1F3. It dispatches the second virtual method at
+004CA26A. Type 6 entries with vtable 0067D550 reach 005A5300. These are
+placed instances with their own transform and a referenced model table.
+The static surface writer at 005A5460 and the regular node method at
+0054CD20 remain distinct producers.
+
+The [guest reader](../runtime/guest/instance_audit.h) samples the visible
+list at the first matching sorter. It copies flags at node+0x0c, the
+matrix referenced at +0x14 and the alternatives at *(node+0x1c)+0x10.
+The [portable planner](../runtime/scene/track_instances.h) only requires
+the normalized nodes, mesh ranges, camera and distance scale. It can
+rebuild the sequence after clearing the observed buckets. The selector
+uses the same distance thresholds and forced level as regular nodes.
+005A5300 includes all selected meshes, even when mesh flag 0x10000 is set.
+
+The observer compares the ordered subsequence per bucket, preserving
+duplicate entries. It checks mesh, material, transform identity and
+matrix, depth bits and flags. The existing --mirror-nodes command also
+requires every predicted record to match and no unexplained records
+in slots 1 or 6. The 18.2 unmatched count still means outside the
+regular-node path. It now reconciles with instance matches, static
+surfaces, trees, duplicate surface draws and remaining records by slot.
+
+Only the comparison runs in diagnostic mode. The game still supplies
+the visible list and the production queues. Interleaving across producers,
+queue exhaustion and the separate caller of 005A53E0 at 00596418 remain
+outside this comparison.
+
+| Scenario | Primary views | Instances | Matches in slot 1 | Matches in slot 6 |
+| --- | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 1,041,600 | 727,680 | 319,680 |
+| Derby | 960 | 44,543 | 44,543 | 0 |
+| Impact | 960 | 60,206 | 60,206 | 0 |
+| Rocket | 1,080 | 114,781 | 116,576 | 32,625 |
+
+All three LODs occurred. Every predicted record matched and slots 1 and
+6 had zero unexplained draws. The table counts only the newly attributed
+instance draws, excluding regular nodes and static surfaces. The final
+production run passed all four races and garage with Impact run separately.
+An earlier parallel Impact run reproduced [R7](renderer-defects.md)
+with 8,564 and 8,597 projection inputs over 1,080 frames. Both outputs
+matched their inputs. The largest remaining group in Rocket is slot 15.
