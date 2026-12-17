@@ -11,6 +11,7 @@ namespace fo2render {
 struct CommandContext {};
 struct StateSnapshot {};
 struct MaterialBindings;
+struct MaterialSampling;
 inline constexpr unsigned materialSamplerKeys=12;
 
 }
@@ -47,7 +48,8 @@ bool backendReadState(const fo2render::CommandContext*,const fo2render::StateRea
 void backendApplyState(fo2render::CommandContext*,const fo2render::StateUpdate&);
 void backendPresent(fo2render::CommandContext*);
 void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);
-void backendSubmit(fo2render::CommandContext*,const fo2render::DrawPacket&,const void* vertices=nullptr,const void* indices=nullptr);
+void backendSubmit(fo2render::CommandContext*,const fo2render::DrawPacket&,const void* vertices=nullptr,const void* indices=nullptr,
+                   const fo2render::MaterialSampling* sampling=nullptr);
 void backendMaterialPass(fo2render::CommandContext*,fo2render::MaterialRun);
 fo2render::MaterialBindings* backendCreateMaterialBindings(unsigned slots,const std::vector<uint32_t>& vertex,
                                                          const std::vector<uint32_t>& pixel);

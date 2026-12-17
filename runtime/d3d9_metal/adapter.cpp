@@ -2715,10 +2715,23 @@ HRESULT TextureHandle::unlock(UINT f,UINT l) {
 }
 }
 void backendSubmit(fo2render::CommandContext* raw,const fo2render::DrawPacket& packet,
-                   const void* vertices,const void* indices) {
+                   const void* vertices,const void* indices,const fo2render::MaterialSampling* sampling) {
   using Route=fo2render::DrawPacket::Route;
   auto& context=*static_cast<fo2metal::RenderContext*>(raw);
   const auto range=packet.geometry();
+  // Only legacy raw geometry needs a temporary view. Preserve inline
+  // geometry unbinding even when the draw uses local material inputs.
+  if (sampling) {
+    auto pass=context.state;
+    sampling->apply(context.state,fo2metal::ObjectResources{});
+    backendSubmit(raw,packet,vertices,indices,nullptr);
+    context.state=std::move(pass);
+    if (packet.route==Route::Inline) {
+      context.state.streamSlot(0,{},0,0);
+      if (range.indexed) context.state.indexSlot({});
+    }
+    return;
+  }
 #ifdef FO2_NATIVE_ONLY
   if (packet.route==Route::Inline) fo2metal::submitInline(context,range,vertices,indices);
   else fo2metal::submitRange(context,range);
@@ -4526,11 +4539,7 @@ static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatc
 
 static void drawObjects(RenderContext& context,const GroupPacket& group) {
     static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
-    // A snapshot only reads the pass. State-changing groups stage their
-    // writes until the last object, including binding-only boundaries.
-    std::optional<State> stagedPass;
-    if (group.publishState) stagedPass.emplace(context.state);
-    const auto& pass=stagedPass ? *stagedPass : context.state;
+    const auto& pass=context.state;
     unsigned upload=0;
     for (const auto& item:group.objects) {
         while (upload<item.endUpload) group.uploads[upload++].apply();
@@ -4541,6 +4550,7 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
                 if (!diagnostic) {
                     diagnostic=std::make_unique<State>(pass);
                     publishObject(*diagnostic,group,item);
+                    if (item.sampling) item.sampling->apply(*diagnostic,ObjectResources{});
                 }
                 return *diagnostic;
             };
@@ -4552,13 +4562,9 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
                 std::swap(context.state,staged);
             }
         }
-        if (stagedPass && (item.boundary.bindings || &item==&group.objects.back())) {
-            publishObject(*stagedPass,group,item);
-            if (item.boundary.bindings)
-                materialBoundary(*stagedPass,item.boundary.bindings,item.boundary.restore);
-        }
     }
-    if (stagedPass) context.state=std::move(*stagedPass);
+    if (group.publishState && !group.objects.empty())
+        publishObject(context.state,group,group.objects.back());
 }
 }
 

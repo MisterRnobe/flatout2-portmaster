@@ -4,6 +4,27 @@
 #include <deque>
 
 namespace fo2guest {
+inline void setSampling(fo2render::ObjectPipeline::Sampling& s,const fo2render::StateUpdate& u) {
+    using namespace gfx;
+    const auto v=u.value;
+    switch (u.key) {
+    case D3DSAMP_ADDRESSU: case D3DSAMP_ADDRESSV: case D3DSAMP_ADDRESSW:
+        s.address[u.key-D3DSAMP_ADDRESSU]=v; return;
+    case D3DSAMP_MINFILTER: s.minLinear=v!=D3DTEXF_POINT; return;
+    case D3DSAMP_MAGFILTER: s.magLinear=v!=D3DTEXF_POINT; return;
+    case D3DSAMP_MIPFILTER:
+        s.mipLinear=v==D3DTEXF_LINEAR;
+        s.mipEnabled=v!=D3DTEXF_NONE;
+        return;
+    case D3DSAMP_MAXMIPLEVEL: s.minLod=float(v); return;
+    case D3DSAMP_MAXANISOTROPY: s.anisotropy=float(v); return;
+    case D3DSAMP_MIPMAPLODBIAS: s.bias=GraphicsState::asFloat(v); return;
+    case D3DSAMP_SRGBTEXTURE: s.srgb=bool(v); return;
+    case 4: case 12: return; // No native border color or element index.
+    default: throw std::logic_error("Unsupported object sampler");
+    }
+}
+
 // Fold producer writes into immutable object descriptions. Only the producer
 // sees StateUpdate. Repeated keys and overlapping constant writes become one
 // final value per slot, independent of the order of unrelated setters.
@@ -61,17 +82,8 @@ class GroupBuilder {
         const auto v=u.value;
         if (u.field==fo2render::StateField::Sampler) {
             auto& s=p.sampling.at(u.slot);
-            switch (u.key) {
-            case D3DSAMP_ADDRESSU: case D3DSAMP_ADDRESSV: case D3DSAMP_ADDRESSW:
-                s.address[u.key-D3DSAMP_ADDRESSU]=v; return;
-            case D3DSAMP_MINFILTER: s.minLinear=v!=D3DTEXF_POINT; return;
-            case D3DSAMP_MAGFILTER: s.magLinear=v!=D3DTEXF_POINT; return;
-            case D3DSAMP_MIPFILTER:
-                s.mipLinear=v==D3DTEXF_LINEAR;
-                s.mipEnabled=v!=D3DTEXF_NONE;
-                return;
-            default: throw std::logic_error("Unsupported object sampler");
-            }
+            setSampling(s,u);
+            return;
         }
         switch (u.key) {
         case D3DRS_SRCBLEND: p.source=GraphicsState::blendValue(v); break;
@@ -154,15 +166,10 @@ public:
         current->uploads.push_back(upload);
         dirty=true;
     }
-    void append(fo2render::GroupBindings boundary) {
-        ++packet().inputs;
-        if (dirty || current->objects.empty() || current->objects.back().boundary.bindings) snapshot();
-        current->objects.back().boundary=boundary;
-        nextPass();
-    }
-    void append(const fo2scene::MaterialBatch& batch) {
+    void append(const fo2scene::MaterialBatch& batch,const fo2render::MaterialSampling* sampling=nullptr) {
         ++packet().inputs;
         snapshot(batch);
+        current->objects.back().sampling=sampling;
     }
     const Packet* seal(bool publishState=true) {
         if (!current) return nullptr;

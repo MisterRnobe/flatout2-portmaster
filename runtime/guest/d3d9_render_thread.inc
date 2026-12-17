@@ -179,7 +179,7 @@ struct RegisterProbe {
 thread_local RegisterProbe registerProbe;
 struct PassStats {
     unsigned packets=0,fields=0,barriers=0,captures=0,restores=0,binds=0;
-    unsigned draw=0,scene=0,state=0;
+    unsigned draw=0,scene=0,state=0,local=0,ended=0,localDraws=0,rawLocal=0;
 };
 PassStats passStats;
 fo2render::MaterialRun sealMaterialWrites(bool barrier) {
@@ -197,6 +197,7 @@ fo2render::MaterialRun sealMaterialWrites(bool barrier) {
 // before synchronous reads, retirement, or recycling the frame arena.
 fo2guest::GroupBuilder groupPages[2];
 fo2guest::SingleObjects singlePages[2];
+fo2guest::MaterialScope materialScope;
 fo2render::CommandContext* groupContext=nullptr;
 uint8_t groupRayOnly=0;
 struct GroupStats {
@@ -216,6 +217,9 @@ void sealGroup() {
     groupStats.steps+=packet->inputs;
     if (fo2scene::coverage::inventory())
         for (const auto& object:packet->objects) groupStats.objects+=object.range.triangles!=0;
+}
+void addGroupStep(const fo2scene::MaterialBatch& batch) {
+    groupPages[arenaIndex].append(batch,materialScope.publish(arenaIndex));
 }
 template<class T> void addGroupStep(const T& step) {
     auto& pages=groupPages[arenaIndex];
@@ -317,6 +321,7 @@ void drain(){
     materialPages[arenaIndex].reset();
     groupPages[arenaIndex].reset();
     singlePages[arenaIndex].reset();
+    materialScope.reset(arenaIndex);
 }
 // ---- DXT decoding on worker threads ----
 // The GPU samples no DXT format here, so every DXT level is decoded to RGBA on the CPU before it is uploaded. That
@@ -424,7 +429,8 @@ void exec(const Cmd& c){
             throw std::runtime_error("Invalid queued texture copy");
         break;
     case OpDraw:
-        backendSubmit(c.context,c.load<fo2render::DrawPacket>(),c.p0,c.p1);
+        backendSubmit(c.context,c.load<fo2render::DrawPacket>(),c.p0,c.p1,
+                      c.sampling);
         break;
     case OpStateUpdate: {
         backendApplyState(c.context,c.load<fo2render::StateUpdate>());
@@ -480,9 +486,6 @@ void exec(const Cmd& c){
     }
     case OpMaterialPass:
         // Standalone material writes were applied before dispatch.
-        break;
-    case OpMaterialBindings:
-        backendMaterialBindings(c.context,static_cast<fo2render::MaterialBindings*>(c.obj2),c.detail!=0);
         break;
     case OpStateBlock: {
         const auto action=fo2render::BlockAction(c.detail);
@@ -557,6 +560,7 @@ void stop(){
     for(auto& pages:materialPages)pages={};
     for(auto& pages:groupPages)pages={};
     for(auto& pages:singlePages)pages={};
+    materialScope={};
     for(auto& pins:uploadPins)pins.clear();
     for(auto& pins:texturePins)pins.clear();
     resetBindings();
@@ -1057,6 +1061,10 @@ inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
             u.resource=object->pipeline;
         }
     }
+    if (queued && !recordingBlock && materialScope.accepts(u)) {
+        materialScope.write(u,backendRetain(static_cast<BackendTexture*>(u.resource)));
+        return true;
+    }
     if (!queued) {
         backendApplyState(device,u);
         return true;
@@ -1242,6 +1250,8 @@ inline bool queueDeviceCall(uint32_t method,const uint32_t* args,uint32_t* count
             if (!sparks && particleStrip(args[1],range.count)) return true;
         }
         c.op=OpDraw;c.store(fo2render::DrawPacket(range));
+        c.sampling=materialScope.publish(arenaIndex);
+        if (c.sampling) ++passStats.rawLocal;
     }
     push(c);return true;
 }
@@ -1289,6 +1299,9 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
             cached=&sh.tss[read.slot][read.key];
         if(method==68 && read.slot<16 && read.key<16 && sh.ssValid[read.slot][read.key])
             cached=&sh.ss[read.slot][read.key];
+        if (method==68) {
+            if (auto local=materialScope.sampler(read.slot,read.key)) cached=local;
+        }
         break;
     case 90:
         read.field=F::VertexFormat;out=args[1];*count=2;
@@ -1316,7 +1329,9 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
         const auto* pipeline=read.field==F::Declaration ? &sh.decl :
                              read.field==F::VertexProgram ? &sh.vs :
                              read.field==F::PixelProgram ? &sh.ps : nullptr;
-        if (read.field==F::Texture && read.slot<sh.textures.size() && sh.textures[read.slot].known) {
+        const auto* local=read.field==F::Texture ? materialScope.texture(read.slot) : nullptr;
+        if (local) binding.texture=*local;
+        else if (read.field==F::Texture && read.slot<sh.textures.size() && sh.textures[read.slot].known) {
             binding.texture=sh.textures[read.slot].storage;
         } else if (pipeline && pipeline->known) {
             binding.pipeline=pipeline->storage;
@@ -1506,8 +1521,9 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 STATE] direct=%u textures=%u constants=%u programs=%u pipeline=%u legacy=%u blocks=%u directBlocks=%u cached=%u reads=%u noTable=%u noSlot=%u tableHits=%u tableMisses=%u otherHandles=%u\n",
             stateStats.direct,stateStats.texture,stateStats.constants,stateStats.program,stateStats.pipeline,stateStats.legacy,stateStats.blocks,stateStats.directBlocks,stateStats.cached,stateStats.reads,
             stateStats.noTable,stateStats.noSlot,stateStats.tableHits,stateStats.tableMisses,stateStats.otherHandles);
-        std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u captures=%u restores=%u binds=%u\n",
-                     passStats.packets,passStats.fields,passStats.barriers,passStats.captures,passStats.restores,passStats.binds);
+        std::fprintf(stderr,"[FO2 MATERIAL PASS] packets=%u fields=%u barriers=%u captures=%u restores=%u binds=%u local=%u ended=%u localDraws=%u rawLocal=%u\n",
+                     passStats.packets,passStats.fields,passStats.barriers,passStats.captures,passStats.restores,passStats.binds,
+                     passStats.local,passStats.ended,passStats.localDraws,passStats.rawLocal);
         std::fprintf(stderr,"[FO2 REGISTERS] transforms=%u vector=%u rejected=%u verified=%u mismatch=%u stunt=%u\n",
                      registerStats.transforms,registerStats.vector,registerStats.rejected,
                      registerStats.verified,registerStats.mismatch,registerStats.stunt);
@@ -1562,6 +1578,7 @@ void queuePresent(bool direct) {
     materialPages[arenaIndex].reset();
     groupPages[arenaIndex].reset();
     singlePages[arenaIndex].reset();
+    materialScope.reset(arenaIndex);
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();

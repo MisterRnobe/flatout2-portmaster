@@ -64,6 +64,8 @@ def race_windows(text, *, audit=False):
         fields.extend([('MATERIAL PASS', 'captures'), ('MATERIAL PASS', 'restores')])
     if re.search(r'\[FO2 MATERIAL PASS\].*?\bbinds=', text):
         fields.append(('MATERIAL PASS', 'binds'))
+    if re.search(r'\[FO2 MATERIAL PASS\].*?\blocal=', text):
+        fields.extend(('MATERIAL PASS', key) for key in ('local', 'ended', 'localDraws', 'rawLocal'))
     if '[FO2 FIFO]' in text:
         fields.extend(('FIFO', key) for key in ('compact', 'slots', 'standalone', 'drawPrefix',
                                                'scenePrefix', 'statePrefix', 'materialBytes', 'fixedBytes'))

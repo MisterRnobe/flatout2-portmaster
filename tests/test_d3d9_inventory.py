@@ -135,6 +135,9 @@ class InventoryTest(unittest.TestCase):
         native = '\n'.join(rows).replace('packets=20', 'packets=20 captures=8 restores=8 binds=10')
         _, counts = race_windows(native)
         self.assertEqual((counts['captures'], counts['restores'], counts['binds']), (8, 8, 10))
+        scoped = native.replace('captures=8 restores=8', 'captures=0 restores=0 local=8 ended=8 localDraws=50 rawLocal=0')
+        _, counts = race_windows(scoped)
+        self.assertEqual((counts['local'], counts['ended'], counts['localDraws'], counts['rawLocal']), (8, 8, 50, 0))
         with self.assertRaisesRegex(ValueError, 'MATERIAL PASS'):
             race_windows(native.replace(' restores=8', '', 1))
         with self.assertRaisesRegex(ValueError, 'STATE'):

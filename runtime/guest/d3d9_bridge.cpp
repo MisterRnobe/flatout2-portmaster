@@ -20,6 +20,7 @@
 #include "backend_compat.h"
 #include "../render/command_queue.h"
 #include "object_snapshot.h"
+#include "material_sampling.h"
 #include "../render/resource_bindings.h"
 #include "../render/row_upload.h"
 #include "../render/command_payload.h"
@@ -1939,25 +1940,20 @@ void fo2BindPackedMaterial(uint32_t device,const fo2guest::PackedPrograms& progr
 }
 
 void fo2MaterialBindings(uint32_t device,fo2render::MaterialBindings* saved,unsigned slots,bool restore) {
-    if (!sceneDeviceCurrent(device)) {
-        applyMaterialSync(device,[&](auto* context){backendMaterialBindings(context,saved,restore);});
+    if (restore ? rt::materialScope.active() : sceneDeviceCurrent(device)) {
+        if (restore) {
+            rt::materialScope.end(saved);
+            ++rt::passStats.ended;
+        } else {
+            rt::materialScope.begin(saved,slots);
+            ++rt::passStats.local;
+        }
         return;
     }
-    if (restore) {
-        // Only these bindings are changed behind the producer's shadow.
-        for (unsigned i=0;i<slots;++i) {
-            rt::shadow->textures[i]={};
-            std::fill_n(rt::shadow->ssValid[i]+1,fo2render::materialSamplerKeys,false);
-        }
-        ++rt::passStats.restores;
-    } else ++rt::passStats.captures;
-    if (rt::appendGroup(rt::commandContext,fo2render::GroupBindings{saved,restore})) return;
-    rt::Cmd c{};
-    c.op=rt::OpMaterialBindings;
-    c.context=rt::commandContext;
-    c.obj2=saved;
-    c.detail=restore;
-    rt::push(c);
+    // A synchronous compatibility device does not submit scene objects.
+    if (restore) ++rt::passStats.restores;
+    else ++rt::passStats.captures;
+    applyMaterialSync(device,[&](auto* context){backendMaterialBindings(context,saved,restore);});
 }
 
 bool fo2QueueBlock(uint32_t method,const uint32_t* args) {
@@ -2033,6 +2029,7 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
         auto sparks=std::getenv("FO2_SPARKS");
         if (sparks && *sparks=='0') return 0;
     }
+    if (rt::materialScope.active()) ++rt::passStats.localDraws;
     if (rt::appendGroup(rt::commandContext,batch)) {
         ++rt::groupStats.draws;
         return rt::deviceDescriptor;
@@ -2041,7 +2038,7 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
     cmd.op=rt::OpScene;
     cmd.detail=rt::ObjectScene;
     cmd.context=rt::commandContext;
-    const auto* packet=rt::singlePages[rt::arenaIndex].capture(*rt::shadow,batch);
+    const auto* packet=rt::singlePages[rt::arenaIndex].capture(*rt::shadow,batch,rt::materialScope.publish(rt::arenaIndex));
     cmd.p0=packet;
     ++rt::groupStats.singles;
     const auto& geometry=packet->objects.front().geometry;

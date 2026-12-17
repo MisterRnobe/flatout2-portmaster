@@ -1,7 +1,7 @@
 #pragma once
 #include "backend.h"
 #include "material_state.h"
-#include "pipeline_state.h"
+#include "draw_state.h"
 #include "../scene/material_batch.h"
 #include "geometry_metrics.h"
 #include <optional>
@@ -9,10 +9,6 @@
 #include <variant>
 
 namespace fo2render {
-struct GroupBindings {
-    MaterialBindings* bindings=nullptr;
-    bool restore=false;
-};
 struct GroupUpload {
     BackendGeometry* geometry;
     const void* data;
@@ -36,7 +32,8 @@ struct ObjectPipeline {
     std::array<std::optional<float>,3> alpha;
     struct Sampling {
         std::array<std::optional<uint32_t>,3> address;
-        std::optional<bool> minLinear,magLinear,mipLinear,mipEnabled;
+        std::optional<bool> minLinear,magLinear,mipLinear,mipEnabled,srgb;
+        std::optional<float> bias,minLod,anisotropy;
     };
     std::array<Sampling,4> sampling;
 
@@ -57,7 +54,27 @@ struct ObjectPipeline {
             if (s.magLinear) out.magLinear=*s.magLinear;
             if (s.mipLinear) out.mipLinear=*s.mipLinear;
             if (s.mipEnabled) out.mipEnabled=*s.mipEnabled;
+            if (s.bias) out.lodBias=*s.bias;
+            if (s.minLod) out.minLod=*s.minLod;
+            if (s.anisotropy) out.maxAnisotropy=*s.anisotropy;
+            if (s.srgb) {
+                if (*s.srgb) p.srgbMask|=1u<<i;
+                else p.srgbMask&=~(1u<<i);
+            }
         }
+    }
+};
+
+// Shared by the draws of one material selection. Absent slots inherit the
+// pass. A present null owner explicitly unbinds that texture.
+struct MaterialSampling {
+    std::array<std::optional<std::shared_ptr<BackendTexture>>,4> textures{};
+    ObjectPipeline pipeline;
+    template<class Resources>
+    void apply(DrawState& state,const Resources& resources) const {
+        pipeline.resolve(state.pipeline);
+        for (unsigned i=0;i<textures.size();++i)
+            if (textures[i]) state.sampled[i]=resources.texture(textures[i]->get());
     }
 };
 
@@ -92,8 +109,7 @@ struct SceneObject {
     fo2scene::MaterialBatch range;
     ObjectGeometry geometry;
     unsigned material,firstSpan,endSpan,firstSlice,endSlice,endUpload;
-    // A pass boundary may have only compatibility output and no geometry.
-    GroupBindings boundary;
+    const MaterialSampling* sampling=nullptr;
 };
 struct GroupPacket {
     std::vector<ObjectMaterial> materials;

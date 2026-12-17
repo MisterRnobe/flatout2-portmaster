@@ -12,7 +12,7 @@ struct ResolvedObject {
     fo2scene::MaterialBatch range;
 };
 
-// The builder stores cumulative overrides since the last pass boundary.
+// The builder stores cumulative overrides since the last packet boundary.
 // Resolve each object against the SAME pass, including after a partial
 // matrix update. The backend maps storage handles to native resources.
 template<class Resources>
@@ -25,6 +25,7 @@ ResolvedObject resolveObject(const DrawState& bindings,const MaterialState& prop
     m.pipeline.resolve(b.pipeline);
     for (unsigned i=0;i<m.textures.size();++i)
         if (m.textures[i]) b.sampled[i]=resources.texture(*m.textures[i]);
+    if (item.sampling) item.sampling->apply(b,resources);
     if (m.layout) b.layout=resources.layout(*m.layout);
     if (m.vertex) b.vertexProgram=resources.program(*m.vertex);
     if (m.pixel) b.pixelProgram=resources.program(*m.pixel);

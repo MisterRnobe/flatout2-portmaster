@@ -15,7 +15,7 @@ enum Op:uint16_t {
 #ifdef FO2_IOS
     OpCarProbeCamera,
 #endif
-    OpMaterialPass,OpBlockChain,OpMaterialBindings,OpCount
+    OpMaterialPass,OpBlockChain,OpCount
 };
 enum SceneKind : uint16_t { MeshScene, ObjectScene };
 struct SyncSlot {
@@ -29,7 +29,7 @@ struct Cmd {
     const void* p0;
     const void* p1;
     union { void* obj=nullptr; fo2render::CommandContext* context; };
-    union { void* obj2=nullptr; fo2render::StateSnapshot* snapshot; void (*retire)(void*); };
+    union { void* obj2=nullptr; const MaterialSampling* sampling; fo2render::StateSnapshot* snapshot; void (*retire)(void*); };
     // Only OpFunction borrows a synchronous slot. Material prefixes can
     // accompany draws and state updates without growing the ring entry.
     union { SyncSlot* sync=nullptr; const StateUpdate* material; };

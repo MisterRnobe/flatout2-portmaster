@@ -894,3 +894,25 @@ reset. The player audit counts singles separately from sorted objects.
 inheritedGeometry counts single draws lacking an explicit stream or a
 required index binding. This counter measures binding presence, independently
 of geometry range and program validation on the consumer.
+
+## Stage 16.7 — material-local textures and samplers
+
+A queued material selection now opens a producer-side MaterialScope.
+Writes to its declared texture slots and sampler keys stay local. The
+producer can answer binding queries from these values, including explicit
+nulls. It leaves the pass cache intact. Publication retains texture owners
+and shares the same immutable MaterialSampling across draws until another
+write. A full drain or Present fence retires the corresponding arena.
+
+The grouped and single resolvers apply local inputs after the ordinary
+material fields. Closing the selection discards its overrides without
+touching device state. Group packets contain no binding boundaries and the
+FIFO no longer has OpMaterialBindings. Metal publishes the final persistent
+group properties once. This also removes the scratch copy of the complete
+device state for regular sorted groups.
+
+The original wrapper entry points still delimit selections. A synchronous
+compatibility device without scene packets retains its capture/restore
+implementation. An ordinary OpDraw inside a selection can use a temporary
+view of the device. Player race checks require zero uses of both paths.
+Unrelated state blocks and render target lifetime are unchanged.

@@ -513,7 +513,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             checks['no race state blocks'] = totals['blocks'] == totals['directBlocks'] == 0
             checks['native frame operations'] = not any(
                 totals[key] for key in ('legacy', 'oldPresent', 'oldClear', 'oldSurfaceRefs'))
-        checks['material bindings'] = 0 < totals.get('captures', 0) == totals.get('restores')
+        checks['material bindings'] = (0 < totals.get('local', 0) == totals.get('ended') and
+                                       totals.get('localDraws', 0) > 0 and
+                                       totals.get('captures') == totals.get('restores') == totals.get('rawLocal') == 0)
         checks['packed material selection'] = totals.get('binds', 0) > 0
         if audit_graphics == 'verified':
             checks['Box4 program'] = '[FO2 PROGRAMS] Box4 shader verified' in text

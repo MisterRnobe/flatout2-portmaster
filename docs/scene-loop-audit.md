@@ -548,3 +548,36 @@ An additional Stunt run with --fifo-baseline disabled grouping and material
 compaction. It passed over 1,080 camera frames. Across 960 complete-window
 presents, 1,478,400 single objects carried explicit geometry, with zero
 grouped objects, declined ranges or program mismatches.
+
+## Stage 16.7 — material-local sampling
+
+[MaterialScope](renderer-dependencies.md#stage-167--material-local-textures-and-samplers)
+replaces the FIFO capture/restore pair. Silent macOS production runs covered
+4,200 camera frames. Each passed with zero declined ranges and zero reported
+program mismatches. Across 3,960 complete-window race presents the producer
+opened and closed 369,565 local selections. The audit counted 1,878,402
+material draw submissions inside those selections. All four runs reported
+zero captures, restores and raw draws with local bindings.
+
+| Run | Camera frames | Race presents | Local selections | Draws in selections |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket, pause | 1200 | 1080 | 153872 | 280621 |
+| Stunt, pause | 960 | 960 | 87242 | 1459023 |
+| Impact, small FIFO | 1080 | 960 | 63479 | 69905 |
+| Derby, small FIFO | 960 | 960 | 64972 | 68853 |
+
+The Stunt pause run averaged 289.3 FIFO entries per present compared with
+405.7 in the 16.6 capture. The runs have different sample counts. The
+comparison measures queue traffic only, excluding sampling descriptor
+storage, CPU cost and GPU time.
+
+The material FIFO fixture passed under ASan and UBSan. It checks immutable
+sharing across draws, replacement after a write, explicit null bindings,
+arena rollover and local overrides on grouped and single draws. Memory and
+Metal checks passed, including the synchronous compatibility restore test.
+
+The garage passed over 1,691 frontend frames including car selection.
+It recorded no glass draws. An additional Stunt run with grouping disabled
+passed over 1,080 camera frames. Its 960 complete-window presents included
+90,240 local selections and 1,462,080 draws inside them, again with zero
+captures, restores or raw draws inside selections.

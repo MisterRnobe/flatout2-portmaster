@@ -1,3 +1,4 @@
+#include "../runtime/guest/material_sampling.h"
 #include "../runtime/render/resolved_object.h"
 #include "../runtime/render/command_queue.h"
 #include "../runtime/guest/object_snapshot.h"
@@ -12,8 +13,10 @@ static void checkGroupPackets() {
     assert(!builder.seal());
     using F=StateField;
     using namespace fo2guest::gfx;
-    auto* saved=reinterpret_cast<MaterialBindings*>(&builder); // identity only
-    builder.append(GroupBindings{saved,false});
+    fo2guest::MaterialScope scope;
+    auto* owner=reinterpret_cast<MaterialBindings*>(&builder); // identity only
+    scope.begin(owner,2);
+    scope.write({F::Sampler,0,D3DSAMP_MINFILTER,D3DTEXF_POINT});
     StateUpdate keys[]={{F::Raster,0,D3DRS_ZWRITEENABLE,1},
                         {F::Raster,0,D3DRS_ZWRITEENABLE,0},
                         {F::Sampler,1,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP},
@@ -30,13 +33,13 @@ static void checkGroupPackets() {
     for (unsigned index:{2,1,0,0,1,2}) {
         if (index==1) builder.append(StateUpdate{F::VertexFloat,1,0,1,nullptr,row});
         batch.start=index;
-        builder.append(batch);
+        builder.append(batch,scope.publish(0));
     }
-    builder.append(GroupBindings{saved,true});
+    scope.end(owner);
     const auto* packet=builder.seal();
-    assert(packet && !builder.seal() && packet->objects.size()==7);
-    assert(packet->objects.front().boundary.bindings==saved && !packet->objects.front().range.triangles);
-    assert(packet->objects.back().boundary.restore);
+    assert(packet && !builder.seal() && packet->objects.size()==6);
+    assert(packet->objects.front().sampling && packet->objects.front().sampling==packet->objects.back().sampling);
+    assert(!*packet->objects.front().sampling->pipeline.sampling[0].minLinear);
     assert(packet->uploads.size()==1 && packet->uploads[0].data==vertices);
     assert(packet->objects[1].endUpload==1);
     auto& style=packet->materials.at(packet->objects[1].material);
@@ -67,10 +70,55 @@ static void checkGroupPackets() {
             assert(p->materials[0].raster.size()==1 && p->materials[0].raster[0].value==i);
         }
     }
-    assert(packet->objects.size()==7 && packet->uploads[0].data==vertices);
+    assert(packet->objects.size()==6 && packet->uploads[0].data==vertices);
     builder.reset();
     builder.append(batch);
     assert(builder.seal()==packet && packet->objects.size()==1 && packet->parameters.empty());
+}
+
+static void checkMaterialScope() {
+    using namespace fo2guest::gfx;
+    using F=StateField;
+    struct Resources {
+        ResourceBindings::Texture texture(BackendTexture* t) const {
+            assert(!t);
+            return {};
+        }
+    };
+    fo2guest::MaterialScope scope;
+    auto* id=reinterpret_cast<MaterialBindings*>(&scope);
+    scope.begin(id,2);
+    assert(!scope.accepts({F::Texture,2}) && !scope.accepts({F::Raster,0,14}));
+    assert(scope.accepts({F::Texture,1}) && scope.accepts({F::Sampler,0,D3DSAMP_ADDRESSU}));
+    scope.write({F::Texture,1});
+    scope.write({F::Sampler,0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP});
+    scope.write({F::Sampler,1,D3DSAMP_SRGBTEXTURE,0});
+    assert(scope.texture(1) && !*scope.texture(1) && !scope.texture(0));
+    assert(*scope.sampler(0,D3DSAMP_ADDRESSU)==D3DTADDRESS_CLAMP);
+    auto* first=scope.publish(0);
+    assert(first==scope.publish(0));
+    scope.write({F::Sampler,1,D3DSAMP_SRGBTEXTURE,1});
+    auto* second=scope.publish(0);
+    assert(second!=first);
+    DrawState pass;
+    pass.sampled[1].image=std::make_shared<Image>();
+    pass.pipeline.srgbMask=6;
+    auto a=pass,b=pass;
+    second->apply(b,Resources{});
+    first->apply(a,Resources{});
+    assert(!a.sampled[1].image && pass.sampled[1].image);
+    assert(a.pipeline.srgbMask==4 && b.pipeline.srgbMask==6 && pass.pipeline.srgbMask==6);
+    assert(a.pipeline.samplers[0].address[0]==D3DTADDRESS_CLAMP);
+    assert(pass.pipeline.samplers[0].address[0]!=D3DTADDRESS_CLAMP);
+    scope.reset(1);
+    auto* next=scope.publish(1);
+    scope.reset(0);
+    scope.end(id);
+    assert(!scope.publish(1) && !scope.texture(1) && !scope.sampler(1,D3DSAMP_SRGBTEXTURE));
+    assert(*next->pipeline.sampling[1].srgb);
+    scope.begin(id,1);
+    assert(!scope.sampler(0,D3DSAMP_ADDRESSU));
+    scope.end(id);
 }
 
 static void checkIndependentObjects() {
@@ -93,6 +141,8 @@ static void checkIndependentObjects() {
     pass.colorTarget=std::make_shared<Image>();
     pass.depthTarget=std::make_shared<Image>();
     pass.sampled[14].image=std::make_shared<Image>();
+    pass.sampled[0].image=std::make_shared<Image>();
+    pass.pipeline.samplers[0].minLinear=true;
     pass.pipeline.raster.depthWrite=true;
     MaterialState defaults;
     defaults.projectionMatrix[0]=42;
@@ -107,7 +157,10 @@ static void checkIndependentObjects() {
     builder.append(StateUpdate{F::Indices,0,0,0,&ib});
     builder.append(StateUpdate{F::VertexProgram,0,0,0,&vs});
     builder.append(StateUpdate{F::VertexFloat,1,0,1,nullptr,row});
-    builder.append(batch);
+    MaterialSampling local;
+    local.textures[0]=nullptr;
+    local.pipeline.sampling[0].minLinear=false;
+    builder.append(batch,&local);
     batch.start=3;
     builder.append(StateUpdate{F::Texture,14,0,0,nullptr});
     builder.append(StateUpdate{F::Raster,0,D3DRS_ZWRITEENABLE,0});
@@ -118,6 +171,16 @@ static void checkIndependentObjects() {
     const auto b=resolveObject(pass,defaults,g,g.objects.at(1),Resources{});
     const auto a=resolveObject(pass,defaults,g,g.objects.at(0),Resources{});
     assert(a.bindings.sampled[14].image && !b.bindings.sampled[14].image);
+    assert(!a.bindings.sampled[0].image && b.bindings.sampled[0].image==pass.sampled[0].image);
+    assert(!a.bindings.pipeline.samplers[0].minLinear && b.bindings.pipeline.samplers[0].minLinear);
+    fo2guest::SingleObjects singles;
+    fo2guest::Shadow sh{};
+    sh.ssValid[0][D3DSAMP_MINFILTER]=true;
+    sh.ss[0][D3DSAMP_MINFILTER]=D3DTEXF_LINEAR;
+    auto* one=singles.capture(sh,batch,&local);
+    auto single=resolveObject(pass,defaults,*one,one->objects.front(),Resources{});
+    assert(!single.bindings.pipeline.samplers[0].minLinear && !single.bindings.sampled[0].image);
+    assert(pass.pipeline.samplers[0].minLinear && pass.sampled[0].image);
     assert(a.bindings.pipeline.raster.depthWrite && !b.bindings.pipeline.raster.depthWrite);
     assert(a.bindings.vertexProgram.hash==17 && !b.bindings.vertexProgram);
     assert(a.range.start==0 && b.range.start==3);
@@ -186,6 +249,7 @@ int main() {
     checkSingleSnapshots();
     checkIndependentObjects();
     checkGroupPackets();
+    checkMaterialScope();
     CommandContext device,other;
     Cmd cmd{};
     cmd.context=&device;
