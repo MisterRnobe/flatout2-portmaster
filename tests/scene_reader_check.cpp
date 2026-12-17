@@ -212,6 +212,26 @@ int main() {
     };
     assert(native());
     assert(direct.instances.size()==2 && direct.instances[0].object==9 && direct.instances[1].object==7);
+    // With verified inputs neither the bucket nor the record addresses are readable.
+    fo2guest::SceneRecords records;
+    records[slot]={{7,0,0,0},{9,2048,42,0x1234ffff}};
+    entries[0].source=1;
+    entries[1].source=0;
+    fo2scene::Frame host;
+    auto matrixOnly=[&](uint32_t a,void* out,size_t n) {
+        assert(a==2048 && n==64);
+        return read(a,out,n);
+    };
+    auto hostGroup=[&](uint32_t sourceSlot) {
+        return fo2guest::appendGroup(host,matrixOnly,0,slot,11,{entries,2,&records,sourceSlot});
+    };
+    assert(!hostGroup(slot+1) && hostGroup(slot));
+    assert(host.instances.size()==2 && host.instances[0].object==9 && host.instances[1].object==7);
+    assert(host.instances[0].world[12]==13);
+    entries[1].source=2;
+    assert(!hostGroup(slot) && host.instances.size()==2 && host.batches.size()==1);
+    records[slot].clear();
+    assert(!hostGroup(slot));
     entries[1].address=1025;
     assert(!native() && direct.instances.size()==2 && direct.batches.size()==1);
     entries[1].address=1056;

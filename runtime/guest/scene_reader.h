@@ -61,7 +61,7 @@ fo2scene::GroupProgram activeProgram(Read read) {
 }
 
 // Layout recovered from 553CA0 (sort/group) and 557060 (pass loop).
-// Read the sorted pointer list, not the original unsorted queue.
+// A host sort retains the original index of each record.
 template<class Read> bool transform(Read read, uint32_t addr, fo2scene::Matrix& out) {
     if (!addr || addr > UINT32_MAX-63 || !read(addr,out.data(),64)) return false;
     for (float v : out) if (!std::isfinite(v)) return false;
@@ -72,9 +72,17 @@ template<class Read> bool transform(Read read, uint32_t addr, fo2scene::Matrix& 
 struct SceneGroup {
     const SceneSort::Entry* entries=nullptr;
     uint32_t count=0;
+    const SceneRecords* pending=nullptr;
+    uint32_t slotIndex=UINT32_MAX;
     uint32_t list=0,lo=0,hi=0;
 
+    size_t bucketSize() const {
+        return pending ? (*pending)[slotIndex].size() : (hi-lo)/16;
+    }
+
     template<class Read> bool bind(Read read,uint32_t queues,uint32_t slot) {
+        if (pending)
+            return entries && slot==slotIndex && slot<pending->size() && count && count<=bucketSize();
         if (!queues || queues>UINT32_MAX-0x147 || slot>=20) return false;
         uint32_t range[2];
         if (!read(queues+16*slot,range,8)) return false;
@@ -91,6 +99,12 @@ struct SceneGroup {
     }
     template<class Read> bool record(Read read,uint32_t i,uint32_t (&words)[4]) const {
         if (i>=count) return false;
+        if (pending) {
+            if (!entries || slotIndex>=pending->size() || entries[i].source>=bucketSize()) return false;
+            const auto& record=(*pending)[slotIndex][entries[i].source];
+            std::memcpy(words,record.data(),sizeof words);
+            return true;
+        }
         uint32_t address;
         if (entries) address=entries[i].address;
         else if (!read(list+4*i,&address,4)) return false;
@@ -101,7 +115,7 @@ struct SceneGroup {
 template<class Read>
 bool appendGroup(fo2scene::Frame& frame, Read read, uint32_t queues,
                  uint32_t slot, uint32_t material,SceneGroup group={}) {
-    if (!material || !group.bind(read,queues,slot) || (group.hi-group.lo)/16>8192) return false;
+    if (!material || !group.bind(read,queues,slot) || group.bucketSize()>8192) return false;
     auto n=group.count;
     if (frame.instances.size()+n>32768) return false;
     auto first=uint32_t(frame.instances.size());

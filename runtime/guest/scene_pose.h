@@ -20,7 +20,7 @@ template<class Read,class Writable,class Submit,class Write>
 bool submitDrivers(Read read,Writable writable,Submit submit,Write write,
                    uint32_t queues,uint32_t material,fo2scene::Packet& packet,size_t& remaining,SceneGroup group={}) {
     using namespace fo2scene;
-    if (!queues || queues>UINT32_MAX-0x147 || !packet.items.empty() ||
+    if (!packet.items.empty() ||
         vehiclePart(read,17,material)!=VehiclePart::Driver) return false;
     if (!group.bind(read,queues,17) || group.count>128) return false;
     const auto count=group.count;

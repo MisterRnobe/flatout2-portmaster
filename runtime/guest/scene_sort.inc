@@ -100,11 +100,15 @@ struct SceneQueues {
         if (!driver) write32(q+0x14c,two ? 0 : q);
         for (size_t i=0,end;i<plan.entries.size();i=end) {
             end=plan.groupEnd(i);
-            fo2guest::SceneGroup group{plan.entries.data()+i,uint32_t(end-i)};
-            if (dispatch(pass,group)) ++directGroups;
-            else fallback(pass,q,group);
+            fo2guest::SceneGroup group{plan.entries.data()+i,uint32_t(end-i),
+                                       native ? &primary->records : nullptr,slot};
+            if (dispatch(pass,group)) {
+                ++directGroups;
+                if (native) primary->consumed+=group.count;
+            } else fallback(pass,q,group);
         }
         if (two) setSceneDepth(4);
+        if (native) primary->records[slot].clear();
         write32(q+slot*16+4,range[0]);
         return true;
     }

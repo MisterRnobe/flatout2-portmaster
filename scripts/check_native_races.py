@@ -528,7 +528,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['track selection'] = bool(track) and len(track) == len(rows) and all(
             check_selection(sample, nodes) for sample, nodes in zip(track, rows))
         checks['primary queues'] = bool(track) and all(
-            'primary' in sample and (sample['primary']['sorted'] > 0) == primary_queues for sample in track)
+            'primary' in sample and 'consumed' in sample['primary'] and
+            (sample['primary']['sorted'] > 0) == primary_queues for sample in track)
+        if primary_queues:
+            checks['primary shadow inputs'] = bool(track) and track[-1].get('primary', {}).get('shadowViews', 0) > 0
         checks['instance coverage'] = bool(track) and all(check_instances(sample, name) for sample in track)
         checks['tree coverage'] = bool(track) and all(
             'foliage' in sample and not any(sample['other'].get(i) for i in range(10, 17)) for sample in track)
@@ -825,7 +828,7 @@ def main():
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
-    parser.add_argument('--primary-queues', action='store_true', help='Sort verified native records (implies --mirror-nodes)')
+    parser.add_argument('--primary-queues', action='store_true', help='Sort and consume verified native records (implies --mirror-nodes)')
     parser.add_argument('--mirror-nodes', action='store_true', help='Compare native LOD and queue predictions at 0054CD20')
     parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),

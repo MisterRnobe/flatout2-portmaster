@@ -33,6 +33,19 @@ int main() {
     std::memcpy(mem+768,indices,sizeof indices);
     auto view=gather();
     assert(view && view->items.size()==1);
+    fo2guest::SceneRecords pending;
+    pending[0].push_back({768,0,0,0});
+    auto native=[&] {
+        auto assets=[&](uint32_t a,void* out,size_t n) {
+            assert(a>=768);
+            return read(a,out,n);
+        };
+        return fo2guest::shadowView(assets,0,camera,light,0,0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&pending);
+    };
+    auto host=native();
+    assert(host && host->draws==view->draws && host->items.size()==view->items.size());
+    pending[0].clear();
+    assert(!native());
     ShadowChecks checks;
     auto compare=[&] {
         auto full=gather();

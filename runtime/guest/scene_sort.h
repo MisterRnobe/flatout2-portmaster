@@ -1,6 +1,6 @@
 #pragma once
 #include <algorithm>
-#include <array>
+#include "scene_records.h"
 #include <cstdint>
 #include <tuple>
 #include <unordered_map>
@@ -12,6 +12,7 @@ enum class SortOrder { Material, TwoPass, Depth };
 struct SceneSort {
     struct Entry {
         uint32_t address, material, depth, buffer, flags, key;
+        uint32_t source=UINT32_MAX;
     };
     std::vector<Entry> entries;
     std::unordered_map<uint32_t,uint32_t> keys;
@@ -23,14 +24,14 @@ struct SceneSort {
 
     template<class Read>
     bool prepare(Read read,uint32_t begin,uint32_t end,SortOrder order,
-                 const std::vector<std::array<uint32_t,4>>* native=nullptr) {
+                 const std::vector<SceneRecord>* native=nullptr) {
         entries.clear();
         keys.clear();
         if (!begin || end<=begin || (end-begin)%16 || (end-begin)/16>65536) return false;
         if (native && native->size()!=(end-begin)/16) return false;
         entries.reserve((end-begin)/16);
         for (auto p=begin;p<end;p+=16) {
-            std::array<uint32_t,4> record;
+            SceneRecord record;
             uint32_t m=0,vb=0;
             if (native) record=(*native)[(p-begin)/16];
             else if (!read(p,record.data(),16)) return false;
@@ -39,7 +40,7 @@ struct SceneSort {
             if (order==SortOrder::Material && !read(record[0]+0x24,&vb,4)) return false;
             auto depth=depthKey(record[2]);
             entries.push_back({p,m,order==SortOrder::Material ? depth : ~depth,vb,
-                               record[3]&0xffff0001u,0});
+                               record[3]&0xffff0001u,0,(p-begin)/16});
         }
         std::stable_sort(entries.begin(),entries.end(),[](auto& a,auto& b){return a.depth<b.depth;});
         if (order==SortOrder::Depth) return true;

@@ -38,7 +38,7 @@ class CapabilitiesTest(unittest.TestCase):
     def test_scene_visibility(self):
         with tempfile.TemporaryDirectory() as work:
             for name in ('scene_visibility_check', 'scene_shadow_check', 'scene_track_check', 'scene_track_selection_check', 'scene_tree_lod_check',
-                         'scene_shadow_gather_check'):
+                         'scene_shadow_gather_check', 'scene_pose_check', 'offcamera_car_scene_check'):
                 with self.subTest(name=name):
                     exe = Path(work) / name
                     source = Path(__file__).with_name(name + '.cpp')

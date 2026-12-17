@@ -64,6 +64,15 @@ int main() {
     budget=210;
     fo2guest::SceneSort::Entry entry{1024,material};
     assert(submit({&entry,1}) && h[1]==1400 && budget==0);
+    fo2guest::SceneRecords pending;
+    pending[17].push_back({object,1400,0,0});
+    entry.source=0;
+    entry.address=0;
+    q[68]=q[69]=0;
+    mem[1024/4]=mem[1028/4]=0;
+    budget=210;
+    h[1]=0;
+    assert(submit({&entry,1,&pending,17}) && h[1]==1400 && budget==0);
     auto& driver=result.items.at(0);
     assert(driver.valid() && driver.mesh.strip && driver.mesh.world[12]==10);
     auto d=firstVertex(driver);

@@ -139,6 +139,10 @@ def check_selection(sample, nodes):
     total = sum(sample['other'].values())
     if 'primary' in sample:
         data = sample['primary']
+        if 'consumed' in data or 'shadowViews' in data:
+            if (data.get('consumed') != data['sorted'] or not 0 <= data.get('shadowViews', -1) <= data['views']
+                    or (data['shadowViews'] and not data['consumed'])):
+                return False
         if (data['views'] != sample['views'] or data['invalid'] or data['declined'] or
                 not data['predicted'] == data['matched'] == nodes['draws'] or data['sorted'] > data['matched']):
             return False

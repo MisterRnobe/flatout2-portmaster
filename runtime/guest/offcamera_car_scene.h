@@ -1,4 +1,5 @@
 #pragma once
+#include "scene_records.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -14,7 +15,8 @@ struct Selection {std::vector<Node> nodes;uint32_t cars=0,visited=0,visible=0,hi
 // Verified against this EXE's RenderViews, mesh-node vtable/method and car
 // hierarchy. Read-only discovery; the caller submits through the guest's own
 // mesh method only after all ordinary mesh queues have been populated.
-template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader read,uint32_t buckets=0,std::unordered_map<uint32_t,uint8_t>* owners=nullptr){
+template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader read,uint32_t buckets=0,std::unordered_map<uint32_t,uint8_t>* owners=nullptr,
+    const fo2guest::SceneRecords* pending=nullptr){
   auto u32=[&](uint32_t base,uint32_t offset=0){uint32_t v=0;if(base>UINT32_MAX-offset||!read(base+offset,&v,4))throw std::runtime_error("Offcamera pointer bounds");return v;};
   auto matrix=[&](uint32_t base,uint32_t offset){std::array<float,16> m{};if(base>UINT32_MAX-offset||base+offset>UINT32_MAX-64||!read(base+offset,m.data(),64))throw std::runtime_error("Offcamera matrix bounds");
     for(float v:m)if(!std::isfinite(v)||std::abs(v)>1e6f)throw std::runtime_error("Offcamera invalid matrix");
@@ -27,7 +29,13 @@ template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader 
   std::unordered_set<uint32_t> visible;
   for(uint32_t p=begin;p<end;p+=8)visible.insert(u32(p));
   std::unordered_set<uint32_t> queuedWorlds;
-  if(buckets){
+  if(pending){
+    size_t entries=0;
+    for(const auto& bucket:*pending){
+      if(bucket.size()>8192||(entries+=bucket.size())>32768)throw std::runtime_error("Offcamera native queue bounds");
+      for(const auto& record:bucket)queuedWorlds.insert(record[1]);
+    }
+  }else if(buckets){
     if(u32(context,0x1b4)!=buckets||buckets>UINT32_MAX-20*16)throw std::runtime_error("Offcamera bucket identity");
     size_t entries=0;
     for(unsigned i=0;i<20;++i){uint32_t slot=buckets+i*16,b=u32(slot),e=u32(slot,4),capacity=u32(slot,8);

@@ -47,6 +47,7 @@ int main() {
     for (auto mode:{SortOrder::Depth,SortOrder::Material,SortOrder::TwoPass}) {
         assert(plan.prepare(read,16,96,mode,&native));
         assert(plan.entries.size()==5);
+        for (auto& entry:plan.entries) assert(entry.address==16+16*entry.source);
     }
     native.pop_back();
     assert(!plan.prepare(read,16,96,SortOrder::Material,&native));

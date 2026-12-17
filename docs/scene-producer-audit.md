@@ -421,3 +421,40 @@ Garage passed. A comparison-only Stunt control matched 2,097,600 records
 with zero host sequences consumed by the sorter.
 An isolated repeat of Impact passed with 15,360 projections and 469,015
 matching records in 960 views, including 270,252 native sort inputs.
+
+## Stage 18.8 — consume sorted host records
+
+With `--primary-queues`, each sort entry retains its original index
+through the stable sort passes. [SceneGroup](../runtime/guest/scene_reader.h)
+uses that index to resolve the mesh, transform or pose, raw depth bits and
+flags from the verified host bucket. This applies to material, depth,
+two-pass and driver groups, including faded drivers. Their record readers
+need no guest bucket descriptor, group list or record address.
+
+The host buckets live through synchronous dispatch. Clear each bucket
+after the last group, keeping the active bucket available to shadow
+gathering. [Shadow selection](../runtime/guest/scene_shadows.h) and the
+off-camera car duplicate check use the same pending records. The group
+counter advances only on successful direct dispatch. The race check
+requires consumed and sorted totals to agree and exercises native shadow
+inputs. Comparison-only runs retain the original record readers.
+
+The guest still populates queues for verification. The sorter checks
+the guest range and updates the guest pass state, and declined groups
+can still use the original addresses. Materials, vertex data, matrices
+and palettes still come from game memory. Specialized tree draws retain
+their own readers.
+
+| Scenario | Primary views | Verified records | Sorted and consumed | Native shadow gathers |
+| --- | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 2,097,600 | 2,094,720 | 960 |
+| Derby | 960 | 371,623 | 193,948 | 960 |
+| Impact | 960 | 409,620 | 263,638 | 960 |
+| Rocket | 1,200 | 1,387,136 | 567,418 | 1,200 |
+
+The stage 18.7 command matched 4,265,979 records. All 3,119,724
+sorted records reached direct consumers and no bindings were declined.
+The remaining 1,146,255 records belonged to tree slots 10–16. Garage
+passed separately.
+A Stunt control with only `--mirror-nodes` matched 2,097,600 records
+over 960 views with zero native sorts, consumers or shadow gathers.

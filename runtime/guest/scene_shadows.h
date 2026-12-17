@@ -27,17 +27,18 @@ bool shadowModel(Read read,uint32_t node,float distance,uint32_t (&range)[2]) {
 }
 
 // Before the first native group, the sorted pass list is incomplete.
-// Inspect the original 16-byte queue entries, freezing current mesh revisions.
+// Gather pending records before draining the active bucket.
 template<class Read>
 std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues,
         const fo2scene::Matrix& camera,const fo2scene::Lighting& light,
         uint32_t context=0,uint32_t cameraAddress=0,const Track* track=nullptr,
         std::unordered_map<uint32_t,uint8_t>* owners=nullptr,
         fo2scene::Streams* streams=nullptr,const void* (*borrow)(uint32_t,size_t)=nullptr,
-        fo2scene::ShadowChecks* checks=nullptr,fo2scene::GatherStats* measurements=nullptr) {
+        fo2scene::ShadowChecks* checks=nullptr,fo2scene::GatherStats* measurements=nullptr,
+        const SceneRecords* pending=nullptr) {
     fo2scene::GatherStats scratch;
     auto& stats=measurements ? *measurements : scratch;
-    if (!light.valid || !queues || queues>UINT32_MAX-319) return {};
+    if (!light.valid || (!pending && (!queues || queues>UINT32_MAX-319))) return {};
     fo2scene::Packet casters;
     auto view=std::make_shared<fo2scene::ShadowView>();
     view->projections={fo2scene::sunProjection(camera,light),
@@ -74,7 +75,19 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         view->cutouts.push_back(0);
         if (outside) ++view->offscreen;
     };
+    auto queued=[&](uint32_t object,uint32_t pose) {
+        if (track && !pose && track->lookup.count(object)) return;
+        auto world=fo2scene::identity;
+        if (!pose || transform(read,pose,world)) add(object,world,false);
+    };
     for (unsigned slot=0;slot<20;++slot) {
+        if (pending) {
+            const auto& bucket=(*pending)[slot];
+            if (bucket.size()>entries) continue;
+            entries-=bucket.size();
+            for (const auto& record:bucket) queued(record[0],record[1]);
+            continue;
+        }
         uint32_t range[2];
         if (!read(queues+16*slot,range,8)) continue;
         auto lo=range[0],hi=range[1];
@@ -82,17 +95,14 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         entries-=(hi-lo)/16;
         for (auto p=lo;p<hi;p+=16) {
             uint32_t entry[2];
-            auto world=fo2scene::identity;
-            if (!read(p,entry,8)) continue;
-            if (track && !entry[1] && track->lookup.count(entry[0])) continue;
-            if (!entry[1] || transform(read,entry[1],world)) add(entry[0],world,false);
+            if (read(p,entry,8)) queued(entry[0],entry[1]);
         }
     }
     float scale=0;
     if (context && cameraAddress && cameraAddress<=UINT32_MAX-0x11f &&
         read(cameraAddress+0x11c,&scale,4) && std::isfinite(scale) && scale>=0) {
         try {
-            auto selection=fo2offcamera::select(context,cameraAddress,read,queues,owners);
+            auto selection=fo2offcamera::select(context,cameraAddress,read,queues,owners,pending);
             for (auto node:selection.nodes) {
                 fo2scene::Matrix world;
                 if (!transform(read,node.world,world)) continue;

@@ -88,7 +88,7 @@ class ProducerAuditTest(unittest.TestCase):
 
     def test_primary_queues_reconcile_sorted_and_tree_records(self):
         log = """[FO2 SELECTION] views=2 invalid=0 skipped=0 mismatches=0 wrongKeys=0
-[FO2 PRIMARY] views=2 invalid=0 predicted=10 matched=10 sorted=8 declined=0
+[FO2 PRIMARY] views=2 invalid=0 predicted=10 matched=10 sorted=8 declined=0 consumed=8 shadowViews=2
 [FO2 TREE LOD] views=2 invalid=0 near=1 blended=0 far=1 rejected=0
 [FO2 TRACK VIEW] kind=track surfaces=1 visible=1 queued=1 shared=1 duplicates=0
 [FO2 TRACK VIEW] kind=trees surfaces=1 visible=1 queued=1 shared=1 duplicates=0
@@ -100,6 +100,7 @@ class ProducerAuditTest(unittest.TestCase):
         nodes = dict(views=2, unmatched=3, draws=10)
         self.assertTrue(check_selection(selection_samples(log)[0], nodes))
         for old, new in [('sorted=8', 'sorted=7'), ('declined=0', 'declined=1'),
+                         ('consumed=8', 'consumed=7'), ('shadowViews=2', 'shadowViews=3'),
                          ('matched=10', 'matched=9'), ('predicted=10', 'predicted=9')]:
             self.assertFalse(check_selection(selection_samples(log.replace(old, new))[0], nodes))
         with self.assertRaises(ValueError):

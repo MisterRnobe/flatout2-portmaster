@@ -294,6 +294,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             else if (!fo2QueueScene(std::move(packet))) return;
             // Both specialized pass loops consume the queue and reset the cached world.
             sceneSubmitted=true;
+            if (fo2_mirror_nodes && nodeMirror.counted && nodeMirror.queues==q)
+                trackAudit.primary.records[slot].clear();
             write32(q+slot*16+4,range[0]);
             write32(q+0x144,list);
             write32(q+0x14c,q);
@@ -360,6 +362,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             static thread_local fo2scene::Frame scratch;
             auto& groupFrame=twoPass ? scratch : c.frame;
             if (twoPass) scratch.clear();
+            const auto* pendingRecords=group.pending;
             if (!fo2guest::appendGroup(groupFrame,read,c.queues,c.slot,material,group)) {
                 ++c.rejected;
                 return;
@@ -544,7 +547,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                             static const bool early=std::getenv("FO2_GATHER_BASELINE")==nullptr;
                             c.shadow=fo2guest::shadowView(read,c.queues,packet.camera,packet.lighting,
                                                            outside?c.context:0,c.camera,outside?&c.track:nullptr,&c.owners,
-                                                           &c.streams,viewSceneGuest,early ? &c.shadowChecks : nullptr,&c.gather);
+                                                           &c.streams,viewSceneGuest,early ? &c.shadowChecks : nullptr,&c.gather,
+                                                           pendingRecords);
+                            if (pendingRecords) ++trackAudit.primary.shadowViews;
                             if (fo2render::geometryMetrics()) {
                                 c.gatherNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                                     std::chrono::steady_clock::now()-start).count();
