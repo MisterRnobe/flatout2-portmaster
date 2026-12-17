@@ -1,0 +1,99 @@
+#pragma once
+#include "frame_schedule.h"
+#include <array>
+
+namespace fo2render {
+// ObjectGraph orders successive color versions. Each effect resolves its
+// vertex stream and program within that draw, before any subsequent upload.
+class EffectGraph {
+public:
+    enum class Kind { Transparent, Sprite, Water };
+    enum class Depth { Off, Test, Write };
+    enum class Step { PrepareSprite, Geometry, Program, Raster };
+    enum Slot : FramePlan::Id { Color=1, Z, Source, Material, SpriteStream, BoundGeometry, Program };
+private:
+    FramePlan plan;
+    FrameSchedule schedule;
+    std::vector<Step> steps;
+    EffectGraph(Kind kind,Depth depth) {
+        using K=FramePlan::Kind;
+        using L=FramePlan::Lifetime;
+        using O=FramePlan::Operation;
+        for (unsigned i=Color;i<=Program;++i)
+            plan.resource(i<=Z ? K::Image : K::Buffer,i<=Material ? L::Imported : L::Transient);
+        auto add=[&](Step step,FramePlan::Description desc) {
+            plan.append(desc);
+            steps.push_back(step);
+        };
+        bool sprite=kind==Kind::Sprite;
+        if (sprite) add(Step::PrepareSprite,{"sprite stream",O::Compute,false,{Source,Material},{},{SpriteStream}});
+        add(Step::Geometry,{"effect geometry",O::Compute,false,{sprite ? SpriteStream : Source},{},{BoundGeometry}});
+        add(Step::Program,{"effect program",O::Compute,false,{Material},{},{Program}});
+        FramePlan::Description raster{kind==Kind::Water ? "water" : sprite ? "sprite" : "transparent",
+                                      O::Render,false,{BoundGeometry,Program},{Color},{Color}};
+        if (depth!=Depth::Off) raster.loads.push_back(Z);
+        if (depth==Depth::Write) raster.writes.push_back(Z);
+        add(Step::Raster,std::move(raster));
+        schedule=FrameSchedule::build(plan);
+        schedule.verify(plan);
+    }
+public:
+    static const EffectGraph& get(Kind kind,Depth depth) {
+        static const auto variants=[] {
+            std::vector<EffectGraph> graphs;
+            for (auto k:{Kind::Transparent,Kind::Sprite,Kind::Water})
+                for (auto z:{Depth::Off,Depth::Test,Depth::Write}) graphs.push_back(EffectGraph(k,z));
+            return graphs;
+        }();
+        return variants.at(3*unsigned(kind)+unsigned(depth));
+    }
+    template<class Execute> bool run(Execute&& execute) const {
+        for (const auto& wave:schedule.waves)
+            for (auto id:wave)
+                if (!execute(steps[id],plan.passes()[id])) return false;
+        return true;
+    }
+};
+
+// One layer can collect multiple water surfaces. Seed private depth once,
+// accumulate normals and preserve the scene color at each replay boundary.
+class WaterCaptureGraph {
+public:
+    enum class Step { Clear, CopyDepth, Surface, CopyColor };
+    enum Slot : FramePlan::Id { Scene=1, Depth, Normals, WaterDepth, Snapshot, Legacy };
+private:
+    FramePlan plan;
+    FrameSchedule schedule;
+    std::vector<Step> steps;
+    WaterCaptureGraph(bool fresh,bool legacy) {
+        using L=FramePlan::Lifetime;
+        using O=FramePlan::Operation;
+        for (unsigned i=Scene;i<=Legacy;++i)
+            plan.resource(FramePlan::Kind::Image,fresh && i>=Normals ? L::Transient : L::Imported);
+        auto add=[&](Step step,FramePlan::Description desc) {
+            plan.append(desc);
+            steps.push_back(step);
+        };
+        std::vector<FramePlan::Id> colors{Normals};
+        if (legacy) colors.push_back(Legacy);
+        if (fresh) {
+            add(Step::Clear,{"water targets",O::Render,false,{},{},colors});
+            add(Step::CopyDepth,{"water-z",O::Copy,false,{Depth},{},{WaterDepth},{0}});
+        }
+        colors.push_back(WaterDepth);
+        add(Step::Surface,{"water normals",O::Render,false,{},colors,colors});
+        add(Step::CopyColor,{"water-color",O::Copy,false,{Scene},{},{Snapshot},{FramePlan::Id(steps.size()-1)}});
+        schedule=FrameSchedule::build(plan);
+        schedule.verify(plan);
+    }
+public:
+    static const WaterCaptureGraph& get(bool fresh,bool legacy) {
+        static const WaterCaptureGraph variants[]={{false,false},{false,true},{true,false},{true,true}};
+        return variants[2*unsigned(fresh)+unsigned(legacy)];
+    }
+    template<class Execute> void run(Execute&& execute) const {
+        for (const auto& wave:schedule.waves)
+            for (auto id:wave) execute(steps[id],plan.passes()[id]);
+    }
+};
+}

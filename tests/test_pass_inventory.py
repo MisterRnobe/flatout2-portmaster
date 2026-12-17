@@ -7,6 +7,20 @@ from pass_inventory import capture_lines, check_buffers, check_phase, dependenci
 
 
 class PassInventoryTest(unittest.TestCase):
+    def test_effect_graph_inputs(self):
+        trace = ('[FO2 PASS INVENTORY] frame=1 race=1 count=6 '
+                 'hdr|||21,22,|graph-sprite,sprites,graph-additive,blend,graph-transparent,graph-pool,water,;'
+                 'water-z|22,||192,|graph-water-copy,;draw||191,192,|191,192,|graph-water-surface,;'
+                 'water-color|21,||194,|graph-water-copy,;'
+                 'draw|191,192,||4,|graph-water-trace,graph-trace,;'
+                 'draw|191,192,194,||5,|graph-water-composite,graph-composite,')
+        summarize([trace], require_geometry=True)
+        for removed in ('blend,', 'graph-water-copy,', 'graph-water-surface,', 'graph-trace,',
+                        '191,192,194,', 'draw|191,192,||4,'):
+            with self.subTest(removed=removed), self.assertRaises(ValueError):
+                summarize([trace.replace(removed, 'draw|191,||4,' if removed.startswith('draw') else '')],
+                          require_geometry=True)
+
     def test_in_place_and_repeated_versions(self):
         # The second blur consumes the first and replaces the highlights.
         trace = ('[FO2 PASS INVENTORY] frame=33 race=1 count=5 '

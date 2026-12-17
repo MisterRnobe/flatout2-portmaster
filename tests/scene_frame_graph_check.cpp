@@ -1,4 +1,5 @@
 #include "../runtime/render/live_frame_graph.h"
+#include "../runtime/render/effect_graph.h"
 #include "../runtime/render/geometry_graph.h"
 #include "../runtime/render/shadow_graph.h"
 #include "../runtime/render/post_graph.h"
@@ -160,6 +161,59 @@ static void checkFrameStorage() {
     } catch (const std::logic_error&) {}
 }
 
+static void checkEffects() {
+    using namespace fo2render;
+    using E=EffectGraph;
+    using S=E::Step;
+    for (auto kind:{E::Kind::Transparent,E::Kind::Sprite,E::Kind::Water})
+        for (auto depth:{E::Depth::Off,E::Depth::Test,E::Depth::Write}) {
+            const auto& graph=E::get(kind,depth);
+            bool prepared=false,bound=false,program=false,drawn=false;
+            bool ok=graph.run([&](S step,const FramePlan::Pass& pass) {
+                if (step==S::PrepareSprite) prepared=true;
+                if (step==S::Geometry) {
+                    assert(prepared==(kind==E::Kind::Sprite));
+                    assert(pass.reads.front().version.resource==(prepared ? E::SpriteStream : E::Source));
+                    bound=true;
+                }
+                if (step==S::Program) program=true;
+                if (step==S::Raster) {
+                    assert(program && bound && !drawn);
+                    assert(pass.reads.front().loaded && pass.reads.front().version.resource==E::Color);
+                    assert(pass.reads.size()==(depth==E::Depth::Off ? 3 : 4));
+                    assert(pass.writes.size()==(depth==E::Depth::Write ? 2 : 1));
+                    drawn=true;
+                }
+                return true;
+            });
+            assert(ok && drawn);
+            ok=graph.run([](S step,const auto&){assert(step!=S::Raster); return step!=S::Geometry;});
+            assert(!ok);
+        }
+    using W=WaterCaptureGraph;
+    for (bool fresh:{false,true}) for (bool legacy:{false,true}) {
+        std::vector<W::Step> steps;
+        W::get(fresh,legacy).run([&](W::Step step,const FramePlan::Pass& pass) {
+            steps.push_back(step);
+            if (step==W::Step::Surface) {
+                assert(pass.writes.size()==(legacy ? 3 : 2));
+                for (auto read:pass.reads) assert(read.loaded && read.version.number==unsigned(fresh));
+            }
+        });
+        assert(steps.size()==(fresh ? 4 : 2));
+        if (fresh) assert(steps[0]==W::Step::Clear && steps[1]==W::Step::CopyDepth);
+        assert(steps[steps.size()-2]==W::Step::Surface && steps.back()==W::Step::CopyColor);
+    }
+    using D=PresentationGraph;
+    for (auto water:{D::Water::Surface,D::Water::Replacement}) {
+        const auto& graph=D::get(D::Route::Reflections,true,true,water);
+        graph.run([&](D::Step step,const FramePlan::Pass& pass) {
+            if (step==D::Step::Trace) assert(pass.reads.size()==4);
+            if (step==D::Step::Composite) assert(pass.reads.size()==(water==D::Water::Surface ? 7 : 8));
+        });
+    }
+}
+
 static void checkPlacement() {
     using namespace fo2render;
     using G=PostGraph;
@@ -201,6 +255,7 @@ static void checkPlacement() {
 
 int main() {
     checkFrameStorage();
+    checkEffects();
     checkPlacement();
     checkLiveFrame();
     checkGeometry();

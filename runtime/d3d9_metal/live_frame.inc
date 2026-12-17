@@ -32,6 +32,15 @@ FramePlan::Description attachments(const char* name,MTLRenderPassDescriptor* p) 
     return desc;
 }
 
+// Effects share a physical encoder. Record each actual sampled image once,
+// including render targets that were produced by an earlier pass.
+void sampleEffect(id<MTLTexture> texture) {
+    if (!texture) return;
+    auto id=frameImage(texture);
+    auto& reads=pendingGeometry.samples;
+    if (std::find(reads.begin(),reads.end(),id)==reads.end()) reads.push_back(id);
+}
+
 // One node per shared encoder. All draws have arrived by this point,
 // including alpha draws, HUD and material packets sharing its targets.
 void sealGeometry() {

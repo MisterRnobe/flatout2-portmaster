@@ -742,6 +742,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if name != 'garage':
             edges = phase['edges']
             tags = phase['tags']
+            if name == 'rocket':
+                checks['particle and transparency graphs'] = bool(tags.get('graph-additive') and tags.get('graph-transparent'))
+            if name == 'stunt' and pass_inventory == 'ssr':
+                checks['pool reflection graph'] = all(tags.get(tag) for tag in
+                                                       ('graph-pool', 'graph-water-trace', 'graph-water-composite'))
             checks['live graph'] = all(inventory['live'].get(k) for k in ('scene_frames', 'overlay_frames', 'shadow_frames'))
             checks['geometry graph'] = bool(tags.get('graph-geometry') and tags.get('mesh'))
             checks['shadow graph'] = bool(tags.get('graph-receiver') and edges.get('sun -> hdr (RAW)'))

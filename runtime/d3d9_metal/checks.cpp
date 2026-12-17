@@ -1586,7 +1586,10 @@ int checkMetalRenderer() {
   ;
   renderer.validateShader(sceneProgram::program(false,"poolFS",poolSource,15));
   renderer.validateShader(sceneProgram::program(false,"poolFS",materialOutputSource(poolSource),15));
-  std::puts("[Metal check] Pool fragment with and without SSR material output passed");
+  auto normals=std::string("#define FO2_POOL_NORMAL 1\n")+poolSource;
+  renderer.validateShader(sceneProgram::program(false,"poolFS",normals,3));
+  renderer.validateShader(sceneProgram::program(false,"poolFS",waterLegacyZeroSource(normals),3));
+  std::puts("[Metal check] Pool color, material and SSR normal variants passed");
 #ifndef FO2_NATIVE_ONLY
   fo2CheckMetalFixedShaders(&renderer);
   renderer.validateShader(testLiteralPS());

@@ -867,3 +867,36 @@ All cases passed with zero strict rejection reports. The graph handled
 counts matched for every completed frame. Normal and SSR Metal checks
 and CPU memory checks passed. Of 165 tests, 164 passed and one lacked
 a real capture pair. No iOS builds or FPS measurements were made.
+
+## 17.18 Transparent materials, sprite streams and water
+
+The object graph preserves blend order. Within a non-screen material draw,
+EffectGraph schedules sprite stream repair when needed, geometry binding,
+program selection and rasterization. Its nine cached layouts cover three
+material families and disabled, read-only or writable depth. Sprite streams
+include foliage. The additive tag identifies a blend mode, so it cannot
+identify a specific particle emitter by itself.
+
+WaterCaptureGraph seeds a private depth attachment, accumulates surface
+normals and snapshots scene color after each surface. Subsequent surfaces
+reuse the layer. The native pool shader now emits view-space wave normals
+for SSR. Presentation consumes normals and depth for tracing and also
+reads the snapshot for composition. Enabling this capture can end the HDR
+encoder early. Puddles continue to sample depth through the geometry graph.
+
+The macOS matrix covered 4,437 race frames. Rocket recorded additive
+sprites and transparency on 1,220 frames. Stunt recorded the pool on
+1,073 standard and 1,074 SSR frames. Each SSR frame recorded a surface,
+two copies, a trace and a composite. Derby TAA recorded puddle depth on
+1,070 frames. The inventory audit checked 6,170 frames including frontend
+frames across the four runs.
+
+The Stunt starting view had 19 half-resolution water pixels with nonzero
+SSR confidence. No water pixel changed by at least three levels in the
+inspected image. This verifies resource flow. A close view of the pool
+is still needed to evaluate reflection quality.
+
+Two additional SSR runs with 1,024 FIFO entries covered 1,185 Rocket and
+1,076 Stunt race frames with zero rejection reports. Normal and SSR Metal
+checks and CPU memory checks passed. Of 166 tests, 165 passed and one
+lacked a real capture pair.

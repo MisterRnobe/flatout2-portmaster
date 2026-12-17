@@ -1,5 +1,6 @@
 #include "material_draw.h"
 #include "../render/material_selector.h"
+#include "../render/effect_graph.h"
 #include "../render/geometry_metrics.h"
 #include "../render/hud_boundary.h"
 #include "../render/particle_strip.h"
@@ -139,7 +140,11 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   using Pass=fo2scene::VehiclePass;
   using O=fo2scene::Overlay;
   using Sprite=fo2scene::Sprite;
-  const auto [sprite,lit,pass,screen,water]=selected;
+  const auto sprite=selected.sprite;
+  const auto lit=selected.lit;
+  const auto pass=selected.pass;
+  const auto screen=selected.screen;
+  const bool water=selected.water;
   if (water) bindWater(d,params.water());
   else if (screen!=O::None) {
     switch (screen) {
@@ -199,7 +204,11 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
     return reject(batch.program==G::Unknown ? "unknown-program" : "program-state");
   if (!fromGroup) selected=selector.identify();
   if (selected.empty()) return reject("unidentified");
-  const auto [sprite,lit,pass,screen,water]=selected;
+  const auto sprite=selected.sprite;
+  const auto lit=selected.lit;
+  const auto pass=selected.pass;
+  const auto screen=selected.screen;
+  const bool water=selected.water;
   if (fromGroup && fo2scene::coverage::inventory()) {
     // Comparison mode is diagnostic only. Normal grouped draws use no bytecode IDs.
     const auto reference=selector.identify();
@@ -232,23 +241,47 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
   auto geometry=state.materialGeometry(batch.indexed);
   if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
   bool rebased=false;
-  if (sprite!=fo2scene::Sprite::None) {
-    auto repaired=particleStream(state,params,diagnostic,batch.strip,batch.start,batch.count(),batch.indexed);
-    if (repaired) {
-      geometry.vertices=std::move(repaired);
-      geometry.offset=0;
-      rebased=true;
+  using Graph=EffectGraph;
+  using Step=Graph::Step;
+  const char* failure=nullptr;
+  auto execute=[&](Step step) {
+    switch (step) {
+    case Step::PrepareSprite:
+      if (auto repaired=particleStream(state,params,diagnostic,batch.strip,batch.start,batch.count(),batch.indexed)) {
+        geometry.vertices=std::move(repaired);
+        geometry.offset=0;
+        rebased=true;
+      }
+      break;
+    case Step::Geometry:
+      if (!geometry.bind(d,batch,rebased)) failure="geometry-range";
+      break;
+    case Step::Program:
+      bindSelectedProgram(d,selected,params);
+      if (screen==O::Modulate) identifyHud(state,d,params.clip(),true);
+      if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) failure="sampler-mask";
+      if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
+      break;
+    case Step::Raster: {
+      bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
+      if (water && ssr && debugMaterials() && d.debugProjection.valid)
+        d.waterBasisValid=waterViewBasis(params.clip(),d.waterBasis);
+      renderer.setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
+      if (diagnostic && screen!=O::None) diagnostic->hud(d);
+      renderer.draw(d);
+      break;
     }
-  }
-  if (!geometry.bind(d,batch,rebased)) return reject("geometry-range");
-  bindSelectedProgram(d,selected,params);
-  if (screen==O::Modulate) identifyHud(state,d,params.clip(),true);
-  if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) return reject("sampler-mask");
-  if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
-  bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
-  renderer.setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
-  if (diagnostic && screen!=O::None) diagnostic->hud(d);
-  renderer.draw(d);
+    }
+    return !failure;
+  };
+  if (screen==O::None && (sprite!=Sprite::None || water || d.raster.blendOn)) {
+    const auto kind=water ? Graph::Kind::Water : sprite!=Sprite::None ? Graph::Kind::Sprite : Graph::Kind::Transparent;
+    const auto& r=d.raster;
+    const auto depth=!d.depth || (!r.depthOn && !r.stencilOn) ? Graph::Depth::Off :
+                     (r.depthOn && r.depthWrite) || r.stencilOn ? Graph::Depth::Write : Graph::Depth::Test;
+    d.scheduledEffect=true;
+    if (!Graph::get(kind,depth).run([&](Step step,const auto&){return execute(step);})) return reject(failure);
+  } else if (!execute(Step::Geometry) || !execute(Step::Program) || !execute(Step::Raster)) return reject(failure);
   if (pass==Pass::FadedPaint && !particleCounters.fadedPaint && fo2scene::coverage::inventory()) {
     std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",unsigned(presentCount),int(fromGroup));
     if (const auto* capture=std::getenv("FO2_SCENE_RESET_CAPTURE"); capture && !std::strcmp(capture,"1"))

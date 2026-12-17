@@ -409,6 +409,48 @@ def verify_geometry(event):
         raise ValueError('Unexpected probe reader')
 
 
+def verify_effects(events):
+    layers = {}
+    pending = None
+    for event in events:
+        tags = set(event.tags)
+        for tag, required in (('graph-sprite', {'sprites'}), ('graph-additive', {'graph-sprite', 'blend'}),
+                              ('graph-transparent', {'blend'}), ('graph-pool', {'water'})):
+            if tag in tags and not required <= tags:
+                raise ValueError(f'Incomplete effect coverage for {tag}')
+        copy = event.name in ('water-z', 'water-color')
+        if copy != ('graph-water-copy' in tags):
+            raise ValueError('Unexpected water copy coverage')
+        if copy:
+            if len(event.samples - event.buffers) != 1 or len(event.writes) != 1 or event.samples & event.writes:
+                raise ValueError('Invalid water copy')
+            target, = event.writes
+            if event.name == 'water-z':
+                layers[target] = (set(), None)
+            else:
+                if pending is None:
+                    raise ValueError('Water snapshot without surface')
+                depth, normals = pending
+                layers[depth] = (normals, target)
+                pending = None
+        if 'graph-water-surface' in tags:
+            attachments = event.loads & event.writes
+            depths = attachments.intersection(layers)
+            if pending is not None or len(depths) != 1 or not attachments - depths:
+                raise ValueError('Invalid water surface attachments')
+            pending = (next(iter(depths)), attachments - depths)
+        for stage in ('trace', 'composite'):
+            if f'graph-water-{stage}' in tags:
+                # Replacement also writes a legacy target. Only normals are needed for tracing.
+                if f'graph-{stage}' not in tags or not any(
+                        depth in event.samples and normals & event.samples and color is not None and
+                        (stage == 'trace' or color in event.samples)
+                        for depth, (normals, color) in layers.items()):
+                    raise ValueError(f'Incomplete water inputs for {stage}')
+    if pending is not None:
+        raise ValueError('Missing water snapshot')
+
+
 def summarize(lines, require_post=False, require_presentation=False, require_geometry=False):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
                          imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter(),
@@ -416,6 +458,8 @@ def summarize(lines, require_post=False, require_presentation=False, require_geo
               for name in ('frontend', 'race')}
     for _, phase, events in frames(lines):
         report = phases[phase]
+        if require_geometry:
+            verify_effects(events)
         if require_presentation:
             verify_presentation(events)
         report['frames'] += 1

@@ -10,6 +10,7 @@
 #include "../scene/exposure.h"
 #include "../render/scene_post.h"
 #include "../render/post_graph.h"
+#include "../render/effect_graph.h"
 #include "../render/presentation_graph.h"
 #include "../render/shadow_graph.h"
 #include "../render/geometry_graph.h"
@@ -1589,6 +1590,14 @@ void Renderer::draw(const Draw &input) {
     if (impl->inventory.enabled) {
       auto& trace=impl->inventory;
       trace.tag(d.origin==Draw::Origin::Renderer ? "renderer" : "material");
+      if (d.scheduledEffect) {
+          if (d.streamKind==Draw::StreamKind::Sprites) {
+              trace.tag("graph-sprite");
+              if (d.raster.blendOn && d.raster.dst==Blend::One && d.raster.blend==BlendOp::Add)
+                  trace.tag("graph-additive");
+          } else if (d.material.cue==MaterialCue::WorldWater) trace.tag("graph-pool");
+          else trace.tag("graph-transparent");
+      }
       if (d.hudBoundary) trace.tag("hud");
       if (d.streamKind==Draw::StreamKind::Sprites) trace.tag("sprites");
       if (d.raster.blendOn) trace.tag("blend");
@@ -1696,7 +1705,9 @@ void Renderer::draw(const Draw &input) {
             auto hd=i==0 ? d.vehicleMaps->paint : d.vehicleMaps->damage;
             if (hd) texture=hd;
         }
-        impl->setTexture(i,impl->formatImage(texture,bool(d.textureSrgbMask & (1u << i))));
+        auto bound=impl->formatImage(texture,bool(d.textureSrgbMask & (1u << i)));
+        if (d.scheduledEffect && !impl->presenting) impl->sampleEffect(bound);
+        impl->setTexture(i,bound);
         impl->setSampler(i,impl->sampler(d.samplers[i]));
       }
     }
@@ -1769,7 +1780,7 @@ void Renderer::draw(const Draw &input) {
       Draw remove=input;remove.ps=impl->waterRemovalShader(input.ps);
       remove.indices=physicalIndices;remove.indexSize=4;remove.indexStart=0;remove.baseVertex=0;remove.vertexStart=0;
       remove.primitive=Primitive::Triangles;remove.count=uint32_t(physicalIndices->bytes.size()/4);
-      remove.captureMaterial=false;remove.waterBasisValid=false;remove.debugProjection={};remove.materialTarget.reset();
+      remove.scheduledEffect=false;remove.captureMaterial=false;remove.waterBasisValid=false;remove.debugProjection={};remove.materialTarget.reset();
       remove.raster.depthWrite=false;remove.raster.depthCompare=Compare::LessEqual;
       remove.raster.blendOn=true;remove.raster.src=remove.raster.dst=Blend::One;remove.raster.blend=BlendOp::ReverseSubtract;remove.raster.colorMask=7;
       remove.effects[59]=waterLegacyBlend(input.raster,input.colorSrgb)==WaterLegacyBlend::StraightAlpha?1:0;
@@ -1795,63 +1806,82 @@ void Renderer::draw(const Draw &input) {
         layer.replacement={};layer.pool=false;layer.poolNormal={};
         if(!layer.normals||layer.normals->width!=impl->width||layer.normals->height!=impl->height){layer.normals=impl->colorImage();layer.color=impl->colorImage();layer.depth.reset();}
         if(!layer.depth||layer.depth->stencil!=input.depth->stencil){layer.depth=std::make_shared<Image>();layer.depth->width=impl->width;layer.depth->height=impl->height;layer.depth->depth=true;layer.depth->stencil=input.depth->stencil;}
-        float zero[4]{};clear(layer.normals,{},1,zero,1,0);
-        if((waterReplacementEnabled()||Impl::cleanRTWater())){
-          if(!layer.legacy||layer.legacy->width!=impl->width||layer.legacy->height!=impl->height)layer.legacy=impl->colorImage();
-          clear(layer.legacy,{},1,zero,1,0);
-        }
-        impl->endPass();impl->begin();
-        auto copySrc=impl->image(input.depth),copyDst=impl->image(layer.depth);
-        if (impl->inventory.enabled) impl->inventory.declare("water-z",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
+      }
+      const bool legacy=waterReplacementEnabled() || Impl::cleanRTWater();
+      auto copyWater=[&](const char* name,const auto& source,const auto& destination) {
+        impl->endPass();
+        impl->begin();
+        auto src=impl->image(source),dst=impl->image(destination);
+        impl->liveFrame.seal({name,FramePlan::Operation::Copy,false,
+                              {impl->frameImage(src)},{},{impl->frameImage(dst,FramePlan::Lifetime::Transient)}});
+        if (impl->inventory.enabled) impl->inventory.declare(name,{src},{dst},{},FramePlan::Operation::Copy);
         auto blit=[impl->command blitCommandEncoder];
-        impl->inventory.transfer("water-z",copySrc,copyDst);
-        [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                  sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:copyDst
-            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
-        layer.active=true;layer.sourceColor=input.color;layer.sourceDepth=input.depth;
-      }
-      Draw surface=input;surface.color=layer.normals;surface.depth=layer.depth;
-      if(physical){
-        surface.indices=physicalIndices;surface.indexSize=4;surface.indexStart=0;surface.baseVertex=0;surface.vertexStart=0;
-        surface.primitive=Primitive::Triangles;surface.count=uint32_t(physicalIndices->bytes.size()/4);
-        if(!input.ps->waterVariant){auto shader=std::make_shared<Shader>(*input.ps);shader->gpu.reset();shader->materialVariant.reset();shader->waterVariant.reset();
-          shader->source=physicalWaterNormalSource(input.ps->source,input.ps->terrainSpecularMask);shader->hash=shaderHash(shader->source.data(),shader->source.size());input.ps->waterVariant=shader;}
-        surface.ps=input.ps->waterVariant;
-      }else surface.ps=input.ps->waterVariant;
-      surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
-      if((waterReplacementEnabled()||Impl::cleanRTWater())&&layer.legacy){
-        const auto blendMode=waterLegacyBlend(input.raster,input.colorSrgb);
-        bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported&&
-                     (!Impl::cleanRTWater()||removedNativeCube);
-        surface.effects[59]=replace&&blendMode==WaterLegacyBlend::StraightAlpha?1:0;
-        auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
-          audit.blend+=bool(input.raster.blendOn)&&blendMode==WaterLegacyBlend::Unsupported;audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;audit.straightAlpha+=replace&&blendMode==WaterLegacyBlend::StraightAlpha;
-          audit.lastSrc=unsigned(input.raster.src);audit.lastDst=unsigned(input.raster.dst);audit.lastBlend=unsigned(input.raster.blend);}}
-        bool poolDepthPriority=replace&&cleanPoolOverlay&&Impl::cleanRTWater();
-        surface.ps=impl->legacyWaterShader(replace?input.ps:surface.ps,replace,poolDepthPriority);
-        if(poolDepthPriority){
-          surface.textures[15]=input.depth;
-          surface.textures[14]=impl->materialSceneDraw(input)?impl->materialLive:nullptr;
-          surface.textureSrgbMask&=~(3u<<14);
-          const auto& projection=input.debugProjection.values;
-          surface.psConstants.resize(sizeof projection);
-          std::memcpy(surface.psConstants.data(),projection.data(),sizeof projection);
-          layer.poolNormal=physicalNormal;
+        impl->inventory.transfer(name,src,dst);
+        impl->inventory.tag("graph-water-copy");
+        [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+             sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:dst
+             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        [blit endEncoding];
+      };
+      auto replay=[&] {
+        Draw surface=input;surface.scheduledEffect=false;surface.color=layer.normals;surface.depth=layer.depth;
+        if(physical){
+          surface.indices=physicalIndices;surface.indexSize=4;surface.indexStart=0;surface.baseVertex=0;surface.vertexStart=0;
+          surface.primitive=Primitive::Triangles;surface.count=uint32_t(physicalIndices->bytes.size()/4);
+          if(!input.ps->waterVariant){auto shader=std::make_shared<Shader>(*input.ps);shader->gpu.reset();shader->materialVariant.reset();shader->waterVariant.reset();
+            shader->source=physicalWaterNormalSource(input.ps->source,input.ps->terrainSpecularMask);shader->hash=shaderHash(shader->source.data(),shader->source.size());input.ps->waterVariant=shader;}
+          surface.ps=input.ps->waterVariant;
+        }else surface.ps=input.ps->waterVariant;
+        surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
+        if((waterReplacementEnabled()||Impl::cleanRTWater())&&layer.legacy){
+          const auto blendMode=waterLegacyBlend(input.raster,input.colorSrgb);
+          bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported&&
+                       (!Impl::cleanRTWater()||removedNativeCube);
+          surface.effects[59]=replace&&blendMode==WaterLegacyBlend::StraightAlpha?1:0;
+          auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
+            audit.blend+=bool(input.raster.blendOn)&&blendMode==WaterLegacyBlend::Unsupported;audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;audit.straightAlpha+=replace&&blendMode==WaterLegacyBlend::StraightAlpha;
+            audit.lastSrc=unsigned(input.raster.src);audit.lastDst=unsigned(input.raster.dst);audit.lastBlend=unsigned(input.raster.blend);}}
+          bool poolDepthPriority=replace&&cleanPoolOverlay&&Impl::cleanRTWater();
+          surface.ps=impl->legacyWaterShader(replace?input.ps:surface.ps,replace,poolDepthPriority);
+          if(poolDepthPriority){
+            surface.textures[15]=input.depth;
+            surface.textures[14]=impl->materialSceneDraw(input)?impl->materialLive:nullptr;
+            surface.textureSrgbMask&=~(3u<<14);
+            const auto& projection=input.debugProjection.values;
+            surface.psConstants.resize(sizeof projection);
+            std::memcpy(surface.psConstants.data(),projection.data(),sizeof projection);
+            layer.poolNormal=physicalNormal;
+          }
+          surface.materialTarget=layer.legacy;
         }
-        surface.materialTarget=layer.legacy;
-      }
-      surface.raster.depthWrite=true;if(physical)surface.raster.depthCompare=Compare::LessEqual;surface.raster.blendOn=false;surface.raster.colorMask=15;surface.raster.stencilOn=false;
-      if(input.physicalWaterAsset==stuntPoolCollision)layer.pool=true;
-      if(physical)std::copy(physicalNormal.begin(),physicalNormal.end(),surface.effects.begin()+48);
-      else std::copy(input.waterBasis.begin(),input.waterBasis.end(),surface.effects.begin()+48);draw(surface);
-      impl->endPass();impl->begin();
-      auto copySrc=impl->image(input.color),copyDst=impl->image(layer.color);
-      if (impl->inventory.enabled) impl->inventory.declare("water-color",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
-      auto blit=[impl->command blitCommandEncoder];
-      impl->inventory.transfer("water-color",copySrc,copyDst);
-      [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:copyDst
-          destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
+        surface.raster.depthWrite=true;if(physical)surface.raster.depthCompare=Compare::LessEqual;surface.raster.blendOn=false;surface.raster.colorMask=15;surface.raster.stencilOn=false;
+        if(input.physicalWaterAsset==stuntPoolCollision)layer.pool=true;
+        if(physical)std::copy(physicalNormal.begin(),physicalNormal.end(),surface.effects.begin()+48);
+        else std::copy(input.waterBasis.begin(),input.waterBasis.end(),surface.effects.begin()+48);
+        draw(surface);
+        impl->inventory.tag("graph-water-surface");
+      };
+      using W=WaterCaptureGraph;
+      W::get(!layer.active,legacy).run([&](W::Step step,const FramePlan::Pass& pass) {
+        switch (step) {
+        case W::Step::Clear: {
+          float zero[4]{};
+          clear(layer.normals,{},1,zero,1,0);
+          if (legacy) {
+            if (!layer.legacy || layer.legacy->width!=impl->width || layer.legacy->height!=impl->height)
+              layer.legacy=impl->colorImage();
+            clear(layer.legacy,{},1,zero,1,0);
+          }
+          break;
+        }
+        case W::Step::CopyDepth:
+          copyWater(pass.name.c_str(),input.depth,layer.depth);
+          layer.active=true;layer.sourceColor=input.color;layer.sourceDepth=input.depth;
+          break;
+        case W::Step::Surface: replay(); break;
+        case W::Step::CopyColor: copyWater(pass.name.c_str(),input.color,layer.color); break;
+        }
+      });
       ++impl->waterDraws;
     }else ++impl->waterDropped;
   }
@@ -2254,6 +2284,8 @@ void Renderer::traceReflections(const std::shared_ptr<Image>& base,bool mask,Dra
   d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);
   if(reflectionSSRPassEnabled()||mask){
     draw(d);++impl->liveSSRDraws;
+    if (water && impl->inventory.enabled) impl->inventory.composition("graph-water-trace",
+        {impl->image(water->normals),impl->image(water->depth)});
     if (impl->inventory.enabled) impl->inventory.composition("graph-trace",
         {impl->image(d.textures[0]),impl->image(d.textures[1])},impl->image(d.color));
   }
@@ -2303,6 +2335,8 @@ std::shared_ptr<Image> Renderer::compositeReflections(const Draw& d,bool mask) {
   const auto w=impl->ssrHalf->width,h=impl->ssrHalf->height;
   const auto water=impl->selectedWater();
   draw(d);
+  if (water && impl->inventory.enabled) impl->inventory.composition("graph-water-composite",
+      {impl->image(water->normals),impl->image(water->depth),impl->image(water->color)});
   if (impl->inventory.enabled) impl->inventory.composition("graph-composite",
       {impl->image(base),impl->image(d.textures[1]),impl->image(d.textures[2]),impl->image(d.textures[6])},impl->image(d.color));
   if(impl->frames%300==0){
@@ -2666,12 +2700,20 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
   // Finish all prior producers before binding the presentation inputs.
   impl->endPass();
   const bool cube=impl->prepareCube();
+  using Water=PresentationGraph::Water;
+  auto* water=route==Route::Reflections ? impl->selectedWater() : nullptr;
+  const auto layer=!water ? Water::None : water->legacy && (waterReplacementEnabled() || Impl::cleanRTWater())
+      ? Water::Replacement : Water::Surface;
   auto finishScene=[&] {
     if (impl->unifiedActive) impl->endPass();
     impl->scenePost.reset();
   };
   auto bind=[&](FramePlan::Id slot,const FramePlan::Resource& resource)->FramePlan::Id {
     switch (slot) {
+    case PresentationGraph::WaterNormals: return impl->frameImage(impl->image(water->normals));
+    case PresentationGraph::WaterDepth: return impl->frameImage(impl->image(water->depth));
+    case PresentationGraph::WaterColor: return impl->frameImage(impl->image(water->color));
+    case PresentationGraph::WaterLegacy: return impl->frameImage(impl->image(water->legacy));
     case PresentationGraph::Base: return impl->frameImage(impl->image(base));
     case PresentationGraph::Scene:
       return impl->frameImage(impl->image(impl->lateSceneReady ? impl->lateScene : impl->debugScene));
@@ -2683,7 +2725,7 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
     }
   };
   impl->presenting=true;
-  impl->liveFrame.execute(PresentationGraph::get(route,bool(capture),cube),bind,[&](Step step,const FramePlan::Pass& pass) {
+  impl->liveFrame.execute(PresentationGraph::get(route,bool(capture),cube,layer),bind,[&](Step step,const FramePlan::Pass& pass) {
     auto selected=[&]() -> const std::shared_ptr<Image>& {
       return pass.reads.front().version.resource==PresentationGraph::View ? view : base;
     };
