@@ -297,6 +297,33 @@ def verify_opaque_order(lines, enabled):
     return dict(totals, enabled=bool(enabled))
 
 
+def verify_object_graph(lines):
+    """A completed frame must consume every object and group upload exactly once."""
+    fields = ('groups', 'singles', 'objects', 'uploads', 'prepared', 'issued',
+              'applied', 'published', 'segments', 'batched')
+    pattern = re.compile(' '.join(key + r'=(\d+)' for key in fields))
+    pending = None
+    totals = Counter()
+    for line in lines:
+        if '[FO2 OBJECT GRAPH]' in line:
+            match = pattern.search(line)
+            if pending is not None or not match:
+                raise ValueError('Malformed or duplicate object graph report')
+            pending = tuple(map(int, match.groups()))
+        elif '[FO2 LIVE GRAPH]' in line:
+            if pending is None:
+                raise ValueError('Missing object graph report')
+            groups, singles, objects, uploads, prepared, issued, applied, published, segments, batched = pending
+            if (not objects == prepared == issued or uploads != applied or published != groups or
+                    segments < groups + singles or objects > 16 * segments or
+                    objects < singles + batched or batched == 1):
+                raise ValueError('Inconsistent object graph counts')
+            totals.update(dict(zip(fields, pending)))
+            totals['frames'] += 1
+            pending = None
+    return dict(totals)
+
+
 def verify_geometry_windows(lines):
     """Match the render consumer's per-Present counts to completed frames."""
     pattern = re.compile(r'\[FO2 GEOMETRY WINDOW\] windows=(\d+) packets=(\d+) grouped=(\d+) max=(\d+) issued=(\d+)')

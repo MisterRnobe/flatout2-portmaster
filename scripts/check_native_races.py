@@ -699,7 +699,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
     if pass_inventory:
-        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_geometry_windows, verify_opaque_order, verify_live_graph, verify_plans
+        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_geometry_windows, verify_object_graph, verify_opaque_order, verify_live_graph, verify_plans
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
@@ -721,6 +721,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                    and (not transfers or len(allocations) >= 2)
                                    and (not frame_heap_baseline or not allocations))
         print(f'{name}: frame images={[a["image"] for a in allocations[:8]]} transfers={transfers}', flush=True)
+        objects = inventory['objects'] = verify_object_graph(trace)
+        checks['object graph'] = (objects.get('frames') == live['frames'] and
+                                  (name == 'garage' or objects.get('issued', 0) > 0))
+        print(f'{name}: object graph={objects}', flush=True)
         geometry = inventory['geometry'] = verify_geometry_windows(trace)
         order = inventory['order'] = verify_opaque_order(trace, sort_opaque and pass_inventory != 'cube')
         checks['opaque order'] = order.get('frames') == geometry.get('frames') and order['eligible'] <= geometry['packets']

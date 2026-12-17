@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_geometry_windows, verify_opaque_order, verify_live_graph, verify_plans
+from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_geometry_windows, verify_object_graph, verify_opaque_order, verify_live_graph, verify_plans
 
 
 class PassInventoryTest(unittest.TestCase):
@@ -146,6 +146,18 @@ class PassInventoryTest(unittest.TestCase):
                     row.replace('textures=1', 'textures=0'), row.replace('after=6', 'after=9')):
             with self.assertRaises(ValueError):
                 verify_opaque_order([bad, frame], True)
+
+    def test_object_graph(self):
+        row = ('[FO2 OBJECT GRAPH] groups=1 singles=2 objects=5 uploads=1 prepared=5 '
+               'issued=5 applied=1 published=1 segments=4 batched=3')
+        frame = '[FO2 LIVE GRAPH] frame=1'
+        result = verify_object_graph([row, frame, row, frame, row])
+        self.assertEqual((result['frames'], result['issued'], result['published']), (2, 10, 2))
+        for lines in ([frame], [row, row, frame], [row.replace('issued=5', 'issued=4'), frame],
+                      [row.replace('applied=1', 'applied=0'), frame],
+                      [row.replace('published=1', 'published=2'), frame]):
+            with self.assertRaises(ValueError):
+                verify_object_graph(lines)
 
     def test_geometry_windows(self):
         report = '[FO2 GEOMETRY WINDOW] windows=3 packets=7 grouped=6 max=4 issued=7'

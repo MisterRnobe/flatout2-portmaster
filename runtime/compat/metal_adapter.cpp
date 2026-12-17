@@ -1,4 +1,5 @@
 #include "group_packet.h"
+#include "../render/object_graph.h"
 #include "../d3d9_metal/material_draw.h"
 #include "../render/material_selector.h"
 #include "../scene/coverage.h"
@@ -893,6 +894,13 @@ public:
 };
 class Adapter;
 struct RenderContext : CommandContext, StateRecorder<State> {
+  ObjectGraph objectGraph;
+  ObjectGraph::Stats objectStats;
+  std::vector<ResolvedObject> resolved;
+  const bool auditObjects=[] {
+      auto value=std::getenv("FO2_PASS_INVENTORY");
+      return value && !std::strcmp(value,"1");
+  }();
   std::shared_ptr<Renderer> renderer;
   explicit RenderContext(std::shared_ptr<Renderer> owner) : renderer(std::move(owner)) {}
   HRESULT beginRecording() { return begin() ? D3D_OK : D3DERR_INVALIDCALL; }
@@ -2444,7 +2452,14 @@ void backendSubmit(fo2render::CommandContext* raw,const fo2render::DrawPacket& p
 #endif
 }
 void backendPresent(fo2render::CommandContext* raw) {
-  static_cast<fo2metal::Device*>(raw)->presentFrame();
+  auto* device=static_cast<fo2metal::Device*>(raw);
+  if (device->auditObjects) {
+      auto& s=device->objectStats;
+      std::fprintf(stderr,"[FO2 OBJECT GRAPH] groups=%u singles=%u objects=%u uploads=%u prepared=%u issued=%u applied=%u published=%u segments=%u batched=%u\n",
+                   s.groups,s.singles,s.objects,s.uploads,s.prepared,s.issued,s.applied,s.published,s.segments,s.batched);
+      s={};
+  }
+  device->presentFrame();
 }
 void backendClear(fo2render::CommandContext* raw,const fo2render::ClearRegion& region,const fo2render::Scissor* rects) {
   static_cast<fo2metal::Device*>(raw)->clearRegion(region,rects);
@@ -4238,11 +4253,20 @@ static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatc
 static void drawObjects(RenderContext& context,const GroupPacket& group) {
     static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
     const auto& pass=context.state;
-    unsigned upload=0;
-    for (const auto& item:group.objects) {
-        while (upload<item.endUpload) group.uploads[upload++].apply();
-        if (item.range.triangles) {
-            const auto object=resolveObject(pass,pass.properties,group,item,ObjectResources{});
+    auto& inputs=context.resolved;
+    if (inputs.capacity()<ObjectGraph::capacity) inputs.reserve(ObjectGraph::capacity);
+    struct Release {
+        std::vector<ResolvedObject>& inputs;
+        ~Release() { inputs.clear(); }
+    } release{inputs};
+    context.objectGraph.run(group,
+        [](const GroupUpload& upload) { upload.apply(); },
+        [&](unsigned slot,const SceneObject& item) {
+            if (slot!=inputs.size()) throw std::logic_error("Unexpected material preparation order");
+            inputs.push_back(resolveObject(pass,pass.properties,group,item,ObjectResources{}));
+        },
+        [&](unsigned slot,const SceneObject& item) {
+            const auto& object=inputs.at(slot);
             std::unique_ptr<State> diagnostic;
             auto snapshot=[&]() -> State& {
                 if (!diagnostic) {
@@ -4255,19 +4279,20 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
             std::optional<AdapterTrace> capture;
             if (trace) capture.emplace(snapshot());
             if (!drawMaterialBatch(*context.renderer,object,capture ? &*capture : nullptr)) {
-                // Optional unclassified draw in diagnostic players only.
                 auto& staged=snapshot();
                 std::swap(context.state,staged);
-                unclassifiedDraw(context,item.range);
+                try { unclassifiedDraw(context,item.range); }
+                catch (...) { std::swap(context.state,staged); throw; }
                 std::swap(context.state,staged);
             }
-        }
-    }
-    if (group.publishState && !group.objects.empty()) {
-        publishObject(context.state,group,group.objects.back());
-        for (auto k:group.raster) context.state.rs[k.key]=k.value;
-        for (auto k:group.samplers) context.state.ss[k.slot][k.key]=k.value;
-    }
+            // Drop borrowed geometry before the next upload can replace it.
+            if (slot+1==inputs.size()) inputs.clear();
+        },
+        [&](const SceneObject& last) {
+            publishObject(context.state,group,last);
+            for (auto k:group.raster) context.state.rs[k.key]=k.value;
+            for (auto k:group.samplers) context.state.ss[k.slot][k.key]=k.value;
+        },context.auditObjects ? &context.objectStats : nullptr);
 }
 }
 

@@ -820,3 +820,50 @@ the separate atmosphere path. The graph recorded 1,079 transfers in
 strict draw check with the same eight original post signatures and 13
 drops per steady-state frame. No check was relaxed. This forced route
 does not reproduce the intermittent handoff itself (renderer defect R6).
+
+## 17.17 Material objects and group execution
+
+[ObjectGraph](../runtime/render/object_graph.h) executes captured individual
+materials and object groups at their FIFO positions. The adapter supplies
+callbacks for geometry uploads, material resolution, drawing and final
+state publication. Each cached schedule contains indices only. Its key
+is the drawable count and whether a segment starts with uploads or ends
+with publication. The same schedule runs with tracing disabled.
+
+Objects in one segment inherit the same pass and geometry revision.
+The scheduler resolves up to 16 independent inputs before the first draw.
+Draws consume successive versions of a logical target to preserve depth
+and blend order. Resolved inputs are released before the next upload.
+A trailing state-only snapshot can carry uploads. A publishing group
+commits its final state once, after all draws. A captured single leaves
+the pass unchanged. An exception stops the remaining steps.
+
+Standalone compatibility writes and FIFO prefixes still establish the
+input state before execution. The graph stays local to the packet.
+LiveFrameGraph continues to track physical encoder boundaries. Material
+classification, individual GPU draws and diagnostic fallback remain in
+the adapter and renderer. The batched count measures objects prepared
+together and does not imply a reduction in Metal draw calls.
+
+With `FO2_PASS_INVENTORY=1` the consumer emits one `[FO2 OBJECT GRAPH]`
+report per Present. The harness pairs reports with completed live graphs
+and verifies input, preparation, issue, upload and publication counts.
+The portable test exercises two geometry revisions, a trailing pair of
+uploads, a group spanning multiple segments, a captured single, cache
+reuse and an upload failure. It passed ASan and UBSan.
+
+| macOS case | Complete frames including menus | Object draws issued | Group uploads |
+| --- | ---: | ---: | ---: |
+| Rocket standard | 1,810 | 359,053 | 38,745 |
+| Stunt standard | 1,447 | 1,655,840 | 4,306 |
+| Stunt SSR | 1,440 | 1,645,029 | 4,278 |
+| Derby TAA | 1,462 | 116,648 | 34,688 |
+| Impact TAA, 1,024 FIFO entries | 1,455 | 119,074 | 34,496 |
+| Garage | 1,689 | 71,178 | 0 |
+| Total | 9,303 | 3,966,822 | 116,513 |
+
+All cases passed with zero strict rejection reports. The graph handled
+512,892 singles and 187,110 publishing groups. Preparation and issue
+counts matched for every completed frame. Normal and SSR Metal checks
+and CPU memory checks passed. Of 165 tests, 164 passed and one lacked
+a real capture pair. No iOS builds or FPS measurements were made.

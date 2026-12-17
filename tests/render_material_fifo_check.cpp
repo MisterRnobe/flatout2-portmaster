@@ -1,5 +1,6 @@
 #include "../runtime/guest/material_sampling.h"
 #include "../runtime/render/resolved_object.h"
+#include "../runtime/render/object_graph.h"
 #include "../runtime/compat/command_queue.h"
 #include "../runtime/guest/object_snapshot.h"
 #include <cassert>
@@ -32,6 +33,56 @@ static void checkPipelineOverrides() {
     assert(state.raster.cull==CullMode::None);
     assert(state.samplers[0].address[0]==AddressMode::Repeat);
     assert(state.samplers[0].address[1]==AddressMode::MirrorRepeat);
+}
+
+static void checkObjectGraph() {
+    ObjectGraph graph;
+    ObjectGraph::Stats stats;
+    fo2guest::GroupBuilder builder;
+    fo2scene::MaterialBatch batch{};
+    batch.triangles=1;
+    // The second revision cannot be installed until both draws consume the first.
+    for (unsigned i=0;i<37;++i) {
+        if (i==0 || i==2) builder.append(GroupUpload{nullptr,nullptr,i,4,true});
+        batch.start=i;
+        builder.append(batch);
+    }
+    // A final state-only snapshot must apply all remaining uploads.
+    for (unsigned i:{37,38}) builder.append(GroupUpload{nullptr,nullptr,i,4,true});
+    const auto& group=*builder.seal();
+    for (unsigned replay=0;replay<2;++replay) {
+        unsigned prepared=0,issued=0,version=0,committed=0;
+        graph.run(group,[&](auto& upload) {
+            assert(prepared==issued && issued==std::min(upload.offset,37u));
+            ++version;
+        },[&](unsigned slot,auto& item) {
+            assert(version==(prepared<2 ? 1u : 2u));
+            assert(item.range.start==prepared && slot==prepared-issued);
+            ++prepared;
+        },[&](unsigned slot,auto& item) {
+            assert(issued==item.range.start && !committed);
+            assert(prepared==(issued<2 ? 2 : issued<18 ? 18 : issued<34 ? 34 : 37));
+            assert(slot==(issued<2 ? issued : (issued-2)%16));
+            ++issued;
+        },[&](auto& last) {
+            assert(!last.range.triangles && issued==37 && version==4);
+            ++committed;
+        },&stats);
+        assert(committed==1);
+    }
+    assert(stats.groups==2 && stats.prepared==74 && stats.issued==74 && stats.published==2);
+    assert(stats.uploads==8 && stats.applied==8 && stats.batched==74 && stats.segments==10);
+    fo2guest::GroupBuilder single(false);
+    single.append(batch);
+    graph.run(*single.seal(),[](auto&){assert(false);},[](unsigned slot,auto&){assert(!slot);},
+              [](unsigned slot,auto&){assert(!slot);},[](auto&){assert(false);},&stats);
+    assert(stats.singles==1 && stats.issued==75 && stats.published==2);
+    unsigned issued=0;
+    try {
+        graph.run(group,[](auto& u){if (u.offset==2) throw std::runtime_error("upload");},
+                  [](unsigned,auto&){},[&](unsigned,auto&){++issued;},[](auto&){assert(false);});
+        assert(false);
+    } catch (const std::runtime_error&) { assert(issued==2); }
 }
 
 static void checkGroupPackets() {
@@ -284,6 +335,7 @@ int main() {
     checkSingleSnapshots();
     checkIndependentObjects();
     checkPipelineOverrides();
+    checkObjectGraph();
     checkGroupPackets();
     checkMaterialScope();
     CommandContext device,other;
