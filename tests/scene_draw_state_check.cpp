@@ -9,7 +9,7 @@ int main() {
     state.scissor={-2,4,30,3};
     state.pipeline.raster.depthWrite=false;
     state.pipeline.raster.blendOn=true;
-    state.pipeline.alphaFog[0]=1;
+    state.pipeline.alpha.enabled=true;
     state.pipeline.samplers[0].lodBias=-0.25f;
     state.pipeline.srgbMask=1;
     Draw first;

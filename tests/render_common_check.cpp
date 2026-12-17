@@ -1,4 +1,4 @@
-#include "../runtime/render/render_state.h"
+#include "../runtime/compat/render_state.h"
 #include "../runtime/scene/frontend.h"
 #include <cassert>
 

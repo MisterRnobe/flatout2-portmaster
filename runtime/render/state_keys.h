@@ -36,7 +36,7 @@ struct StateKeyMatch : StateFields<StateKeyMatch> {
   bool complete() const { return equal && remaining.empty(); }
 };
 template<class K> void samplerFields(K& k,const Sampler& s) {
-  for(auto a:s.address) k.word(a);
+  for(auto a:s.address) k.value(a);
   k.value(s.minLinear); k.value(s.magLinear); k.value(s.mipLinear); k.value(s.mipEnabled);
   k.real(s.maxAnisotropy); k.real(s.minLod);
   // lodBias is implemented in shader constants, not MTLSamplerDescriptor.

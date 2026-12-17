@@ -1,5 +1,5 @@
 #pragma once
-#include "../render/state_update.h"
+#include "../compat/state_update.h"
 
 namespace fo2guest {
 // Read just the receiver until its interface and table have been checked.

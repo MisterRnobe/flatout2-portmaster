@@ -33,7 +33,7 @@ int main() {
   Sampler sm;auto sampler=samplerStateKey(sm);sm.lodBias=2;assert(samplerStateKey(sm)==sampler);
   sm.minLod=.5f;assert(samplerStateKey(sm)!=sampler);sm.minLod=0;
   sm.maxAnisotropy=4;assert(samplerStateKey(sm)!=sampler);sm.maxAnisotropy=1;
-  for(unsigned axis=0;axis<3;++axis){sm.address[axis]++;assert(samplerStateKey(sm)!=sampler);sm.address[axis]--;}
+  for(unsigned axis=0;axis<3;++axis){sm.address[axis]=AddressMode::MirrorRepeat;assert(samplerStateKey(sm)!=sampler);sm.address[axis]=AddressMode::Repeat;}
   sm.mipEnabled=true;assert(samplerStateKey(sm)!=sampler);
   auto pipelineChange=[&](auto change){Draw copy=d;change(copy);assert(pipelineStateKey(copy,ps,80,252,70)!=baseline);};
   pipelineChange([](Draw& x){x.raster.blendOn=true;});

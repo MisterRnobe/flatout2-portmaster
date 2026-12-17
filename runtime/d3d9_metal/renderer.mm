@@ -234,17 +234,17 @@ MTLVertexFormat format(Element t) {
   }
   return MTLVertexFormatInvalid;
 }
-MTLSamplerAddressMode address(uint32_t mode) {
+MTLSamplerAddressMode address(AddressMode mode) {
   switch (mode) {
-  case 1:
+  case AddressMode::Repeat:
     return MTLSamplerAddressModeRepeat;
-  case 2:
+  case AddressMode::MirrorRepeat:
     return MTLSamplerAddressModeMirrorRepeat;
-  case 3:
+  case AddressMode::ClampToEdge:
     return MTLSamplerAddressModeClampToEdge;
-  case 4:
+  case AddressMode::ClampToBorder:
     return MTLSamplerAddressModeClampToBorderColor;
-  case 5:
+  case AddressMode::MirrorClamp:
     return MTLSamplerAddressModeMirrorClampToEdge;
   default:
     return MTLSamplerAddressModeClampToEdge;
@@ -985,7 +985,7 @@ struct Renderer::Impl {
   }
   id<MTLSamplerState> sampler(const Sampler &s) {
     if (measureBuffers) ++materialStats.sampler;
-    unsigned hint=s.address[0]+5*s.address[1]+13*s.address[2]+17*s.minLinear+
+    unsigned hint=unsigned(s.address[0])+5*unsigned(s.address[1])+13*unsigned(s.address[2])+17*s.minLinear+
                   19*s.magLinear+23*s.mipLinear+29*s.mipEnabled;
     return samplers.resolve(hint,36,reuseMaterials,measureBuffers ? &materialStats.samplerHits : nullptr,
         [&](auto& key){ samplerFields(key,s); },
@@ -1229,7 +1229,7 @@ struct Renderer::Impl {
     auto uvSlice = uniforms(uv, sizeof(uv));
     [encoder setFragmentBuffer:uvSlice.buffer offset:uvSlice.offset atIndex:0];
     Sampler sm;
-    sm.address[0] = sm.address[1] = 3;
+    sm.address[0] = sm.address[1] = AddressMode::ClampToEdge;
     sm.minLinear = sm.magLinear = linear;
     [encoder setFragmentSamplerState:sampler(sm) atIndex:0];
     if (dr)
@@ -1532,8 +1532,8 @@ void Renderer::draw(const Draw &input) {
     } else
       [e setScissorRect:MTLScissorRect{0, 0, d.color->width, d.color->height}];
     [e setFrontFacingWinding:MTLWindingClockwise];
-    [e setCullMode:r.cull == 1   ? MTLCullModeFront
-                   : r.cull == 2 ? MTLCullModeBack
+    [e setCullMode:r.cull == CullMode::Front   ? MTLCullModeFront
+                   : r.cull == CullMode::Back ? MTLCullModeBack
                                  : MTLCullModeNone];
     [e setTriangleFillMode:r.fill ? MTLTriangleFillModeLines
                                   : MTLTriangleFillModeFill];
@@ -1921,7 +1921,7 @@ struct O{float4 p [[position]];float2 uv;float4 c;};fragment float4 overlayPS(O 
               d.streams[0]->bytes.size());
   d.count = vertices.size();
   d.textures[0] = impl->font;
-  d.samplers[0].address[0] = d.samplers[0].address[1] = 3;
+  d.samplers[0].address[0] = d.samplers[0].address[1] = AddressMode::ClampToEdge;
   draw(d);
 }
 

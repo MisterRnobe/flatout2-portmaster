@@ -612,3 +612,24 @@ single draws in verification mode while retaining the normal player check.
 The repeat passed over 960 camera frames. Across all complete log windows
 the comparison verified 838,139 vertex updates and 354,167 material updates
 against the lifted writers with zero mismatches.
+
+## Stage 16.9 — native drawing boundary
+
+On macOS the production runtime, CPU resource and Metal checks passed.
+The developer adapter and material drawing also compiled in syntax-only
+mode. The suite ran 136 tests with one skip for a missing raw/prepared
+scene capture pair. Compiler dependency checks passed for material_draw.cpp
+and renderer.mm.
+
+| Scenario | Camera frames | Race frames | Graphics dispatches during race |
+| --- | ---: | ---: | ---: |
+| Rocket with reset and pause | 1,200 | 1,219 | 0 |
+| Stunt with pause | 1,080 | 1,081 | 0 |
+| Impact with small FIFO | 1,080 | 1,083 | 0 |
+| Derby with small FIFO | 960 | 995 | 0 |
+
+All four loop audits reported zero guest loops, declined submissions and
+rejection reports. Garage selection recorded 1,693 frontend frames with
+zero graphics dispatches. Its eight car windows contained no glass draws.
+These counters cover the observed intervals. Compatibility code remains
+in the process and serves resource and state operations.

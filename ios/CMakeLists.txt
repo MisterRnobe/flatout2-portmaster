@@ -86,7 +86,7 @@ add_executable(FlatOut2 MACOSX_BUNDLE
     "${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/ios_touch_icons.mm" "${RT}/host/main.cpp"
     "${RT}/guest/guest_runtime.cpp" "${RT}/guest/d3d9_bridge.cpp"
     "${RT}/native/port_native.c" "${RT}/native/fo2_video.c"
-    "${RT}/d3d9_metal/adapter.cpp"
+    "${RT}/compat/metal_adapter.cpp" "${RT}/d3d9_metal/material_draw.cpp"
     "${RT}/d3d9_metal/renderer.mm" "${RT}/d3d9_metal/checks.cpp")
 target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES}
     FO2_IOS FO2_NATIVE_ONLY FO2_PRODUCTION FO2_STATIC_VP3 FO2_METAL NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)

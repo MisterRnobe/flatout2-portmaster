@@ -948,3 +948,26 @@ The table compares C++17 sizeof results in bytes on arm64 macOS against 53fdbae.
 The two numeric key vectors moved from each material to the group header.
 These sizes exclude vector allocations, shared resources and the static
 inverse lookup tables. They do not measure total application memory.
+
+## Stage 16.9 — isolate the game graphics ABI
+
+The game still reads numeric state and records state blocks. The entry points
+in `runtime/guest` preserve those values. Both direct updates and group
+construction decode addressing, culling and comparisons through GraphicsState.
+PipelineState stores named alpha and fog fields. Binding a draw packs these
+fields into the uniform slots expected by existing material shaders.
+
+The compatibility queue, backend handles, state recorder, register storage,
+material pass and group resolver now live under `runtime/compat`. Its
+`metal_adapter.cpp` owns the connection to Metal and the optional diagnostic
+callbacks that inspect original shader rows and buffer locks. The adapter
+still handles resource lifetimes, ordered uploads and legacy state queries.
+
+`runtime/render/resolved_object.h` describes the inputs to a native material
+draw. The resolver stays on the producer side. Metal material and frontend
+drawing compile separately in `runtime/d3d9_metal/material_draw.cpp`.
+`tests/test_renderer_boundary.py` checks compiler dependencies for that unit
+and, with the Apple SDK and SDL2, for `renderer.mm`. It excludes the game,
+compatibility, SDK shim and MojoShader headers from both paths. This check
+covers included headers. It does not prove that the entire game can link
+without the adapter.

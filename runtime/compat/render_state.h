@@ -1,7 +1,8 @@
 #pragma once
-#include "draw_state.h"
-#include "material_state.h"
+#include "../render/draw_state.h"
+#include "../render/material_state.h"
 #include "shader_registers.h"
+#include "state_update.h"
 #include <functional>
 #include <map>
 #include <set>

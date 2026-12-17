@@ -8,8 +8,8 @@ int main() {
     state.raster.dst=Blend::InvSrcAlpha;
     state.raster.blendAlpha=BlendOp::Max;
     state.raster.depthWrite=false;
-    state.raster.cull=2;
-    state.alphaFog[2]=0.5f;
+    state.raster.cull=CullMode::Back;
+    state.alpha.reference=0.5f;
     state.samplers[15].lodBias=-0.5f;
     state.srgbMask=1u<<15;
     Draw first;
@@ -23,7 +23,7 @@ int main() {
     assert(first.textureSrgbMask==0x8001);
 
     state.separateAlpha=true;
-    state.raster.cull=0;
+    state.raster.cull=CullMode::None;
     state.samplers[15].lodBias=0;
     state.srgbMask=0;
     Draw second;
@@ -32,5 +32,5 @@ int main() {
     state.bindSampler(second,15);
     assert(second.raster.srcAlpha==Blend::One && second.raster.dstAlpha==Blend::Zero);
     assert(second.raster.blendAlpha==BlendOp::Max && second.textureSrgbMask==1);
-    assert(first.raster.cull==2 && first.samplers[15].lodBias==-0.5f);
+    assert(first.raster.cull==CullMode::Back && first.samplers[15].lodBias==-0.5f);
 }

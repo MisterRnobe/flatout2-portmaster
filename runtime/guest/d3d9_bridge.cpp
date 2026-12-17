@@ -18,7 +18,7 @@
 #include "../scene/coverage.h"
 
 #include "backend_compat.h"
-#include "../render/command_queue.h"
+#include "../compat/command_queue.h"
 #include "object_snapshot.h"
 #include "material_sampling.h"
 #include "../render/resource_bindings.h"

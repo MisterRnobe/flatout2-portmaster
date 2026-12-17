@@ -1,7 +1,7 @@
 #pragma once
 #include "graphics_abi.h"
 #include "material_update.h"
-#include "../render/render_state.h"
+#include "../compat/render_state.h"
 #include <stdexcept>
 
 namespace fo2guest::gfx {
@@ -28,6 +28,23 @@ struct GraphicsState : fo2render::RenderState {
     float f;
     std::memcpy(&f, &value, 4);
     return f;
+  }
+  static fo2render::AddressMode addressMode(DWORD v) {
+    using fo2render::AddressMode;
+    switch (v) {
+    case D3DTADDRESS_WRAP: return AddressMode::Repeat;
+    case 2: return AddressMode::MirrorRepeat;
+    case 4: return AddressMode::ClampToBorder;
+    case 5: return AddressMode::MirrorClamp;
+    default: return AddressMode::ClampToEdge;
+    }
+  }
+  static fo2render::CullMode cullMode(DWORD v) {
+    using fo2render::CullMode;
+    return v==D3DCULL_CW ? CullMode::Front : v==D3DCULL_CCW ? CullMode::Back : CullMode::None;
+  }
+  static fo2render::Compare compareValue(DWORD v) {
+    return v>=1 && v<=8 ? fo2render::Compare(v-1) : fo2render::Compare::Never;
   }
   static fo2render::Blend blendValue(DWORD v) {
     using fo2render::Blend;
@@ -68,9 +85,9 @@ struct GraphicsState : fo2render::RenderState {
     switch (key) {
     case D3DSAMP_MINFILTER: sm.minLinear = v != D3DTEXF_POINT; break;
     case D3DSAMP_MAGFILTER: sm.magLinear = v != D3DTEXF_POINT; break;
-    case D3DSAMP_ADDRESSU: sm.address[0]=v; break;
-    case D3DSAMP_ADDRESSV: sm.address[1]=v; break;
-    case D3DSAMP_ADDRESSW: sm.address[2]=v; break;
+    case D3DSAMP_ADDRESSU: sm.address[0]=addressMode(v); break;
+    case D3DSAMP_ADDRESSV: sm.address[1]=addressMode(v); break;
+    case D3DSAMP_ADDRESSW: sm.address[2]=addressMode(v); break;
     case D3DSAMP_MIPFILTER:
       sm.mipLinear=v==D3DTEXF_LINEAR;
       sm.mipEnabled=v!=D3DTEXF_NONE;
@@ -92,7 +109,7 @@ struct GraphicsState : fo2render::RenderState {
     case D3DRS_SRGBWRITEENABLE: pipeline.colorSrgb = v; break;
     case D3DRS_ZENABLE: r.depthOn = v; break;
     case D3DRS_ZWRITEENABLE: r.depthWrite = v; break;
-    case D3DRS_ZFUNC: r.depthCompare = Compare(std::max(1u, v) - 1); break;
+    case D3DRS_ZFUNC: r.depthCompare = compareValue(v); break;
     case D3DRS_FILLMODE: r.fill = v != D3DFILL_SOLID; break;
     case D3DRS_COLORWRITEENABLE: r.colorMask = v; break;
     case D3DRS_ALPHABLENDENABLE: r.blendOn = v; break;
@@ -101,12 +118,12 @@ struct GraphicsState : fo2render::RenderState {
     case D3DRS_BLENDOP: r.blend = BlendOp(std::max(1u, v) - 1); break;
     case D3DRS_SCISSORTESTENABLE: r.scissorOn = v; break;
     case D3DRS_STENCILENABLE: r.stencilOn = v; break;
-    case D3DRS_STENCILFUNC: r.stencilCompare = Compare(std::max(1u, v) - 1); break;
+    case D3DRS_STENCILFUNC: r.stencilCompare = compareValue(v); break;
     case D3DRS_STENCILFAIL: r.stencilFail = StencilOp(std::max(1u, v) - 1); break;
     case D3DRS_STENCILZFAIL: r.stencilDepthFail = StencilOp(std::max(1u, v) - 1); break;
     case D3DRS_STENCILPASS: r.stencilPass = StencilOp(std::max(1u, v) - 1); break;
     case D3DRS_TWOSIDEDSTENCILMODE: r.twoSidedStencil = v; break;
-    case D3DRS_CCW_STENCILFUNC: r.backStencilCompare = Compare(std::max(1u, v) - 1); break;
+    case D3DRS_CCW_STENCILFUNC: r.backStencilCompare = compareValue(v); break;
     case D3DRS_CCW_STENCILFAIL: r.backStencilFail = StencilOp(std::max(1u, v) - 1); break;
     case D3DRS_CCW_STENCILZFAIL: r.backStencilDepthFail = StencilOp(std::max(1u, v) - 1); break;
     case D3DRS_CCW_STENCILPASS: r.backStencilPass = StencilOp(std::max(1u, v) - 1); break;
@@ -115,15 +132,15 @@ struct GraphicsState : fo2render::RenderState {
     case D3DRS_STENCILREF: r.stencilRef = v; break;
     case D3DRS_DEPTHBIAS: r.depthBias = asFloat(v); break;
     case D3DRS_SLOPESCALEDEPTHBIAS: r.slopeBias = asFloat(v); break;
-    case D3DRS_ALPHATESTENABLE: pipeline.alphaFog[0] = v; break;
-    case D3DRS_ALPHAFUNC: pipeline.alphaFog[1] = v; break;
-    case D3DRS_ALPHAREF: pipeline.alphaFog[2] = float(v & 255) / 255; break;
-    case D3DRS_FOGENABLE: pipeline.alphaFog[3] = v; break;
-    case D3DRS_FOGTABLEMODE: pipeline.alphaFog[4] = v; break;
-    case D3DRS_FOGSTART: pipeline.alphaFog[5] = asFloat(v); break;
-    case D3DRS_FOGEND: pipeline.alphaFog[6] = asFloat(v); break;
-    case D3DRS_FOGDENSITY: pipeline.alphaFog[7] = asFloat(v); break;
-    case D3DRS_CULLMODE: r.cull=v==D3DCULL_CW ? 1 : v==D3DCULL_CCW ? 2 : 0; break;
+    case D3DRS_ALPHATESTENABLE: pipeline.alpha.enabled = v; break;
+    case D3DRS_ALPHAFUNC: pipeline.alpha.compare = compareValue(v); break;
+    case D3DRS_ALPHAREF: pipeline.alpha.reference = float(v & 255) / 255; break;
+    case D3DRS_FOGENABLE: pipeline.fog.enabled = v; break;
+    case D3DRS_FOGTABLEMODE: pipeline.fog.mode = PipelineState::FogMode(v<=3 ? v : 0); break;
+    case D3DRS_FOGSTART: pipeline.fog.start = asFloat(v); break;
+    case D3DRS_FOGEND: pipeline.fog.end = asFloat(v); break;
+    case D3DRS_FOGDENSITY: pipeline.fog.density = asFloat(v); break;
+    case D3DRS_CULLMODE: r.cull=GraphicsState::cullMode(v); break;
     case D3DRS_SEPARATEALPHABLENDENABLE: pipeline.separateAlpha=v; break;
     case D3DRS_SRCBLENDALPHA: r.srcAlpha=blendValue(v); break;
     case D3DRS_DESTBLENDALPHA: r.dstAlpha=blendValue(v); break;
@@ -135,9 +152,9 @@ struct GraphicsState : fo2render::RenderState {
       r.blendColor[3]=float(v>>24)/255;
       break;
     case D3DRS_FOGCOLOR:
-      pipeline.alphaFog[8]=float((v>>16)&255)/255;
-      pipeline.alphaFog[9]=float((v>>8)&255)/255;
-      pipeline.alphaFog[10]=float(v&255)/255;
+      pipeline.fog.color[0]=float((v>>16)&255)/255;
+      pipeline.fog.color[1]=float((v>>8)&255)/255;
+      pipeline.fog.color[2]=float(v&255)/255;
       break;
     }
   }

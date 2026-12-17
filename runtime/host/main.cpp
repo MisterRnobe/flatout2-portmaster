@@ -59,9 +59,9 @@ extern void requestMetalDiagnosticMark();
 #include <csignal>
 #include <unistd.h>
 
-extern uint32_t g_nfsScreenRotation;  // d3d9_metal/adapter.cpp
-bool toggleD3D9FpsCounter();          // d3d9_metal/adapter.cpp
-void requestD3D9Screenshot();         // d3d9_metal/adapter.cpp
+extern uint32_t g_nfsScreenRotation;  // compat/metal_adapter.cpp
+bool toggleD3D9FpsCounter();          // compat/metal_adapter.cpp
+void requestD3D9Screenshot();         // compat/metal_adapter.cpp
 
 namespace {
 
@@ -442,7 +442,7 @@ static void chooseResolution(R36SHostConfig& config) {
 }
 
 extern "C" void nfsInstallCrashHandler();   // guest_runtime.cpp
-extern "C" void d3d9AddNotice(const char* text, uint32_t rgba, int seconds);   // d3d9_metal/adapter.cpp
+extern "C" void d3d9AddNotice(const char* text, uint32_t rgba, int seconds);   // d3d9_metal/renderer.mm
 extern int fo2CheckMetalMemoryCPU();
 #ifdef FO2_IOS
 #include "ios_host.h"

@@ -1,5 +1,5 @@
 #pragma once
-#include "../render/group_packet.h"
+#include "../compat/group_packet.h"
 #include "graphics_state.h"
 #include <deque>
 
@@ -9,7 +9,7 @@ inline void setSampling(fo2render::ObjectPipeline::Sampling& s,const fo2render::
     const auto v=u.value;
     switch (u.key) {
     case D3DSAMP_ADDRESSU: case D3DSAMP_ADDRESSV: case D3DSAMP_ADDRESSW:
-        s.address[u.key-D3DSAMP_ADDRESSU]=v; return;
+        s.address[u.key-D3DSAMP_ADDRESSU]=GraphicsState::addressMode(v); return;
     case D3DSAMP_MINFILTER: s.minLinear=v!=D3DTEXF_POINT; return;
     case D3DSAMP_MAGFILTER: s.magLinear=v!=D3DTEXF_POINT; return;
     case D3DSAMP_MIPFILTER:
@@ -97,11 +97,11 @@ class GroupBuilder {
         case D3DRS_DESTBLEND: p.destination=GraphicsState::blendValue(v); break;
         case D3DRS_ALPHABLENDENABLE: p.blend=bool(v); break;
         case D3DRS_ZWRITEENABLE: p.depthWrite=bool(v); break;
-        case D3DRS_ZFUNC: p.depthCompare=fo2render::Compare(std::max(1u,v)-1); break;
-        case D3DRS_CULLMODE: p.cull=v==D3DCULL_CW ? 1 : v==D3DCULL_CCW ? 2 : 0; break;
-        case D3DRS_ALPHATESTENABLE: p.alpha[0]=float(v); break;
-        case D3DRS_ALPHAFUNC: p.alpha[1]=float(v); break;
-        case D3DRS_ALPHAREF: p.alpha[2]=float(v&255)/255; break;
+        case D3DRS_ZFUNC: p.depthCompare=GraphicsState::compareValue(v); break;
+        case D3DRS_CULLMODE: p.cull=GraphicsState::cullMode(v); break;
+        case D3DRS_ALPHATESTENABLE: p.alphaEnabled=v!=0; break;
+        case D3DRS_ALPHAFUNC: p.alphaCompare=GraphicsState::compareValue(v); break;
+        case D3DRS_ALPHAREF: p.alphaReference=float(v&255)/255; break;
         default: throw std::logic_error("Unsupported object raster field");
         }
     }

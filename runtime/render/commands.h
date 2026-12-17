@@ -117,8 +117,10 @@ enum class StencilOp {
   DecrementWrap
 };
 enum class Primitive { Points, Lines, LineStrip, Triangles, TriangleStrip };
+enum class AddressMode : uint32_t { Repeat, MirrorRepeat, ClampToEdge, ClampToBorder, MirrorClamp };
+enum class CullMode : uint32_t { None, Front, Back };
 struct Sampler {
-  uint32_t address[3] = {1, 1, 1};
+  AddressMode address[3]{};
   bool minLinear = true, magLinear = true, mipLinear = false,
        mipEnabled = false;
   float lodBias = 0, maxAnisotropy = 1, minLod = 0;
@@ -128,7 +130,8 @@ struct Raster {
   uint32_t scissor[4] = {0, 0, 1280, 800};
   bool scissorOn = false, depthOn = true, depthWrite = true, blendOn = false;
   Compare depthCompare = Compare::LessEqual;
-  uint32_t cull = 0, fill = 0, colorMask = 15;
+  CullMode cull = CullMode::None;
+  uint32_t fill = 0, colorMask = 15;
   Blend src = Blend::One, dst = Blend::Zero, srcAlpha = Blend::One,
         dstAlpha = Blend::Zero;
   BlendOp blend = BlendOp::Add, blendAlpha = BlendOp::Add;

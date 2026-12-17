@@ -89,7 +89,7 @@ public:
       json<<"{\"stem\":\""<<stem<<"\",\"vertices\":"<<mesh.positions.size()<<",\"triangles\":"<<mesh.indices.size()/3
         <<",\"source_elements\":"<<d.count<<",\"source_primitive\":\""<<(d.primitive==Primitive::Triangles?"triangles":"triangle-strip")
         <<"\",\"vertex_shader_hash\":\""<<d.vs->hash<<"\",\"pixel_shader_hash\":\""<<(d.ps?d.ps->hash:0)
-        <<"\",\"material_cue\":"<<unsigned(d.material.cue)<<",\"cull\":"<<d.raster.cull
+        <<"\",\"material_cue\":"<<unsigned(d.material.cue)<<",\"cull\":"<<unsigned(d.raster.cull)
         <<",\"color_target\":"<<targetId(d.color)<<",\"depth_target\":"<<targetId(d.depth)
         <<",\"constant_bytes\":"<<d.vsConstants.size()<<",\"vertex_source_bytes\":"<<d.vs->source.size()
         <<",\"degenerate\":"<<mesh.degenerate<<",\"restarts\":"<<mesh.restarts<<",\"minimum\":[";

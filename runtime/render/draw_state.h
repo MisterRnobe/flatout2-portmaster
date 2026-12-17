@@ -1,6 +1,6 @@
 #pragma once
 #include "pipeline_state.h"
-#include "state_update.h"
+#include "view.h"
 #include "resource_bindings.h"
 #include "shader_bindings.h"
 #include <algorithm>

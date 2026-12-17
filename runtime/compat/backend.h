@@ -1,9 +1,9 @@
 #pragma once
-#include "draw_packet.h"
-#include "geometry_storage.h"
+#include "../render/draw_packet.h"
+#include "../render/geometry_storage.h"
 #include "state_update.h"
 #include "material_pass.h"
-#include "pixel_storage.h"
+#include "../render/pixel_storage.h"
 #include <vector>
 
 namespace fo2render {

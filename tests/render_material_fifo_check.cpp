@@ -1,12 +1,38 @@
 #include "../runtime/guest/material_sampling.h"
 #include "../runtime/render/resolved_object.h"
-#include "../runtime/render/command_queue.h"
+#include "../runtime/compat/command_queue.h"
 #include "../runtime/guest/object_snapshot.h"
 #include <cassert>
 #include <vector>
 
 using namespace fo2render;
 using namespace fo2render::fifo;
+
+static void checkPipelineOverrides() {
+    using namespace fo2guest::gfx;
+    using F=StateField;
+    fo2guest::GroupBuilder builder;
+    builder.append(StateUpdate{F::Raster,0,D3DRS_ALPHATESTENABLE,0});
+    builder.append(StateUpdate{F::Raster,0,D3DRS_ALPHAFUNC,5});
+    builder.append(StateUpdate{F::Raster,0,D3DRS_ALPHAREF,0});
+    builder.append(StateUpdate{F::Raster,0,D3DRS_CULLMODE,D3DCULL_NONE});
+    builder.append(StateUpdate{F::Sampler,0,D3DSAMP_ADDRESSU,D3DTADDRESS_WRAP});
+    fo2scene::MaterialBatch batch{};
+    batch.program=fo2scene::GroupProgram::Glass;
+    batch.triangles=1;
+    builder.append(batch);
+    const auto& packet=*builder.seal();
+    PipelineState state;
+    state.alpha.enabled=true;
+    state.alpha.reference=1;
+    state.raster.cull=CullMode::Back;
+    state.samplers[0].address[0]=state.samplers[0].address[1]=AddressMode::MirrorRepeat;
+    packet.materials.at(packet.objects.front().material).pipeline.resolve(state);
+    assert(!state.alpha.enabled && state.alpha.compare==Compare::Greater && state.alpha.reference==0);
+    assert(state.raster.cull==CullMode::None);
+    assert(state.samplers[0].address[0]==AddressMode::Repeat);
+    assert(state.samplers[0].address[1]==AddressMode::MirrorRepeat);
+}
 
 static void checkGroupPackets() {
     fo2guest::GroupBuilder builder;
@@ -47,7 +73,7 @@ static void checkGroupPackets() {
     PipelineState pipe;
     pipe.raster.depthWrite=true;
     style.pipeline.resolve(pipe);
-    assert(!pipe.raster.depthWrite && pipe.samplers[1].address[0]==D3DTADDRESS_CLAMP);
+    assert(!pipe.raster.depthWrite && pipe.samplers[1].address[0]==AddressMode::ClampToEdge);
     std::vector<unsigned> order;
     for (const auto& object:packet->objects) if (object.range.triangles) {
         order.push_back(object.range.start);
@@ -116,8 +142,8 @@ static void checkMaterialScope() {
     first->apply(a,Resources{});
     assert(!a.sampled[1].image && pass.sampled[1].image);
     assert(a.pipeline.srgbMask==4 && b.pipeline.srgbMask==6 && pass.pipeline.srgbMask==6);
-    assert(a.pipeline.samplers[0].address[0]==D3DTADDRESS_CLAMP);
-    assert(pass.pipeline.samplers[0].address[0]!=D3DTADDRESS_CLAMP);
+    assert(a.pipeline.samplers[0].address[0]==AddressMode::ClampToEdge);
+    assert(pass.pipeline.samplers[0].address[0]!=AddressMode::ClampToEdge);
     scope.reset(1);
     auto* next=scope.publish(1);
     scope.reset(0);
@@ -242,7 +268,7 @@ static void checkSingleSnapshots() {
     const auto& m=first->materials.at(item.material);
     assert(m.textures[0] && !*m.textures[0] && !m.textures[1]);
     assert(m.pipeline.depthWrite && !*m.pipeline.depthWrite);
-    assert(m.pipeline.sampling[0].address[0]==D3DTADDRESS_CLAMP);
+    assert(m.pipeline.sampling[0].address[0]==AddressMode::ClampToEdge);
     MaterialState values{};
     values.projectionMatrix[4]=13;
     for (auto& slice:first->slices) slice.apply(values);
@@ -257,6 +283,7 @@ static void checkSingleSnapshots() {
 int main() {
     checkSingleSnapshots();
     checkIndependentObjects();
+    checkPipelineOverrides();
     checkGroupPackets();
     checkMaterialScope();
     CommandContext device,other;

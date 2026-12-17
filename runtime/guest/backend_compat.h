@@ -1,6 +1,6 @@
 #pragma once
 #include "graphics_handles.h"
-#include "../render/backend.h"
+#include "../compat/backend.h"
 #include "../render/capabilities.h"
 fo2render::CommandContext* backendCommandContext(fo2guest::gfx::GraphicsObject*);
 fo2render::StateSnapshot* backendSnapshot(fo2guest::gfx::GraphicsObject*);

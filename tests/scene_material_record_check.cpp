@@ -1,5 +1,5 @@
 #include "../runtime/guest/material_record.h"
-#include "../runtime/render/backend.h"
+#include "../runtime/compat/backend.h"
 #include <cassert>
 
 int main() {

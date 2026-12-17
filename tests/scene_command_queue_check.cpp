@@ -1,6 +1,6 @@
-// Compiles with only the C++ standard library and the native render headers.
-#include "../runtime/render/command_queue.h"
-#include "../runtime/render/group_packet.h"
+// Compiles with only the C++ standard library and the compatibility and render headers.
+#include "../runtime/compat/command_queue.h"
+#include "../runtime/compat/group_packet.h"
 #include <cassert>
 
 int main() {

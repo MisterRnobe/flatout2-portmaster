@@ -859,7 +859,7 @@ fragment float4 resolveTestPS(float4 p [[position]],texture2d<float> hits [[text
 static void checkSSR(Renderer& renderer,const Draw& fixture,bool materials=false,bool water=false,bool lateScene=false){
   Draw d=fixture;d.color=image();d.depth=image(16,16,true);d.count=6;
   d.captureMaterial=true;d.streams[0]=std::make_shared<Buffer>();d.debugProjection={{1,1,1.01f,-.1f},true};
-  d.raster.depthOn=d.raster.depthWrite=true;d.raster.cull=0;
+  d.raster.depthOn=d.raster.depthWrite=true;d.raster.cull=CullMode::None;
   renderer.setDebugCapture(false);renderer.setDebugCapture(true,true,materials);
   float black[4]={0,0,0,1};renderer.clear(d.color,d.depth,3,black,1,0);
   auto quad=[&](const std::array<std::array<float,3>,6>& points,std::array<float,4> color,MaterialHint material=MaterialHint{}){
@@ -1539,7 +1539,7 @@ int checkMetalRenderer() {
   std::memcpy(d.streams[0]->bytes.data(), vertices, sizeof(vertices));
   d.count = 3;
   d.raster.viewport[2] = d.raster.viewport[3] = 16;
-  d.raster.cull = 0;
+  d.raster.cull = CullMode::None;
   float constants[1024]{};
   int32_t ints[64]{};
   uint32_t bools[16]{};

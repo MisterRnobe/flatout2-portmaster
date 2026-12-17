@@ -1,4 +1,4 @@
-static void bindLitTexture(Draw& d,const SpriteParameters& parameters) {
+void bindLitTexture(Draw& d,const SpriteParameters& parameters) {
     static thread_local auto plain=sceneProgram::program(true,"textureVS",std::string(sceneProgram::transform)+R"MSL(
 struct In { float3 p [[attribute(0)]]; float2 uv [[attribute(3)]]; };
 struct Out { float4 q [[position]]; float4 color [[user(color0)]]; float2 uv [[user(texcoord0)]]; };
@@ -170,14 +170,14 @@ fragment fo2_fragment_Output litFS(LitIn v [[stage_in]],float4 pos [[position]],
         ssr ? d.ps->rtSurface : MaterialCue::EnvironmentCube);
 }
 
-static void bindLitMaterial(Draw& d,fo2scene::LitMaterial kind,const LitVertexParameters& vertex,
+void bindLitMaterial(Draw& d,fo2scene::LitMaterial kind,const LitVertexParameters& vertex,
                             const LitPixelParameters& pixel) {
     selectLitShaders(d,kind);
     storeParameters(d.vsConstants,vertex);
     if (kind!=fo2scene::LitMaterial::Directional) storeParameters(d.psConstants,pixel);
 }
 
-static void bindDriver(Draw& d,const DriverParameters& pose,const LitPixelParameters& pixel) {
+void bindDriver(Draw& d,const DriverParameters& pose,const LitPixelParameters& pixel) {
     selectLitShaders(d,fo2scene::LitMaterial::Driver);
     storeParameters(d.vsConstants,pose);
     storeParameters(d.psConstants,pixel);

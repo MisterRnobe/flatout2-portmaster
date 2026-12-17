@@ -1,4 +1,5 @@
-#include "../render/resolved_object.h"
+#include "group_packet.h"
+#include "../d3d9_metal/material_draw.h"
 #include "../render/material_selector.h"
 #include "../scene/coverage.h"
 #include <sys/resource.h>
@@ -36,12 +37,12 @@
 #include "../render/command_payload.h"
 #include "../render/shader_capture.h"
 using namespace fo2guest::gfx;
-#include "effects.h"
-#include "vehicle_pass.h"
-#include "overlay.h"
+#include "../d3d9_metal/effects.h"
+#include "../d3d9_metal/vehicle_pass.h"
+#include "../d3d9_metal/overlay.h"
 #ifndef FO2_NATIVE_ONLY
-#include "shader_translation.h"
-#include "shader_fixture.h"
+#include "../d3d9_metal/shader_translation.h"
+#include "../d3d9_metal/shader_fixture.h"
 #include "fixed_functions.h"
 #endif
 #include "pixels.h"
@@ -106,13 +107,9 @@ using namespace fo2render;
 static DeviceHandle *currentDevice = nullptr;
 static void *hostWindow = nullptr;
 static uint32_t renderWidth = 1280, renderHeight = 800;
-static std::atomic<uint32_t> presentCount{0};
 
-static bool strictRace() {
-  return fo2scene::strict::requested() &&
-      fo2scene::strict::applies(fo2scene::live(),fo2MetalRaceActive(),fo2render::reflectionRTEnabled());
-}
-static std::atomic<bool> showFps{true}, screenshot{false};
+
+static std::atomic<bool> showFps{true};
 static DiagnosticMarkQueue diagnosticMarks;
 static const auto diagnosticMarkStarted=std::chrono::steady_clock::now();
 static int64_t diagnosticUnixMs(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
@@ -1464,17 +1461,6 @@ HRESULT Device::clearRegion(const ClearRegion& region,const Scissor* rects) {
   return D3D_OK;
 }
 
-struct ParticleCounters {
-  uint64_t waterDraws=0, textureDraws=0, groupDraws=0, programMismatches=0, groupDiffuse=0, groupSpecular=0, groupLamp=0, groupDirectional=0, groupScreen=0;
-  uint64_t groupMasks=0, groupProjections=0, groupGlass=0, fallbackSprites=0, fallbackLit=0, fallbackVehicle=0;
-  uint64_t candidates = 0, flat = 0, indexed = 0, strips = 0,
-           corrected = 0, vertices = 0, static2x = 0, modulate = 0,
-           directStatic = 0, directSprites = 0, diffuse = 0, specular = 0, lamps = 0,
-           fadedDriver = 0, fadedPaint = 0, glass = 0, shadowMasks = 0, projections = 0, hud = 0, overlays = 0, visibility = 0, unboundOverlays = 0;
-};
-static ParticleCounters particleCounters;
-static DebugView debugMode(){static const auto mode=parseDebugView(std::getenv("FO2_DEBUG_VIEW"));return mode;}
-static bool debugMaterials(){static const bool enabled=!(std::getenv("FO2_SSR_MATERIALS")&&std::string(std::getenv("FO2_SSR_MATERIALS"))=="0");return enabled;}
 #ifndef FO2_NATIVE_ONLY
 static void captureMaterial(const Draw& d){
   if(!fo2MetalRaceActive()||!debugMaterials()||(debugMode()!=DebugView::SSR&&debugMode()!=DebugView::SSRMask))return;
@@ -1521,8 +1507,7 @@ static bool saveDiagnosticMark(const DiagnosticMark& mark,Renderer& renderer,con
       (unsigned long long)mark.id,mark.requestedFrame,frame,(unsigned long long)renderer.frames(),elapsedMs,int(reflection),destination.c_str());return true;
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 MARK] failed id=%llu frame=%u: %s\n",(unsigned long long)mark.id,frame,error.what());return false;}
 }
-struct FrontendStats { unsigned textured=0,color=0,paint=0,diffuse=0,glass=0,other=0; };
-static thread_local FrontendStats frontendStats;
+
 HRESULT Device::presentFrame() {
   const bool frameSSR=fo2MetalSSREnabled();
   auto image = back->view;
@@ -1907,29 +1892,6 @@ static std::shared_ptr<Shader> fixedPixel(const State &state,
   return shader;
 }
 #endif
-static bool spriteSupport() {
-  static const bool enabled=[] {
-    auto flag=std::getenv("FO2_SCENE_SPRITES");
-    return (!flag || std::strcmp(flag,"0")) && reflectionMode()!=ReflectionMode::RT;
-  }();
-  return enabled && fo2scene::live();
-}
-#include "scene_sprites.inc"
-#include "scene_lit_material.inc"
-#include "scene_overlay.inc"
-
-template<class Parameters> static void bindLighting(Draw& d,fo2scene::LitMaterial kind,const Parameters& params) {
-  using Kind=fo2scene::LitMaterial;
-  if (kind==Kind::Window)
-    vehiclePass::window(d,params.vehicle(fo2render::VehicleSurface::LitWindow),true);
-  else if (kind==Kind::Texture)
-    bindLitTexture(d,params.sprite(fo2scene::Sprite::Modulate));
-  else if (kind==Kind::Driver)
-    bindDriver(d,params.driver(),params.modulation());
-  else
-    bindLitMaterial(d,kind,params.lighting(kind),kind==Kind::Directional ? LitPixelParameters{} : params.modulation());
-}
-
 #ifndef FO2_NATIVE_ONLY
 static std::vector<D3DVERTEXELEMENT9> vertexElements(const State& state) {
   std::vector<D3DVERTEXELEMENT9> elements;
@@ -1944,36 +1906,6 @@ static std::vector<D3DVERTEXELEMENT9> vertexElements(const State& state) {
 #endif
 // Preserve raw guest values for Get* and partial state blocks. Translate
 // changed fields here so both draw paths consume the same native state.
-static void identifyHud(const DrawState& state,Draw& d,const float* clip,bool orthographicModulate=false) {
-  const auto& r=d.raster;
-  const auto& vp=state.viewport;
-  const auto vs=state.vertexProgram,ps=state.pixelProgram;
-  if (orthographicModulate || (vs && ps && knownHudVertex(vs.hash,vs.bytes))) {
-    const auto& slot=state.sampled[0];
-    const auto& texture=slot.image;
-    const DWORD usage=(slot.renderTarget ? D3DUSAGE_RENDERTARGET : 0) |
-                      (slot.depthStencil ? D3DUSAGE_DEPTHSTENCIL : 0);
-    const bool ordinary=texture&&texture->faces==1&&
-      !(texture->width==vp.width&&texture->height==vp.height);
-    const bool alpha=r.blendOn&&r.src==Blend::SrcAlpha&&r.dst==Blend::InvSrcAlpha&&r.blend==BlendOp::Add;
-    d.hudBoundary=orthographicModulate ? hudTextureBoundary(alpha,usage!=0,ordinary) :
-        knownHudBoundary(vs.hash,vs.bytes,ps.hash,ps.bytes,clip+12,r.depthOn,alpha,usage!=0,ordinary);
-    if(debugMode()!=DebugView::Off&&fo2MetalRaceActive()){
-      const auto w=clip+12;
-      const bool ortho=std::abs(w[0])+std::abs(w[1])+std::abs(w[2])<1e-6f&&std::abs(w[3]-1)<1e-6f;
-      if(ortho){
-        static std::set<uint64_t> logged;
-        uint64_t key=(uint64_t(r.src)<<32)|(uint64_t(r.dst)<<24)|(uint64_t(r.depthOn)<<16)|(uint64_t(r.blendOn)<<15)|
-          (uint64_t(usage)<<1)|uint64_t(d.hudBoundary);
-        if(logged.size()<16&&logged.insert(key).second)
-          std::printf("[FO2 HUD BOUNDARY] accepted=%d vs=%016llx ps=%016llx depth=%d blend=%d/%u/%u texture=%ux%u usage=%08x ordinary=%d\n",
-            int(d.hudBoundary),(unsigned long long)vs.hash,(unsigned long long)ps.hash,int(r.depthOn),int(r.blendOn),unsigned(r.src),unsigned(r.dst),
-            texture?texture->width:0,texture?texture->height:0,usage,int(ordinary));
-      }
-    }
-  }
-}
-
 #ifndef FO2_NATIVE_ONLY
 Draw Device::prepare() {
   Draw d;
@@ -2314,258 +2246,19 @@ static void captureParticleStrip(const State &state, const uint8_t *before,
     shader.write(reinterpret_cast<const char *>(vs->bytecode.data()), vs->bytecode.size());
   }
 }
-static std::shared_ptr<Buffer> particleStream(const DrawState& state,const MaterialState& params,
-                                               const State* diagnostic,bool strip,
-                                               uint32_t start,uint32_t count,bool indexed) {
-  std::shared_ptr<Buffer> particleSnapshot;
-  if (state.vertexProgram && state.strides[0] == 24) {
-    const auto& vb=state.vertices[0];
-    if (vb.data && vb.dynamic && vb.data->bytes.size() >= (512u << 10)) {
-      ++particleCounters.candidates;
-      if (indexed) ++particleCounters.indexed;
-      auto c = params.clip() + 12;
-      if (std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) < 1e-6f)
-        ++particleCounters.flat;
+struct AdapterTrace final : DrawTrace {
+    const State& source;
+    explicit AdapterTrace(const State& state):source(state) {}
+    void hud(const Draw& d) const override { traceHudDraw(source,d); }
+    void particles(const uint8_t* before,const Bytes& after,size_t changed) const override {
+        captureParticleStrip(source,before,after,changed);
     }
-  }
-  static const bool repair = [] {
-    auto e = std::getenv("FO2_PARTICLE_FIX");
-    return !(e && e[0] == '0');
-  }();
-  if (repair && !indexed && strip && state.vertexProgram &&
-      state.strides[0] == 24) {
-    const auto& vb=state.vertices[0];
-    auto c = params.clip() + 12;
-    if (vb.data && vb.dynamic &&
-        vb.data->bytes.size() >= (512u << 10) &&
-        std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) >= 1e-6f) {
-      size_t offset = uint64_t(state.offsets[0]) + uint64_t(start) * 24,
-             bytes = uint64_t(count) * 24;
-      if (offset <= vb.data->bytes.size() &&
-          bytes <= vb.data->bytes.size() - offset) {
-        static const float jump = [] {
-          auto e = std::getenv("FO2_PARTICLE_JUMP");
-          return e ? std::atof(e) : 4.0;
-        }();
-        const auto* original=vb.data->bytes.data()+offset;
-        auto snapshot=[&] {
-          particleSnapshot=std::make_shared<Buffer>();
-          particleSnapshot->transient=true;
-          particleSnapshot->bytes.assign(original,original+bytes);
-          return particleSnapshot->bytes.data();
-        };
-        ++particleCounters.strips;
-        const size_t changed=repairParticleStrip(original,bytes/24,jump,snapshot);
-        if (changed) { ++particleCounters.corrected; particleCounters.vertices += changed; }
-        static const bool capture=std::getenv("FO2_PARTICLE_CAPTURE")!=nullptr;
-        if (capture && diagnostic) {
-          if (!particleSnapshot) snapshot();
-          captureParticleStrip(*diagnostic,original,particleSnapshot->bytes,changed);
-        }
-        if (auto* stats=geometryMetrics()) {
-          stats->strip+=bytes;
-          if (particleSnapshot) stats->repair+=bytes;
-        }
-      }
-    }
-  }
-  return particleSnapshot;
-}
+};
 
-static void logRejectedDraw(const DrawState& state,const char* reason,unsigned group,bool indexed) {
-  const auto& r=state.pipeline.raster;
-  unsigned flags=r.depthOn | (r.depthWrite<<1) | (r.blendOn<<2) |
-      (state.pipeline.alphaTest()<<3) | (r.stencilOn<<4) | (indexed<<5);
-  fo2scene::strict::window.reject(presentCount.load(),reason,group,state.strides[0],
-      state.vertexProgram.hash,state.pixelProgram.hash,flags);
-}
-
-#include "scene_water.inc"
-
-static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const MaterialState& params) {
-  using Pass=fo2scene::VehiclePass;
-  using O=fo2scene::Overlay;
-  using Sprite=fo2scene::Sprite;
-  const auto [sprite,lit,pass,screen,water]=selected;
-  if (water) bindWater(d,params.water());
-  else if (screen!=O::None) {
-    switch (screen) {
-      case O::Modulate:
-        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
-        bindSprite(d,Sprite::Modulate,params.sprite(Sprite::Modulate));
-        break;
-      case O::Color: bindOverlay<O::Color>(d,params.overlay(screen)); break;
-      case O::Masked: bindOverlay<O::Masked>(d,params.overlay(screen)); break;
-      case O::Flare: bindOverlay<O::Flare>(d,params.overlay(screen)); break;
-      case O::AlphaVisibility: bindOverlay<O::AlphaVisibility>(d,params.overlay(screen)); break;
-      case O::Visibility: bindOverlay<O::Visibility>(d,params.overlay(screen)); break;
-      case O::Filter: bindOverlay<O::Filter>(d,params.overlay(screen)); break;
-      case O::None: break;
-    }
-  } else if (pass==Pass::Glass) vehiclePass::glass(d,params.vehicle(fo2render::VehicleSurface::Glass));
-  else if (pass==Pass::Window) vehiclePass::window(d,params.vehicle(fo2render::VehicleSurface::Window));
-  else if (pass==Pass::DriverMask) vehiclePass::driverMask(d,params.driver(),params.driverIntensity());
-  else if (pass==Pass::FadedPaint) vehiclePass::fadedPaint(d,params.vehicle(fo2render::VehicleSurface::FadedPaint),params.modulation());
-  else if (pass==Pass::ShadowMask) vehiclePass::mask(d,params.mask());
-  else if (pass==Pass::ShadowProjection) vehiclePass::projection(d,params.projection(),params.weight());
-  else if (lit!=fo2scene::LitMaterial::None) {
-    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
-    bindLighting(d,lit,params);
-  } else {
-    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
-    bindSprite(d,sprite,params.sprite(sprite));
-  }
-}
-
-static bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const State* diagnostic) {
-  const auto& state=object.bindings;
-  const auto& params=object.properties;
-  const auto& batch=object.range;
-  const bool strict=strictRace();
-  auto reject=[&](const char* reason) {
-    if (strict) logRejectedDraw(state,reason,unsigned(batch.program),batch.indexed);
-    // Consumed even when omitted. Returning false would replay the device draw.
-    return strict;
-  };
-  if (state.rates[0].nonDefault) return reject("instanced");
-  using Pass=fo2scene::VehiclePass;
-  const auto& routes=fo2scene::materialRoutes();
-  Draw d;
-  state.bindTargets(d);
-  if (!d.color) return reject("color-target");
-  state.bindRaster(d);
-  using O=fo2scene::Overlay;
-  using G=fo2scene::GroupProgram;
-  using Sprite=fo2scene::Sprite;
-  using Lit=fo2scene::LitMaterial;
-  const MaterialSelector selector(state,batch,d,params.clip(),routes,reflectionRTEnabled(),
-                                  fo2scene::directBodies(),fo2MetalRaceActive(),spriteSupport());
-  auto selected=selector.select();
-  const bool fromGroup=!selected.empty();
-  if (!fromGroup && strict)
-    return reject(batch.program==G::Unknown ? "unknown-program" : "program-state");
-  if (!fromGroup) selected=selector.identify();
-  if (selected.empty()) return reject("unidentified");
-  const auto [sprite,lit,pass,screen,water]=selected;
-  if (fromGroup && fo2scene::coverage::inventory()) {
-    // Comparison mode is diagnostic only. Normal grouped draws use no bytecode IDs.
-    const auto reference=selector.identify();
-    if (reference.sprite!=sprite || reference.lit!=lit || reference.pass!=pass || reference.screen!=screen || reference.water!=water)
-      ++particleCounters.programMismatches;
-  }
-  const bool mask=pass==Pass::ShadowMask || pass==Pass::DriverMask;
-  if (!d.depth && !mask && screen==O::None) return reject("depth-target");
-  if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return true;
-  const auto inputs=selected.inputs();
-  if (!bindMaterialInputs(state,d,inputs)) {
-    if (strict && fo2scene::coverage::inventory()) {
-      static unsigned reports=0;
-      if (reports++<16) for (unsigned i=0;i<4;++i) if (inputs.sampled&(1u<<i)) {
-        const auto& t=state.sampled[i];
-        const auto& image=t.image;
-        std::fprintf(stderr,"[FO2 INPUT] frame=%u group=%u slot=%u size=%ux%u faces=%u cube=%d rt=%d depth=%d alias=%d unresolved=%d\n",
-            unsigned(presentCount),unsigned(batch.program),i,image ? unsigned(image->width) : 0,
-            image ? unsigned(image->height) : 0,image ? unsigned(image->faces) : 0,int(bool(inputs.cubes&(1u<<i))),
-            int(t.renderTarget),int(t.depthStencil || (image && image->depth)),int(t.aliases(d.color)),int(t.unresolved));
-      }
-    }
-    return reject("texture-input");
-  }
-  fo2scene::coverage::Timer timer(fo2scene::coverage::window.native);
-  d.captureMaterial=!mask && screen==O::None;
-  d.origin=Draw::Origin::Scene;
-  d.streamKind=screen!=O::None ? Draw::StreamKind::Overlay :
-      sprite!=fo2scene::Sprite::None ? Draw::StreamKind::Sprites : Draw::StreamKind::Other;
-  auto geometry=state.materialGeometry(batch.indexed);
-  if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
-  bool rebased=false;
-  if (sprite!=fo2scene::Sprite::None) {
-    auto repaired=particleStream(state,params,diagnostic,batch.strip,batch.start,batch.count(),batch.indexed);
-    if (repaired) {
-      geometry.vertices=std::move(repaired);
-      geometry.offset=0;
-      rebased=true;
-    }
-  }
-  if (!geometry.bind(d,batch,rebased)) return reject("geometry-range");
-  bindSelectedProgram(d,selected,params);
-  if (screen==O::Modulate) identifyHud(state,d,params.clip(),true);
-  if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) return reject("sampler-mask");
-  if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
-  bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
-  renderer.setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
-  if (diagnostic && screen!=O::None) traceHudDraw(*diagnostic,d);
-  renderer.draw(d);
-  if (pass==Pass::FadedPaint && !particleCounters.fadedPaint && fo2scene::coverage::inventory()) {
-    std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",unsigned(presentCount),int(fromGroup));
-    if (const auto* capture=std::getenv("FO2_SCENE_RESET_CAPTURE"); capture && !std::strcmp(capture,"1"))
-      screenshot.store(true);
-  }
-  if (fromGroup) {
-    ++particleCounters.groupDraws;
-    if (lit==Lit::Texture) ++particleCounters.textureDraws;
-    if (screen!=O::None) ++particleCounters.groupScreen;
-    if (lit==Lit::Diffuse) ++particleCounters.groupDiffuse;
-    if (lit==Lit::Specular) ++particleCounters.groupSpecular;
-    if (lit==Lit::Lamp) ++particleCounters.groupLamp;
-    if (lit==Lit::Directional) ++particleCounters.groupDirectional;
-    if (mask) ++particleCounters.groupMasks;
-    if (pass==Pass::ShadowProjection) ++particleCounters.groupProjections;
-    if (pass==Pass::Glass || pass==Pass::Window) ++particleCounters.groupGlass;
-  } else {
-    if (sprite!=Sprite::None) ++particleCounters.fallbackSprites;
-    if (lit!=Lit::None) {
-      if (!particleCounters.fallbackLit && fo2scene::coverage::inventory())
-        std::fprintf(stderr,"[FO2 LIT FALLBACK] frame=%u kind=%u stride=%u group=%u\n",
-            unsigned(presentCount),unsigned(lit),unsigned(state.strides[0]),unsigned(batch.program));
-      ++particleCounters.fallbackLit;
-    }
-    if (pass!=Pass::None) ++particleCounters.fallbackVehicle;
-  }
-  if (screen==O::Modulate && !d.textures[0]) ++particleCounters.unboundOverlays;
-  if (water) ++particleCounters.waterDraws;
-  else if (d.hudBoundary) ++particleCounters.hud;
-  else if (screen==O::Visibility || screen==O::AlphaVisibility || screen==O::Filter) ++particleCounters.visibility;
-  else if (screen!=O::None) ++particleCounters.overlays;
-  else if (pass==Pass::Glass || pass==Pass::Window || lit==fo2scene::LitMaterial::Window) ++particleCounters.glass;
-  else if (mask) ++particleCounters.shadowMasks;
-  else if (pass==Pass::FadedPaint) ++particleCounters.fadedPaint;
-  else if (lit==fo2scene::LitMaterial::Driver && state.pipeline.raster.blendOn) ++particleCounters.fadedDriver;
-  else if (pass==Pass::ShadowProjection) ++particleCounters.projections;
-  else if (lit==fo2scene::LitMaterial::Texture || lit==fo2scene::LitMaterial::Diffuse || lit==fo2scene::LitMaterial::Sheared || lit==fo2scene::LitMaterial::Scaled ||
-           lit==fo2scene::LitMaterial::Directional) ++particleCounters.diffuse;
-  else if (lit==fo2scene::LitMaterial::Specular) ++particleCounters.specular;
-  else if (lit==fo2scene::LitMaterial::Lamp) ++particleCounters.lamps;
-  else if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.directStatic;
-  else ++particleCounters.directSprites;
-  return true;
-}
-
-// The front end has no race depth, temporal history or HUD boundary.
 static bool drawFrontend(RenderContext& device,const DrawRange& range) {
-  using P=fo2scene::FrontendPass;
-  if (!fo2scene::live() || !fo2scene::materialRoutes().overlays || fo2MetalRaceActive() ||
-      metalRayOnly || fo2OffcameraRayOnlyDraw()) return false;
-  auto& params=device.state.materials();
-  Draw d;
-  auto pass=fo2scene::prepareFrontend(device.state,params.clip(),range,d);
-  const bool inventory=fo2scene::coverage::inventory();
-  if (inventory) {
-    switch (pass) {
-    case P::None: ++frontendStats.other; break;
-    case P::Color: ++frontendStats.color; break;
-    case P::Modulate: case P::Flare: case P::Masked: ++frontendStats.textured; break;
-    case P::Glass: ++frontendStats.glass; break;
-    case P::Paint: ++frontendStats.paint; break;
-    case P::Diffuse: ++frontendStats.diffuse; break;
-    }
-  }
-  if (pass==P::None) return false;
-  bindSelectedProgram(d,fo2scene::frontendMaterial(pass),params);
-  if (pass==P::Color || pass==P::Modulate) traceHudDraw(device.state,d);
-  device.renderer->setDebugCapture(false,false,false);
-  device.renderer->draw(d);
-  return true;
+    if (metalRayOnly || fo2OffcameraRayOnlyDraw()) return false;
+    AdapterTrace trace(device.state);
+    return drawFrontend(*device.renderer,device.state,device.state.materials(),range,&trace);
 }
 
 #ifdef FO2_NATIVE_ONLY
@@ -2591,7 +2284,8 @@ HRESULT Device::draw(const DrawRange& range) {
   if (drawFrontend(*this,range)) return D3D_OK;
   fo2scene::coverage::Timer coverageTimer(fo2scene::coverage::window.legacy);
   const auto start=range.start;
-  auto particleSnapshot=particleStream(state,state.materials(),&state,range.primitive==Primitive::TriangleStrip,start,range.count,indexed);
+  AdapterTrace trace(state);
+  auto particleSnapshot=particleStream(state,state.materials(),&trace,range.primitive==Primitive::TriangleStrip,start,range.count,indexed);
   auto d = prepare();
   d.count = range.count;
   d.baseVertex = range.base;
@@ -3894,7 +3588,7 @@ int fo2CheckMetalAdapter() {
     check(device->apply({Field::Scissor,0,0,0,nullptr,&previousRect}));
     check(device->apply({Field::Raster,0,D3DRS_ALPHATESTENABLE,0}));
     auto& live=native.pipeline;
-    if (live.raster.cull || live.raster.blendOn || live.srgbMask)
+    if (live.raster.cull!=CullMode::None || live.raster.blendOn || live.srgbMask)
       throw std::runtime_error("Unexpected initial pipeline state");
     check(device->BeginStateBlock());
     backendApplyState(static_cast<Device*>(raw),{Field::Raster,0,D3DRS_ALPHABLENDENABLE,1});
@@ -3908,7 +3602,7 @@ int fo2CheckMetalAdapter() {
     check(device->apply({Field::Sampler,3,D3DSAMP_ADDRESSW,D3DTADDRESS_CLAMP}));
     check(partial->Apply());
     if (!live.raster.blendOn || live.srgbMask!=8 || !live.samplers[3].mipEnabled ||
-        !live.samplers[3].mipLinear || live.samplers[3].address[2]!=D3DTADDRESS_CLAMP)
+        !live.samplers[3].mipLinear || live.samplers[3].address[2]!=AddressMode::ClampToEdge)
       throw std::runtime_error("Partial state block overwrote unrelated state");
     check(device->apply({Field::Raster,0,D3DRS_ALPHABLENDENABLE,0}));
     check(device->apply({Field::Sampler,3,D3DSAMP_SRGBTEXTURE,0}));
@@ -3919,7 +3613,7 @@ int fo2CheckMetalAdapter() {
     check(device->apply({Field::Sampler,3,D3DSAMP_ADDRESSW,D3DTADDRESS_WRAP}));
     check(partial->Apply());
     if (live.raster.blendOn || live.srgbMask || live.samplers[3].mipEnabled ||
-        live.samplers[3].address[2]!=D3DTADDRESS_WRAP)
+        live.samplers[3].address[2]!=AddressMode::Repeat)
       throw std::runtime_error("Native pipeline capture failed");
     if (SUCCEEDED(device->apply({Field::Sampler,16,1,1})) ||
         SUCCEEDED(device->apply({Field::Sampler,0,16,1})) || SUCCEEDED(device->apply({Field::Raster,0,256,1})))
@@ -4550,7 +4244,9 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
                 }
                 return *diagnostic;
             };
-            if (!drawMaterialBatch(*context.renderer,object,trace ? &snapshot() : nullptr)) {
+            std::optional<AdapterTrace> capture;
+            if (trace) capture.emplace(snapshot());
+            if (!drawMaterialBatch(*context.renderer,object,capture ? &*capture : nullptr)) {
                 // Optional unclassified draw in diagnostic players only.
                 auto& staged=snapshot();
                 std::swap(context.state,staged);

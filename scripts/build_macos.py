@@ -46,7 +46,7 @@ else:
 units=[]
 for src in ['host/main.cpp','guest/guest_runtime.cpp','guest/d3d9_bridge.cpp','native/port_native.c','native/fo2_video.c']:
     units.append((rt/src,appdef+appinc))
-for src in ['d3d9_metal/adapter.cpp','d3d9_metal/renderer.mm','d3d9_metal/checks.cpp']:
+for src in ['compat/metal_adapter.cpp','d3d9_metal/material_draw.cpp','d3d9_metal/renderer.mm','d3d9_metal/checks.cpp']:
     units.append((rt/src,appdef+appinc+(['-fobjc-arc'] if src.endswith('.mm') else [])))
 if not args.production:
     units.append((rt/'d3d9_metal/shaders.cpp',appdef+appinc))

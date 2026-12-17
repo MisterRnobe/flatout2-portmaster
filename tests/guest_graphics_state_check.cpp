@@ -55,9 +55,29 @@ int main() {
     assert(context.applyValue({F::Sampler,3,D3DSAMP_SRGBTEXTURE,1}));
     assert(context.applyValue({F::Sampler,3,D3DSAMP_MIPFILTER,D3DTEXF_LINEAR}));
     const auto& live=context.state.pipeline;
+    const AddressMode modes[]={AddressMode::ClampToEdge,AddressMode::Repeat,
+        AddressMode::MirrorRepeat,AddressMode::ClampToEdge,AddressMode::ClampToBorder,
+        AddressMode::MirrorClamp,AddressMode::ClampToEdge};
+    for (unsigned i=0;i<7;++i) {
+        assert(context.applyValue({F::Sampler,2,D3DSAMP_ADDRESSU,i}));
+        assert(context.state.ss[2][D3DSAMP_ADDRESSU]==i);
+        assert(live.samplers[2].address[0]==modes[i]);
+    }
+    Draw draw{};
+    assert(context.applyValue({F::Raster,0,D3DRS_ALPHATESTENABLE,1}));
+    assert(context.applyValue({F::Raster,0,D3DRS_FOGENABLE,1}));
+    assert(context.applyValue({F::Raster,0,D3DRS_FOGCOLOR,0xff804020}));
+    for (unsigned i=1;i<=8;++i) {
+        assert(context.applyValue({F::Raster,0,D3DRS_ALPHAFUNC,i}));
+        assert(context.applyValue({F::Raster,0,D3DRS_FOGTABLEMODE,i%4}));
+        live.bindRaster(draw);
+        const auto& fx=draw.effects;
+        assert(fx[0]==1 && fx[1]==i && fx[2]==1 && fx[3]==1 && fx[4]==i%4);
+        assert(fx[8]==128.f/255 && fx[9]==64.f/255 && fx[10]==32.f/255);
+    }
     assert(context.state.rs[D3DRS_SRCBLEND]==D3DBLEND_SRCALPHA);
     assert(live.raster.src==Blend::SrcAlpha && live.raster.dst==Blend::InvSrcAlpha);
-    assert(live.raster.depthOn && live.alphaFog[2]==1.f);
+    assert(live.raster.depthOn && live.alpha.reference==1.f);
     assert(live.srgbMask==8 && live.samplers[3].mipLinear && live.samplers[3].mipEnabled);
     assert(context.begin());
     assert(context.applyValue({F::Sampler,3,D3DSAMP_MIPFILTER,D3DTEXF_NONE}));

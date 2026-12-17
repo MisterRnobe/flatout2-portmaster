@@ -1,4 +1,4 @@
-static void bindSprite(Draw& draw,fo2scene::Sprite kind,const SpriteParameters& parameters) {
+void bindSprite(Draw& draw,fo2scene::Sprite kind,const SpriteParameters& parameters) {
     static thread_local auto vertex=[] {
         auto shader=std::make_shared<Shader>();
         shader->vertex=true;
