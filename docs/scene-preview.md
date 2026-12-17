@@ -1225,6 +1225,14 @@ Scene groups keep their richer mesh packet. The consumer resolves bindings
 against its context in FIFO order. Production draws do not call Device
 draw methods. The development build can still exercise the translator.
 
+**Deferred geometry (17.12).** The render consumer collects at most 32
+published mesh packets from a single context and ray mode. A cached
+`GeometrySchedule` prepares visibility and UV layout for the entire group
+before drawing. The FIFO owns the packets up to retirement. A different
+command kind ends the group, including an upload, object group or readback.
+Material prefixes and raster commands execute in original order.
+Direct renderer calls can still compute visibility immediately.
+
 **Pass dependencies (17.7–17.11).** `live_frame_graph.h` maintains one
 version history for the frame. It seals completed scene encoders, then
 schedules postprocessing and presentation against their actual attachment

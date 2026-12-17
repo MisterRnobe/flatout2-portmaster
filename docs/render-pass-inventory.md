@@ -599,3 +599,56 @@ developer GPU checks and the ASan/UBSan fixture passed. Of 162 tests,
 161 passed and one lacked a real capture pair. The 15 inventory tests
 also passed after the shutdown handling change. No iOS or FPS measurements
 were made.
+
+## Stage 17.12 — deferred geometry preparation
+
+[GeometryWindow](../runtime/compat/geometry_window.h) scans a single
+acquire snapshot of the published FIFO. It stops at 32 entries, a
+different command context, a ray-mode change or any command other than
+a mesh submission. In particular, object groups can contain uploads and
+must execute at their original position. The consumer never waits for a
+larger group. Frame arenas own the resolved submissions. Ring slots stay
+reserved until the group completes, including across ring wrap.
+
+[GeometrySchedule](../runtime/render/geometry_schedule.h) caches steps by
+packet count. Each preparation writes an independent visibility list.
+Raster steps consume that list and successive versions of the target.
+This puts all CPU preparation in the first wave and preserves the order
+of material prefixes, transparent draws, history updates and post gates.
+Visibility uses the packet camera and immutable mesh revisions. Identity
+meshes remain available for the reflection probe and puddles retain
+sampled depth. The renderer still binds textures, uploads geometry and
+encodes each draw at issue time. There is no material sorting or parallel
+encoding in this step.
+
+With FO2_PASS_INVENTORY=1 the consumer logs one geometry window summary
+before each Present. The harness pairs the counters with completed frames
+and rejects inconsistent window lengths and missing or extra dispatches.
+Grouped packets belong to windows containing at least two packets. This
+metric measures preparation coverage. Draw calls can remain unchanged.
+FO2_RT_PROF counts individual commands and times each geometry window as
+one operation for slow-dispatch reporting.
+
+Eight muted macOS cases produced complete final traces. The cube and
+MetalFX runs used a 1,024-entry FIFO. The direct run disabled culling
+and reported zero hidden objects and zero skipped shadow casters.
+
+| Case | Frames | Windows | Packets | Grouped |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,785 | 15,861 | 85,997 | 79,983 |
+| Stunt standard | 1,441 | 4,540 | 70,356 | 69,246 |
+| Stunt SSR | 1,430 | 4,424 | 69,630 | 68,548 |
+| Derby TAA | 1,459 | 3,799 | 54,806 | 53,697 |
+| Rocket cube | 1,811 | 12,644 | 65,834 | 60,106 |
+| Rocket MetalFX | 1,803 | 12,297 | 65,855 | 60,676 |
+| Rocket direct | 1,697 | 15,560 | 82,417 | 76,162 |
+| Garage | 1,669 | 0 | 0 | 0 |
+| Total | 13,095 | 69,125 | 494,895 | 468,418 |
+
+All 494,895 packets were dispatched in these runs. Group coverage was
+94.65%. The physical audit verified 4,341,339 edges. Production memory
+and Metal checks passed with standard and SSR rendering. The portable
+queue fixture passed ASan and UBSan, including all 32 schedule lengths,
+publication bounds, ring wrap, barriers and ordered dispatch. Of 163
+tests, 162 passed and one lacked a real capture pair. No iOS builds
+or performance measurements were made.

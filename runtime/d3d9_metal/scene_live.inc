@@ -1,7 +1,7 @@
 // Included in fo2render. Share the existing command buffer, attachments and
 // completion-fenced upload pages. No readback, waits or guest pointers here.
 bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_ptr<Image>& color,
-                         const std::shared_ptr<Image>& depth) {
+                         const std::shared_ptr<Image>& depth,const fo2scene::PreparedGeometry* prepared) {
   const auto& baseColor=packet.images.base;
   const auto& detail=packet.images.detail;
   const auto& bodyMaps=packet.images.body;
@@ -11,9 +11,10 @@ bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_pt
   @autoreleasepool {
     auto target=impl->image(color),z=impl->image(depth);
     auto texture=impl->image(baseColor);
-    for (const auto& item:packet.items)
-      if (!item.mesh.uvOffset || item.mesh.uvOffset%4 || item.mesh.uvOffset>item.mesh.stride-8)
-        texture=nil;
+    if (prepared) {
+        if (!prepared->textured) texture=nil;
+    } else for (const auto& item:packet.items)
+        if (!fo2scene::PreparedGeometry::validUV(item.mesh)) texture=nil;
     auto tiled=impl->image(detail);
     if (detail && !tiled) texture=nil;
     const bool body=packet.material.surface.layered;
@@ -418,7 +419,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
           // Keep item indices stable for instancing and motion bookkeeping.
           if (m.world!=fo2scene::identity && !puddle) {
               if (impl->measureBuffers) ++impl->culling.objects;
-              if (impl->cullEnabled && !impl->visibility.visible(item)) {
+              if (impl->cullEnabled && (prepared ? prepared->hidden.at(i) : !impl->visibility.visible(item))) {
                   if (impl->measureBuffers) {
                       ++impl->culling.hidden;
                       impl->culling.triangles+=m.triangles;
@@ -709,7 +710,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         }
         return false;
     });
-    if (!ok && refresh && impl->sunFailed) return drawScene(packet,color,depth);
+    if (!ok && refresh && impl->sunFailed) return drawScene(packet,color,depth,prepared);
     return ok;
   }
 }

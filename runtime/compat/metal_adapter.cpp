@@ -4150,7 +4150,8 @@ std::shared_ptr<fo2render::Image> backendSceneImage(GraphicsObject* object,bool 
     return data->image;
 }
 
-static bool drawMeshes(fo2render::CommandContext* raw,const fo2scene::Submission& packet) {
+static bool drawMeshes(fo2render::CommandContext* raw,const fo2render::MeshPacket& mesh) {
+    const auto& packet=*mesh.submission;
     auto device=static_cast<fo2metal::RenderContext*>(raw);
     if (!device) return false;
     auto& state=device->state;
@@ -4172,7 +4173,7 @@ static bool drawMeshes(fo2render::CommandContext* raw,const fo2scene::Submission
         depth->width!=color->width || depth->height!=color->height) return reject("scene-target");
     // A previous color pass may be sampled once a different target is bound.
     if (packet.aliases(color)) return reject("scene-feedback");
-    return device->renderer->drawScene(packet,color,depth)
+    return device->renderer->drawScene(packet,color,depth,mesh.prepared)
         || reject("scene-packet");
 }
 
@@ -4273,7 +4274,7 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
 bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& packet) {
     if (!raw) return false;
     auto& context=*static_cast<fo2metal::RenderContext*>(raw);
-    if (auto* mesh=std::get_if<const fo2scene::Submission*>(&packet)) return drawMeshes(raw,**mesh);
+    if (auto* mesh=std::get_if<fo2render::MeshPacket>(&packet)) return drawMeshes(raw,*mesh);
     fo2metal::drawObjects(context,*std::get<const fo2render::GroupPacket*>(packet));
     return true;
 }

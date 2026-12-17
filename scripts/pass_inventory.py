@@ -273,6 +273,36 @@ def verify_presentation(events):
         raise ValueError('Incomplete presentation')
 
 
+def verify_geometry_windows(lines):
+    """Match the render consumer's per-Present counts to completed frames."""
+    pattern = re.compile(r'\[FO2 GEOMETRY WINDOW\] windows=(\d+) packets=(\d+) grouped=(\d+) max=(\d+) issued=(\d+)')
+    pending = None
+    totals = Counter()
+    for line in lines:
+        if '[FO2 GEOMETRY WINDOW]' in line:
+            match = pattern.search(line)
+            if not match or pending is not None:
+                raise ValueError('Malformed or duplicate geometry window report')
+            pending = tuple(map(int, match.groups()))
+        elif '[FO2 LIVE GRAPH]' in line:
+            if pending is None:
+                raise ValueError('Missing geometry window report')
+            windows, packets, grouped, maximum, issued = pending
+            pending = None
+            singles = packets - grouped
+            multi = windows - singles
+            if (packets != issued or not 0 <= singles <= windows or
+                    not 2 * multi <= grouped <= maximum * multi or
+                    not 0 <= maximum <= min(32, packets) or
+                    (not multi and maximum != int(bool(singles))) or
+                    (multi and maximum > grouped - 2 * (multi - 1))):
+                raise ValueError('Inconsistent geometry window counts')
+            totals.update(frames=1, windows=windows, packets=packets, grouped=grouped, issued=issued)
+            totals['maximum'] = max(totals['maximum'], maximum)
+    # A scenario may terminate between the final dispatch and display.
+    return dict(totals)
+
+
 def verify_live_graph(lines):
     """Match issued graph summaries with the independent encoder trace."""
     pattern = re.compile(r'\[FO2 LIVE GRAPH\] frame=(\d+) race=([01]) nodes=(\d+) edges=(\d+) '

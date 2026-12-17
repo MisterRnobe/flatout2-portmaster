@@ -4,6 +4,7 @@
 // immediate results still use the synchronous compatibility dispatcher.
 // The guest may build one frame ahead.
 #if defined(NFS_R36S)
+#include "../compat/geometry_window.h"
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -435,7 +436,7 @@ struct BlockUpload {
     std::shared_ptr<CompressedTexture> shadow;
     std::vector<std::vector<uint8_t>> levels,astc;
 };
-void exec(const Cmd& c){
+void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
     if (c.materialCount) backendMaterialPass(c.context,{c.material,c.materialCount});
     switch(c.op){
@@ -468,7 +469,7 @@ void exec(const Cmd& c){
     case OpScene: {
         const SceneGroup* mesh=c.detail==MeshScene ? static_cast<const SceneGroup*>(c.p0) : nullptr;
         fo2render::ScenePacket scene;
-        if (mesh) scene=&mesh->submission;
+        if (mesh) scene=fo2render::MeshPacket{&mesh->submission,prepared};
         else scene=static_cast<const fo2render::GroupPacket*>(c.p0);
         fo2scene::seededPost=false;
         if (fo2DrawScene(c.context,scene)) {
@@ -536,9 +537,17 @@ void exec(const Cmd& c){
 }
 void loop(){
     pthread_setname_np(pthread_self(),"render");
+    GeometryWindow geometry;
+    const bool cull=std::getenv("FO2_CULL_BASELINE")==nullptr;
+    const auto* inventory=std::getenv("FO2_PASS_INVENTORY");
+    const bool audit=inventory && !std::strcmp(inventory,"1");
+    struct WindowStats {
+        uint32_t windows=0,packets=0,grouped=0,maximum=0,issued=0;
+    } stats;
     while(running.load(std::memory_order_acquire)){
         uint32_t t=tail.load(std::memory_order_relaxed);
-        if(t==head.load(std::memory_order_acquire)){
+        const auto published=head.load(std::memory_order_acquire);
+        if(t==published){
             std::unique_lock<std::mutex> l(wakeMutex);sleeping.store(true,std::memory_order_seq_cst);
             if(t==head.load(std::memory_order_seq_cst)){
                 const auto t0=std::chrono::steady_clock::now();
@@ -554,18 +563,46 @@ void loop(){
         static const bool prof=[]{const char* e=std::getenv("FO2_RT_PROF");return e&&e[0]=='1';}();
         const uint16_t pop=c.op,pmethod=c.detail;
         const auto p0=prof?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point();
-        try{exec(c);}catch(const std::exception& e){
+        uint32_t consumed=1;
+        try {
+            if (c.op==OpScene && c.detail==MeshScene) {
+                const auto n=GeometryWindow::span(queue,queueSize-1,t,published);
+                auto command=[&](uint32_t i)->const Cmd& { return queue[(t+i)&(queueSize-1)]; };
+                if (audit) {
+                    ++stats.windows;
+                    stats.packets+=n;
+                    if (n>1) stats.grouped+=n;
+                    stats.maximum=std::max(stats.maximum,n);
+                }
+                geometry.run(n,cull,[&](uint32_t i)->const fo2scene::Submission& {
+                    return static_cast<const SceneGroup*>(command(i).p0)->submission;
+                },[&](uint32_t i,const fo2scene::PreparedGeometry& prepared) {
+                    // Retire through the failing command on an exception,
+                    // just as for one-at-a-time dispatch.
+                    consumed=i+1;
+                    exec(command(i),&prepared);
+                    if (audit) ++stats.issued;
+                });
+            } else {
+                if (audit && c.op==OpPresent) {
+                    std::fprintf(stderr,"[FO2 GEOMETRY WINDOW] windows=%u packets=%u grouped=%u max=%u issued=%u\n",
+                                 stats.windows,stats.packets,stats.grouped,stats.maximum,stats.issued);
+                    stats={};
+                }
+                exec(c);
+            }
+        } catch(const std::exception& e){
             static bool reported=false;
             if(!reported){reported=true;NFS_RUNTIME_LOG(ANDROID_LOG_ERROR,"NFSU2","Metal rendering failed; stopping guest: %s",e.what());}
             // A failed Present must still release the producer's frame wait.
             if(c.op==OpPresent)finishPresent();
             requestGuestRuntimeStop();
         }
-        tail.store(t+1,std::memory_order_release);
+        tail.store(t+consumed,std::memory_order_release);
         if(prof){
             struct Acc{uint64_t ns=0,n=0,slow=0,slowNs=0;};static Acc acc[OpCount][160];static auto last=std::chrono::steady_clock::now();static uint64_t lastPresents=0;
             const auto p1=std::chrono::steady_clock::now();const uint64_t d=std::chrono::duration_cast<std::chrono::nanoseconds>(p1-p0).count();
-            Acc& a=acc[pop][pmethod<160?pmethod:159];a.ns+=d;++a.n;if(d>300000){++a.slow;a.slowNs+=d;}
+            Acc& a=acc[pop][pmethod<160?pmethod:159];a.ns+=d;a.n+=consumed;if(d>300000){++a.slow;a.slowNs+=d;}
             if(p1-last>std::chrono::seconds(4)){
                 const uint64_t pd=presentsDone.load();const double f=double(pd-lastPresents?pd-lastPresents:1);lastPresents=pd;last=p1;
                 std::string line;char b[160];

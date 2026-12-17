@@ -1,9 +1,82 @@
 // Compiles with only the C++ standard library and the compatibility and render headers.
 #include "../runtime/compat/command_queue.h"
 #include "../runtime/compat/group_packet.h"
+#include "../runtime/compat/geometry_window.h"
 #include <cassert>
 
+static void checkGeometryWindow() {
+    using namespace fo2render;
+    using namespace fo2render::fifo;
+    CommandContext a,b;
+    Cmd mesh{};
+    mesh.op=OpScene;
+    mesh.detail=MeshScene;
+    mesh.context=&a;
+    Cmd ring[64];
+    for (auto& command:ring) command=mesh;
+    auto span=[&](uint32_t count) {
+        constexpr uint32_t tail=UINT32_MAX-1;
+        return GeometryWindow::span(ring,63,tail,tail+count);
+    };
+    assert(!span(0) && span(1)==1 && span(5)==5 && span(64)==GeometryWindow::capacity);
+    for (unsigned op=0;op<OpCount;++op) {
+        if (op==OpScene) continue;
+        ring[0].op=op;
+        assert(span(6)==2);
+    }
+    ring[0]=mesh;
+    ring[0].detail=ObjectScene;
+    assert(span(6)==2);
+    ring[0]=mesh;
+    ring[0].context=&b;
+    assert(span(6)==2);
+    ring[0]=mesh;
+    ring[0].rayOnly=1;
+    assert(span(6)==2);
+
+    fo2scene::Submission packets[3]{};
+    for (auto& packet:packets) {
+        packet.projection=fo2scene::identity;
+        packet.projection[11]=1;
+        packet.projection[14]=-.1f;
+        packet.projection[15]=0;
+        auto& m=packet.items.emplace_back().mesh;
+        m.vertices=1;
+        m.stride=20;
+        m.uvOffset=12;
+        m.world=fo2scene::identity;
+        m.world[14]=-5;
+        m.updatedVertices.resize(20);
+    }
+    packets[1].material.puddle=true;
+    packets[1].items.front().mesh.uvOffset=0;
+    packets[2].items.front().mesh.world=fo2scene::identity;
+    GeometryWindow window;
+    unsigned inspected=0;
+    auto get=[&](unsigned i)->const fo2scene::Submission& { ++inspected;return packets[i]; };
+    unsigned issued=0;
+    window.run(3,true,get,[&](unsigned i,const auto& result) {
+        assert(inspected==3 && i==issued);
+        ++issued;
+        assert(result.textured==(i!=1));
+        assert(bool(result.hidden.at(0))==(i==0));
+    });
+    assert(issued==3);
+    window.run(1,false,get,[](unsigned,const auto& result){assert(!result.hidden.at(0));});
+    GeometrySchedule schedule;
+    for (unsigned n=1;n<=GeometrySchedule::capacity;++n) {
+        unsigned prepared=0,drawn=0;
+        schedule.run(n,[&](unsigned i){assert(!drawn && i==prepared);++prepared;},
+                       [&](unsigned i){assert(prepared==n && i==drawn);++drawn;});
+        assert(drawn==n);
+    }
+    bool rejected=false;
+    try { window.run(65,true,get,[](auto,auto&){}); } catch (const std::invalid_argument&) {rejected=true;}
+    assert(rejected);
+}
+
 int main() {
+    checkGeometryWindow();
     using namespace fo2render;
     using namespace fo2render::fifo;
     static_assert(std::is_same_v<decltype(Cmd::context),CommandContext*>);

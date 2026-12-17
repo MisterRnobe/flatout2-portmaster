@@ -159,7 +159,11 @@ ResolvedObject resolveObject(const DrawState& bindings,const MaterialState& prop
 
 // Both mesh submissions and material objects reach the same scene endpoint.
 // Frame storage owns the payloads until the Present fence.
-using ScenePacket=std::variant<const fo2scene::Submission*,const GroupPacket*>;
+struct MeshPacket {
+    const fo2scene::Submission* submission;
+    const fo2scene::PreparedGeometry* prepared;
+};
+using ScenePacket=std::variant<MeshPacket,const GroupPacket*>;
 }
 
 bool fo2DrawScene(fo2render::CommandContext*,const fo2render::ScenePacket&);

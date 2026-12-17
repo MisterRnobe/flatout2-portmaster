@@ -1,6 +1,6 @@
 #include "../scene/visibility.h"
 #include "../render/instance_batch.h"
-#include "../scene/submission.h"
+#include "../scene/prepared_geometry.h"
 #include "../scene/coverage.h"
 #include "../scene/diagnostics.h"
 #include "../scene/live.h"

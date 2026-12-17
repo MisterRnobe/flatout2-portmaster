@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_live_graph, verify_plans
+from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_geometry_windows, verify_live_graph, verify_plans
 
 
 class PassInventoryTest(unittest.TestCase):
@@ -136,6 +136,18 @@ class PassInventoryTest(unittest.TestCase):
         self.assertTrue(check_phase(scaled, 'fx'))
         self.assertFalse(check_phase(scaled, 'direct'))
         self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))
+
+    def test_geometry_windows(self):
+        report = '[FO2 GEOMETRY WINDOW] windows=3 packets=7 grouped=6 max=4 issued=7'
+        frame = '[FO2 LIVE GRAPH] frame=1'
+        result = verify_geometry_windows([report, frame, report, frame])
+        self.assertEqual((result['packets'], result['grouped'], result['maximum']), (14, 12, 4))
+        for bad in (report.replace('issued=7', 'issued=6'), report.replace('max=4', 'max=33'),
+                    report.replace('grouped=6', 'grouped=1'), report.replace('max=4', 'max=5')):
+            with self.assertRaises(ValueError):
+                verify_geometry_windows([bad, frame])
+        with self.assertRaises(ValueError):
+            verify_geometry_windows([frame])
 
     def test_live_graph(self):
         actual = '[FO2 PASS INVENTORY] frame=3 race=1 count=3 sun|||1,|;hdr|1,||2,|;resolve|2,||3,|'
