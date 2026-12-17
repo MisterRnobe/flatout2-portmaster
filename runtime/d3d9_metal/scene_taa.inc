@@ -70,6 +70,8 @@ void applyTemporal(id<MTLTexture> output) {
     inventory.render("taa",pass);
     inventory.sample(temporalInput);
     inventory.sample(temporalRead);
+    inventory.history(temporalRead);
+    inventory.history(temporalWrite);
     inventory.sample(velocity);
     inventory.sample(passDepth);
     [e setRenderPipelineState:temporalState];

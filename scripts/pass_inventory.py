@@ -1,5 +1,6 @@
 """Inspect a Metal pass trace without rescheduling any game commands."""
 import argparse
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
@@ -57,6 +58,63 @@ def dependencies(events):
             writers[key] = index
 
 
+def capture_lines(text, stopped=False):
+    """The scenario runner may stop the process during its last fprintf."""
+    lines = text.splitlines()
+    if not stopped or not lines or text.endswith('\n'):
+        return lines, False
+    # Admit only an unfinished final record on a deliberate stop. Keep
+    # malformed complete lines and all interior gaps for strict verification.
+    last = lines[-1]
+    if last.startswith('[FO2 PASS INVENTORY]'):
+        return lines[:-1], True
+    if (last.startswith('[FO2 FRAME PLAN]') and len(lines) >= 2 and
+            lines[-2].startswith('[FO2 PASS INVENTORY]')):
+        return lines[:-2], True
+    return lines, False
+
+
+def expected_edges(events):
+    """Use the original inventory oracle and count writes *before* each destination."""
+    writes = defaultdict(list)
+    for index, event in enumerate(events):
+        for key in event.writes:
+            writes[key].append(index)
+    codes = {'RAW': 'R', 'WAW': 'W', 'WAR': 'A'}
+    for kind, src, dst, key in dependencies(events):
+        version = bisect_left(writes[key], dst)
+        yield f"{codes[kind]}{src if src >= 0 else '-'},{dst},{key},{version};"
+
+
+def verify_plans(lines):
+    """Compare every C++ edge, including imports and overwritten versions."""
+    pattern = re.compile(r'\[FO2 FRAME PLAN\] frame=(\d+) count=(\d+) edges=(.*)')
+    verified = edges = 0
+    pending = None
+    for line in lines:
+        if '[FO2 PASS INVENTORY]' in line:
+            if pending is not None:
+                raise ValueError(f'Missing frame plan for frame {pending[0]}')
+            pending = next(frames([line]))
+        elif '[FO2 FRAME PLAN]' in line:
+            match = pattern.search(line)
+            if not match or pending is None:
+                raise ValueError('Malformed or unexpected frame plan')
+            number, _, events = pending
+            frame, count, actual = match.groups()
+            if int(frame) != number or int(count) != len(events):
+                raise ValueError(f'Frame plan identity mismatch at frame {number}')
+            expected = ''.join(expected_edges(events))
+            if expected != actual:
+                raise ValueError(f'Frame plan dependency mismatch at frame {number}')
+            verified += 1
+            edges += expected.count(';')
+            pending = None
+    if pending is not None or not verified:
+        raise ValueError('Missing frame plan')
+    return {'frames': verified, 'edges': edges}
+
+
 def summarize(lines):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
                          imports=Counter(), edges=Counter(), orders=Counter())
@@ -99,9 +157,13 @@ def check_phase(report, mode, frontend=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
+    parser.add_argument('--verify-plans', action='store_true', help='Compare C++ plans with the inventory')
     parser.add_argument('--frame', type=int, help='Show the ordered texture accesses and edges for one frame')
     args = parser.parse_args()
     with args.log.open(errors='replace') as lines:
+        if args.verify_plans:
+            print(json.dumps(verify_plans(lines)))
+            return
         if args.frame is None:
             print(json.dumps(summarize(lines), indent=2))
             return

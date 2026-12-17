@@ -58,6 +58,8 @@ bool meterScene() {
     auto step=fo2scene::exposureStep(frames,meterFrame,std::chrono::duration<double>(now-meterTime).count(),
                                      meterTime!=std::chrono::steady_clock::time_point{});
     postDraw(@"HDR exposure",meterState,exposureNext,hdrLayer,step.close,step.open,exposureHistory);
+    inventory.history(exposureHistory);
+    inventory.history(exposureNext);
     auto previous=exposureHistory;
     exposureHistory=exposureNext;
     exposureNext=previous;

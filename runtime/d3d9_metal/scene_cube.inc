@@ -72,6 +72,7 @@ void updateCube() {
     auto e=[command renderCommandEncoderWithDescriptor:pass];
     e.label=@"Track cube face";
     inventory.render("cube-face",pass);
+    inventory.history(trackCube);
     [e setRenderPipelineState:cubePipeline];
     [e setDepthStencilState:nativeDepth];
     auto camera=fo2scene::cubeCamera(cubeFace,cubeDraws.front().params.camera);

@@ -10,6 +10,7 @@
 #include "../scene/exposure.h"
 #include "../render/scene_post.h"
 #include "../render/frame_graph.h"
+#include "../render/frame_plan.h"
 #include "../scene/post_gate.h"
 #include "../scene/reflection_capture.h"
 #include "../render/vkbd.h"
@@ -783,7 +784,8 @@ struct Renderer::Impl {
       return;
     endPass();
     id<MTLCommandBuffer> submitted = command;
-    if (inventory.enabled) inventory.start(wait ? "wait" : "submit");
+    if (inventory.enabled) inventory.start(wait ? "wait" : "submit",
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
     auto sem = slots;
     auto stats = metrics;
     ranges.clear();
@@ -1996,7 +1998,7 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
     if (image->depth)
       throw error("Depth CPU readback unavailable");
     Bytes data(size_t(image->width) * image->height * 4);
-    impl->inventory.transfer("readback",texture,nil);
+    impl->inventory.transfer("readback",texture,nil,FramePlan::Operation::Readback);
     [texture getBytes:data.data()
           bytesPerRow:image->width * 4
            fromRegion:MTLRegionMake2D(0, 0, image->width, image->height)
@@ -2510,7 +2512,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
         impl->blit(impl->image(shown), drawable.texture);
 #endif
         [impl->command presentDrawable:drawable];
-        if (impl->inventory.enabled) impl->inventory.transfer("present",drawable.texture,nil);
+        if (impl->inventory.enabled) impl->inventory.transfer("present",drawable.texture,nil,FramePlan::Operation::Present);
       }
     }
     impl->submit(false);

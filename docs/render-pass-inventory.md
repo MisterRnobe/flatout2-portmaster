@@ -94,3 +94,65 @@ those paths. MetalFX internals, optional RT/compute and iOS probe work,
 standalone previews, buffer accesses and CPU uploads are outside the
 measured graph. These observations cannot by themselves authorize pass
 removal, transient aliasing or parallel execution.
+
+## Stage 17.2 — versioned frame description
+
+[FramePlan](../runtime/render/frame_plan.h) is a C++17 description of one
+frame. It has no graphics API or guest dependencies. The existing
+FrameGraph still executes the two postprocessing and presentation
+segments. With the inventory switch enabled, Metal builds a plan from
+the already recorded events at presentation. The plan owns its data and
+does not retain the underlying textures or run any commands.
+
+* Resource IDs begin at one. Pass indices begin at zero. Labels can
+  repeat. Image and buffer IDs refer to whole logical storage. The
+  caller resolves aliases before appending passes.
+* Version zero represents imported or historical data. Reading a
+  transient before its first write is invalid, even for an attachment
+  load in a pass that also writes it. Every distinct output advances
+  once. A sample and a load in the same pass share their input version.
+* RAW links a read to the last writer or the external source. WAW links
+  the last writer to the overwrite. WAR links all intervening readers
+  to that overwrite. Each edge records the version before the destination
+  pass. An in-place operation has no edge to itself.
+* Explicit order edges can reference earlier passes without a resource.
+  A readback, wait, submission, presentation or write to history marks a
+  side effect. A producer can also mark an effect explicitly. These flags
+  describe work to preserve when scheduling is introduced.
+* Metal marks exposure, temporal history and the updated cube as history.
+  All other observed images are conservatively imported. Actual buffer
+  access, transient declarations and ordering constraints beyond texture
+  hazards still need producer input. Cross-frame ownership and validity
+  of history remain with the renderer.
+
+The race harness now checks each frame against the original Python
+inventory analyzer. The analyzer counts earlier writes independently
+to verify versions. The extra log record encodes hazard, source, destination,
+resource and version in order. R means RAW, W means WAW, A means WAR,
+and a dash as source denotes an import. A deliberate scenario stop can
+interrupt the last log write. The harness reports this and excludes that
+unfinished pair only. The standalone command requires complete pairs.
+
+```sh
+python3 scripts/pass_inventory.py PATH/TO/session.log --verify-plans
+```
+
+A separate CPU replay of the four stage 17.1 traces matched 920,679 edges
+across 5,838 frames including frontend. The C++ fixture also checks 38
+passes with the same label, partial updates, multiple readers, invalid
+inputs, history, ordered effects and buffer reuse.
+
+Fresh muted macOS captures passed the independent version check.
+
+| Case | All frames | Race frames | Edges including imports |
+| --- | ---: | ---: | ---: |
+| Rocket standard | 1,824 | 1,226 | 204,652 |
+| Stunt standard repeat | 1,438 | 1,068 | 168,300 |
+| Stunt SSR | 1,446 | 1,075 | 423,134 |
+| Derby TAA | 1,447 | 1,069 | 175,230 |
+| Total | 6,155 | 4,438 | 971,316 |
+
+The first standard Stunt run ended during the last plan record at frame
+1,450. The repeat and the other three logs passed strict verification
+without dropping any tail. CPU memory and GPU checks passed. Of 151 tests,
+150 passed and one lacked a real capture pair.

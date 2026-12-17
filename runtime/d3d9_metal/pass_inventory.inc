@@ -5,12 +5,15 @@ struct PassInventory {
         const auto* value=std::getenv("FO2_PASS_INVENTORY");
         return value && !std::strcmp(value,"1");
     }();
+    using Operation=FramePlan::Operation;
     struct Event {
+        Operation operation;
         std::string name;
         std::set<unsigned> samples,loads,writes;
         std::set<std::string> tags;
     };
     std::vector<Event> events;
+    std::set<unsigned> histories;
     std::unordered_map<const void*,unsigned> ids;
 
     unsigned key(id<MTLTexture> texture) {
@@ -28,9 +31,13 @@ struct PassInventory {
     void tag(const char* role) {
         if (enabled) events.back().tags.insert(role);
     }
-    void start(const char* name) {
+    void history(id<MTLTexture> texture) {
+        if (enabled && texture) histories.insert(key(texture));
+    }
+    void start(const char* name,Operation operation) {
         events.emplace_back();
         events.back().name=name;
+        events.back().operation=operation;
     }
     void attachment(MTLRenderPassAttachmentDescriptor* a) {
         if (!a.texture) return;
@@ -41,16 +48,35 @@ struct PassInventory {
     }
     void render(const char* name,MTLRenderPassDescriptor* p) {
         if (!enabled) return;
-        start(name);
+        start(name,Operation::Render);
         for (unsigned i=0;i<3;++i) attachment(p.colorAttachments[i]);
         attachment(p.depthAttachment);
         attachment(p.stencilAttachment);
     }
-    void transfer(const char* name,id<MTLTexture> src,id<MTLTexture> dst) {
+    void transfer(const char* name,id<MTLTexture> src,id<MTLTexture> dst,Operation operation=Operation::Copy) {
         if (!enabled) return;
-        start(name);
+        start(name,operation);
         sample(src);
         write(dst);
+    }
+    // Build after recording, leaving the live command stream untouched.
+    // Unknown initial contents are imports until the producer can declare
+    // transient images explicitly.
+    FramePlan plan() const {
+        FramePlan graph;
+        for (unsigned i=1;i<=ids.size();++i)
+            graph.resource(FramePlan::Kind::Image,histories.count(i) ?
+                FramePlan::Lifetime::History : FramePlan::Lifetime::Imported);
+        for (const auto& event:events) {
+            FramePlan::Description pass;
+            pass.name=event.name;
+            pass.operation=event.operation;
+            pass.samples.assign(event.samples.begin(),event.samples.end());
+            pass.loads.assign(event.loads.begin(),event.loads.end());
+            pass.writes.assign(event.writes.begin(),event.writes.end());
+            graph.append(pass);
+        }
+        return graph;
     }
     void finish(uint64_t frame,bool race) {
         std::string row;
@@ -64,8 +90,22 @@ struct PassInventory {
             row+='|';
             for (const auto& tag:event.tags) { row+=tag; row+=','; }
         }
-        std::fprintf(stderr,"[FO2 PASS INVENTORY] frame=%llu race=%d count=%zu %s\n",
-                     (unsigned long long)frame,int(race),events.size(),row.c_str());
+        const auto graph=plan();
+        std::string edges;
+        for (const auto& edge:graph.edges()) {
+            using H=FramePlan::Hazard;
+            const auto code=edge.hazard==H::RAW ? 'R' : edge.hazard==H::WAW ? 'W' :
+                            edge.hazard==H::WAR ? 'A' : 'O';
+            edges+=code;
+            edges+=edge.source==FramePlan::external ? "-" : std::to_string(edge.source);
+            edges+=","+std::to_string(edge.destination)+","+std::to_string(edge.before.resource)+
+                   ","+std::to_string(edge.before.number)+";";
+        }
+        std::fprintf(stderr,"[FO2 PASS INVENTORY] frame=%llu race=%d count=%zu %s\n"
+                     "[FO2 FRAME PLAN] frame=%llu count=%zu edges=%s\n",
+                     (unsigned long long)frame,int(race),events.size(),row.c_str(),
+                     (unsigned long long)frame,graph.passes().size(),edges.c_str());
+        histories.clear();
         events.clear();
         ids.clear();
     }

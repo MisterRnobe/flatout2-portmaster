@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pass_inventory import check_phase, dependencies, frames, summarize
+from pass_inventory import capture_lines, check_phase, dependencies, frames, summarize, verify_plans
 
 
 class PassInventoryTest(unittest.TestCase):
@@ -39,6 +39,32 @@ class PassInventoryTest(unittest.TestCase):
         self.assertFalse(check_phase(report, 'standard'))
         del report['edges']['resolve -> taa (RAW)']
         self.assertFalse(check_phase(report, 'taa'))
+
+    def test_frame_plan_must_match_every_version_and_pass(self):
+        inventory = ('[FO2 PASS INVENTORY] frame=12 race=1 count=3 '
+                     'sample|2,|||;clear|||2,|;overlay||2,|2,|')
+        graph = ('[FO2 FRAME PLAN] frame=12 count=3 edges='
+                 'R-,0,2,0;A0,1,2,0;R1,2,2,1;W1,2,2,1;')
+        self.assertEqual(verify_plans([inventory, graph]), {'frames': 1, 'edges': 4})
+        for bad in ([inventory], [graph], [inventory, inventory, graph],
+                    [inventory, graph.replace('count=3', 'count=2')],
+                    [inventory, graph.replace('frame=12', 'frame=13')],
+                    [inventory, graph.replace('R1,2,2,1', 'R1,2,2,0')],
+                    [inventory, graph.replace('A0,1,2,0;', '')]):
+            with self.assertRaises(ValueError):
+                verify_plans(bad)
+
+    def test_only_intentional_stop_can_drop_a_partial_tail(self):
+        pair = ('[FO2 PASS INVENTORY] frame=1 race=1 count=1 submit||||\n'
+                '[FO2 FRAME PLAN] frame=1 count=1 edges=\n')
+        partial = '[FO2 PASS INVENTORY] frame=2 race=1 count=1 submit||||\n[FO2 FRAME PLAN] frame=2 co'
+        lines, omitted = capture_lines(pair+partial, stopped=True)
+        self.assertTrue(omitted)
+        self.assertEqual(verify_plans(lines)['frames'], 1)
+        for text, stopped in ((pair+partial, False), (pair+partial+'\n', True),
+                              (partial+'\n'+pair, True)):
+            with self.assertRaises(ValueError):
+                verify_plans(capture_lines(text, stopped)[0])
 
     def test_truncated_trace_is_rejected(self):
         for line in ('bad', 'frame=1 race=0 count=2 clear|||1,|', 'frame=1 race=0 count=1 draw|2'):

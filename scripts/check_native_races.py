@@ -684,8 +684,14 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
     if pass_inventory:
-        from pass_inventory import check_phase, summarize
-        inventory = summarize(text.splitlines())
+        from pass_inventory import capture_lines, check_phase, summarize, verify_plans
+        trace, partial = capture_lines(text, stopped=checks['scenario'])
+        if partial:
+            print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
+        inventory = summarize(trace)
+        inventory['plan'] = verify_plans(trace)
+        inventory['plan']['partial_tail'] = partial
+        print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
         (session / 'passes.json').write_text(json.dumps(inventory, indent=2) + '\n')
         phase = inventory['frontend' if name == 'garage' else 'race']
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')

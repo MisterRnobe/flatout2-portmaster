@@ -160,7 +160,7 @@ void resolveFX() {
         fxScaler.jitterOffsetY=-jitterY;
         fxScaler.reset=!fxValid || !history.valid;
         [fxScaler encodeToCommandBuffer:command];
-        inventory.transfer("fx-scale",fxInput,fxOutput);
+        inventory.transfer("fx-scale",fxInput,fxOutput,FramePlan::Operation::Compute);
         inventory.sample(fxDepth);
         inventory.sample(velocity);
         ++fxFrames;
