@@ -2,7 +2,118 @@
 #include "../runtime/compat/command_queue.h"
 #include "../runtime/compat/group_packet.h"
 #include "../runtime/compat/geometry_window.h"
+#include "../runtime/scene/opaque_order.h"
 #include <cassert>
+#include <random>
+
+static void checkOpaqueOrder() {
+    using namespace fo2scene;
+    Submission packets[4]{};
+    auto a=std::make_shared<fo2render::Image>();
+    auto b=std::make_shared<fo2render::Image>();
+    for (unsigned i=0;i<4;++i) {
+        auto& p=packets[i];
+        p.images.base=i%2 ? b : a;
+        p.lighting.valid=true;
+        p.projection=identity;
+        p.projection[11]=1;
+        p.projection[15]=0;
+        auto& item=p.items.emplace_back();
+        item.bounded=true;
+        item.mesh.world=identity;
+        item.mesh.stride=20;
+        item.mesh.uvOffset=12;
+        float x=float(i)-1.5f;
+        item.staticBox={{x,-.1f,2},{x+.1f,.1f,2.1f}};
+    }
+    OpaqueOrder order;
+    auto check=[&](bool move,bool prefix=false) {
+        OpaqueStats stats;
+        order.build(4,[&](unsigned i){return prefix && i==1 ? nullptr : packets+i;},stats);
+        assert(order[0]==0 && order[3]==3 && order[1]==(move ? 2u : 1u) && order[2]==(move ? 1u : 2u));
+        assert(stats.moves==unsigned(move) && stats.before-stats.after==(move ? 2u : 0u));
+    };
+    check(true);
+    check(false,true);
+    auto original=packets[1];
+    auto blocked=[&](auto change) {
+        change(packets[1]);
+        check(false);
+        packets[1]=original;
+    };
+    blocked([&](auto& p){p.items[0].staticBox=packets[2].items[0].staticBox;});
+    blocked([](auto& p){p.items[0].staticBox.lo[2]=0;});
+    blocked([](auto& p){p.items[0].bounded=false;});
+    blocked([](auto& p){p.items[0].motionKey=1;});
+    blocked([](auto& p){p.items[0].mesh.world[12]=1;});
+    blocked([](auto& p){p.material.puddle=true;});
+    blocked([](auto& p){p.material.surface.layered=true;});
+    blocked([](auto& p){p.material.cutout=true;});
+    blocked([](auto& p){p.material.part=VehiclePart::Windshield;});
+    blocked([](auto& p){p.camera[12]=1;});
+    blocked([](auto& p){p.shadow=std::make_shared<ShadowView>();});
+    check(true);
+    blocked([](auto& p){p.items[0].staticBox.lo[0]=NAN;});
+    blocked([](auto& p){p.material.tree=true;});
+    blocked([](auto& p){p.projection[0]=2;});
+    blocked([](auto& p){p.items[0].mesh.uvOffset=19;});
+    blocked([&](auto& p){p.items.push_back(packets[2].items.front());});
+    // Two surfaces at distinct depths can exchange, while equal depths
+    // and near ties must retain the LessEqual winner.
+    packets[1].items[0].staticBox=packets[2].items[0].staticBox;
+    for (auto& p:packets) p.projection[14]=-1;
+    packets[1].items[0].staticBox.lo[2]=2.10001f;
+    packets[1].items[0].staticBox.hi[2]=2.2f;
+    check(false);
+    packets[1].items[0].staticBox.lo[2]=3;
+    packets[1].items[0].staticBox.hi[2]=4;
+    check(true);
+    packets[1]=original;
+    for (auto& p:packets) p.projection[14]=0;
+    packets[1].images.detail=a;
+    packets[2].images.detail=b;
+    check(false);
+    packets[1].images.detail.reset();
+    packets[2].images.detail.reset();
+    packets[3].material.surface.layered=true;
+    check(true);
+    packets[3].material.surface.layered=false;
+
+    // Independently replay changes and check every pair that was inverted.
+    std::mt19937 rng(1713);
+    std::array<Submission,32> run;
+    std::array<ProjectedBounds,32> tiles;
+    unsigned moved=0;
+    for (unsigned trial=0;trial<500;++trial) {
+        const unsigned n=4+rng()%29;
+        for (unsigned i=0;i<n;++i) {
+            auto& p=run[i];
+            p=packets[rng()%4];
+            p.material.surface.environment=Environment(rng()%3);
+            tiles[i]={};
+            assert(tiles[i].add(p.items.front().staticBox,p.camera,p.projection));
+        }
+        OpaqueStats stats;
+        order.build(n,[&](unsigned i){return &run[i];},stats);
+        unsigned changes=0;
+        std::array<bool,32> used{};
+        for (unsigned i=0;i<n;++i) {
+            auto idx=order[i];
+            assert(idx<n && !used[idx]);
+            used[idx]=true;
+            for (unsigned j=0;j<i;++j)
+                if (order[j]>idx) assert(!tiles[order[j]].intersects(tiles[idx]));
+            if (i) {
+                auto& prev=run[order[i-1]];
+                changes+=(prev.images.base!=run[idx].images.base);
+                changes+=(prev.material.surface.environment!=run[idx].material.surface.environment);
+            }
+        }
+        assert(changes==stats.after && changes<=stats.before);
+        moved+=stats.moves;
+    }
+    assert(moved>0);
+}
 
 static void checkGeometryWindow() {
     using namespace fo2render;
@@ -76,6 +187,7 @@ static void checkGeometryWindow() {
 }
 
 int main() {
+    checkOpaqueOrder();
     checkGeometryWindow();
     using namespace fo2render;
     using namespace fo2render::fifo;

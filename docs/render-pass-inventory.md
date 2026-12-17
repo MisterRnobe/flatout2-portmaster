@@ -652,3 +652,54 @@ queue fixture passed ASan and UBSan, including all 32 schedule lengths,
 publication bounds, ring wrap, barriers and ordered dispatch. Of 163
 tests, 162 passed and one lacked a real capture pair. No iOS builds
 or performance measurements were made.
+
+## Stage 17.13 — opaque material ordering experiment
+
+[OpaqueOrder](../runtime/scene/opaque_order.h) operates inside the bounded
+geometry window before visibility preparation. Eligible packets must use
+the same view, lighting and shadow atlas. Material prefixes, unbounded
+geometry, moving objects, foliage, cutouts, unlit draws, water and vehicle
+surfaces break a run. A following body can serve as a fixed endpoint.
+Ray-only windows and cube capture retain the original order.
+
+The planner compares adjacent blocks by pipeline family, base texture and
+surface constants. Every proposed exchange must reduce at least one of
+these transition counts and increase none. The relative order of distinct
+detail maps stays fixed. Mesh bounds are projected with the native camera
+convention. Crossing the eye plane, invalid bounds or possible overlap
+in all three projected axes prevents an exchange. This preserves drawing
+order at equal depth. The sort never crosses a FIFO barrier.
+
+The default leaves sorting disabled. Set `FO2_SORT_OPAQUE=1` to activate
+it. With pass inventory enabled, the planner also evaluates the original
+order as a control. The `order` report includes whether the permutation
+was applied. The before and after counts describe adjacent material keys
+within the same frame. They are estimates of binding changes, independent
+of the Metal binding cache.
+
+| Sorted case | Race frames | Eligible packets | Before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,160 | 6,806 | 8,990 | 8,990 |
+| Stunt standard | 1,013 | 17,221 | 22,142 | 22,142 |
+| Stunt SSR | 1,014 | 17,238 | 22,170 | 22,170 |
+| Derby TAA | 1,029 | 9,261 | 12,341 | 12,341 |
+| Impact TAA | 1,070 | 10,426 | 14,022 | 14,022 |
+| Total | 5,286 | 60,952 | 79,665 | 79,665 |
+
+None of these windows offered an exchange under the tested rules.
+Many packets already grouped all geometry for one texture. The additional
+Rocket cube test confirmed the disabled path. Impact and cube ran with
+1,024 FIFO entries. The standalone Metal fixture drew four triangles,
+changed ABAB to AABB and verified identical readbacks with two fewer
+texture transitions. Normal and SSR GPU checks, memory checks and the
+ASan/UBSan queue test passed. The portable test covers 500 randomized
+orders and checks every inverted pair. Of 164 tests, 163 passed and one
+lacked a real capture pair. No iOS builds or FPS measurements were made.
+
+An exploratory Rocket run with buffer instrumentation recorded ten
+guest fallbacks without an opaque permutation. This did not recur in
+the final sorted or control run. The original-order controls passed
+on the same binary after a separate SSR Stunt retry. The first SSR
+control timed out and failed the scenario and race rendering checks.
+Race captures used different frames. Exact readback equality was
+checked only in the Metal fixture.

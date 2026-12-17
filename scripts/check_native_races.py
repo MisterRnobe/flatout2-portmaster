@@ -222,7 +222,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
              pass_inventory=None, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
-             batch_baseline=False, cull_baseline=False, static_baseline=False,
+             batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
@@ -267,6 +267,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_TEST_PAUSE'] = '1'
         if intro:
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
+        if sort_opaque:
+            env['FO2_SORT_OPAQUE'] = '1'
         if small_fifo:
             env['FO2_QUEUE_BITS'] = '10'
         if fifo_baseline:
@@ -691,7 +693,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
     if pass_inventory:
-        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_geometry_windows, verify_live_graph, verify_plans
+        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_geometry_windows, verify_opaque_order, verify_live_graph, verify_plans
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
@@ -699,6 +701,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         inventory['plan'] = verify_plans(trace, require_schedule=True)
         inventory['live'] = verify_live_graph(trace)
         geometry = inventory['geometry'] = verify_geometry_windows(trace)
+        order = inventory['order'] = verify_opaque_order(trace, sort_opaque and pass_inventory != 'cube')
+        checks['opaque order'] = order.get('frames') == geometry.get('frames') and order['eligible'] <= geometry['packets']
+        print(f'{name}: opaque order={order}', flush=True)
         checks['geometry windows'] = (geometry.get('frames') == inventory['plan']['frames'] and
                                       (name == 'garage' or geometry.get('grouped', 0) > 0))
         print(f'{name}: geometry windows={geometry}', flush=True)
@@ -763,6 +768,7 @@ def main():
     parser.add_argument('--stream-baseline', action='store_true', help='Disable cross-frame scene stream reuse')
     parser.add_argument('--index-baseline', action='store_true', help='Rebuild joined indices every frame')
     parser.add_argument('--static-baseline', action='store_true', help='Disable static index joining only')
+    parser.add_argument('--sort-opaque', action='store_true', help='Group independent opaque track materials')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
     parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
     parser.add_argument('--gather-baseline', action='store_true', help='Scan all track surfaces and shadow geometry')
@@ -821,7 +827,7 @@ def main():
         return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
                         pass_inventory=mode, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
-                        buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
+                        buffers=args.buffers, batch_baseline=args.batch_baseline, sort_opaque=args.sort_opaque, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,
                         index_baseline=args.index_baseline,
                         static_baseline=args.static_baseline, gather_baseline=args.gather_baseline,

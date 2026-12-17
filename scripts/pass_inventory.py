@@ -273,6 +273,30 @@ def verify_presentation(events):
         raise ValueError('Incomplete presentation')
 
 
+def verify_opaque_order(lines, enabled):
+    pattern = re.compile(r'\[FO2 OPAQUE ORDER\] enabled=([01]) eligible=(\d+) moves=(\d+) before=(\d+) '
+                         r'after=(\d+) pipelines=(\d+) textures=(\d+) constants=(\d+)')
+    totals = Counter()
+    pending = None
+    for line in lines:
+        if '[FO2 OPAQUE ORDER]' in line:
+            match = pattern.search(line)
+            if not match or pending is not None:
+                raise ValueError('Malformed or duplicate opaque order')
+            pending = tuple(map(int, match.groups()))
+        elif '[FO2 LIVE GRAPH]' in line:
+            if pending is None:
+                raise ValueError('Missing opaque order')
+            active, eligible, moves, before, after, pipelines, textures, constants = pending
+            pending = None
+            if (active != enabled or moves > eligible or before - after != pipelines + textures + constants or
+                    moves > before - after or bool(moves) != (before != after)):
+                raise ValueError('Inconsistent opaque order')
+            totals.update(frames=1, eligible=eligible, moves=moves, before=before, after=after,
+                          pipelines=pipelines, textures=textures, constants=constants)
+    return dict(totals, enabled=bool(enabled))
+
+
 def verify_geometry_windows(lines):
     """Match the render consumer's per-Present counts to completed frames."""
     pattern = re.compile(r'\[FO2 GEOMETRY WINDOW\] windows=(\d+) packets=(\d+) grouped=(\d+) max=(\d+) issued=(\d+)')

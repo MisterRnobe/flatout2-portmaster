@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_geometry_windows, verify_live_graph, verify_plans
+from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_geometry_windows, verify_opaque_order, verify_live_graph, verify_plans
 
 
 class PassInventoryTest(unittest.TestCase):
@@ -136,6 +136,16 @@ class PassInventoryTest(unittest.TestCase):
         self.assertTrue(check_phase(scaled, 'fx'))
         self.assertFalse(check_phase(scaled, 'direct'))
         self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))
+
+    def test_opaque_order(self):
+        row = '[FO2 OPAQUE ORDER] enabled=1 eligible=9 moves=1 before=8 after=6 pipelines=1 textures=1 constants=0'
+        frame = '[FO2 LIVE GRAPH] frame=1'
+        result = verify_opaque_order([row, frame], True)
+        self.assertEqual((result['moves'], result['textures']), (1, 1))
+        for bad in (row.replace('enabled=1', 'enabled=0'), row.replace('moves=1', 'moves=0'),
+                    row.replace('textures=1', 'textures=0'), row.replace('after=6', 'after=9')):
+            with self.assertRaises(ValueError):
+                verify_opaque_order([bad, frame], True)
 
     def test_geometry_windows(self):
         report = '[FO2 GEOMETRY WINDOW] windows=3 packets=7 grouped=6 max=4 issued=7'

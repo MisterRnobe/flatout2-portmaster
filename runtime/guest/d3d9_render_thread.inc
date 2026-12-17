@@ -5,6 +5,7 @@
 // The guest may build one frame ahead.
 #if defined(NFS_R36S)
 #include "../compat/geometry_window.h"
+#include "../scene/opaque_order.h"
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -538,6 +539,11 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
 void loop(){
     pthread_setname_np(pthread_self(),"render");
     GeometryWindow geometry;
+    fo2scene::OpaqueOrder order;
+    fo2scene::OpaqueStats sortStats;
+    // The cube capture has its own camera and a bounded draw list.
+    const auto* opaque=std::getenv("FO2_SORT_OPAQUE");
+    const bool sort=opaque && !std::strcmp(opaque,"1") && !std::getenv("FO2_SCENE_CUBE");
     const bool cull=std::getenv("FO2_CULL_BASELINE")==nullptr;
     const auto* inventory=std::getenv("FO2_PASS_INVENTORY");
     const bool audit=inventory && !std::strcmp(inventory,"1");
@@ -567,7 +573,16 @@ void loop(){
         try {
             if (c.op==OpScene && c.detail==MeshScene) {
                 const auto n=GeometryWindow::span(queue,queueSize-1,t,published);
-                auto command=[&](uint32_t i)->const Cmd& { return queue[(t+i)&(queueSize-1)]; };
+                auto source=[&](uint32_t i)->const Cmd& { return queue[(t+i)&(queueSize-1)]; };
+                const bool plan=n>=4 && !c.rayOnly && (sort || audit);
+                const auto moves=sortStats.moves;
+                if (plan) order.build(n,[&](unsigned i)->const fo2scene::Submission* {
+                    const auto& cmd=source(i);
+                    if (cmd.materialCount) return nullptr;
+                    return &static_cast<const SceneGroup*>(cmd.p0)->submission;
+                },sortStats);
+                const bool reordered=sort && plan && sortStats.moves!=moves;
+                auto command=[&](uint32_t i)->const Cmd& { return source(reordered ? order[i] : i); };
                 if (audit) {
                     ++stats.windows;
                     stats.packets+=n;
@@ -577,9 +592,9 @@ void loop(){
                 geometry.run(n,cull,[&](uint32_t i)->const fo2scene::Submission& {
                     return static_cast<const SceneGroup*>(command(i).p0)->submission;
                 },[&](uint32_t i,const fo2scene::PreparedGeometry& prepared) {
-                    // Retire through the failing command on an exception,
-                    // just as for one-at-a-time dispatch.
-                    consumed=i+1;
+                    // A fatal draw failure must not replay an already issued
+                    // command from a permuted window during shutdown.
+                    consumed=reordered ? n : i+1;
                     exec(command(i),&prepared);
                     if (audit) ++stats.issued;
                 });
@@ -587,8 +602,12 @@ void loop(){
                 if (audit && c.op==OpPresent) {
                     std::fprintf(stderr,"[FO2 GEOMETRY WINDOW] windows=%u packets=%u grouped=%u max=%u issued=%u\n",
                                  stats.windows,stats.packets,stats.grouped,stats.maximum,stats.issued);
+                    std::fprintf(stderr,"[FO2 OPAQUE ORDER] enabled=%d eligible=%u moves=%u before=%u after=%u pipelines=%u textures=%u constants=%u\n",
+                                 int(sort),sortStats.eligible,sortStats.moves,sortStats.before,sortStats.after,
+                                 sortStats.pipelines,sortStats.textures,sortStats.constants);
                     stats={};
                 }
+                if (c.op==OpPresent) sortStats={};
                 exec(c);
             }
         } catch(const std::exception& e){

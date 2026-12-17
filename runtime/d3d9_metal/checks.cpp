@@ -1,4 +1,4 @@
-#include "../scene/submission.h"
+#include "../scene/opaque_order.h"
 #include "../render/commands.h"
 #include "../render/geometry_storage.h"
 #include "../render/material_geometry.h"
@@ -1347,6 +1347,53 @@ static void checkSprites(Renderer& renderer) {
     require(gradient!=original && run(Sprite::Static2x)==gradient,"Sprite gradient fallback changed pixels");
     std::puts("[Metal check] Indexed sprite corners and gradient fallback passed");
 }
+static void checkOpaqueOrder(Renderer& renderer) {
+    auto color=image(),depth=image(16,16,true),red=image(1,1),green=image(1,1);
+    red->rgba[0]={255,0,0,255};
+    green->rgba[0]={0,255,0,255};
+    std::array<fo2scene::Submission,4> packets{};
+    for (unsigned i=0;i<packets.size();++i) {
+        auto& p=packets[i];
+        p.images.base=i%2 ? green : red;
+        p.lighting.valid=true;
+        p.lighting.ambient={1,1,1};
+        p.lighting.toSun={0,1,0};
+        p.projection=fo2scene::identity;
+        p.projection[11]=1;
+        p.projection[14]=-1;
+        p.projection[15]=0;
+        auto& item=p.items.emplace_back();
+        auto& mesh=item.mesh;
+        mesh.world=fo2scene::identity;
+        mesh.vertices=3;mesh.triangles=1;mesh.stride=20;mesh.uvOffset=12;
+        float x=float(i)-1.5f;
+        float vertices[][5]={{x-.45f,-1,2,.5f,.5f},{x,1,2,.5f,.5f},{x+.45f,-1,2,.5f,.5f}};
+        mesh.updatedVertices.resize(sizeof vertices);
+        std::memcpy(mesh.updatedVertices.data(),vertices,sizeof vertices);
+        mesh.updatedIndices={0,0,1,0,2,0};
+        item.staticBox=fo2scene::bounds(item);
+        item.bounded=true;
+    }
+    fo2scene::OpaqueOrder order;
+    fo2scene::OpaqueStats stats;
+    order.build(4,[&](unsigned i){return &packets[i];},stats);
+    require(stats.moves==1 && stats.textures==2,"Opaque texture grouping");
+    auto render=[&](bool sorted) {
+        float black[4]{};
+        renderer.clear(color,depth,3,black,1,0);
+        for (unsigned i=0;i<4;++i)
+            require(renderer.drawScene(packets[sorted ? order[i] : i],color,depth),"Opaque test draw");
+        return renderer.read(color);
+    };
+    auto reference=render(false);
+    require(reference==render(true),"Opaque order changed pixels");
+    for (unsigned i=0;i<4;++i) {
+        auto at=(8*16+2+4*i)*4;
+        require(reference[at+i%2]>reference[at+1-i%2],"Missing opaque triangle");
+    }
+    std::puts("[Metal check] Opaque ABAB to AABB, two texture changes saved with identical pixels");
+}
+
 static void checkUnlitScene(Renderer& renderer) {
     fo2scene::Packet packet{};
     packet.projection=fo2scene::identity;
@@ -1529,6 +1576,7 @@ int checkMetalRenderer() {
   checkGeometryVersions(renderer);
   checkSprites(renderer);
   checkUnlitScene(renderer);
+  checkOpaqueOrder(renderer);
   checkVehicleParts(renderer);
   Renderer().checkSceneMotion();
   // SSR appends the material attachment to the same pool fragment used in Stunt.

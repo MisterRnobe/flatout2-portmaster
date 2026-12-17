@@ -1225,6 +1225,13 @@ Scene groups keep their richer mesh packet. The consumer resolves bindings
 against its context in FIFO order. Production draws do not call Device
 draw methods. The development build can still exercise the translator.
 
+**Opaque ordering experiment (17.13).** Set `FO2_SORT_OPAQUE=1` or use
+`scripts/check_native_races.py --sort-opaque` to try grouping opaque
+track packets inside a published geometry window. The default keeps
+producer order. Five race cases showed no reduction in material changes.
+Pass inventory computes the candidate order even when disabled and records
+the active mode in `passes.json`. Cube capture always keeps producer order.
+
 **Deferred geometry (17.12).** The render consumer collects at most 32
 published mesh packets from a single context and ray mode. A cached
 `GeometrySchedule` prepares visibility and UV layout for the entire group
