@@ -1,10 +1,71 @@
+#include "../runtime/render/geometry_graph.h"
 #include "../runtime/render/shadow_graph.h"
 #include "../runtime/render/post_graph.h"
 #include "../runtime/render/presentation_graph.h"
 #include <cassert>
 #include <vector>
 
+static void checkGeometry() {
+    using namespace fo2render;
+    using G=GeometryGraph;
+    using Sun=G::Sun;
+    using Step=G::Step;
+    GeometryGraphCache cache;
+    for (auto sun:{Sun::Off,Sun::Reuse,Sun::Refresh}) for (unsigned flags=0;flags<8;++flags) {
+        G::Layout layout{sun,bool(flags&4),bool(flags&2),bool(flags&1)};
+        const auto& graph=cache.get(layout);
+        assert(&graph==&cache.get(layout));
+        std::vector<Step> order;
+        bool ok=graph.run([&](Step step,const FramePlan::Pass& pass) {
+            order.push_back(step);
+            if (step!=Step::Raster) return true;
+            auto reads=[&](G::Slot slot,unsigned version,bool sample) {
+                for (auto r:pass.reads)
+                    if (r.version.resource==slot && r.version.number==version &&
+                        r.sampled==sample && r.loaded!=sample) return true;
+                return false;
+            };
+            auto writes=[&](G::Slot slot) {
+                for (auto w:pass.writes) if (w.resource==slot) return true;
+                return false;
+            };
+            assert(reads(G::Mesh,1,true) && reads(G::Color,0,false) && writes(G::Color));
+            assert(reads(G::Atlas,sun==Sun::Refresh,true)==(sun!=Sun::Off));
+            assert(reads(G::Probe,0,true)==layout.probe);
+            assert(reads(G::Depth,0,layout.water) && writes(G::Depth)!=layout.water);
+            assert(writes(G::Material)==layout.masks && writes(G::Vehicle)==layout.masks);
+            return true;
+        });
+        std::vector<Step> expected;
+        if (sun==Sun::Refresh) expected.push_back(Step::Shadows);
+        expected.push_back(Step::Prepare);
+        expected.push_back(Step::Raster);
+        assert(ok && order==expected);
+        for (auto fail:expected) {
+            size_t count=0;
+            ok=graph.run([&](Step step,const FramePlan::Pass&){++count;return step!=fail;});
+            assert(!ok && expected.at(count-1)==fail);
+        }
+    }
+    using T=G::Transition;
+    G::Targets<int> scene{1,2,0,0,true,false};
+    auto water=scene;
+    water.sampleDepth=true;
+    auto masked=scene;
+    masked.material=3;
+    masked.vehicle=4;
+    assert(scene.transition(scene,false,true)==T::Continue);
+    assert(scene.transition(scene,true,true)==T::Restart);
+    assert(scene.transition(water,false,true)==T::Resume);
+    assert(water.transition(scene,false,true)==T::Resume);
+    assert(scene.transition(masked,false,true)==T::Resume);
+    assert(scene.transition(masked,false,false)==T::Restart);
+    masked.depth=5;
+    assert(scene.transition(masked,false,true)==T::Restart);
+}
+
 int main() {
+    checkGeometry();
     using namespace fo2render;
     using G=PostGraph;
     using R=G::Route;

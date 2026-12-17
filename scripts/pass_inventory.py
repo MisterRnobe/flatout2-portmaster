@@ -260,7 +260,27 @@ def verify_presentation(events):
         raise ValueError('Incomplete presentation')
 
 
-def summarize(lines, require_post=False, require_presentation=False):
+def verify_geometry(event):
+    tags = set(event.tags)
+    native = bool(tags & {'mesh', 'body', 'puddle'})
+    if native != ('graph-geometry' in tags):
+        raise ValueError('Unexpected geometry graph coverage')
+    if not native:
+        return
+    if not event.writes or event.name not in ('draw', 'hdr', 'water-depth'):
+        raise ValueError('Unexpected geometry target')
+    water = 'puddle' in tags
+    if water != ('graph-water' in tags) or water != (event.name == 'water-depth'):
+        raise ValueError('Unexpected water depth mode')
+    if water and not event.samples - event.buffers - event.writes:
+        raise ValueError('Missing sampled water depth')
+    if ('graph-material' in tags) != ('graph-vehicle' in tags):
+        raise ValueError('Incomplete geometry masks')
+    if 'graph-probe' in tags and 'body' not in tags:
+        raise ValueError('Unexpected probe reader')
+
+
+def summarize(lines, require_post=False, require_presentation=False, require_geometry=False):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
                          imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter(),
                          whole_pages=Counter(), page_ranges=Counter())
@@ -275,6 +295,8 @@ def summarize(lines, require_post=False, require_presentation=False):
         report['page_ranges'].update(ranges)
         report['orders'][' > '.join(p.name for p in events)] += 1
         for event in events:
+            if require_geometry:
+                verify_geometry(event)
             if require_post and (event.name == 'sun') != ('graph-sun' in event.tags):
                 raise ValueError('Unexpected shadow graph coverage')
             if require_post and (event.name in POST_PASSES) != ('post-graph' in event.tags):

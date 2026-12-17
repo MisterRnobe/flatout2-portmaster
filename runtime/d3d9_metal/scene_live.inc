@@ -409,263 +409,305 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
     size_t runEnd=0;
     std::vector<Pair> resources;
     size_t visibleItems=packet.items.size();
-    resources.reserve(visibleItems);
-    for (size_t i=0;i<packet.items.size();++i) {
-      auto& item=packet.items[i];
-      auto& m=item.mesh;
-      // Identity geometry can also be read by the reflection probe.
-      // Keep item indices stable for instancing and motion bookkeeping.
-      if (m.world!=fo2scene::identity && !puddle) {
-          if (impl->measureBuffers) ++impl->culling.objects;
-          if (impl->cullEnabled && !impl->visibility.visible(item)) {
-              if (impl->measureBuffers) {
-                  ++impl->culling.hidden;
-                  impl->culling.triangles+=m.triangles;
-              }
-              --visibleItems;
-              resources.push_back({});
-              continue;
-          }
-      }
-      auto vb=bind(item.vertex,item.vertices(),size_t(item.first())*m.stride,size_t(m.vertices)*m.stride);
-      if (!vb.buffer) return false;
-      Pair pair{vb,{}};
-      if (join && i>=runEnd) {
-          auto run=fo2scene::staticRun(packet.items,i);
-          if (run.length>1) {
-              runEnd=i+run.length;
-              pair.run=run.length;
-              pair.count=run.count;
-              size_t bytes=run.count*sizeof(uint16_t);
-              auto slot=impl->cacheStatic ? impl->staticCache.find(&item,run) : nullptr;
-              if (slot && *slot) {
-                  pair.merged={*slot,0};
+    auto prepareGeometry=[&]()->bool {
+        resources.reserve(visibleItems);
+        for (size_t i=0;i<packet.items.size();++i) {
+          auto& item=packet.items[i];
+          auto& m=item.mesh;
+          // Identity geometry can also be read by the reflection probe.
+          // Keep item indices stable for instancing and motion bookkeeping.
+          if (m.world!=fo2scene::identity && !puddle) {
+              if (impl->measureBuffers) ++impl->culling.objects;
+              if (impl->cullEnabled && !impl->visibility.visible(item)) {
                   if (impl->measureBuffers) {
-                      ++impl->batches.indexHits;
-                      impl->batches.indexSaved+=bytes;
+                      ++impl->culling.hidden;
+                      impl->culling.triangles+=m.triangles;
                   }
-              } else {
-                  fo2scene::assembleIndices(packet.items,i,run,impl->staticIndices);
-                  auto data=impl->staticIndices.data();
-                  if (slot) {
-                      // Encoded command buffers retain their immutable resources
-                      // even if the cache evicts this entry before completion.
-                      *slot=[impl->device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
-                      if (*slot) {
-                          impl->inventory.copied(*slot);
-                          ++impl->nativeCreates;
-                          if (impl->measureBuffers) ++impl->uploads.creates;
+                  --visibleItems;
+                  resources.push_back({});
+                  continue;
+              }
+          }
+          auto vb=bind(item.vertex,item.vertices(),size_t(item.first())*m.stride,size_t(m.vertices)*m.stride);
+          if (!vb.buffer) return false;
+          Pair pair{vb,{}};
+          if (join && i>=runEnd) {
+              auto run=fo2scene::staticRun(packet.items,i);
+              if (run.length>1) {
+                  runEnd=i+run.length;
+                  pair.run=run.length;
+                  pair.count=run.count;
+                  size_t bytes=run.count*sizeof(uint16_t);
+                  auto slot=impl->cacheStatic ? impl->staticCache.find(&item,run) : nullptr;
+                  if (slot && *slot) {
+                      pair.merged={*slot,0};
+                      if (impl->measureBuffers) {
+                          ++impl->batches.indexHits;
+                          impl->batches.indexSaved+=bytes;
+                      }
+                  } else {
+                      fo2scene::assembleIndices(packet.items,i,run,impl->staticIndices);
+                      auto data=impl->staticIndices.data();
+                      if (slot) {
+                          // Encoded command buffers retain their immutable resources
+                          // even if the cache evicts this entry before completion.
+                          *slot=[impl->device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
+                          if (*slot) {
+                              impl->inventory.copied(*slot);
+                              ++impl->nativeCreates;
+                              if (impl->measureBuffers) ++impl->uploads.creates;
+                          }
+                      }
+                      pair.merged=slot && *slot ? Slice{*slot,0} : impl->uniforms(data,bytes);
+                      impl->nativeBytes+=bytes;
+                      if (impl->measureBuffers) {
+                          impl->uploads.bytes+=bytes;
+                          impl->batches.indexBytes+=bytes;
                       }
                   }
-                  pair.merged=slot && *slot ? Slice{*slot,0} : impl->uniforms(data,bytes);
-                  impl->nativeBytes+=bytes;
                   if (impl->measureBuffers) {
-                      impl->uploads.bytes+=bytes;
-                      impl->batches.indexBytes+=bytes;
+                      impl->batches.joined+=run.length;
+                      ++impl->batches.runs;
                   }
               }
-              if (impl->measureBuffers) {
-                  impl->batches.joined+=run.length;
-                  ++impl->batches.runs;
-              }
           }
-      }
-      // Only the probe still needs individual aligned index slices in a run.
-      if (i>=runEnd || (impl->captureCube() && !(m.start&1))) {
-          pair.ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
-          if (!pair.ib.buffer) return false;
-      }
-      resources.push_back(pair);
-    }
-    id<MTLTexture> material=nil;
-    if (masks) {
-        if (impl->debugSource && (impl->debugSource!=depth || impl->debugColorSource!=color))
-            impl->saveDebugDepth();
-        if (!impl->materialLive || impl->materialLive->width!=impl->width || impl->materialLive->height!=impl->height)
-            impl->materialLive=impl->colorImage();
-        if (!impl->debugSource) {
-            float zero[4]{};
-            clear(impl->materialLive,{},1,zero,1,0);
-            impl->debugSource=depth;
-            impl->debugColorSource=color;
+          // Only the probe still needs individual aligned index slices in a run.
+          if (i>=runEnd || (impl->captureCube() && !(m.start&1))) {
+              pair.ib=bind(item.index,item.indices(),size_t(m.start)*2,size_t(item.count())*2);
+              if (!pair.ib.buffer) return false;
+          }
+          resources.push_back(pair);
         }
-        auto& m=packet.projection;
-        impl->pendingProjection={{std::abs(m[0]),std::abs(m[5]),m[10]/m[11],m[14]},true};
-        impl->pendingShift={m[8]/m[11],m[9]/m[11]};
-        for (auto& item:packet.items) impl->pendingWeight+=item.count();
-        impl->materialDraws[unsigned(body ? MaterialCue::CarPaint :
-            terrain ? MaterialCue::TerrainSpecular : MaterialCue::Unknown)]+=visibleItems;
-        material=impl->image(impl->materialLive);
-    }
-    id<MTLTexture> vehicle=nil;
-    if (masks) {
-        if (!impl->vehicleLive || impl->vehicleLive->width!=impl->width || impl->vehicleLive->height!=impl->height)
-            impl->vehicleLive=impl->colorImage();
-        vehicle=impl->image(impl->vehicleLive);
-    }
-    if (hdr && !impl->prepareLayer(target,z,packet.projection)) return false;
-    if (hdr && !impl->hdrOutput && impl->unifiedEnabled() && fo2MetalRaceActive() &&
-        target.width==impl->width && target.height==impl->height && (impl->seedFX(target,z) || impl->seedScene(target))) {
-        impl->unifiedActive=true;
-        impl->scenePost.scene=color;
-        fo2scene::seededPost=true;
-    }
-    if (hdr && impl->fxActive) {
-        z=impl->sceneDepth(z);
-        if (material && vehicle) {
-            impl->fxFullMaterial=material;
-            impl->fxFullVehicle=vehicle;
-            material=impl->fxMaterial;
-            vehicle=impl->fxVehicle;
+        return true;
+    };
+    auto raster=[&](const FramePlan::Pass& pass)->bool {
+        bool sampleDepth=false,writeMasks=false,readProbe=false,readSun=false;
+        for (auto read:pass.reads) {
+            if (read.version.resource==GeometryGraph::Depth) sampleDepth=read.sampled;
+            if (read.version.resource==GeometryGraph::Atlas) readSun=true;
+            if (read.version.resource==GeometryGraph::Probe) readProbe=true;
         }
-    }
-    bool restart=hdr && !impl->unifiedActive && (!impl->hdrOutput || impl->passMaterial!=material || impl->passVehicle!=vehicle);
-    auto e=impl->pass(hdr ? impl->hdrLayer : target,z,depth->stencil,material,restart,vehicle,puddle);
-    impl->inventory.tag(puddle ? "puddle" : body ? "body" : "mesh");
-    if (hdr && e) impl->hdrOutput=target;
-    if (!e) return false;
-    static const bool atmosphere=[] {
-        auto s=std::getenv("FO2_SCENE_ATMOSPHERE");
-        return !s || std::strcmp(s,"0");
-    }();
-    if (hdr && atmosphere && !impl->atmosphereDone && target.width==impl->width && target.height==impl->height &&
-        fo2MetalRaceActive() && !impl->atmosphereDepth) {
-        static const bool sky=[] {
-            auto s=std::getenv("FO2_SCENE_SKY");
+        for (auto write:pass.writes)
+            if (write.resource==GeometryGraph::Material) writeMasks=true;
+        id<MTLTexture> material=nil;
+        if (writeMasks) {
+            if (impl->debugSource && (impl->debugSource!=depth || impl->debugColorSource!=color))
+                impl->saveDebugDepth();
+            if (!impl->materialLive || impl->materialLive->width!=impl->width || impl->materialLive->height!=impl->height)
+                impl->materialLive=impl->colorImage();
+            if (!impl->debugSource) {
+                float zero[4]{};
+                clear(impl->materialLive,{},1,zero,1,0);
+                impl->debugSource=depth;
+                impl->debugColorSource=color;
+            }
+            auto& m=packet.projection;
+            impl->pendingProjection={{std::abs(m[0]),std::abs(m[5]),m[10]/m[11],m[14]},true};
+            impl->pendingShift={m[8]/m[11],m[9]/m[11]};
+            for (auto& item:packet.items) impl->pendingWeight+=item.count();
+            impl->materialDraws[unsigned(body ? MaterialCue::CarPaint :
+                terrain ? MaterialCue::TerrainSpecular : MaterialCue::Unknown)]+=visibleItems;
+            material=impl->image(impl->materialLive);
+        }
+        id<MTLTexture> vehicle=nil;
+        if (writeMasks) {
+            if (!impl->vehicleLive || impl->vehicleLive->width!=impl->width || impl->vehicleLive->height!=impl->height)
+                impl->vehicleLive=impl->colorImage();
+            vehicle=impl->image(impl->vehicleLive);
+        }
+        if (hdr && !impl->prepareLayer(target,z,packet.projection)) return false;
+        if (hdr && !impl->hdrOutput && impl->unifiedEnabled() && fo2MetalRaceActive() &&
+            target.width==impl->width && target.height==impl->height && (impl->seedFX(target,z) || impl->seedScene(target))) {
+            impl->unifiedActive=true;
+            impl->scenePost.scene=color;
+            fo2scene::seededPost=true;
+        }
+        if (hdr && impl->fxActive) {
+            z=impl->sceneDepth(z);
+            if (material && vehicle) {
+                impl->fxFullMaterial=material;
+                impl->fxFullVehicle=vehicle;
+                material=impl->fxMaterial;
+                vehicle=impl->fxVehicle;
+            }
+        }
+        bool restart=hdr && !impl->unifiedActive && (!impl->hdrOutput || impl->passMaterial!=material || impl->passVehicle!=vehicle);
+        auto e=impl->pass(hdr ? impl->hdrLayer : target,z,depth->stencil,material,restart,vehicle,sampleDepth);
+        impl->inventory.tag(puddle ? "puddle" : body ? "body" : "mesh");
+        if (hdr && e) impl->hdrOutput=target;
+        if (!e) return false;
+        static const bool atmosphere=[] {
+            auto s=std::getenv("FO2_SCENE_ATMOSPHERE");
             return !s || std::strcmp(s,"0");
         }();
-        impl->atmosphereDepth=z;
-        static const float density=[] {
-            auto value=std::getenv("FO2_SCENE_HAZE");
-            if (!value) return 1.f;
-            char* end=nullptr;
-            float d=std::strtof(value,&end);
-            return end!=value && !*end && d>=0 && d<=4 ? d : 1.f;
-        }();
-        impl->atmosphereView=fo2scene::skyView(packet.camera,packet.projection,packet.lighting,density);
-        if (!sky) impl->atmosphereView.sun[3]=0;
-    }
-    impl->setPipeline(pipeline);
-    if (texture) {
-      auto& l=packet.lighting;
-      auto& surface=packet.material.surface;
-      static const bool environment=[] {
-          auto mode=std::getenv("FO2_SCENE_ENVIRONMENT");
-          return !mode || std::strcmp(mode,"0");
-      }();
-      auto finish=hdr && environment && !body && !packet.material.unlit ? fo2scene::finish(surface.environment) : fo2scene::Finish{};
-      if (puddle) {
-          impl->setTexture(0,z);
-          impl->inventory.constants();
-          [e setFragmentBytes:packet.camera.data() length:64 atIndex:2];
-          impl->puddleDraws+=visibleItems;
-      } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=visibleItems;
-      const float lighting[20]={
-          l.toSun[0],l.toSun[1],l.toSun[2],useShadow ? debugSun : float(l.valid && !packet.material.unlit),
-          l.sun[0],l.sun[1],l.sun[2],surface.roughness,
-          l.ambient[0],l.ambient[1],l.ambient[2],surface.metallic,
-          float(packet.material.tree),float(packet.material.cutout),float(hdr),float(body && impl->cubeReady==6),
-          puddle ? float(std::fmod(CACurrentMediaTime(),6.283185307179586)) : finish.roughness,
-          puddle ? packet.projection[10]/packet.projection[11] : finish.metallic,
-          puddle ? packet.projection[14] : finish.height,finish.transmission};
-      static_assert(sizeof(lighting)==80);
-      impl->setMaterialBytes(impl->bindings.lighting,lighting,0);
-      if (!puddle) impl->setTexture(0,texture);
-      if (part) impl->setTexture(3,impl->image(bodyMaps[1]));
-      if (body) for (unsigned j=0;j<3;j++)
-          impl->setTexture(j+2,impl->image(bodyMaps[j]));
-      if (body && impl->cubeReady==6) impl->inventory.history(impl->trackCube);
-      if (body) impl->setTexture(5,impl->cubeReady==6 ? impl->trackCube : impl->image(bodyMaps[1]));
-      if (terrain) impl->setTexture(2,tiled);
-      if (useShadow) {
-        impl->setTexture(1,impl->sunMap);
-        static_assert(sizeof(packet.shadow->projections)==128);
-        impl->setMaterialBytes(impl->bindings.cascades,packet.shadow->projections.data(),1);
-      }
-    }
-    if (!puddle) impl->setDepth(impl->nativeDepth);
-    [e setFrontFacingWinding:MTLWindingClockwise];
-    [e setCullMode:part ? MTLCullModeBack : MTLCullModeNone];
-    [e setTriangleFillMode:MTLTriangleFillModeFill];
-    [e setDepthBias:0 slopeScale:0 clamp:0];
-    const bool motion=hdr && impl->beginMotion(packet);
-    auto rasterTarget=hdr ? impl->hdrLayer : target;
-    [e setViewport:MTLViewport{impl->jitterX,impl->jitterY,double(rasterTarget.width),double(rasterTarget.height),0,1}];
-    [e setScissorRect:MTLScissorRect{0,0,rasterTarget.width,rasterTarget.height}];
-    static_assert(sizeof(Impl::SceneParams)==208);
-    InstanceBatch<Impl::SceneParams> sceneBatch;
-    runEnd=0;
-    for (size_t i=0;i<packet.items.size();++i) {
-      const auto& item=packet.items[i];
-      auto& m=item.mesh;
-      if (!resources[i].vb.buffer) {
-          if (motion && item.motionKey) impl->history.record(item,baseColor);
-          continue;
-      }
-      Impl::SceneParams params{m.world,packet.camera,packet.projection,m.stride/4,m.minimum,texture ? m.uvOffset/4 : 0,
-               part ? 1u : puddle ? 17u : body ? (9u | (uint32_t(item.vehicle)<<8)) : terrain ? (m.uvOffset==12 ? 4u : 5u) :
-               texture && (packet.lighting.valid || packet.material.tree) ?
-               (m.uvOffset==16 ? 2u : m.uvOffset>=24 ? 1u : 0u) : 0u};
-      auto& buffers=resources[i];
-      if (motion && item.motionKey) {
-          auto old=impl->history.record(item,baseColor);
-          ++impl->motionObjects;
-          Slice previous=buffers.vb;
-          if (old && (old->vertex!=item.vertex || old->vertexOffset!=size_t(item.first())*m.stride)) {
-              previous=bind(old->vertex,old->vertex->bytes,old->vertexOffset,size_t(m.vertices)*m.stride);
-              if (!previous.buffer) {old=nullptr;previous=buffers.vb;}
-              else if ((body || driver || spring) && fo2scene::coverage::enabled() && old->positionsChanged(item)) {
-                  if (driver) ++impl->driverPoses;
-                  else if (spring) ++impl->springPoses;
-                  else ++impl->motionChanged;
+        if (hdr && atmosphere && !impl->atmosphereDone && target.width==impl->width && target.height==impl->height &&
+            fo2MetalRaceActive() && !impl->atmosphereDepth) {
+            static const bool sky=[] {
+                auto s=std::getenv("FO2_SCENE_SKY");
+                return !s || std::strcmp(s,"0");
+            }();
+            impl->atmosphereDepth=z;
+            static const float density=[] {
+                auto value=std::getenv("FO2_SCENE_HAZE");
+                if (!value) return 1.f;
+                char* end=nullptr;
+                float d=std::strtof(value,&end);
+                return end!=value && !*end && d>=0 && d<=4 ? d : 1.f;
+            }();
+            impl->atmosphereView=fo2scene::skyView(packet.camera,packet.projection,packet.lighting,density);
+            if (!sky) impl->atmosphereView.sun[3]=0;
+        }
+        impl->setPipeline(pipeline);
+        if (texture) {
+          auto& l=packet.lighting;
+          auto& surface=packet.material.surface;
+          static const bool environment=[] {
+              auto mode=std::getenv("FO2_SCENE_ENVIRONMENT");
+              return !mode || std::strcmp(mode,"0");
+          }();
+          auto finish=hdr && environment && !body && !packet.material.unlit ? fo2scene::finish(surface.environment) : fo2scene::Finish{};
+          if (puddle) {
+              impl->setTexture(0,z);
+              impl->inventory.constants();
+              [e setFragmentBytes:packet.camera.data() length:64 atIndex:2];
+              impl->puddleDraws+=visibleItems;
+          } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=visibleItems;
+          const float lighting[20]={
+              l.toSun[0],l.toSun[1],l.toSun[2],readSun ? debugSun : float(l.valid && !packet.material.unlit),
+              l.sun[0],l.sun[1],l.sun[2],surface.roughness,
+              l.ambient[0],l.ambient[1],l.ambient[2],surface.metallic,
+              float(packet.material.tree),float(packet.material.cutout),float(hdr),float(readProbe),
+              puddle ? float(std::fmod(CACurrentMediaTime(),6.283185307179586)) : finish.roughness,
+              puddle ? packet.projection[10]/packet.projection[11] : finish.metallic,
+              puddle ? packet.projection[14] : finish.height,finish.transmission};
+          static_assert(sizeof(lighting)==80);
+          impl->setMaterialBytes(impl->bindings.lighting,lighting,0);
+          if (!puddle) impl->setTexture(0,texture);
+          if (part) impl->setTexture(3,impl->image(bodyMaps[1]));
+          if (body) for (unsigned j=0;j<3;j++)
+              impl->setTexture(j+2,impl->image(bodyMaps[j]));
+          if (readProbe) impl->inventory.history(impl->trackCube);
+          if (body) impl->setTexture(5,readProbe ? impl->trackCube : impl->image(bodyMaps[1]));
+          if (terrain) impl->setTexture(2,tiled);
+          if (readSun) {
+            impl->setTexture(1,impl->sunMap);
+            static_assert(sizeof(packet.shadow->projections)==128);
+            impl->setMaterialBytes(impl->bindings.cascades,packet.shadow->projections.data(),1);
+          }
+        }
+        if (!sampleDepth) impl->setDepth(impl->nativeDepth);
+        [e setFrontFacingWinding:MTLWindingClockwise];
+        [e setCullMode:part ? MTLCullModeBack : MTLCullModeNone];
+        [e setTriangleFillMode:MTLTriangleFillModeFill];
+        [e setDepthBias:0 slopeScale:0 clamp:0];
+        const bool motion=hdr && impl->beginMotion(packet);
+        auto rasterTarget=hdr ? impl->hdrLayer : target;
+        [e setViewport:MTLViewport{impl->jitterX,impl->jitterY,double(rasterTarget.width),double(rasterTarget.height),0,1}];
+        [e setScissorRect:MTLScissorRect{0,0,rasterTarget.width,rasterTarget.height}];
+        static_assert(sizeof(Impl::SceneParams)==208);
+        InstanceBatch<Impl::SceneParams> sceneBatch;
+        runEnd=0;
+        for (size_t i=0;i<packet.items.size();++i) {
+          const auto& item=packet.items[i];
+          auto& m=item.mesh;
+          if (!resources[i].vb.buffer) {
+              if (motion && item.motionKey) impl->history.record(item,baseColor);
+              continue;
+          }
+          Impl::SceneParams params{m.world,packet.camera,packet.projection,m.stride/4,m.minimum,texture ? m.uvOffset/4 : 0,
+                   part ? 1u : puddle ? 17u : body ? (9u | (uint32_t(item.vehicle)<<8)) : terrain ? (m.uvOffset==12 ? 4u : 5u) :
+                   texture && (packet.lighting.valid || packet.material.tree) ?
+                   (m.uvOffset==16 ? 2u : m.uvOffset>=24 ? 1u : 0u) : 0u};
+          auto& buffers=resources[i];
+          if (motion && item.motionKey) {
+              auto old=impl->history.record(item,baseColor);
+              ++impl->motionObjects;
+              Slice previous=buffers.vb;
+              if (old && (old->vertex!=item.vertex || old->vertexOffset!=size_t(item.first())*m.stride)) {
+                  previous=bind(old->vertex,old->vertex->bytes,old->vertexOffset,size_t(m.vertices)*m.stride);
+                  if (!previous.buffer) {old=nullptr;previous=buffers.vb;}
+                  else if ((body || driver || spring) && fo2scene::coverage::enabled() && old->positionsChanged(item)) {
+                      if (driver) ++impl->driverPoses;
+                      else if (spring) ++impl->springPoses;
+                      else ++impl->motionChanged;
+                  }
+              }
+              if (old) {
+                  ++impl->motionMatched;
+                  if (body) ++impl->motionBodies;
+                  if (item.rim) ++impl->motionRims;
+              }
+              // Camera reprojection already covers unchanged geometry.
+              if (!old || old->world!=m.world || old->vertex!=item.vertex ||
+                  old->vertexOffset!=size_t(item.first())*m.stride) {
+                  ++impl->motionReplays;
+                  auto geometry=params;
+                  geometry.attributes=old ? 1 : 0;
+                  impl->moving.push_back({geometry,old ? old->world : m.world,buffers.vb,buffers.ib,previous,
+                                          item.motionKey,item.count(),m.strip});
               }
           }
-          if (old) {
-              ++impl->motionMatched;
-              if (body) ++impl->motionBodies;
-              if (item.rim) ++impl->motionRims;
+          if (!body && !part && !puddle && texture && impl->captureCube() && target.width==impl->width && target.height==impl->height &&
+              item.vertex && !item.vertex->dynamic && item.index && !item.index->dynamic && !(m.start&1) &&
+              m.world==fo2scene::identity && impl->cubeDraws.size()<1024) {
+              impl->cubeDraws.push_back({params,buffers.vb,buffers.ib,texture,tiled,item.count(),m.strip,
+                                         packet.material.tree,packet.material.cutout,item.bounded,item.staticBox});
           }
-          // Camera reprojection already covers unchanged geometry.
-          if (!old || old->world!=m.world || old->vertex!=item.vertex ||
-              old->vertexOffset!=size_t(item.first())*m.stride) {
-              ++impl->motionReplays;
-              auto geometry=params;
-              geometry.attributes=old ? 1 : 0;
-              impl->moving.push_back({geometry,old ? old->world : m.world,buffers.vb,buffers.ib,previous,
-                                      item.motionKey,item.count(),m.strip});
+          if (buffers.run) {
+              runEnd=i+buffers.run;
+              params.minimum=0;
+              Pair merged{{buffers.vb.buffer,0},buffers.merged};
+              auto key=Impl::geometryKey(merged,item);
+              key.count=buffers.count;
+              sceneBatch.append(params,false,key,nullptr);
+              impl->drawBatch(e,merged,key,sceneBatch,false);
+              if (impl->measureBuffers) impl->batches.scene+=buffers.run-1;
+          } else if (i>=runEnd) {
+              const auto key=Impl::geometryKey(buffers,item);
+              const bool more=combine && i+1<packet.items.size() && !resources[i+1].run && resources[i+1].vb.buffer;
+              const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
+              if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
+                  impl->drawBatch(e,buffers,key,sceneBatch,false);
           }
-      }
-      if (!body && !part && !puddle && texture && impl->captureCube() && target.width==impl->width && target.height==impl->height &&
-          item.vertex && !item.vertex->dynamic && item.index && !item.index->dynamic && !(m.start&1) &&
-          m.world==fo2scene::identity && impl->cubeDraws.size()<1024) {
-          impl->cubeDraws.push_back({params,buffers.vb,buffers.ib,texture,tiled,item.count(),m.strip,
-                                     packet.material.tree,packet.material.cutout,item.bounded,item.staticBox});
-      }
-      if (buffers.run) {
-          runEnd=i+buffers.run;
-          params.minimum=0;
-          Pair merged{{buffers.vb.buffer,0},buffers.merged};
-          auto key=Impl::geometryKey(merged,item);
-          key.count=buffers.count;
-          sceneBatch.append(params,false,key,nullptr);
-          impl->drawBatch(e,merged,key,sceneBatch,false);
-          if (impl->measureBuffers) impl->batches.scene+=buffers.run-1;
-      } else if (i>=runEnd) {
-          const auto key=Impl::geometryKey(buffers,item);
-          const bool more=combine && i+1<packet.items.size() && !resources[i+1].run && resources[i+1].vb.buffer;
-          const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
-          if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
-              impl->drawBatch(e,buffers,key,sceneBatch,false);
-      }
-      if (fo2scene::coverage::enabled()) fo2scene::coverage::window.recordNative(m.triangles,terrain);
-    }
-    if (driver) impl->driverDraws+=visibleItems;
-    if (spring) impl->springDraws+=visibleItems;
-    if (tire) impl->directTireDraws+=visibleItems;
-    if (windshield) impl->directGlassDraws+=visibleItems;
-    if (body) impl->directBodyDraws+=visibleItems;
-    ++impl->nativeGroups;
-    impl->nativeDraws+=visibleItems;
-    return true;
+          if (fo2scene::coverage::enabled()) fo2scene::coverage::window.recordNative(m.triangles,terrain);
+        }
+        if (impl->inventory.enabled) {
+            auto& trace=impl->inventory;
+            trace.composition("graph-geometry",{},rasterTarget);
+            if (sampleDepth) trace.composition("graph-water",{z});
+            if (readSun) trace.composition("graph-receiver",{impl->sunMap});
+            if (readProbe) trace.composition("graph-probe",{impl->trackCube});
+            if (!sampleDepth && z && !trace.events.back().writes.count(trace.key(z)))
+                throw std::logic_error("Missing scene depth");
+            if (writeMasks) {
+                trace.composition("graph-material",{},material);
+                trace.composition("graph-vehicle",{},vehicle);
+            }
+        }
+        if (driver) impl->driverDraws+=visibleItems;
+        if (spring) impl->springDraws+=visibleItems;
+        if (tire) impl->directTireDraws+=visibleItems;
+        if (windshield) impl->directGlassDraws+=visibleItems;
+        if (body) impl->directBodyDraws+=visibleItems;
+        ++impl->nativeGroups;
+        impl->nativeDraws+=visibleItems;
+        return true;
+    };
+    using Sun=GeometryGraph::Sun;
+    using Step=GeometryGraph::Step;
+    const bool refresh=useShadow && (impl->sunView.lock()!=packet.shadow ||
+        (impl->cullEnabled && !impl->sunVisibility.matches(packet.camera,packet.projection)));
+    const auto sun=refresh ? Sun::Refresh : useShadow ? Sun::Reuse : Sun::Off;
+    const auto& graph=impl->geometryGraphs.get({sun,puddle,masks,body && impl->cubeReady==6});
+    const bool ok=graph.run([&](Step step,const FramePlan::Pass& pass) {
+        switch (step) {
+        case Step::Shadows: return refreshSun();
+        case Step::Prepare: return prepareGeometry();
+        case Step::Raster: return raster(pass);
+        }
+        return false;
+    });
+    if (!ok && refresh && impl->sunFailed) return drawScene(packet,color,depth);
+    return ok;
   }
 }

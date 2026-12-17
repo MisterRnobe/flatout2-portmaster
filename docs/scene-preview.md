@@ -1225,7 +1225,11 @@ Scene groups keep their richer mesh packet. The consumer resolves bindings
 against its context in FIFO order. Production draws do not call Device
 draw methods. The development build can still exercise the translator.
 
-**Pass dependencies (17.7–17.9).** `shadow_graph.h` prepares casters once
+**Pass dependencies (17.7–17.10).** `geometry_graph.h` schedules each
+native submission, including any shadow refresh, geometry preparation
+and rasterization. Compatible draws share an encoder. Changing masks or
+sampling road depth can split the encoder while retaining the HDR layer.
+`shadow_graph.h` prepares casters once
 for the two tiles of the sun atlas. `post_graph.h` imports the scene
 attachments and schedules camera velocity, optional object corrections,
 exposure, bloom and HDR resolve. TAA and MetalFX use the latest velocity

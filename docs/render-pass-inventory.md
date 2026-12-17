@@ -499,3 +499,48 @@ memory and Metal checks passed, including SSR. The graph fixture passed
 ASan and UBSan. No device or performance measurements were made.
 
 Of 160 tests, 159 passed and one lacked a real capture pair.
+
+## Stage 17.10 — native scene geometry
+
+[GeometryGraph](../runtime/render/geometry_graph.h) caches up to 24 schedules
+by shadow source (off, reused, refreshed), depth mode, metadata masks and
+reflection probe. A refresh executes the shadow graph before preparing
+vertex and index slices. A failed refresh aborts that schedule and retries
+with direct lighting. A failed geometry upload prevents rasterization.
+The raster node consumes the prepared buffer and any atlas and probe.
+Road depth is sampled by puddles and attached by regular geometry.
+
+The graph describes logical contents at submission boundaries. Physical
+clears, load actions, texture aliases and concrete mesh ranges are tracked
+in the Metal pass inventory. The portable target comparison continues an
+encoder, resumes a unified layer with different attachments, or starts
+a new layer. Compatible submissions share an encoder, so the geometry
+tag counts physical passes containing native draws. Submissions still
+arrive in producer order, preserving transparent draws. Separate material
+draws share the transition logic and retain their existing draw path.
+
+Seven muted macOS cases produced complete traces. The first SSR run
+passed with an incomplete last record at scenario shutdown. The table
+uses its complete rerun.
+
+| Case | Total frames | Race frames | Geometry passes |
+| --- | ---: | ---: | ---: |
+| Rocket standard | 1,810 | 1,209 | 1,209 |
+| Stunt standard | 1,435 | 1,064 | 1,064 |
+| Stunt SSR | 1,440 | 1,068 | 3,204 |
+| Derby TAA | 1,454 | 1,076 | 2,152 |
+| Rocket cube | 1,813 | 1,212 | 1,212 |
+| Rocket MetalFX | 1,787 | 1,186 | 1,186 |
+| Rocket direct | 1,805 | 1,209 | 1,209 |
+| Total | 11,544 | 8,024 | 11,236 |
+
+The audit verified 4,846,484 edges. All race frames contained body draws.
+Derby recorded 1,076 sampled-depth passes. All 3,204 SSR geometry passes
+wrote both masks. The cube test recorded 1,206 probe readers after warmup.
+The common Derby sequence from sun to submission matched 17.9. The
+number of clear/upload/draw groups before the sun pass varied between
+runs. These checks cover resource flow and ordering, without asserting
+pixel equivalence. Production memory and Metal checks passed, including
+SSR. The portable fixture passed ASan and UBSan.
+
+Of 161 tests, 160 passed and one lacked a real capture pair.

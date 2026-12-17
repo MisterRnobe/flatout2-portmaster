@@ -137,6 +137,20 @@ class PassInventoryTest(unittest.TestCase):
         self.assertFalse(check_phase(scaled, 'direct'))
         self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))
 
+    def test_geometry_graph_coverage(self):
+        def audit(event):
+            line = '[FO2 PASS INVENTORY] frame=1 race=1 count=1 ' + event
+            summarize([line], require_geometry=True)
+        audit('hdr|3,|1,2,|1,2,|mesh,body,graph-geometry,graph-probe,')
+        audit('water-depth|2,|1,|1,|puddle,graph-geometry,graph-water,')
+        for event in ('hdr|||1,|mesh,', 'hdr|||1,|graph-geometry,',
+                      'hdr|||1,|mesh,graph-geometry,graph-material,',
+                      'hdr|||1,|mesh,graph-geometry,graph-probe,',
+                      'hdr|2,||1,|puddle,graph-geometry,graph-water,',
+                      'water-depth|||1,|puddle,graph-geometry,graph-water,'):
+            with self.assertRaises(ValueError):
+                audit(event)
+
     def test_scene_graph_coverage(self):
         def audit(event):
             line = '[FO2 PASS INVENTORY] frame=1 race=1 count=1 ' + event

@@ -695,7 +695,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
-        inventory = summarize(trace, require_post=True, require_presentation=True)
+        inventory = summarize(trace, require_post=True, require_presentation=True, require_geometry=True)
         inventory['plan'] = verify_plans(trace, require_schedule=True)
         inventory['plan']['partial_tail'] = partial
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
@@ -706,7 +706,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['buffer inventory'] = check_buffers(phase, pass_inventory, name == 'garage')
         if name != 'garage':
             edges = phase['edges']
-            checks['shadow graph'] = bool(edges.get('sun -> hdr (RAW)'))
+            tags = phase['tags']
+            checks['geometry graph'] = bool(tags.get('graph-geometry') and tags.get('mesh'))
+            checks['shadow graph'] = bool(tags.get('graph-receiver') and edges.get('sun -> hdr (RAW)'))
+            if name == 'derby':
+                checks['water graph'] = bool(tags.get('graph-water') and edges.get('hdr -> water-depth (RAW)'))
+            if pass_inventory == 'ssr':
+                checks['scene masks'] = bool(tags.get('graph-material') and tags.get('graph-vehicle'))
             if pass_inventory in ('taa', 'fx', 'cube'):
                 checks['motion graph'] = bool(edges.get('camera-motion -> object-motion (RAW)'))
                 if pass_inventory != 'cube':
@@ -714,7 +720,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                     checks['velocity input'] = bool(edges.get(f'object-motion -> {target} (RAW)'))
             if pass_inventory == 'cube':
                 checks['cube graph'] = all(phase['tags'].get(f'cube-face-{i}') for i in range(6))
-                checks['cube reuse'] = bool(edges.get('hdr -> cube-face (WAR)'))
+                checks['cube reuse'] = bool(tags.get('graph-probe') and edges.get('hdr -> cube-face (WAR)'))
         if pass_inventory == 'ssr' and name != 'garage':
             checks['reflection graph'] = bool(phase['tags'].get('graph-trace') and phase['tags'].get('graph-composite'))
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')

@@ -12,6 +12,7 @@
 #include "../render/post_graph.h"
 #include "../render/presentation_graph.h"
 #include "../render/shadow_graph.h"
+#include "../render/geometry_graph.h"
 #include "../render/pass_declarations.h"
 #include "../render/frame_schedule.h"
 #include "../render/upload_page_ranges.h"
@@ -376,6 +377,7 @@ struct Renderer::Impl {
   id<MTLCommandBuffer> command;
   id<MTLRenderCommandEncoder> encoder;
   id<MTLTexture> passColor, passDepth, passMaterial, passVehicle;
+  GeometryGraphCache geometryGraphs;
   bool passStencil = false, passSamplesDepth=false;
   std::shared_ptr<Image> null2D, nullCube;
   uint64_t passes = 0;
@@ -779,11 +781,11 @@ struct Renderer::Impl {
 #include "scene_motion.inc"
 #include "scene_metalfx.inc"
 #include "vehicle_body.inc"
-  void endPass() {
+  void endPass(bool resumeLayer=false) {
     if (encoder) {
       [encoder endEncoding];
       bindings={};
-      if (hdrOutput) {resolveLayer();unifiedActive=false;}
+      if (hdrOutput && !resumeLayer) {resolveLayer();unifiedActive=false;}
       encoder = nil;
       passColor = nil;
       passDepth = nil;
@@ -1176,14 +1178,14 @@ struct Renderer::Impl {
   id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, id<MTLTexture> depth,
                                    bool stencil, id<MTLTexture> material=nil, bool clearColor=false,id<MTLTexture> vehicle=nil,bool sampleDepth=false) {
     begin();
-    if (encoder && passColor == color && passDepth == depth &&
-        passStencil == stencil && passSamplesDepth==sampleDepth && passMaterial == material && passVehicle==vehicle && !clearColor)
-      return encoder;
-    // Attachment changes (SSR metadata) need a new encoder but no resolve.
-    bool resume=unifiedActive && hdrOutput && color==hdrLayer && depth==passDepth && !clearColor;
-    auto pending=hdrOutput;
-    if (resume) hdrOutput=nil;
-    endPass();
+    using Targets=GeometryGraph::Targets<id<MTLTexture>>;
+    using Transition=GeometryGraph::Transition;
+    const Targets current{passColor,passDepth,passMaterial,passVehicle,passStencil,passSamplesDepth};
+    const Targets next{color,depth,material,vehicle,stencil,sampleDepth};
+    const auto transition=encoder ? current.transition(next,clearColor,unifiedActive && hdrOutput && color==hdrLayer)
+                                  : Transition::Restart;
+    if (transition==Transition::Continue) return encoder;
+    endPass(transition==Transition::Resume);
     if (inventory.enabled) {
       auto z=sampleDepth ? nil : depth;
       bool loadVehicle=vehicleWritten && !(fxActive && vehicle==fxVehicle && !fxMasksWritten);
@@ -1192,7 +1194,6 @@ struct Renderer::Impl {
           {},{color,material,vehicle,z},{clearColor ? nil : color,loadMaterial ? material : nil,
           loadVehicle ? vehicle : nil,z},FramePlan::Operation::Render,true);
     }
-    if (resume) hdrOutput=pending;
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
     p.colorAttachments[0].texture = color;
     p.colorAttachments[0].loadAction = clearColor?MTLLoadActionClear:MTLLoadActionLoad;

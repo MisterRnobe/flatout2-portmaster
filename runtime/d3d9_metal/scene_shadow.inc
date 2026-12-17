@@ -1,7 +1,6 @@
 // Called after the native library and depth state exist. All resources are
 // encoded on the same command queue as the subsequent color pass.
-if (useShadow && (impl->sunView.lock()!=packet.shadow ||
-    (impl->cullEnabled && !impl->sunVisibility.matches(packet.camera,packet.projection)))) {
+auto refreshSun=[&]()->bool {
     struct Geometry { Slice vb,ib; };
     std::vector<Geometry> geometry;
     id<MTLTexture> alphaMaps[2]={nil,nil};
@@ -140,10 +139,11 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
     if (ShadowGraph::run(prepareSun,renderSun)) {
         impl->sunView=packet.shadow;
         impl->sunVisibility=impl->visibility;
+        return true;
     }
     else {
         impl->sunFailed=true;
         NSLog(@"Sun shadows disabled, continuing with direct lighting");
-        return drawScene(packet,color,depth);
+        return false;
     }
-}
+};
