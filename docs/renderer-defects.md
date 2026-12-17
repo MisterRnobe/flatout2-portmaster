@@ -45,3 +45,13 @@ Stage 18.3 reproduced this on Impact without pause. The intermediate
 mirror run received 7,614 and 7,642 inputs in 960 frames. Both outputs
 matched and the native route total was 15,256. The subsequent production
 run passed the same checks over 1,080 frames.
+
+Stage 18.7 localized a shortfall to the projector geometry before slot 4.
+Impact registered 8,640 projector visits in 960 views. The two embedded
+parts had 998 and 1,031 zero vertex counts, respectively, versus 960 each
+in the passing 18.6 run. All 109 additional empty parts occurred in views
+721–840. The reconstructed and original slot 4 both contained 15,251
+records. Scope 4 received and emitted 7,609 and 7,642 records by program.
+The sorter lost no inputs. Trace the writes of the 16-bit vertex counts
+at projector+0x58 and +0x8c to determine when empty geometry is expected.
+Keep the existing baseline until that condition is understood.

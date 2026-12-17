@@ -304,6 +304,11 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             const bool two=va==0x00554380u,depth=va==0x00554670u;
             const auto q=(two || depth) ? g_esi : arg(4);
             if (fo2_mirror_nodes && q && q==c.queues && !nodeMirror.counted) {
+                auto failures=[] {
+                    return trackAudit.invalid+trackAudit.instances.invalid+trackAudit.vehicles.invalid+
+                           trackAudit.foliage.invalid+nodeMirror.stats.invalid;
+                };
+                const auto before=failures();
                 nodeMirror.inventory(read);
                 trackAudit.instances.compare(read,c.context,nodeMirror);
                 trackAudit.foliage.compare(read,c.context,g_fpu_cw,nodeMirror);
@@ -312,11 +317,15 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (fo2guest::transform(read,0x8e5f40,projection))
                     trackAudit.compare(read,c.track,nodeMirror,projection);
                 else ++trackAudit.invalid;
+                trackAudit.primary.compare(nodeMirror,trackAudit.surfaceBase,trackAudit.surfaceCount,
+                    trackAudit.foliage.plan,trackAudit.vehicles.plan,before==failures());
             }
             c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
 #if defined(FO2_METAL) && defined(NFS_R36S)
             if (c.slot<20 && fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load())
-                sceneSubmitted=sorter.submit(va,q,c.slot,startedGroup,[](uint32_t pass,fo2guest::SceneGroup batch) {
+                sceneSubmitted=sorter.submit(va,q,c.slot,startedGroup,
+                    fo2_mirror_nodes && nodeMirror.counted && nodeMirror.queues==q ? &trackAudit.primary : nullptr,
+                    [](uint32_t pass,fo2guest::SceneGroup batch) {
                     // Mirror NFS_RT_SCOPE without entering the recompiled pass.
                     struct Scope {
                         uint32_t token;

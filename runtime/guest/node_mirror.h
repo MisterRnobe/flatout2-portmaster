@@ -25,13 +25,17 @@ struct NodeMirror {
     std::array<std::vector<Append>,20> matched;
     bool counted=false;
     uint32_t visibleContext=0;
+    struct Visible { uint32_t node,type; };
+    std::vector<Visible> traversal;
     std::vector<uint32_t> instanceNodes,treeNodes;
+    Slots inventorySlots{};
     std::unordered_map<uint32_t,uint32_t> handles;
     std::vector<uint32_t> addresses;
 
     void reset(uint32_t q=0,uint32_t cam=0) {
         counted=false;
         visibleContext=0;
+        traversal.clear();
         instanceNodes.clear();
         treeNodes.clear();
         for (auto& list:matched) list.clear();
@@ -53,11 +57,13 @@ struct NodeMirror {
             !range[1] || range[0]<range[1] || (range[0]-range[1])%8 || (range[0]-range[1])/8>16384 ||
             !camera || camera>UINT32_MAX-0x11f || !read(camera+0x11c,&scale,4) ||
             !std::isfinite(scale) || (!view.nodes.empty() && scale!=view.scale)) return false;
+        traversal.clear();
         instanceNodes.clear();
         treeNodes.clear();
         for (auto p=range[1];p<range[0];p+=8) {
             uint32_t node,type;
             if (!read(p,&node,4) || !node || !read(node,&type,4)) return false;
+            traversal.push_back({node,type});
             if (type==0x67d550) instanceNodes.push_back(node);
             if (type==0x67b190) treeNodes.push_back(node);
         }
@@ -231,7 +237,7 @@ struct NodeMirror {
     void inventory(Read read) {
         if (counted || !queues) return;
         counted=true;
-        Slots slots;
+        auto& slots=inventorySlots;
         if (!read(queues,slots.data(),sizeof(slots))) { ++stats.invalid; return; }
         ++stats.views;
         size_t total=0;

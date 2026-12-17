@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <tuple>
 #include <unordered_map>
@@ -21,14 +22,19 @@ struct SceneSort {
     }
 
     template<class Read>
-    bool prepare(Read read,uint32_t begin,uint32_t end,SortOrder order) {
+    bool prepare(Read read,uint32_t begin,uint32_t end,SortOrder order,
+                 const std::vector<std::array<uint32_t,4>>* native=nullptr) {
         entries.clear();
         keys.clear();
         if (!begin || end<=begin || (end-begin)%16 || (end-begin)/16>65536) return false;
+        if (native && native->size()!=(end-begin)/16) return false;
         entries.reserve((end-begin)/16);
         for (auto p=begin;p<end;p+=16) {
-            uint32_t record[4],m=0,vb=0;
-            if (!read(p,record,16) || !record[0] || record[0]>UINT32_MAX-0x27 ||
+            std::array<uint32_t,4> record;
+            uint32_t m=0,vb=0;
+            if (native) record=(*native)[(p-begin)/16];
+            else if (!read(p,record.data(),16)) return false;
+            if (!record[0] || record[0]>UINT32_MAX-0x27 ||
                 !read(record[0],&m,4) || !m || m>UINT32_MAX-0x97) return false;
             if (order==SortOrder::Material && !read(record[0]+0x24,&vb,4)) return false;
             auto depth=depthKey(record[2]);

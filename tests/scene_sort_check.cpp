@@ -41,6 +41,14 @@ int main() {
     data[(1280+148)/4]=1;
     check(SortOrder::Material,{1,3,4,2,0});
     assert(!plan.prepare(read,16,95,SortOrder::Depth));
+    std::vector<std::array<uint32_t,4>> native(5);
+    std::memcpy(native.data(),data+4,80);
     data[4]=UINT32_MAX;
+    for (auto mode:{SortOrder::Depth,SortOrder::Material,SortOrder::TwoPass}) {
+        assert(plan.prepare(read,16,96,mode,&native));
+        assert(plan.entries.size()==5);
+    }
+    native.pop_back();
+    assert(!plan.prepare(read,16,96,SortOrder::Material,&native));
     assert(!plan.prepare(read,16,96,SortOrder::Material));
 }

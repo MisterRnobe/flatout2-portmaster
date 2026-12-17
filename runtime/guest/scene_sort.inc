@@ -63,7 +63,7 @@ struct SceneQueues {
     }
 
     template<class Dispatch>
-    bool submit(uint32_t va,uint32_t q,uint32_t slot,bool& started,Dispatch dispatch) {
+    bool submit(uint32_t va,uint32_t q,uint32_t slot,bool& started,fo2guest::PrimaryQueueAudit* primary,Dispatch dispatch) {
         using fo2guest::SortOrder;
         const bool two=va==0x554380,driver=va==0x555dc0;
         const auto order=two ? SortOrder::TwoPass : va==0x554670 ? SortOrder::Depth : SortOrder::Material;
@@ -71,14 +71,20 @@ struct SceneQueues {
         uint32_t range[3],list[3];
         if (slot>=20 || q>UINT32_MAX-0x14f || !readSceneGuest(q+slot*16,range,12)) return false;
         if (range[0]==range[1]) return !verify;
+        static const bool usePrimary=[] {
+            auto value=std::getenv("FO2_PRIMARY_QUEUES");
+            return value && !std::strcmp(value,"1");
+        }();
+        auto* native=primary && usePrimary && !verify ? primary->take(slot,range[0],range[1]) : nullptr;
         if (range[1]>range[2] || !memory->writable(q+slot*16+4,4) ||
             !readSceneGuest(q+0x140,list,12) || !memory->writable(q+0x140,16) ||
             list[2]<list[0] || (list[2]-list[0])%4 ||
             (list[2]!=list[0] && (!list[0] || !memory->writable(list[0],list[2]-list[0]))) ||
-            !plan.prepare(readSceneGuest,range[0],range[1],order)) {
+            !plan.prepare(readSceneGuest,range[0],range[1],order,native)) {
             ++declined;
             return false;
         }
+        if (native) primary->sorted+=native->size();
         ++batches;
         records+=plan.entries.size();
         if (verify) {

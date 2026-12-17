@@ -373,3 +373,51 @@ primary views. All 4,609,216 records had an identified source. Each
 projector part had 4,080 empty entries in aggregate. Impact had 960
 empty entries per part and 15,360 submitted records. R7 did not recur
 in this run. Garage passed with the mirror disabled.
+
+## Stage 18.7 — assemble the primary queues
+
+[PrimaryQueues](../runtime/scene/primary_queues.h) builds 20 ordered
+buckets from the camera, candidate models, surface indices, traversal
+order, capacities and tree and vehicle plans. Regular models and track
+instances can share a bucket with static surfaces. Replay their visits in
+the order of the primary list at 004CA1F3. This preserves duplicates and
+tie order for stable sorting. The builder never consults observed draws.
+
+[PrimaryQueueAudit](../runtime/guest/primary_queue_audit.h) resolves the
+visible list against the node snapshots and the static table. Before the
+first sorter, compare every bucket position by mesh, material, transform
+or palette handle, depth bits and flags. A missing or extra record also
+invalidates the entire view. The mirror observes original writers and
+still relies on the game's visibility decisions.
+
+* `--mirror-nodes` checks the assembly while the sorter reads the game records.
+* `--primary-queues` enables the mirror and sets `FO2_PRIMARY_QUEUES=1`.
+  After a successful comparison the material, depth and two-pass sorts
+  read reconstructed records. Only the original address span may consume
+  a verified bucket, once. If verification or binding fails, the sorter
+  reads game records and the race check fails.
+* Tree slots 10–16 use dedicated passes outside these sorts. The test
+  reconciles their counts with the native sorted total in every report.
+  Materials, geometry and downstream group readers still use guest memory.
+  Leave `FO2_VERIFY_SORT` unset for this experiment.
+
+```sh
+SDL_AUDIODRIVER=dummy work/venv/bin/python3 scripts/check_native_races.py \
+  --jobs 4 --primary-queues --audit-loops --audit-graphics player \
+  --case rocket --case stunt --case impact --case derby
+```
+
+| Scenario | Primary views | Matched records | Native sort inputs | Tree records |
+| --- | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 2,097,600 | 2,094,720 | 2,880 |
+| Derby | 960 | 632,629 | 369,980 | 262,649 |
+| Impact | 960 | 478,025 | 235,060 | 242,965 |
+| Rocket | 1,200 | 1,520,197 | 666,527 | 853,670 |
+
+All 4,728,451 records matched, with 3,366,287 sorted from the host
+sequences and zero declined bindings. The parallel Impact run failed
+the separate projection baseline [R7](renderer-defects.md#r7--impact-projection-input-count).
+Garage passed. A comparison-only Stunt control matched 2,097,600 records
+with zero host sequences consumed by the sorter.
+An isolated repeat of Impact passed with 15,360 projections and 469,015
+matching records in 960 views, including 270,252 native sort inputs.

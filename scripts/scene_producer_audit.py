@@ -75,6 +75,11 @@ def selection_samples(text):
                 pending['instances'] = {key: int(v) for key, v in fields.items()}
                 pending['instances']['lod'] = tuple(map(int, lod.groups()))
                 pending['instances']['slots'] = {}
+            elif '[FO2 PRIMARY]' in line:
+                data = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
+                if 'primary' in pending or not {'views', 'invalid', 'predicted', 'matched', 'sorted', 'declined'} <= data.keys():
+                    raise ValueError('Invalid primary queue report')
+                pending['primary'] = data
             elif '[FO2 VEHICLES]' in line:
                 data = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
                 fields = 'views invalid sources emptyA emptyB projections actual4 matched4 drivers actual17 matched17 bones'
@@ -132,6 +137,11 @@ def check_selection(sample, nodes):
     if (sample['views'] != nodes['views'] or sample['invalid'] or sample['mismatches'] or sample['wrongKeys']):
         return False
     total = sum(sample['other'].values())
+    if 'primary' in sample:
+        data = sample['primary']
+        if (data['views'] != sample['views'] or data['invalid'] or data['declined'] or
+                not data['predicted'] == data['matched'] == nodes['draws'] or data['sorted'] > data['matched']):
+            return False
     if 'vehicles' in sample:
         data = sample['vehicles']
         if (data['views'] != sample['views'] or data['invalid'] or
@@ -154,6 +164,10 @@ def check_selection(sample, nodes):
         slots = data['slots']
         if (data['views'] != sample['views'] or data['invalid'] or set(slots) != set(range(10, 17)) or
                 any(not row['predicted'] == row['actual'] == row['matched'] for row in slots.values())):
+            return False
+        primary = sample.get('primary')
+        if primary and primary['sorted'] and primary['sorted'] + sum(
+                row['matched'] for row in slots.values()) != primary['matched']:
             return False
         if data['far'] + data['blended'] != slots[15]['matched'] + slots[16]['matched']:
             return False

@@ -220,7 +220,7 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, mirror_nodes=False, buffers=None,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, mirror_nodes=False, primary_queues=False, buffers=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
@@ -307,6 +307,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_DISABLE_BC'] = '1'
         if mirror_nodes:
             env['FO2_MIRROR_NODES'] = '1'
+            if primary_queues:
+                env['FO2_PRIMARY_QUEUES'] = '1'
         if audit_loops:
             env['FO2_AUDIT_LOOPS'] = '1'
             if os.environ.get('FO2_VERIFY_SORT') == '1':
@@ -525,6 +527,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         track = selection_samples(text)
         checks['track selection'] = bool(track) and len(track) == len(rows) and all(
             check_selection(sample, nodes) for sample, nodes in zip(track, rows))
+        checks['primary queues'] = bool(track) and all(
+            'primary' in sample and (sample['primary']['sorted'] > 0) == primary_queues for sample in track)
         checks['instance coverage'] = bool(track) and all(check_instances(sample, name) for sample in track)
         checks['tree coverage'] = bool(track) and all(
             'foliage' in sample and not any(sample['other'].get(i) for i in range(10, 17)) for sample in track)
@@ -821,6 +825,7 @@ def main():
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
+    parser.add_argument('--primary-queues', action='store_true', help='Sort verified native records (implies --mirror-nodes)')
     parser.add_argument('--mirror-nodes', action='store_true', help='Compare native LOD and queue predictions at 0054CD20')
     parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
@@ -879,6 +884,8 @@ def main():
         parser.error('Content pack does not exist')
     if args.require_astc and not args.verify_content:
         parser.error('--require-astc needs --verify-content')
+    if args.primary_queues:
+        args.mirror_nodes = True
     if 'garage' in (args.case or []) and (args.mirror_nodes or args.audit_loops or args.buffers or args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
         parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
@@ -897,7 +904,7 @@ def main():
         mode, case = job
         folder = output / mode if matrix else output
         folder.mkdir(exist_ok=True)
-        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops, mirror_nodes=args.mirror_nodes,
+        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops, mirror_nodes=args.mirror_nodes, primary_queues=args.primary_queues,
                         pass_inventory=mode, post_heap_baseline=args.post_heap_baseline,
                         frame_heap_baseline=args.frame_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,

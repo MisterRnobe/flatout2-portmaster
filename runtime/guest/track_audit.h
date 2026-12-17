@@ -2,6 +2,7 @@
 #include "instance_audit.h"
 #include "tree_audit.h"
 #include "vehicle_audit.h"
+#include "primary_queue_audit.h"
 #include "scene_track.h"
 #include <cstdio>
 
@@ -10,6 +11,8 @@ struct TrackAudit {
     InstanceAudit instances;
     TreeAudit foliage;
     VehicleAudit vehicles;
+    PrimaryQueueAudit primary;
+    uint32_t surfaceBase=0,surfaceCount=0;
     struct Counts {
         uint64_t surfaces=0,visible=0,queued=0,shared=0,duplicates=0;
     } groups[2];
@@ -26,6 +29,8 @@ struct TrackAudit {
         if (!track.owner || !read(track.owner+0x120,&base,4) || !read(track.owner+0x170,&count,4) ||
             count>track.count || base<4 || base>UINT32_MAX-36*count ||
             !read(base-4,&length,4) || length!=count) return false;
+        surfaceBase=base;
+        surfaceCount=count;
         byObject.assign(track.count,UINT32_MAX);
         for (uint32_t i=0;i<count;++i) {
             struct Record { uint32_t type,flags,object; float center[3],half[3]; } rec;
@@ -103,6 +108,7 @@ struct TrackAudit {
         instances.report();
         foliage.report();
         vehicles.report();
+        primary.report();
         for (auto& g:groups)
             std::fprintf(stderr,"[FO2 TRACK VIEW] kind=%s surfaces=%llu visible=%llu queued=%llu shared=%llu duplicates=%llu\n",
                          &g==groups ? "track" : "trees",g.surfaces,g.visible,g.queued,g.shared,g.duplicates);
