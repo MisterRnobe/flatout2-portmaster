@@ -2841,6 +2841,21 @@ extern "C" uint64_t fo2_setup_call(uint32_t table,uint32_t method,uint32_t stack
     return (uint64_t(words*4)<<32) | status;
 }
 
+uint64_t fo2BeginMip(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+uint64_t fo2EndMip(uint32_t,uint32_t,uint32_t);
+extern "C" uint64_t fo2_begin_mip(uint32_t handle,uint32_t descriptor,uint32_t level,uint32_t out,uint32_t rect,uint32_t flags) {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    const auto result=fo2BeginMip(handle,descriptor,level,out,rect,flags);
+    if (result) qpcStreak=0;
+    return result;
+}
+extern "C" uint64_t fo2_end_mip(uint32_t handle,uint32_t descriptor,uint32_t level) {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    const auto result=fo2EndMip(handle,descriptor,level);
+    if (result) qpcStreak=0;
+    return result;
+}
+
 uint32_t fo2TextureLevels(uint32_t,uint32_t);
 uint64_t fo2TextureExtent(uint32_t,uint32_t,uint32_t);
 bool fo2CopyTexture(uint32_t,uint32_t,uint32_t,uint32_t);

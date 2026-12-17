@@ -306,6 +306,7 @@ static void shutdownD3D9BridgeNow(){
         addresses.erase(object.identity());
 #if defined(NFS_R36S)
         if (object.geometry) rt::forgetBufferShadow(it->first);
+        if (object.kind==Kind::Texture) rt::forgetTextureLocks(it->first);
 #endif
         if (object.native) object.native->release();
         if(object.staging.guest)freeGuest(object.staging.guest);
@@ -1009,6 +1010,59 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             !transferPackedSurface(0,mip,info,readback,false) || pixels!=readback ||
             image.children || serial!=nextObjectSerial)
             throw std::runtime_error("Direct texture upload lost face, level or pixels");
+        const auto* asyncTex=std::getenv("NFSU2_ASYNC_TEX");
+        if (!cube && (!asyncTex || *asyncTex!='0')) {
+            const auto mapped=allocateGuest(8);
+            if (!rt::beginMipWrite(parent,1,mapped,0,D3DLOCK_DISCARD) ||
+                guest[mapped/4]!=16 || rt::beginMipWrite(parent,1,mapped,0,D3DLOCK_DISCARD))
+                throw std::runtime_error("Invalid staged mip mapping");
+            std::fill(pixels.begin(),pixels.end(),0x63);
+            auto* span=pointer(guest[mapped/4+1]);
+            std::memcpy(span,pixels.data(),pixels.size());
+            if (!rt::endMipWrite(parent,1) || rt::endMipWrite(parent,1))
+                throw std::runtime_error("Invalid mip commit");
+            rt::reclaimMips();
+            if (rt::pendingMipBytes!=pixels.size() || rt::queue[rt::tail.load()].p0!=span)
+                throw std::runtime_error("Mip was copied or retired before consumption");
+            consume();
+            rt::reclaimMips();
+            if (rt::pendingMipBytes || !rt::pendingMips.empty() ||
+                !transferPackedSurface(0,mip,info,readback,false) || pixels!=readback)
+                throw std::runtime_error("Pinned mip lifetime or pixels changed");
+            if (!rt::beginMipWrite(parent,1,mapped,0,0) ||
+                std::memcmp(pointer(guest[mapped/4+1]),pixels.data(),pixels.size()))
+                throw std::runtime_error("Repeated write lost previous mip pixels");
+            pixels[0]=0x27;
+            *static_cast<uint8_t*>(pointer(guest[mapped/4+1]))=pixels[0];
+            if (!rt::endMipWrite(parent,1)) throw std::runtime_error("Repeated mip commit failed");
+            consume();
+            rt::reclaimMips();
+            if (!transferPackedSurface(0,mip,info,readback,false) || pixels!=readback)
+                throw std::runtime_error("Repeated write changed untouched pixels");
+            const auto region=allocateGuest(sizeof(RECT));
+            auto& r=*static_cast<RECT*>(pointer(region));
+            r={0,1,4,5};
+            if (rt::beginMipWrite(parent,1,mapped,region,0))
+                throw std::runtime_error("Out-of-range mip rows accepted");
+            r={1,1,3,3};
+            if (!rt::beginMipWrite(parent,1,mapped,region,0) ||
+                guest[mapped/4]!=16 ||
+                std::memcmp(pointer(guest[mapped/4+1]),pixels.data()+20,8) ||
+                std::memcmp(pointer(guest[mapped/4+1]+16),pixels.data()+36,8))
+                throw std::runtime_error("Partial mip read mismatch");
+            std::memset(pointer(guest[mapped/4+1]),0x41,32);
+            // The producer dirtied the padding too. Only the two inner
+            // pixels of each selected row may change.
+            std::fill(pixels.begin()+20,pixels.begin()+28,0x41);
+            std::fill(pixels.begin()+36,pixels.begin()+44,0x41);
+            if (!rt::endMipWrite(parent,1) || rt::pendingMipBytes!=32)
+                throw std::runtime_error("Incorrect mip row transfer size");
+            consume();
+            rt::reclaimMips();
+            if (!transferPackedSurface(0,mip,info,readback,false) || pixels!=readback)
+                throw std::runtime_error("Partial mip upload changed untouched rows");
+            std::puts("[Metal check] Pinned mip span, repeated and partial writes, FIFO retirement and readback passed");
+        }
         const uint32_t args[]={parent,cube ? face : 1,cube ? 1 : out,out};
         auto query=[&] { return querySurfaceObject(cube ? 4 : 3,18,image,args); };
         if (image.native || !image.texture || owner.expired() || query() || fo2CanUploadMip(mip))
@@ -1674,6 +1728,34 @@ uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
 
 static bool textureProducerReady() {
     return rt::enabled && !rt::recordingBlock && !fo2scene::unavailable.load();
+}
+
+static bool textureWriteReady(uint32_t handle,uint32_t descriptor) {
+    if (!textureProducerReady() || !descriptor) return false;
+    auto* object=rt::cachedObject(handle);
+    return object && object->kind==Kind::Texture && object->descriptor==descriptor;
+}
+
+// A zero return declines before consuming the call. The upper word distinguishes a successful map (status zero) from a decline.
+uint64_t fo2BeginMip(uint32_t handle,uint32_t descriptor,uint32_t level,uint32_t out,uint32_t rect,uint32_t flags) {
+    if (!textureWriteReady(handle,descriptor)) return 0;
+    rt::dropSurfaceShadows(handle);
+    ++rt::resourceStats.mipBegins;
+    uint32_t status=0;
+    if (!rt::beginMipWrite(handle,level,out,rect,flags)) {
+        ++rt::resourceStats.orderedMaps;
+        status=orderedResource([&]{return lockTexture(handle,level,out,static_cast<const RECT*>(pointer(rect)),flags);});
+    }
+    return (uint64_t(1)<<32)|status;
+}
+uint64_t fo2EndMip(uint32_t handle,uint32_t descriptor,uint32_t level) {
+    if (!textureWriteReady(handle,descriptor)) return 0;
+    rt::dropSurfaceShadows(handle);
+    ++rt::resourceStats.mipEnds;
+    uint32_t status=0;
+    if (!rt::endMipWrite(handle,level))
+        status=orderedResource([&]{return finishPixels(handle,level);});
+    return (uint64_t(1)<<32)|status;
 }
 
 uint32_t fo2TextureLevels(uint32_t handle,uint32_t descriptor) {

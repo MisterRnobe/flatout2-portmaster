@@ -7,6 +7,20 @@ from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
+    def test_mip_writes_include_loading(self):
+        from check_native_races import direct_mip_writes
+        row = ('[FO2 RESOURCES] rects=0 uploads=0 mipBegins=5 mipEnds=5 openRects=0 '
+               'orderedMaps=0 mipReads=2 pinnedMips=4 copiedMips=1 pinnedBytes=72\n')
+        self.assertEqual(direct_mip_writes(row+row)['pinnedBytes'], 144)
+        for key in ('rects', 'uploads', 'openRects', 'mipBegins', 'mipEnds',
+                    'orderedMaps', 'pinnedMips', 'copiedMips'):
+            self.assertIsNone(direct_mip_writes(row+row.replace(key+'=', key+'=9')))
+        self.assertIsNone(direct_mip_writes(row.replace('pinnedBytes=72', 'pinnedBytes=0')))
+        ordered = row.replace('orderedMaps=0', 'orderedMaps=1').replace('pinnedMips=4', 'pinnedMips=3')
+        self.assertIsNone(direct_mip_writes(ordered))
+        self.assertIsNone(direct_mip_writes(row.replace('mipReads=2', '')))
+        self.assertIsNone(direct_mip_writes(''))
+
     def test_texture_operations_include_loading(self):
         from check_native_races import direct_texture_operations
         start = '[FO2 SURFACES] queries=0 copies=0 levelCounts=20 extents=0 textureCopies=120\n'

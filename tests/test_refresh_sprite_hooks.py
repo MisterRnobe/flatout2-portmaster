@@ -17,6 +17,101 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_mip_writes(self):
+        from refresh_guest_hooks import direct_mip_writes
+        source = """#include <assert.h>
+#include <stdint.h>
+#define MEM32(x) mem[(x)/4]
+#define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); } while(0)
+#define RECOMP_FLAGS_OUT() (++flags)
+#define RECOMP_RETURN() return
+#define FO2_RESOURCE_STACK(t,m) do { \\
+    assert(!accept && (t)==42 && MEM32(esp)==7 && MEM32(esp+4)==3); \\
+    if ((m)==19) { assert(MEM32(esp+8)==128 && MEM32(esp+12)==(esp==108?99:0) && MEM32(esp+16)==(esp==108?11:0)); } \\
+    esp+=(m)==19?20:8; ++calls; eax=0; } while(0)
+#define FO2_RESOURCE_TAIL(t,m) do { assert(!accept && (t)==42 && MEM32(esp+4)==7 && MEM32(esp+8)==3); \\
+    esp+=12; ++calls; eax=0; RECOMP_FLAGS_OUT(); } while(0)
+static uint32_t mem[128],accept,calls,flags,esp,eax,ecx,edx;
+uint64_t fo2_begin_mip(uint32_t h,uint32_t d,uint32_t l,uint32_t out,uint32_t rect,uint32_t mode) {
+    assert(h==7 && d==42 && l==3 && out==128 && rect==(esp==128?99:0) && mode==(esp==128?11:0));
+    return accept ? ((uint64_t)1<<32)|5 : 0;
+}
+uint64_t fo2_end_mip(uint32_t h,uint32_t d,uint32_t l) {
+    assert(h==7 && d==42 && l==3);
+    return (uint64_t)accept<<32;
+}
+static void finish(void) {
+    MEM32(esp + 0x4) = ecx;
+    FO2_RESOURCE_TAIL(eax, 20); RECOMP_RETURN(); /* 0x005AEA8D: jmp */
+}
+static void full(void) {
+    uint32_t esi=7,ebp=7;
+    esp=44; eax=42; edx=3; calls=0;
+    PUSH32(esp, 0);
+    PUSH32(esp, 0);
+    ecx = esp + 0x5C;
+    PUSH32(esp, ecx);
+    PUSH32(esp, edx);
+    PUSH32(esp, esi);
+    FO2_RESOURCE_STACK(eax, 19); /* 0x005AE1DA: call */
+    assert(esp==44 && ecx==128 && eax==(accept?5:0));
+    ecx=42;
+    PUSH32(esp, edx);
+    PUSH32(esp, esi);
+    FO2_RESOURCE_STACK(ecx, 20); /* 0x005AE248: call */
+    assert(esp==44 && eax==0);
+    esp=48; eax=42;
+    PUSH32(esp, 0);
+    PUSH32(esp, 0);
+    ecx = esp + 0x58;
+    PUSH32(esp, ecx);
+    PUSH32(esp, edx);
+    PUSH32(esp, ebp);
+    FO2_RESOURCE_STACK(eax, 19); /* 0x005AE76E: call */
+    assert(esp==48 && ecx==128 && eax==(accept?5:0));
+    eax=42; ecx=3;
+    PUSH32(esp, ecx);
+    PUSH32(esp, ebp);
+    FO2_RESOURCE_STACK(eax, 20); /* 0x005AE80B: call */
+    assert(esp==48 && eax==0 && calls==(accept?0:4));
+}
+static void run(void) {
+    esp=128; eax=42; ecx=7; edx=11; calls=flags=0;
+    MEM32(esp+16)=3; MEM32(esp+24)=99;
+    PUSH32(esp, edx);
+    edx = MEM32(esp + 0x1C);
+    PUSH32(esp, edx);
+    edx = esp + 0x8;
+    PUSH32(esp, edx);
+    edx = MEM32(esp + 0x1C);
+    PUSH32(esp, edx);
+    PUSH32(esp, ecx);
+    FO2_RESOURCE_STACK(eax, 19); /* 0x005AEA1F: call */
+    assert(esp==128 && edx==3 && eax==(accept?5:0));
+    eax=42; MEM32(esp+8)=3; finish();
+    assert(esp==140 && !eax && flags==1 && calls==(accept?0:2));
+}
+int main(void) {
+    full(); run();
+#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
+    accept=1; full(); run();
+#endif
+}
+"""
+        result = direct_mip_writes(source)
+        self.assertEqual(direct_mip_writes(result), result)
+        for marker in ('esp + 0x1C', 'esp + 0x4', 'STACK(eax, 19)'):
+            with self.assertRaises(ValueError):
+                direct_mip_writes(source.replace(marker, marker+'x' if 'STACK' not in marker else 'STACK(edx, 19)'))
+        cube = '    FO2_RESOURCE_STACK(eax, 19); /* 0x005AEA00: call */'
+        self.assertEqual(direct_mip_writes(cube), cube)
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'mip'
+            for flags in ([], ['-DFO2_STATE_HOOKS'], ['-DFO2_STATE_HOOKS', '-DFO2_GRAPHICS_SITES']):
+                subprocess.run(['cc', '-std=c11', *flags, '-x', 'c', '-', '-o', str(exe)],
+                               input=result, text=True, check=True)
+                subprocess.run([str(exe)], check=True)
+
     def test_texture_ops(self):
         source = """#include <assert.h>
 #include <stdint.h>

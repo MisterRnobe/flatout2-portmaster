@@ -328,6 +328,33 @@ struct TextureData final : BackendTexture, std::enable_shared_from_this<TextureD
     account();
     ++image->version;
   }
+  bool validRows(uint32_t face,uint32_t level,fo2render::PixelRows r) const {
+    if (!accessible(face,level) || compressed(format) || guestDXT || !r.rows || !r.rowBytes ||
+        r.first>=height(level) || r.rows>height(level)-r.first ||
+        r.leftBytes>=pitch(level) || r.rowBytes>pitch(level)-r.leftBytes) return false;
+    const auto unit=d3dFormatBytesPerPixel(format);
+    return unit && r.leftBytes%unit==0 && r.rowBytes%unit==0;
+  }
+  bool readRows(uint32_t face,uint32_t level,fo2render::PixelRows r,void* dst,size_t bytes,uint32_t stride) override {
+    if (!validRows(face,level,r)) return false;
+    materialize();
+    const auto& src=raw.at(face*image->levels+level);
+    const auto offset=size_t(r.first)*pitch(level)+r.leftBytes;
+    if (offset>=src.size()) return false;
+    copyUploadRows(dst,bytes,stride,src.data()+offset,src.size()-offset,pitch(level),r.rowBytes,r.rows);
+    return true;
+  }
+  bool uploadRows(uint32_t face,uint32_t level,fo2render::PixelRows r,const PixelUpload& payload) override {
+    if (!validRows(face,level,r) || r.rows!=payload.rows || r.rowBytes!=payload.rowBytes) return false;
+    materialize();
+    auto& dst=raw.at(face*image->levels+level);
+    const auto offset=size_t(r.first)*pitch(level)+r.leftBytes;
+    if (offset>=dst.size()) return false;
+    copyUploadRows(dst.data()+offset,dst.size()-offset,pitch(level),payload.pixels,payload.bytes,
+                   payload.pitch,r.rowBytes,r.rows);
+    upload(face,level);
+    return true;
+  }
   bool readLevel(uint32_t face,uint32_t level,void* dst,size_t bytes,uint32_t stride) override {
     if (!accessible(face,level)) return false;
     materialize();

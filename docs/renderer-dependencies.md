@@ -1052,3 +1052,27 @@ copy as the compatibility handler. Both paths invalidate destination
 shadows and enqueue the transfer before subsequent releases in the FIFO.
 The transfer still consumes bandwidth. The hook matches specific call
 sites and argument layouts because slot 13 can also mean a surface lock.
+
+## Stage 16.14 — 2D texture writes
+
+The two full-level loaders use typed begin/end calls at 005AE1DA/005AE248
+and 005AE76E/005AE80B. The rectangle helper at 005AEA1F and its tail return
+at 005AEA8D use the same path. A nonzero upper word means the call ran,
+including when the lower word contains an error. A decline leaves the
+original stack sequence intact. Cube locks take an additional face index
+and retain their separate calling convention.
+
+A fresh or discarded level uses zeroed guest staging. Repeated plain
+writes read the current pixels in FIFO order. PixelStorage can read and commit
+rectangles with a row stride larger than the payload. This covers both
+1024×576 and 320×240 video frames in larger textures. The Metal adapter
+changes only the selected raw bytes and still converts the level for sampling.
+Discarded rectangles, read-only locks, repeated compressed edits and storage
+without row access retain ordered mapping. NFSU2_ASYNC_TEX=0 forces it.
+
+The producer hands the filled span to the upload command. It frees that
+guest allocation only after the consumer publishes completion through the
+FIFO tail, including completion of any DXT decode. A drain reclaims the
+remaining spans. If another span would exceed 8 MiB of outstanding pinned
+payloads, the producer copies it to the command arena. This limit excludes
+open writes and backend storage. The GPU does not dereference guest memory.

@@ -408,6 +408,63 @@ UPLOAD_SITES = (
 )
 
 
+def direct_mip_writes(source: str) -> str:
+    """Only 2D locks. Cube calls have an extra face argument at the same slots."""
+    if '/* native mip write */' in source:
+        return source
+    lines = source.splitlines(keepends=True)
+    guard = '#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)'
+    for i, line in enumerate(lines):
+        match = re.match(r'    FO2_RESOURCE_(STACK|TAIL)\((\w+), (19|20)\);.* /\* 0x(\w+):', line)
+        if not match:
+            continue
+        kind, table, method, site = match.groups()
+        tail = site == '005AEA8D'
+        if site in ('005AE1DA', '005AE76E'):
+            obj, offset = ('esi', '5C') if site == '005AE1DA' else ('ebp', '58')
+            expected = ['PUSH32(esp, 0);', 'PUSH32(esp, 0);', f'ecx = esp + 0x{offset};',
+                        'PUSH32(esp, ecx);', 'PUSH32(esp, edx);', f'PUSH32(esp, {obj});']
+            signature = ('STACK', 'eax', '19')
+            call = f'fo2_begin_mip({obj},eax,edx,esp+0x{offset}-8,0,0)'
+            restore = f'ecx=esp+0x{offset}-8; '
+        elif site == '005AEA1F':
+            expected = ['PUSH32(esp, edx);', 'edx = MEM32(esp + 0x1C);', 'PUSH32(esp, edx);',
+                        'edx = esp + 0x8;', 'PUSH32(esp, edx);', 'edx = MEM32(esp + 0x1C);',
+                        'PUSH32(esp, edx);', 'PUSH32(esp, ecx);']
+            signature = ('STACK', 'eax', '19')
+            call = 'fo2_begin_mip(ecx,eax,MEM32(esp+16),esp,MEM32(esp+24),edx)'
+            restore = 'edx=MEM32(esp+16); '
+        elif site in ('005AE248', '005AE80B'):
+            obj, reg, level = ('esi', 'ecx', 'edx') if site == '005AE248' else ('ebp', 'eax', 'ecx')
+            expected = [f'PUSH32(esp, {level});', f'PUSH32(esp, {obj});']
+            signature = ('STACK', reg, '20')
+            call = f'fo2_end_mip({obj},{reg},{level})'
+            restore = ''
+        elif tail:
+            expected = ['MEM32(esp + 0x4) = ecx;']
+            signature = ('TAIL', 'eax', '20')
+            call = 'fo2_end_mip(ecx,eax,MEM32(esp+8))'
+            restore = ''
+        else:
+            continue
+        start = i - len(expected)
+        if (kind, table, method) != signature or [row.split('/*')[0].strip() for row in lines[start:i]] != expected:
+            raise ValueError(f'Changed mip arguments at {site}')
+        finish = ' RECOMP_FLAGS_OUT(); esp+=12; RECOMP_RETURN();' if tail else ''
+        lines[start] = f'''    {{ /* native mip write */
+{guard}
+    extern uint64_t fo2_begin_mip(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+    extern uint64_t fo2_end_mip(uint32_t,uint32_t,uint32_t);
+    const uint64_t result={call};
+    if (result) {{ {restore}eax=(uint32_t)result;{finish} }}
+    else
+#endif
+    {{
+''' + lines[start]
+        lines[i] += '    }\n    }\n'
+    return ''.join(lines)
+
+
 def direct_texture_ops(source: str) -> str:
     """Replace only the identified texture queries and whole-texture copy."""
     guard = '#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)'
@@ -1181,7 +1238,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name in ("recomp_0023.c", "recomp_0024.c"):
             updated = direct_mip_uploads(updated)
         if path.name == "recomp_0024.c":
-            updated = direct_texture_ops(updated)
+            updated = direct_mip_writes(direct_texture_ops(updated))
     if descriptors:
         if path.name in STATE_UNITS:
             updated = discard_device_results(updated)

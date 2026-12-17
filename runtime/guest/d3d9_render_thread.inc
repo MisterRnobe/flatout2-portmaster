@@ -320,11 +320,27 @@ void retireQueued(uint32_t handle){
         push(c);
     });
 }
+// Upload spans belong to the guest heap. Only the producer can recycle them,
+// after the consumer has finished the command (including any decode worker).
+struct PendingMip { uint32_t end,guest,bytes; };
+std::deque<PendingMip> pendingMips;
+uint32_t pendingMipBytes=0;
+void reclaimMips() {
+    if (pendingMips.empty()) return;
+    const auto done=tail.load(std::memory_order_acquire);
+    while (!pendingMips.empty() && uint32_t(done-pendingMips.front().end)<0x80000000u) {
+        const auto span=pendingMips.front();
+        pendingMips.pop_front();
+        pendingMipBytes-=span.bytes;
+        freeGuest(span.guest);
+    }
+}
 void drain(){
     groupBarrier();
     uint32_t target=head.load(std::memory_order_relaxed);
     wake();
     waitDone([&]{return tail.load(std::memory_order_acquire)==target;},1);
+    reclaimMips();
     // Long loading sequences can drain the arena without presenting.
     materialPages[arenaIndex].reset();
     groupPages[arenaIndex].reset();
@@ -388,7 +404,10 @@ struct StateStats { unsigned direct=0,noTable=0,noSlot=0,tableHits=0,tableMisses
 StateStats stateStats;
 struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; };
 ReferenceStats referenceStats;
-struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0,groupWrites=0; };
+struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0,groupWrites=0;
+    unsigned mipBegins=0,mipEnds=0,orderedMaps=0,mipReads=0,pinnedMips=0,copiedMips=0;
+    uint64_t pinnedBytes=0;
+};
 ResourceStats resourceStats;
 struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0,targetPairs=0,mipTargets=0,cubeTargets=0;
     unsigned levelCounts=0,extents=0,textureCopies=0;
@@ -489,7 +508,11 @@ void exec(const Cmd& c){
                 throw std::runtime_error("Invalid decoded texture upload");
         } else {
             std::unique_ptr<fo2render::PixelTarget> target(static_cast<fo2render::PixelTarget*>(c.obj));
-            if (!target->upload({c.p0,c.a[1],c.a[2],c.a[3],c.a[4]}))
+            const fo2render::PixelUpload payload{c.p0,c.a[1],c.a[2],c.a[3],c.a[4]};
+            const bool ok=c.a[5] ? target->storage->uploadRows(target->face,target->level,
+                                     {c.a[5]-1,c.a[6],payload.rowBytes,payload.rows},payload)
+                                 : target->upload(payload);
+            if (!ok)
                 throw std::runtime_error("Invalid pixel upload target");
         }
         break;
@@ -733,12 +756,7 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
         pointer(sh.guest+sh.offset),sh.lockSize,sh.flags&D3DLOCK_DISCARD,true);
     queueBufferUpload(o->geometry,sh,pointer(sh.guest+sh.offset));return true;
 }
-// Texture uploads (streamed world textures while driving): LockRect/UnlockRect of a whole level that was
-// never locked before (or is locked with DISCARD) no longer wait for the render thread. Lock hands out a
-// zeroed guest buffer (what the synchronous path returns for a fresh level); Unlock queues the bytes, and
-// the render thread stores them (DXT shadow + CPU decode for the Mali, which has no DXT) and uploads.
-// Each synchronous lock/unlock used to wait for the render thread to finish the whole queued frame: the
-// game thread spent 75-165 ms in them on frames that streamed 10-30 textures (NFSU2 HITCH lines, v14).
+// A fresh or discarded level can be filled without reading prior pixels.
 void prepareDecode(Cmd& c,fo2render::PixelTarget target,std::shared_ptr<CompressedTexture> compressed,bool threaded){
     const auto level=c.a[0];
     target.level=level;
@@ -750,7 +768,8 @@ void prepareDecode(Cmd& c,fo2render::PixelTarget target,std::shared_ptr<Compress
     c.obj2=job;
     if(threaded)decodePool.submit(job);
 }
-struct TexLock {uint32_t guest=0,size=0,pitch=0,rows=0,rowBytes=0;};
+// firstRow stores row + 1. Zero selects a complete level upload.
+struct TexLock {uint32_t guest=0,size=0,pitch=0,rows=0,rowBytes=0,firstRow=0,leftBytes=0;};
 std::unordered_map<uint64_t,TexLock> texLocks;
 std::unordered_set<uint64_t> texTouched;  // texture levels locked at least once: their contents matter
 void forgetTextureLocks(uint32_t address){
@@ -759,40 +778,92 @@ void forgetTextureLocks(uint32_t address){
         auto it=texLocks.find(key);if(it!=texLocks.end()){freeGuest(it->second.guest);texLocks.erase(it);}
     }
 }
-bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
+bool beginMipWrite(uint32_t handle,uint32_t level,uint32_t out,uint32_t rect,uint32_t flags) {
     static const bool off=[]{const char* e=std::getenv("NFSU2_ASYNC_TEX");return e&&e[0]=='0';}();
-    const uint32_t level=args[1];const uint64_t key=(uint64_t(args[0])<<32)|level;
-    if(method==19){
-        const uint32_t out=args[2],rect=args[3],flags=args[4];
-        Object* o=cachedObject(args[0]);if(!o||o->kind!=Kind::Texture||!o->pixels.storage||!out||level>=16)return false;
-        const bool fresh=texTouched.insert(key).second;
-        if(off||rect||(flags&D3DLOCK_READONLY)||(!fresh&&!(flags&D3DLOCK_DISCARD))||texLocks.count(key))return false;
-        TexLock L;CompressedTexture* ct=o->compressed.texture.get();
-        if(ct){if(level>=ct->levels||ct->faces!=1)return false;L.pitch=ct->pitch(level);L.rows=(ct->mipHeight(level)+3)/4;L.rowBytes=L.pitch;}
-        else{
-            D3DSURFACE_DESC d{};if(FAILED(backendDescribe({o->pixels.storage,0,level},&d)))return false;
-            if(d.Pool==D3DPOOL_DEFAULT||(d.Usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)))return false;
-            try{L.rowBytes=rowBytes(d.Format,d.Width);}catch(...){return false;}
-            L.rows=blockCompressed(d.Format)?(d.Height+3)/4:d.Height;L.pitch=(L.rowBytes+3)&~3u;
+    const auto key=lockKey(handle,level);
+    Object* o=cachedObject(handle);if(!o||o->kind!=Kind::Texture||!o->pixels.storage||!out||level>=16)return false;
+    const bool fresh=texTouched.insert(key).second;
+    if(off || (rect && (flags&D3DLOCK_DISCARD)) || (flags&D3DLOCK_READONLY) || texLocks.count(key))return false;
+    const bool preserve=rect || (!fresh && !(flags&D3DLOCK_DISCARD));
+    // Repeated plain writes need the previous pixels. Keep aliased views
+    // and compressed shadows on their ordered mapping path.
+    if (preserve && (o->children || o->compressed.texture)) return false;
+    TexLock L;CompressedTexture* ct=o->compressed.texture.get();
+    if(ct){if(level>=ct->levels||ct->faces!=1)return false;L.pitch=ct->pitch(level);L.rows=(ct->mipHeight(level)+3)/4;L.rowBytes=L.pitch;}
+    else{
+        D3DSURFACE_DESC d{};if(FAILED(backendDescribe({o->pixels.storage,0,level},&d)))return false;
+        if(d.Pool==D3DPOOL_DEFAULT||(d.Usage&(D3DUSAGE_RENDERTARGET|D3DUSAGE_DEPTHSTENCIL)))return false;
+        try{L.rowBytes=rowBytes(d.Format,d.Width);}catch(...){return false;}
+        L.rows=blockCompressed(d.Format)?(d.Height+3)/4:d.Height;L.pitch=(L.rowBytes+3)&~3u;
+        if (preserve && L.pitch!=L.rowBytes) return false;
+        if (rect) {
+            const auto& r=*static_cast<const RECT*>(pointer(rect));
+            if (blockCompressed(d.Format) || r.left<0 || r.right<=r.left || uint32_t(r.right)>d.Width ||
+                r.top<0 || r.bottom<=r.top || uint32_t(r.bottom)>d.Height) return false;
+            const auto unit=L.rowBytes/d.Width;
+            L.leftBytes=uint32_t(r.left)*unit;
+            L.rowBytes=uint32_t(r.right-r.left)*unit;
+            L.firstRow=uint32_t(r.top)+1;
+            L.rows=uint32_t(r.bottom-r.top);
         }
-        const uint64_t bytes=uint64_t(L.pitch)*L.rows;
-        if(!bytes||bytes>(8u<<20))return false;
-        L.size=uint32_t(bytes);
-        L.guest=allocateGuest(L.size);if(!L.guest)return false;std::memset(pointer(L.guest),0,L.size);
-        texLocks[key]=L;write(out,L.pitch);write(out+4,L.guest);*count=5;*result=D3D_OK;return true;
     }
-    auto it=texLocks.find(key);if(it==texLocks.end())return false;
-    TexLock L=it->second;texLocks.erase(it);
-    Object* o=cachedObject(args[0]);
-    if(o&&o->kind==Kind::Texture){
+    const uint64_t bytes=uint64_t(L.pitch)*L.rows;
+    if(!bytes||bytes>(8u<<20))return false;
+    L.size=uint32_t(bytes);
+    reclaimMips();
+    L.guest=allocateGuest(L.size);
+    if (!L.guest) return false;
+    if (preserve) {
+        const fo2render::PixelTarget target{o->pixels.storage,0,level};
+        bool ok=false;
+        runOnRenderThread([&]{
+            ok=L.firstRow ? target.storage->readRows(0,level,{L.firstRow-1,L.leftBytes,L.rowBytes,L.rows},
+                                                     pointer(L.guest),L.size,L.pitch)
+                          : target.read(pointer(L.guest),L.size,L.pitch);
+        });
+        if (!ok) {freeGuest(L.guest);return false;}
+        ++resourceStats.mipReads;
+    } else std::memset(pointer(L.guest),0,L.size);
+    texLocks[key]=L;write(out,L.pitch);write(out+4,L.guest);return true;
+}
+bool endMipWrite(uint32_t handle,uint32_t level) {
+    auto it=texLocks.find(lockKey(handle,level));
+    if(it==texLocks.end())return false;
+    const auto L=it->second;
+    texLocks.erase(it);
+    auto* o=cachedObject(handle);
+    if(o && o->kind==Kind::Texture){
         Cmd c{};c.op=OpTexUpload;
-        c.a[0]=level;c.a[1]=L.size;c.a[2]=L.pitch;c.a[3]=L.rows;c.a[4]=L.rowBytes;
-        c.p0=copyData(pointer(L.guest),L.size);
+        c.a[0]=level;c.a[1]=L.size;c.a[2]=L.pitch;c.a[3]=L.rows;c.a[4]=L.rowBytes;c.a[5]=L.firstRow;c.a[6]=L.leftBytes;
+        reclaimMips();
+        // Keep the guest heap bounded even if the consumer stalls.
+        const bool pin=L.size<=(8u<<20)-pendingMipBytes;
+        c.p0=pin ? pointer(L.guest) : copyData(pointer(L.guest),L.size);
         if(o->compressed.texture)prepareDecode(c,o->pixels,o->compressed.texture,decodePool.enabled());
         else c.obj=new fo2render::PixelTarget{o->pixels.storage,0,level};
         push(c);
+        if (pin) {
+            pendingMips.push_back({head.load(std::memory_order_relaxed),L.guest,L.size});
+            pendingMipBytes+=L.size;
+            ++resourceStats.pinnedMips;
+            resourceStats.pinnedBytes+=L.size;
+            return true;
+        }
+        ++resourceStats.copiedMips;
     }
-    freeGuest(L.guest);*count=2;*result=D3D_OK;return true;
+    freeGuest(L.guest);
+    return true;
+}
+bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
+    if (method==19) {
+        if (!beginMipWrite(args[0],args[1],args[2],args[3],args[4])) return false;
+        *count=5;
+    } else {
+        if (!endMipWrite(args[0],args[1])) return false;
+        *count=2;
+    }
+    *result=D3D_OK;
+    return true;
 }
 // ---- Surface locks without waiting (Alien Shooter 2: its HUD text textures, ~20-45 lock/unlock pairs a frame) ----
 // A plain texture level (not a render target, not DXT) gets a guest copy of its pixels, read once through the
@@ -1637,9 +1708,11 @@ void queuePresent(bool direct) {
             std::fprintf(stderr,"[FO2 STORAGE] textures=%u cubes=%u surfaces=%u programs=%u layouts=%u blocks=%u geometry=%u legacy=%u\n",
                          a.textures,a.cubes,a.surfaces,a.programs,a.layouts,a.blocks,a.geometry,a.legacy);
         }
-        std::fprintf(stderr,"[FO2 RESOURCES] buffers=%u textures=%u locks=%u unlocks=%u rects=%u uploads=%u slow=%u openRects=%zu groupWrites=%u\n",
+        std::fprintf(stderr,"[FO2 RESOURCES] buffers=%u textures=%u locks=%u unlocks=%u rects=%u uploads=%u slow=%u openRects=%zu groupWrites=%u mipBegins=%u mipEnds=%u orderedMaps=%u mipReads=%u pinnedMips=%u copiedMips=%u pinnedBytes=%llu\n",
                      resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
-                     resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites);
+                     resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites,
+                     resourceStats.mipBegins,resourceStats.mipEnds,resourceStats.orderedMaps,resourceStats.mipReads,resourceStats.pinnedMips,
+                     resourceStats.copiedMips,(unsigned long long)resourceStats.pinnedBytes);
         resourceStats={};
         std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u targetPairs=%u mipTargets=%u cubeTargets=%u levelCounts=%u extents=%u textureCopies=%u\n",
                      surfaceStats.queries,surfaceStats.levels,surfaceStats.locks,surfaceStats.copies,
@@ -1657,6 +1730,7 @@ void queuePresent(bool direct) {
     // At most one frame in flight: wait for the previous Present, then reuse its arena.
     // The wait releases the guest machine so the game's other threads (sound) can run meanwhile.
     d3d9BridgeWaitWithoutMachine([&]{nfsEmulatePace();waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
+    reclaimMips();
     arenaIndex^=1;arenas[arenaIndex].used=0;
     materialPages[arenaIndex].reset();
     groupPages[arenaIndex].reset();

@@ -51,6 +51,31 @@ def check_direct_uploads(text, storage):
                 for route, dst in uploads))
 
 
+def direct_mip_writes(text):
+    """Count complete windows across startup and play, including repeated writes."""
+    keys = ('mipBegins', 'mipEnds', 'orderedMaps', 'mipReads', 'pinnedMips',
+            'pinnedBytes', 'copiedMips', 'rects', 'uploads')
+    totals = dict.fromkeys(keys, 0)
+    rows = re.findall(r'\[FO2 RESOURCES\] ([^\n]*)', text)
+    for row in rows:
+        values = dict(re.findall(r'(\w+)=(\d+)', row))
+        if not all(key in values for key in keys):
+            return None
+        for key in keys:
+            totals[key] += int(values[key])
+    if not rows or values.get('openRects') != '0' or totals['rects'] or totals['uploads']:
+        return None
+    if not totals['mipBegins'] or totals['mipBegins'] != totals['mipEnds']:
+        return None
+    # The standard scenarios include repeated video writes. A regression
+    # to ordered mapping can still have balanced direct begin/end calls.
+    if totals['orderedMaps'] or totals['mipEnds'] != totals['pinnedMips'] + totals['copiedMips']:
+        return None
+    if not totals['pinnedMips'] or not totals['pinnedBytes'] or totals['mipReads'] > totals['mipEnds']:
+        return None
+    return totals
+
+
 def direct_texture_operations(text):
     """Include startup and frontend windows, where texture creation and copies occur."""
     keys = ('levelCounts', 'extents', 'textureCopies', 'queries', 'copies')
@@ -516,6 +541,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
               f"guest={loops['outcomes']['guest']} ranges={loops['ranges']} declined={loops['declined']}",
               flush=True)
     if audit_graphics == 'player' and (audit_loops or name == 'garage'):
+        writes = direct_mip_writes(text)
+        checks['direct mip writes'] = writes is not None
+        print(f'{name}: mip writes={writes}', flush=True)
         texture_ops = direct_texture_operations(text)
         checks['direct texture metadata and copies'] = texture_ops is not None
         print(f'{name}: texture operations={texture_ops}', flush=True)

@@ -738,3 +738,40 @@ CPU and Metal checks passed, including invalid descriptors, out-of-range
 mips and transfer readback. Compiled C fixtures exercised all four
 dimension call sites with hooks enabled, declined and disabled. Of 143
 tests, 142 passed and one lacked a real capture pair.
+
+## Stage 16.14 — full and partial texture writes
+
+The first Impact probe queued one full write and used ordered mappings for
+271 more. The intro movie updates 1024×576 pixels of a 1024×1024 texture.
+A full-width row path handled those writes but still left 73 ordered maps
+in one Rocket run with a 320×240 menu video. Rectangular uploads now honor
+both the guest pitch and the number of bytes actually written per row.
+
+The player audit sums complete 120-present windows, including startup.
+It checks matching begins and ends, no open spans at the final window,
+zero generic rectangle calls, zero ordered maps and evidence of pinned
+uploads. Reads count waits for prior pixels. A pinned upload can still
+require an ordered read before writing. Pinned bytes include row padding
+and measure cumulative payload size, not peak memory or bandwidth saved.
+
+| macOS scenario | Pinned writes | Prior reads | Ordered maps | Arena copies |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 137 | 135 | 0 | 0 |
+| Stunt | 272 | 271 | 0 | 0 |
+| Garage | 279 | 255 | 0 | 0 |
+| Impact | 272 | 271 | 0 | 0 |
+| Derby | 272 | 271 | 0 | 0 |
+
+Rocket and Stunt included pause and resume. Garage covered 1,691 frontend
+frames. Impact and Derby used cold caches and a 1,024-command FIFO.
+An intermediate Impact run reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+with 8,582 and 8,640 projection inputs. The final run matched all 8,640
+inputs per program without changing the coverage threshold.
+
+CPU memory and Metal checks passed. The Metal fixture holds the consumer
+back, checks that the original span is still live, then verifies readback
+after retirement. It also writes through row padding in a 2×2 rectangle
+inside a 4×4 mip and checks all surrounding pixels. Compiled C tests cover
+all six sites, including a declined call, error status, disabled hooks,
+graphics tracing and the tail return. Of 145 tests, 144 passed and one
+lacked a real capture pair.
