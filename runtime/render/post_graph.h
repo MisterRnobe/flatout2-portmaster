@@ -1,5 +1,5 @@
 #pragma once
-#include "frame_schedule.h"
+#include "transient_images.h"
 #include <tuple>
 
 namespace fo2render {
@@ -92,6 +92,7 @@ public:
     }
 
     const FramePlan& description() const { return plan; }
+    TransientImages transientImages() const { return {plan,schedule}; }
     Step step(FramePlan::Id id) const { return steps.at(id); }
     template<class Encode> void run(Encode&& encode) const {
         for (const auto& wave:schedule.waves)

@@ -27,10 +27,9 @@ bool prepareAA(id<MTLTexture> output) {
     auto w=output.width,h=output.height;
     if (!aaInput || aaInput.width!=w || aaInput.height!=h) {
         aaInput=postImage(w,h,output.pixelFormat);
-        aaEdges=postImage(w,h,MTLPixelFormatRG8Unorm);
         aaWeights=postImage(w,h,MTLPixelFormatRGBA8Unorm);
-        if (!aaInput || !aaEdges || !aaWeights) {
-            aaInput=aaEdges=aaWeights=nil;
+        if (!aaInput || !aaWeights) {
+            aaInput=aaWeights=nil;
             aaFailed=true;
             NSLog(@"Scene SMAA texture allocation failed");
             return false;

@@ -5,11 +5,14 @@ uint64_t meterFrame=0,meterPasses=0,bloomPasses=0;
 std::chrono::steady_clock::time_point meterTime{};
 bool postFailed=false;
 
-id<MTLTexture> postImage(NSUInteger w,NSUInteger h,MTLPixelFormat format) {
+MTLTextureDescriptor* postDescriptor(NSUInteger w,NSUInteger h,MTLPixelFormat format) {
     auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
     desc.storageMode=MTLStorageModePrivate;
     desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
-    return [device newTextureWithDescriptor:desc];
+    return desc;
+}
+id<MTLTexture> postImage(NSUInteger w,NSUInteger h,MTLPixelFormat format) {
+    return [device newTextureWithDescriptor:postDescriptor(w,h,format)];
 }
 id<MTLRenderPipelineState> postState(NSString* name,MTLPixelFormat format,id<MTLLibrary> custom=nil) {
     auto desc=[MTLRenderPipelineDescriptor new];
@@ -73,16 +76,9 @@ void meterScene() {
     ++meterPasses;
 }
 bool prepareBloom() {
-    if (postFailed) return false;
+    if (postFailed || !nativeLibrary) return false;
     auto format=MTLPixelFormatRGBA16Float;
     if (!extractState) extractState=postState(@"highlightsFS",format);
     if (!blurState) blurState=postState(@"blurFS",format);
-    if (!extractState || !blurState) return false;
-    auto w=(hdrLayer.width+3)/4,h=(hdrLayer.height+3)/4;
-    if (!highlights || !blurTemp || highlights.width!=w || highlights.height!=h) {
-        highlights=postImage(w,h,format);
-        blurTemp=postImage(w,h,format);
-        if (!highlights || !blurTemp) return false;
-    }
-    return true;
+    return extractState && blurState;
 }

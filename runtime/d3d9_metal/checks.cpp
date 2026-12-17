@@ -1507,14 +1507,15 @@ static void checkVehicleParts(Renderer& renderer) {
     std::puts("[Metal check] Native tires, windshield, driver and springs passed");
 }
 static void checkSceneAA(Renderer& renderer) {
-  for (unsigned mode=0;mode<6;mode++) {
-    unsigned w=mode==0 ? 1 : 41,h=mode==0 ? 1 : 27;
+  for (unsigned mode=0;mode<7;mode++) {
+    // At small sizes heap rounding can erase all savings and select standalone textures.
+    unsigned w=mode==0 ? 1 : mode==6 ? 960 : 41,h=mode==0 ? 1 : mode==6 ? 540 : 27;
     auto src=image(w,h),dst=image(w,h);
     auto& pixels=src->rgba[0];
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
       size_t i=(y*w+x)*4;
       bool bright=mode==1 ? y>=12 : mode==2 ? x==20 : mode==3 ? y>=5+x/3 :
-                  mode==4 ? x>=y+4 : mode==5 ? x==y+3 : true;
+                  mode==4 ? x>=y+4 : mode==5 ? x==y+3 : mode==6 ? x>y : true;
       pixels[i]=pixels[i+1]=pixels[i+2]=bright ? 255 : 0;
       pixels[i+3]=uint8_t(x*7+y);
     }
@@ -1568,7 +1569,6 @@ int checkMetalRenderer() {
     }
     std::puts("[Metal check] BC1/2/3 sampling and alpha passed");
   }
-  checkSceneAA(renderer);
   checkBlendedVehicles(renderer);
   checkVehiclePasses(renderer);
   checkOverlays(renderer);
@@ -1576,6 +1576,7 @@ int checkMetalRenderer() {
   checkGeometryVersions(renderer);
   checkSprites(renderer);
   checkUnlitScene(renderer);
+  checkSceneAA(renderer); // Bloom uses the scene library initialized by drawScene.
   checkOpaqueOrder(renderer);
   checkVehicleParts(renderer);
   Renderer().checkSceneMotion();

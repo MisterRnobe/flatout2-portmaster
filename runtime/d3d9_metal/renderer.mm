@@ -784,6 +784,7 @@ struct Renderer::Impl {
 #include "scene_post.inc"
 #include "scene_smaa.inc"
 #include "scene_taa.inc"
+#include "scene_transient.inc"
 #include "scene_resolve.inc"
 #include "scene_unified.inc"
 #include "scene_atmosphere.inc"
@@ -2046,10 +2047,44 @@ void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_
     if (input==output || input.width!=output.width || input.height!=output.height || !impl->prepareAA(output))
         throw error("Invalid SMAA fixture or pipeline");
     impl->endPass();
-    impl->begin();
-    impl->detectEdges(input);
-    impl->computeWeights();
-    impl->blendAA(input,output);
+    if (!impl->prepareBloom()) throw error("Bloom test pipeline");
+    auto& graph=impl->postGraphs.get(false,true,PostGraph::Route::Spatial,false);
+    std::vector<uint8_t> reference,glow;
+    for (bool reuse:{false,true}) {
+        impl->preparePostImages(graph,input,output,reuse);
+        auto first=impl->highlights,second=impl->blurTemp;
+        if (!first || !second || !impl->aaEdges) throw error("Post test textures");
+        impl->begin();
+        impl->postDraw(@"HDR highlights",impl->extractState,first,input,first.width,first.height);
+        impl->postDraw(@"HDR bloom X",impl->blurState,second,first,1,0);
+        impl->postDraw(@"HDR bloom Y",impl->blurState,first,second,0,1);
+        // Stand in for the final resolve read before the edge pass reuses storage.
+        size_t bytes=first.width*8,row=(bytes+255)&~size_t(255);
+        auto copy=[impl->device newBufferWithLength:row*first.height options:MTLResourceStorageModeShared];
+        if (!copy) throw error("Post test readback buffer");
+        auto blit=[impl->command blitCommandEncoder];
+        [blit copyFromTexture:first sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(first.width,first.height,1) toBuffer:copy destinationOffset:0
+            destinationBytesPerRow:row destinationBytesPerImage:row*first.height];
+        [blit endEncoding];
+        impl->detectEdges(input);
+        impl->computeWeights();
+        impl->blendAA(input,output);
+        impl->submit(true);
+        auto pixels=read(dst);
+        auto data=static_cast<const uint8_t*>(copy.contents);
+        if (!reuse) {
+            reference=pixels;
+            glow.assign(data,data+row*first.height);
+        } else {
+            if (reference!=pixels) throw error("Transient SMAA mismatch");
+            for (size_t y=0;y<first.height;++y)
+                if (std::memcmp(data+y*row,glow.data()+y*row,bytes)) throw error("Transient bloom mismatch");
+            if (impl->postHeap)
+                std::printf("[Metal check] Post heap %zu of %zu bytes, bloom and SMAA identical\n",
+                            size_t(impl->postHeap.size),impl->postSeparateBytes);
+        }
+    }
   }
 }
 Bytes Renderer::read(const std::shared_ptr<Image> &image) {

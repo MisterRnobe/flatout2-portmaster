@@ -72,14 +72,24 @@ void resolveLayer() {
         auto flag=std::getenv("FO2_SCENE_SMAA");
         return !flag || std::strcmp(flag,"0");
     }();
-    const bool aa=!preview && !fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
+    bool aa=!preview && !fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
     const bool metered=grade && adapt && !overrideExposure && prepareMeter();
-    const bool glow=grade && bloom && prepareBloom();
+    bool glow=grade && bloom && prepareBloom();
     using R=PostGraph::Route;
     using P=PostGraph::Step;
-    const auto route=preview ? R::Preview : fxActive ? (hasMotion ? R::Scale : R::Restore) :
-                     taa ? R::Temporal : aa ? R::Spatial : R::Direct;
-    const auto& graph=postGraphs.get(metered,glow,route,fxActive && fxFullMaterial && fxFullVehicle,motion);
+    auto selectGraph=[&]() -> const PostGraph& {
+        const auto route=preview ? R::Preview : fxActive ? (hasMotion ? R::Scale : R::Restore) :
+                         taa ? R::Temporal : aa ? R::Spatial : R::Direct;
+        return postGraphs.get(metered,glow,route,fxActive && fxFullMaterial && fxFullVehicle,motion);
+    };
+    const auto& requested=selectGraph();
+    preparePostImages(requested,glow ? hdrLayer : nil,aa ? hdrOutput : nil,reusePostImages);
+    const bool missing=(glow && (!highlights || !blurTemp)) || (aa && !aaEdges);
+    if (missing) {
+        if (!highlights || !blurTemp) glow=false;
+        if (!aaEdges) aa=false;
+    }
+    const auto& graph=missing ? selectGraph() : requested;
     auto target=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
 
     // Freeze the slot mapping before exposure and temporal history rotate.

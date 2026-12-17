@@ -734,3 +734,41 @@ or device measurements were taken. Metal checks passed with batching on,
 off and with SSR. The culled-slot fixture compares complete color readbacks.
 The velocity fixture checks selected samples and the actual draw count
 with shared geometry and a separate previous vertex slice.
+
+## 17.15 Transient post-processing storage
+
+`TransientImages` derives inclusive first and last waves from the verified
+schedule. All reads, attachment loads and writes of a logical image extend
+one interval across versions. Images used in the same wave cannot overlap.
+The backend submits a compatible subset with device-specific size and
+alignment requirements. Imported images, history, unused slots and buffers
+are rejected. Placement uses a largest-first search for free byte ranges.
+
+Metal opts in only the two quarter-resolution RGBA16Float bloom images and
+the full-resolution RG8Unorm SMAA edge map. The two bloom images coexist
+through the blur passes. Resolve consumes the final highlights before edge
+detection can overwrite their storage. Resolved color and weights remain
+available to the inspector. Motion vectors can outlive a resolve, and
+temporal histories persist across frames.
+
+The renderer caches a tracked private placement heap on Apple6 or Mac2
+and newer supported families. Heap-wide tracking orders accesses across
+encoders and command buffers. A resize or graph change rechecks the layout.
+Unsupported devices, unprofitable layouts, allocation failures and routes
+without the full set use independent textures. If independent allocation
+fails, the graph is selected again without the affected effect.
+Use `FO2_POST_HEAP_BASELINE=1` or `--post-heap-baseline` for a control.
+Pass inventory records heap allocations in `post_heaps` in passes.json.
+
+On M3 Pro at 960×540, standard Rocket, standard Stunt and SSR Stunt each
+created one 1,212,416-byte heap. The sum of Metal's separate requirements
+was 1,871,872 bytes. The difference is 644 KiB (35.2%) for these three
+images. Process memory and FPS were not measured.
+Derby TAA used no shared heap. All four passed over 4,380 traced race
+frames. The Metal fixture compared every bloom texel and final SMAA pixel
+against separate storage at 960×540, in both normal and SSR checks.
+The small fixtures also exercised the independent allocation path.
+
+The separate-storage Stunt control passed. Direct Rocket with a 1,024-entry
+FIFO passed on retry. Its first run registered reset input but no faded
+paint or driver. Neither direct run allocated a shared post heap.

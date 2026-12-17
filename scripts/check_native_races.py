@@ -221,7 +221,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
-             pass_inventory=None, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
+             pass_inventory=None, post_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
@@ -246,6 +246,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if post_heap_baseline:
+            env['FO2_POST_HEAP_BASELINE'] = '1'
         if pass_inventory:
             env['FO2_PASS_INVENTORY'] = '1'
             if pass_inventory == 'ssr':
@@ -700,6 +702,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
         inventory = summarize(trace, require_post=True, require_presentation=True, require_geometry=True)
+        heaps = [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', line))
+                 for line in re.findall(r'\[FO2 POST HEAP\] ([^\n]+)', text)]
+        inventory['post_heaps'] = heaps
+        checks['post heaps'] = (not heaps or (not post_heap_baseline and all(
+            0 < h['heap'] < h['separate'] and h['saved'] == h['separate'] - h['heap'] for h in heaps)))
+        print(f'{name}: post heaps={len(heaps)} last={heaps[-1:]}', flush=True)
         inventory['plan'] = verify_plans(trace, require_schedule=True)
         inventory['live'] = verify_live_graph(trace)
         geometry = inventory['geometry'] = verify_geometry_windows(trace)
@@ -770,6 +778,7 @@ def main():
     parser.add_argument('--stream-baseline', action='store_true', help='Disable cross-frame scene stream reuse')
     parser.add_argument('--index-baseline', action='store_true', help='Rebuild joined indices every frame')
     parser.add_argument('--static-baseline', action='store_true', help='Disable static index joining only')
+    parser.add_argument('--post-heap-baseline', action='store_true', help='Use separate bloom and SMAA textures')
     parser.add_argument('--sort-opaque', action='store_true', help='Group independent opaque track materials')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
     parser.add_argument('--cull-baseline', action='store_true', help='Disable transformed object and shadow receiver culling')
@@ -827,7 +836,7 @@ def main():
         folder = output / mode if matrix else output
         folder.mkdir(exist_ok=True)
         return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
-                        pass_inventory=mode, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
+                        pass_inventory=mode, post_heap_baseline=args.post_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, sort_opaque=args.sort_opaque, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,

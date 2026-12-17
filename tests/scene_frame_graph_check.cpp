@@ -115,7 +115,47 @@ static void checkLiveFrame() {
     assert(rejected);
 }
 
+static void checkPlacement() {
+    using namespace fo2render;
+    using G=PostGraph;
+    for (auto v:{G::Velocity::None,G::Velocity::Camera,G::Velocity::Objects}) {
+        G graph(true,true,G::Route::Spatial,false,v);
+        auto images=graph.transientImages();
+        auto shared=images.place({{G::Highlights,33,16},{G::Scratch,32,16},{G::EdgeMap,128,64}});
+        assert(shared.separate==193 && shared.bytes==128);
+        assert(shared.offsets.at(G::EdgeMap)==0);
+        assert(shared.offsets.at(G::Highlights)==0 && shared.offsets.at(G::Scratch)==48);
+        // Resolve reads the final version of Highlights while writing Resolved.
+        auto overlap=images.place({{G::Highlights,64,16},{G::Resolved,128,64}});
+        assert(overlap.bytes==192);
+        for (auto id:{G::HistoryIn,G::ExposureOut,G::Depth,G::Output,G::Scaled}) {
+            try { images.place({{id,8,1}}); assert(false); }
+            catch (const std::invalid_argument&) {}
+        }
+        try { images.place({{G::Highlights,8,1},{G::Highlights,8,1}}); assert(false); }
+        catch (const std::invalid_argument&) {}
+        try { images.place({{G::Scratch,SIZE_MAX,1},{G::Highlights,1,1}}); assert(false); }
+        catch (const std::overflow_error&) {}
+    }
+    FramePlan plan;
+    using L=FramePlan::Lifetime;
+    using K=FramePlan::Kind;
+    using O=FramePlan::Operation;
+    auto a=plan.resource(K::Image,L::Transient),b=plan.resource(K::Image,L::Transient);
+    auto c=plan.resource(K::Image,L::Transient),d=plan.resource(K::Buffer,L::Transient);
+    plan.append({"a",O::Render,false,{},{},{a}});
+    plan.append({"b",O::Render,false,{},{},{b,d}});
+    plan.append({"c",O::Render,false,{b},{},{c}});
+    plan.append({"load",O::Render,false,{c},{a},{a}});
+    TransientImages images(plan,FrameSchedule::build(plan));
+    auto all=images.place({{a,8,1},{b,8,1},{c,8,1}});
+    assert(all.bytes==24); // a and b start in one wave, a stays live until load.
+    try { images.place({{d,8,1}}); assert(false); }
+    catch (const std::invalid_argument&) {}
+}
+
 int main() {
+    checkPlacement();
     checkLiveFrame();
     checkGeometry();
     using namespace fo2render;
