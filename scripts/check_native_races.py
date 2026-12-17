@@ -695,6 +695,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
         (session / 'passes.json').write_text(json.dumps(inventory, indent=2) + '\n')
         phase = inventory['frontend' if name == 'garage' else 'race']
+        checks['upload ranges'] = bool(phase['page_ranges'].get('RAW') and
+                                       not any(phase['page_ranges'].get(k) for k in ('import', 'WAR', 'WAW')))
         checks['buffer inventory'] = check_buffers(phase, pass_inventory, name == 'garage')
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')
         print(f"{name}: {phase['frames']} traced frames, {len(phase['passes'])} pass types", flush=True)

@@ -86,8 +86,8 @@ void updateCube() {
         draw.params.camera=camera;
         draw.params.projection=fo2scene::cubeProjection;
         uint32_t flags=(draw.detail?1u:0u)|(draw.tree?2u:0u)|(draw.cutout?4u:0u);
-        inventory.bind(draw.vb.buffer,"vertex");
-        inventory.bind(draw.ib.buffer,"index");
+        inventory.bind(draw.vb.buffer,draw.vb.offset,"vertex");
+        inventory.bind(draw.ib.buffer,draw.ib.offset,"index",size_t(draw.count)*2);
         [e setVertexBuffer:draw.vb.buffer offset:draw.vb.offset atIndex:0];
         inventory.constants();
         [e setVertexBytes:&draw.params length:sizeof(draw.params) atIndex:1];

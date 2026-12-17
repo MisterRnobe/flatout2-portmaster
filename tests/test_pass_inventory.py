@@ -100,3 +100,17 @@ class PassInventoryTest(unittest.TestCase):
                     line.replace('cpu-upload|||3,|', 'cpu-upload||||')):
             with self.assertRaises(ValueError):
                 summarize([bad])
+
+    def test_disjoint_uploads_and_later_cached_read(self):
+        line = ('[FO2 PASS INVENTORY] frame=1 race=1 count=5 '
+                'cpu-upload|||3,|;draw||||vertex,|3,|W1:3,;'
+                'cpu-upload|||4,|;hdr||||constant,|4,|W1:4,;'
+                'motion||||previous,|3,4,|R1:3:4,')
+        report = summarize([line])['race']
+        self.assertEqual(report['whole_pages'], {'RAW': 3, 'WAW': 1, 'WAR': 1})
+        self.assertEqual(report['page_ranges'], {'RAW': 4})
+        for bad in (line.replace('R1:3:4', 'R2:3:4'), line.replace('W1:3', 'W1:4'),
+                    line.replace('W1:4', 'X1:4'), line.replace('R1:3:4', 'R1:3:3'),
+                    line.replace('cpu-upload|||4,|;', '').replace('count=5', 'count=4')):
+            with self.assertRaises(ValueError):
+                summarize([bad])

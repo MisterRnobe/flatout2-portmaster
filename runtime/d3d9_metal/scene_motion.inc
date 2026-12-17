@@ -113,12 +113,12 @@ void finishMotion() {
         [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
         for (auto& draw:moving) {
             if (draw.params.attributes && history.now.at(draw.key).ambiguous) draw.params.attributes=0;
-            inventory.bind(draw.vb.buffer,"vertex");
-            inventory.bind(draw.ib.buffer,"index");
+            inventory.bind(draw.vb.buffer,draw.vb.offset,"vertex");
+            inventory.bind(draw.ib.buffer,draw.ib.offset,"index",size_t(draw.count)*2);
             [e setVertexBuffer:draw.vb.buffer offset:draw.vb.offset atIndex:0];
             inventory.constants();
             [e setVertexBytes:&draw.params length:sizeof(draw.params) atIndex:1];
-            inventory.bind(draw.old.buffer,"previous");
+            inventory.bind(draw.old.buffer,draw.old.offset,"previous");
             [e setVertexBuffer:draw.old.buffer offset:draw.old.offset atIndex:2];
             inventory.constants();
             [e setVertexBytes:draw.previous.data() length:64 atIndex:3];

@@ -16,6 +16,7 @@ class Pass:
     writes: set
     tags: list
     buffers: set = field(default_factory=set)
+    pages: dict = field(default_factory=dict)
 
 
 def frames(lines):
@@ -30,17 +31,31 @@ def frames(lines):
         events = []
         for record in data.split(';') if data else ():
             name, samples, loads, writes, tags, *extra = record.split('|')
-            if len(extra) > 1:
+            if len(extra) > 2:
                 raise ValueError('Malformed pass buffer list')
             buffers = set(map(int, filter(None, extra[0].split(',')))) if extra else set()
             resources = [set(map(int, filter(None, field.split(',')))) for field in (samples, loads, writes)]
-            events.append(Pass(name, *resources, list(filter(None, tags.split(','))), buffers))
+            pages = {}
+            if len(extra) == 2:
+                for item in filter(None, extra[1].split(',')):
+                    page, *ids = map(int, item[1:].split(':'))
+                    if (item[0] not in 'RW' or page <= 0 or page in pages or not ids or
+                            len(set(ids)) != len(ids) or not buffers.issuperset(ids)):
+                        raise ValueError(f'Invalid upload page at frame {frame}')
+                    pages[page] = (item[0] == 'W', ids)
+            events.append(Pass(name, *resources, list(filter(None, tags.split(','))), buffers, pages))
         if len(events) != int(count):
             raise ValueError(f'Incomplete pass inventory at frame {frame}')
         # Buffers and images occupy the same ID space, but each ID has
         # exactly one kind for the entire frame.
         images, storage = set(), set()
+        owners = {}
         for index, event in enumerate(events):
+            for page, (_, ids) in event.pages.items():
+                for resource in ids:
+                    published = index and events[index-1].name == 'cpu-upload' and resource in events[index-1].writes
+                    if (resource not in owners) != bool(published) or owners.setdefault(resource, page) != page:
+                        raise ValueError(f'Invalid range publication at frame {frame}')
             images.update(event.samples, event.loads)
             storage.update(event.buffers)
             if event.name == 'cpu-upload':
@@ -173,13 +188,38 @@ def verify_plans(lines, require_schedule=False):
     return result
 
 
+def page_comparison(events):
+    """Replay the 17.5 dirty bit on the same binds, including delayed consumption."""
+    readers = Counter()
+    baseline, ranges = Counter(), Counter()
+    owners = set()
+    for event in events:
+        for page, (copied, ids) in event.pages.items():
+            if copied:
+                if page in readers:
+                    baseline['WAW'] += 1
+                    baseline['WAR'] += readers[page]
+                readers[page] = 0
+            baseline['RAW' if page in readers else 'import'] += 1
+            readers[page] += 1
+            owners.update(ids)
+    for kind, src, _, key in dependencies(events):
+        if key in owners:
+            ranges['import' if src == -1 else kind] += 1
+    return baseline, ranges
+
+
 def summarize(lines):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
-                         imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter())
+                         imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter(),
+                         whole_pages=Counter(), page_ranges=Counter())
               for name in ('frontend', 'race')}
     for _, phase, events in frames(lines):
         report = phases[phase]
         report['frames'] += 1
+        baseline, ranges = page_comparison(events)
+        report['whole_pages'].update(baseline)
+        report['page_ranges'].update(ranges)
         report['orders'][' > '.join(p.name for p in events)] += 1
         for event in events:
             report['passes'][event.name] += 1

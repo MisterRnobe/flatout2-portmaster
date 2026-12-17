@@ -1,3 +1,4 @@
+#include "../runtime/render/upload_page_ranges.h"
 #include "../runtime/render/frame_schedule.h"
 #include "../runtime/render/pass_declarations.h"
 #include <cassert>
@@ -170,4 +171,46 @@ int main() {
     uploadSchedule.verify(streamed);
     Schedule uploadOrder{{{0},{1,2},{3},{4}}};
     assert(uploadSchedule.waves==uploadOrder.waves);
+
+    // Disjoint uploads on one page can both run before either draw.
+    fo2render::UploadPageRanges blocks;
+    blocks.append(0,128,1024);
+    blocks.append(256,256,1024);
+    blocks.append(512,32,1024);
+    Declarations split;
+    auto left=split.buffer(Life::Transient);
+    auto right=split.buffer(Life::Transient);
+    blocks.lookup(0,128)=left;
+    blocks.lookup(256)=right;
+    assert(blocks.lookup(64,64)==left && blocks.lookup(511)==right);
+    assert(blocks.lookup(512)==0);
+    split.begin({"geometry"},true);
+    split.input(blocks.lookup(0));
+    split.upload({left});
+    split.begin({"constants"},true);
+    split.input(blocks.lookup(256));
+    split.upload({right});
+    split.begin({"motion"},true);
+    split.input(blocks.lookup(32,64));
+    const auto& disjoint=split.seal();
+    Schedule splitOrder{{{0,2},{1,3,4}}};
+    assert(Schedule::build(disjoint).waves==splitOrder.waves);
+    splitOrder.verify(disjoint);
+    assert(disjoint.edges().size()==3);
+    auto invalidBinding=[&](size_t offset,size_t length) {
+        try { blocks.lookup(offset,length); assert(false); }
+        catch (const std::out_of_range&) {}
+    };
+    invalidBinding(128,1);
+    invalidBinding(511,2);
+    invalidBinding(512,0);
+    invalidBinding(512,size_t(-1));
+    try { blocks.append(513,5,1024); assert(false); }
+    catch (const std::logic_error&) {}
+    try { blocks.append(768,size_t(-1),1024); assert(false); }
+    catch (const std::invalid_argument&) {}
+    blocks={};
+    invalidBinding(0,1);
+    blocks.append(0,128,1024);
+    assert(blocks.lookup(0)==0);
 }

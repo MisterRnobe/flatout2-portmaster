@@ -6,12 +6,17 @@ struct PassInventory {
         return value && !std::strcmp(value,"1");
     }();
     using Operation=FramePlan::Operation;
+    struct PageUse {
+        bool copied=false;
+        std::set<unsigned> resources;
+    };
     struct Event {
         Operation operation;
         std::string name;
         std::set<unsigned> samples,loads,writes;
         std::set<std::string> tags;
         std::set<unsigned> bufferReads;
+        std::map<unsigned,PageUse> pages;
     };
     std::vector<Event> events;
     PassDeclarations declarations;
@@ -28,23 +33,61 @@ struct PassInventory {
         if (inserted) it->second=declarations.image(life);
         return it->second;
     }
-    // Whole-buffer versions conservatively join disjoint slices of an
-    // upload page. Newly copied storage is published on first consumption.
-    struct BufferState { unsigned resource=0; bool dirty=false; };
+    struct BufferState {
+        unsigned resource=0,page=0;
+        bool dirty=false;
+        UploadPageRanges ranges;
+    };
+    unsigned pageCount=0;
     std::unordered_map<const void*,BufferState> buffers;
     std::set<unsigned> uploads;
     unsigned inlineBlock=0;
+    void checkout(id<MTLBuffer> buffer) {
+        auto& state=buffers[(__bridge const void*)buffer];
+        // A pooled page can return within this frame after a wait. The
+        // barrier orders both lifetimes. Keep its ID for the 17.5 comparison.
+        if (!state.page) state.page=++pageCount;
+        state.ranges={};
+        state.resource=0;
+    }
+    void copiedRange(id<MTLBuffer> buffer,size_t offset,size_t size) {
+        if (!enabled) return;
+        auto& state=buffers.at((__bridge const void*)buffer);
+        state.ranges.append(offset,size,buffer.length);
+        state.dirty=true;
+    }
     void copied(id<MTLBuffer> buffer) {
-        if (enabled && buffer) buffers[(__bridge const void*)buffer].dirty=true;
+        if (!enabled || !buffer) return;
+        auto& state=buffers[(__bridge const void*)buffer];
+        if (state.page) state={}; // new allocation at a recycled address
+        state.dirty=true;
     }
     void consume(unsigned resource,const char* role) {
         declarations.input(resource);
         events.back().bufferReads.insert(resource);
         tag(role);
     }
-    void bind(id<MTLBuffer> buffer,const char* role) {
+    void bind(id<MTLBuffer> buffer,size_t offset,const char* role,size_t length=1) {
         if (!enabled || !buffer) return;
         auto& state=buffers[(__bridge const void*)buffer];
+        if (state.page) {
+            auto& use=events.back().pages[state.page];
+            use.copied|=state.dirty;
+            state.dirty=false;
+            auto& resource=state.ranges.lookup(offset,length);
+            if (!resource) {
+                // Immutable slices first consumed together have the same
+                // producer. Share its graph ID to keep the trace compact.
+                if (!state.resource || !uploads.count(state.resource)) {
+                    state.resource=declarations.buffer(Life::Transient);
+                    uploads.insert(state.resource);
+                }
+                resource=state.resource;
+            }
+            use.resources.insert(resource);
+            consume(resource,role);
+            return;
+        }
         if (!state.resource) state.resource=declarations.buffer(state.dirty ? Life::Transient : Life::Imported);
         if (state.dirty) {
             uploads.insert(state.resource);
@@ -62,7 +105,7 @@ struct PassInventory {
     void publish() {
         if (uploads.empty()) return;
         declarations.upload(uploads);
-        Event upload{Operation::Upload,"cpu-upload",{},{},{},{},{}};
+        Event upload{Operation::Upload,"cpu-upload",{},{},{},{},{},{}};
         upload.writes.swap(uploads);
         events.insert(events.end()-1,std::move(upload));
         inlineBlock=0;
@@ -138,6 +181,15 @@ struct PassInventory {
                 row+='|';
                 for (auto id:event.bufferReads) { row+=std::to_string(id); row+=','; }
                 event.samples.insert(event.bufferReads.begin(),event.bufferReads.end());
+                if (!event.pages.empty()) {
+                    row+='|';
+                    for (const auto& [page,use]:event.pages) {
+                        row+=use.copied ? 'W' : 'R';
+                        row+=std::to_string(page);
+                        for (auto id:use.resources) row+=":"+std::to_string(id);
+                        row+=',';
+                    }
+                }
             }
         }
         const auto& graph=declarations.seal();
@@ -175,6 +227,7 @@ struct PassInventory {
         declarations={};
         events.clear();
         buffers.clear();
+        pageCount=0;
         ids.clear();
     }
 };

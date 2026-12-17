@@ -306,3 +306,49 @@ measure logical accesses, independent of byte size and GPU time.
 
 The memory and Metal checks passed. The C++ graph fixture passed ASan
 and UBSan. Of 155 tests, 154 passed and one lacked a real capture pair.
+
+## Stage 17.6 — upload page ranges
+
+[UploadPageRanges](../runtime/render/upload_page_ranges.h) indexes the
+actual copied bytes of each append-only allocation. Bindings inside a
+cached copy resolve to the original allocation. Alignment gaps, zero
+lengths, overlapping uploads and out-of-bounds intervals are rejected.
+For index buffers the check covers the requested index span. Vertex and
+constant bindings identify their containing allocation by offset. This
+does not validate the full byte span fetched by the shader.
+
+Immutable allocations on one page first consumed in the same pass share
+one producer and one graph resource. Other allocations can be read later
+without depending on unrelated writes into the same page. Pool checkout
+resets that page's allocation table. Existing command submission barriers
+and completion handlers still govern storage reuse. Standalone buffers
+retain whole-buffer tracking. Inline constants retain pass-local IDs.
+
+The optional seventh trace field lists physical pages and their logical
+resources. For example, W1:3:4 records a bind of page 1 with a pending
+copy and reads of resources 3 and 4. R1:3 denotes reuse with no pending
+copy. The analyzer replays the prior whole-page dirty bit on the same
+bindings. Each range must have one physical owner and be published once
+at first consumption. The race harness requires a real upload dependency
+and rejects uninitialized reads or overwrites of these immutable ranges.
+
+Four parallel, muted macOS captures passed strict verification without
+partial tails. Both columns of page dependencies include the frontend.
+The comparison covers upload pages only.
+
+| Case | Frames | Whole-page edges | Range edges |
+| --- | ---: | ---: | ---: |
+| Rocket standard | 1,824 | 61,819 | 24,220 |
+| Stunt standard | 1,452 | 30,849 | 14,141 |
+| Stunt SSR | 1,447 | 146,912 | 53,886 |
+| Derby TAA | 1,449 | 53,839 | 24,520 |
+| Total | 6,172 | 293,419 | 116,767 |
+
+The old model produced 90,497 WAR and 89,447 WAW edges. These disappear
+for immutable ranges. RAW edges increased from 113,475 to 116,767 because
+one pass may read several independently published groups on a page. The
+full graph matched 2,302,918 edges across 6,172 frames including 4,455
+race frames. Live execution order is unchanged.
+
+Memory and Metal checks passed. The standalone graph fixture passed ASan
+and UBSan. Of 156 tests, 155 passed and one lacked a real capture pair.
