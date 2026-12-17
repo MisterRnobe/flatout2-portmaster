@@ -523,15 +523,19 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
+    if native_queues or mirror_nodes:
+        from scene_producer_audit import check_visibility
     if native_queues:
         from scene_producer_audit import producer_samples, check_producer
         samples = producer_samples(text)
+        checks["native visibility"] = check_visibility(text, samples, True)
         checks['native producer'] = check_producer(samples, name) and '[FO2 NODES]' not in text
         if samples:
             print(f'{name}: native producer {samples[-1]}', flush=True)
     elif mirror_nodes:
         from scene_producer_audit import check_instances, check_selection, node_samples, selection_samples
         rows = node_samples(text)
+        checks["visibility comparison"] = check_visibility(text, rows, False)
         track = selection_samples(text)
         checks['track selection'] = bool(track) and len(track) == len(rows) and all(
             check_selection(sample, nodes) for sample, nodes in zip(track, rows))

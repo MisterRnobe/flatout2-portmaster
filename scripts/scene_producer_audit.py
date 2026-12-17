@@ -18,6 +18,24 @@ def producer_samples(text):
             for line in text.splitlines() if '[FO2 PRODUCER]' in line]
 
 
+def check_visibility(text, samples, native):
+    fields = {'views', 'native', 'compared', 'invalid', 'mismatches', 'static', 'moving', 'visited', 'masked'}
+    rows = [{k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            for line in text.splitlines() if '[FO2 VISIBILITY]' in line]
+    if not rows or len(rows) != len(samples):
+        return False
+    previous = {}
+    for row, queue in zip(rows, samples):
+        if (not fields <= row.keys() or row['invalid'] or row['mismatches'] or
+                row['views'] != queue['views'] or row['views'] != previous.get('views', 0) + 120 or
+                row['native'] != (row['views'] if native else 0) or
+                row['compared'] != (0 if native else row['views']) or
+                any(row[k] < previous.get(k, 0) for k in fields)):
+            return False
+        previous = row
+    return all(previous[k] for k in ('static', 'moving', 'visited'))
+
+
 def check_producer(samples, case):
     writers = ('nodes', 'surfaces', 'instances', 'trees', 'projectors')
     trees = tuple(f'slot{i}' for i in range(10, 17))

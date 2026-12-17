@@ -67,7 +67,7 @@ if reuse_guest:
     # Observer changes must also reach incremental builds.
     refreshed_units=list(refreshed_units)
     for unit in guest_sources:
-        if unit.stem in ('recomp_0010','recomp_0020','recomp_0021','recomp_0023') and unit not in refreshed_units:
+        if unit.stem in ('recomp_0010','recomp_0020','recomp_0021','recomp_0022','recomp_0023') and unit not in refreshed_units:
             refreshed_units.append(unit)
     # Recompile refreshed hooks and reuse the other guest objects.
     guest_objects=[guestobj/(p.stem+'.o') for p in guest_sources if p not in refreshed_units]
@@ -105,7 +105,7 @@ def compile_unit(unit):
         flags=flags+['-DFO2_STATE_HOOKS=1']
     if src.parent==gen and src.stem in ('recomp_0023','recomp_0024'):
         flags=flags+['-DFO2_SPRITE_BATCHES=1']
-    if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0023'):
+    if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0022','recomp_0023'):
         flags=flags+['-DFO2_RT_SCENE_OBSERVER=1']
     deps=[src,Path(__file__),rt/'guest/arm64_guest.h',rt/'guest/graphics_descriptor.h',rt/'host/macos_compat.h',*list((out/'include').glob('*.h')),*list(gen.glob('*.h'))]
     # Host headers change often during porting; generated sources are stable between lifts.

@@ -1255,6 +1255,42 @@ WRITER_SITES = (
 )
 
 
+def visibility_hooks(source):
+    # Keep plane construction, sector selection and the moving index refresh.
+    fixed = """    RECOMP_CALL(sub_0058B060); /* 0x0058B047: call 0x58b060 */
+    RECOMP_FLAGS_IN();"""
+    moving = """    RECOMP_CALL(sub_0059E240); /* 0x0058B849: call 0x59e240 */
+    RECOMP_FLAGS_IN();"""
+    finish = """    RECOMP_CALL(sub_0058B830); /* 0x0058B051: call 0x58b830 */
+    RECOMP_FLAGS_IN();"""
+    for anchor, replacement in (
+        (fixed, """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_visibility_fixed(uint32_t, uint32_t);
+    if (fo2_mirror_nodes && fo2_visibility_fixed(edi, esi)) {
+        esp += 4; /* callee pops world */
+    } else
+#endif
+    {
+""" + fixed + """
+    }"""),
+        (moving, moving + """
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_visibility_moving(uint32_t, uint32_t);
+    if (fo2_mirror_nodes && fo2_visibility_moving(esi, MEM32(esp + 0x3024))) goto L_0058BACF;
+#endif"""),
+        (finish, finish + """
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern void fo2_visibility_finish(void);
+    if (fo2_mirror_nodes) fo2_visibility_finish();
+#endif"""),
+    ):
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected visibility site {anchor}')
+        if replacement not in source:
+            source = source.replace(anchor, replacement)
+    return source
+
+
 def primary_writers(source):
     for pc, offset, operand, projection in WRITER_SITES:
         call = f'    RECOMP_ICALL_LW(0, FO2_SLOT(eax,{offset})); /* 0x{pc}: call dword ptr [{operand}] */'
@@ -1317,6 +1353,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         updated = unhooked.replace(instruction, hook + instruction)
     if path.name == 'recomp_0020.c':
         updated = tree_limits(tree_records(updated))
+    if path.name == 'recomp_0022.c':
+        updated = visibility_hooks(updated)
     if path.name == 'recomp_0021.c':
         updated = model_windows(updated)
     if path.name == 'recomp_0023.c':

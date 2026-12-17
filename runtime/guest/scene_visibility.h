@@ -1,0 +1,84 @@
+#pragma once
+#include "../scene/view_traversal.h"
+#include <cstdio>
+#include <cstring>
+
+namespace fo2guest {
+struct SceneVisibility {
+    using Tree=fo2scene::ViewTraversal;
+    static_assert(sizeof(Tree::Pair)==8 && sizeof(Tree::Branch)==32 && sizeof(Tree::Surface)==32 &&
+                  sizeof(Tree::Cell)==32 && sizeof(Tree::Sphere)==36);
+    using Read=bool (*)(uint32_t,void*,size_t);
+    Tree tree;
+    Read read=nullptr;
+    uint32_t descriptor=0,world=0,begin=0,bits=0,bitCount=0;
+    size_t split=0;
+    bool active=false,owned=false,published=false;
+    unsigned views=0,native=0,compared=0,invalid=0,mismatches=0;
+    unsigned long long fixedCount=0,movingCount=0,visited=0,masked=0;
+
+    bool branch(uint32_t a,Tree::Branch& b) { return read(a,&b,sizeof b); }
+    bool cell(uint32_t a,Tree::Cell& c) { return read(a,&c,sizeof c); }
+    bool sphere(uint32_t a,Tree::Sphere& s) { return read(a,&s,sizeof s); }
+    bool surface(uint32_t a,Tree::Surface& s,bool& enabled) {
+        uint8_t byte;
+        if (!read(a,&s,sizeof s) || !bits || s.bit>=bitCount || s.bit/8>UINT32_MAX-bits ||
+            !read(bits+s.bit/8,&byte,1)) return false;
+        enabled=(byte>>(s.bit%8))&1;
+        return true;
+    }
+
+    bool start(Read reader,uint32_t scene,uint32_t output,bool own) {
+        read=reader;
+        world=scene;
+        descriptor=output;
+        owned=own;
+        ++views;
+        uint32_t range[3],root;
+        if (!world || world>UINT32_MAX-0x177 || !read(descriptor,range,sizeof range) ||
+            !range[1] || range[0]!=range[1] || range[2]<=range[1] || range[2]-range[1]>65536 ||
+            !read(world+0x70,&tree.planes,sizeof tree.planes) ||
+            !read(world+0xd0,&tree.absolute,sizeof tree.absolute) ||
+            !read(world+0x15c,&root,4) || !read(world+0x170,&bits,4) ||
+            !read(world+0x174,&bitCount,4)) return false;
+        begin=range[1];
+        tree.capacity=(range[2]-begin)/sizeof(Tree::Pair);
+        if (!tree.fixed(*this,root)) return false;
+        split=tree.visible.size();
+        return true;
+    }
+    bool updated(uint32_t scene,uint32_t scaleBits) {
+        float scale;
+        std::memcpy(&scale,&scaleBits,4);
+        uint32_t root;
+        if (scene!=world || !read(world+0x28,&root,4) || !tree.moving(*this,root,scale)) return false;
+        fixedCount+=split;
+        movingCount+=tree.visible.size()-split;
+        visited+=tree.nodes;
+        masked+=tree.masked;
+        return true;
+    }
+    bool compare() {
+        uint32_t end;
+        if (!read(descriptor,&end,4) || end<begin || (end-begin)%8 || (end-begin)/8>tree.capacity) return false;
+        ++compared;
+        size_t count=(end-begin)/8;
+        for (size_t i=0;i<count || i<tree.visible.size();++i) {
+            Tree::Pair actual{};
+            if (i<count && !read(begin+8*i,&actual,8)) return false;
+            auto expected=i<tree.visible.size()?tree.visible[i]:Tree::Pair{};
+            if (i>=count || i>=tree.visible.size() || actual.object!=expected.object || actual.mask!=expected.mask) {
+                if (++mismatches==1)
+                    std::fprintf(stderr,"[FO2 VIEW DIFF] view=%u index=%zu split=%zu expected=%x/%x actual=%x/%x count=%zu/%zu\n",
+                        views,i,split,expected.object,expected.mask,actual.object,actual.mask,tree.visible.size(),count);
+                break;
+            }
+        }
+        return true;
+    }
+    void report() const {
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu\n",
+            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked);
+    }
+};
+}

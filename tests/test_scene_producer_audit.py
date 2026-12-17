@@ -7,6 +7,18 @@ from scene_producer_audit import check_instances, check_selection, node_samples,
 
 
 class ProducerAuditTest(unittest.TestCase):
+    def test_visibility_coverage(self):
+        from scene_producer_audit import check_visibility
+        row = '[FO2 VISIBILITY] views=120 native=0 compared=120 invalid=0 mismatches=0 static=10 moving=2 visited=30 masked=0'
+        samples = [dict(views=120)]
+        self.assertTrue(check_visibility(row, samples, False))
+        self.assertFalse(check_visibility(row, samples, True))
+        self.assertTrue(check_visibility(row.replace('native=0 compared=120', 'native=120 compared=0'), samples, True))
+        for bad in ('', row.replace('mismatches=0', 'mismatches=1'), row.replace('compared=120', 'compared=119')):
+            self.assertFalse(check_visibility(bad, samples, False))
+        self.assertFalse(check_visibility(row, samples * 2, False))
+
+
     def test_writer_tracks_base_and_increment_across_duplicate_instructions(self):
         source = b"""void sub_005538E0(void) {
 /* 0x005539FB: mov ebx, dword ptr [eax + 4] */

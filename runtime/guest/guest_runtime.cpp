@@ -22,6 +22,7 @@
 #include "offcamera_car_scene.h"
 #include "scene_shadows.h"
 #include "track_audit.h"
+#include "scene_visibility.h"
 #include "material_group.h"
 #include "group_geometry.h"
 #include "driver_palette.h"

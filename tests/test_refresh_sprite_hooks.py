@@ -17,6 +17,23 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_visibility_hooks(self):
+        from refresh_guest_hooks import visibility_hooks
+        calls = """    RECOMP_CALL(sub_0058B060); /* 0x0058B047: call 0x58b060 */
+    RECOMP_FLAGS_IN();
+    RECOMP_CALL(sub_0058B830); /* 0x0058B051: call 0x58b830 */
+    RECOMP_FLAGS_IN();
+    RECOMP_CALL(sub_0059E240); /* 0x0058B849: call 0x59e240 */
+    RECOMP_FLAGS_IN();"""
+        patched = visibility_hooks(calls)
+        self.assertEqual(patched, visibility_hooks(patched))
+        self.assertLess(patched.index('sub_0059E240'), patched.index('fo2_visibility_moving'))
+        self.assertIn('goto L_0058BACF', patched)
+        for invalid in (calls + calls, calls.replace('0058B047', '0058B048')):
+            with self.assertRaises(ValueError):
+                visibility_hooks(invalid)
+
+
     def test_primary_writer_dispatch_preserves_control_path(self):
         from refresh_guest_hooks import primary_writers, tree_limits, TREE_ENDS
         original = """    RECOMP_ICALL_LW(0, FO2_SLOT(eax,0x4)); /* 0x004CA26A: call dword ptr [eax + 4] */

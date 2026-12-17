@@ -559,3 +559,34 @@ the game writers in 4,200 views across the same four scenarios. All
 matched within that run. Start timing and vehicle motion vary between
 runs. Stunt also passed with `--native-queues --pause`, opening the pause
 menu at frame 1,122 and resuming at 1,212.
+
+## Stage 18.11 — visibility for the primary race camera
+
+The [scene traversal](../runtime/scene/view_traversal.h) walks the static
+binary tree in child order and filters surfaces with the current sector
+bitset. The dynamic pass walks the four-way tree, tests bounding spheres
+and applies the projected size cutoff. Both carry the remaining frustum
+plane bits down the tree. Each result contains an object and its clip mask.
+
+The [guest adapter](../runtime/guest/scene_visibility.h) reads the planes
+and sector mask after 0058AEA0 and starts the dynamic pass after 0059E240
+refreshes the index. Camera setup, sector selection and index maintenance
+remain in the game. With `--native-queues`, the main race view skips
+0058B060 and the traversal body of 0058B830. It publishes the combined
+list once for the original object flag callbacks before queue production.
+Secondary cameras and split screens keep their existing paths.
+
+With `--primary-queues`, the game builds its own list. Before dispatch,
+the adapter compares length, order, object identities and clip masks for
+every view. The race checker requires a visibility sample for each group
+of 120 reported primary views, with separate counts for native publication
+and comparison. A native run has no reference list.
+
+Across Rocket, Stunt, Impact and Derby on macOS, the comparison run
+matched 3,440,379 ordered pairs in 4,080 views. A separate native run
+published 3,775,064 pairs in 4,080 views with zero invalid traversals.
+Timing differs between runs. Both garage checks passed. Impact reproduced
+[R7](renderer-defects.md#r7--impact-projection-input-count) in the parallel
+native run. Its two programs received and emitted 7,609 and 7,642 records
+in 960 views. An isolated repeat passed all checks across 1,080 views
+with the same thresholds.

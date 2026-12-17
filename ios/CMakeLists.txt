@@ -72,7 +72,7 @@ target_compile_options(fo2_guest PRIVATE -O2 -fno-strict-aliasing -ffp-contract=
     -fvisibility=hidden -include "${RT}/guest/arm64_guest.h")
 foreach(SOURCE IN LISTS GUEST)
   get_filename_component(NAME "${SOURCE}" NAME)
-  if(NAME STREQUAL "recomp_0010.c" OR NAME STREQUAL "recomp_0020.c" OR NAME STREQUAL "recomp_0023.c")
+  if(NAME STREQUAL "recomp_0010.c" OR NAME STREQUAL "recomp_0020.c" OR NAME STREQUAL "recomp_0022.c" OR NAME STREQUAL "recomp_0023.c")
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS "NFS_X87_LW;FO2_RT_SCENE_OBSERVER=1")
   else()
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_X87_LW)
