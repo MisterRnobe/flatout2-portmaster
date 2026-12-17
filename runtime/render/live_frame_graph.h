@@ -1,38 +1,62 @@
 #pragma once
-#include "frame_schedule.h"
+#include "frame_timeline.h"
+#include <functional>
 
 namespace fo2render {
-// Encoder scopes arrive incrementally. A sealed scope is immutable, while
-// a newly available group can be scheduled as a whole. Backend callbacks
-// and borrowed handles never outlive execute().
+// The timeline spans the complete frame. Issued records the physical
+// encoder order, which can retain extra boundaries for borrowed handles.
 class LiveFrameGraph {
     using Id=FramePlan::Id;
     FramePlan plan;
+    FrameTimeline timeline;
     FrameSchedule issued;
-    // A block can change owner only on a full overwrite in a later wave.
-    // Check reads against the current owner even across sealed segments.
-    struct Block { uintptr_t key; Id owner=0,wave=FramePlan::external; };
+    struct Block {
+        uintptr_t key;
+        Id owner=0;
+        std::vector<Id> users;
+    };
     std::vector<Block> blocks;
     std::vector<size_t> binding;
     size_t transfers=0;
-    void acquire(const std::vector<Id>& wave) {
-        if (blocks.empty()) return;
-        auto access=[&](Id id,bool write) {
+    struct Upload { Id pass; std::function<void()> run; };
+    std::vector<Upload> uploads;
+    size_t completed=0;
+
+    // Distinct image handles can occupy the same Metal heap range. The
+    // next owner must follow every outstanding reader, even if that reader
+    // appeared earlier in the stream than another, shorter dependency chain.
+    Id record(FramePlan::Description desc,Id first) {
+        auto index=Id(plan.passes().size());
+        Id minimum=0;
+        auto touch=[&](Id id,bool write) {
             if (id>=binding.size() || !binding[id]) return;
             auto& block=blocks[binding[id]-1];
             if (block.owner!=id) {
-                if (!write || block.wave==issued.waves.size())
-                    throw std::logic_error("Overlapping frame image lifetimes");
-                if (block.owner) ++transfers;
+                if (!write) throw std::logic_error("Stale frame image");
+                if (block.owner) {
+                    for (auto user:block.users) {
+                        if (user==index) throw std::logic_error("Simultaneous frame aliases");
+                        // Within one segment the original layout must already
+                        // separate owners. Cross-segment reuse adds real edges.
+                        if (user<first) desc.after.push_back(user);
+                        else minimum=std::max(minimum,Id(timeline.wave(user)+1));
+                    }
+                    ++transfers;
+                }
                 block.owner=id;
+                block.users.clear();
             }
-            block.wave=Id(issued.waves.size());
+            if (block.users.empty() || block.users.back()!=index) block.users.push_back(index);
         };
-        for (auto index:wave) {
-            const auto& pass=plan.passes()[index];
-            for (auto read:pass.reads) access(read.version.resource,false);
-            for (auto write:pass.writes) access(write.resource,true);
+        if (!blocks.empty()) {
+            for (auto id:desc.samples) touch(id,false);
+            for (auto id:desc.loads) touch(id,false);
+            for (auto id:desc.writes) touch(id,true);
         }
+        auto id=plan.append(desc);
+        if (timeline.append(plan)<minimum)
+            throw std::logic_error("Overlapping frame image lifetimes");
+        return id;
     }
 public:
     Id image(FramePlan::Lifetime life=FramePlan::Lifetime::Imported) {
@@ -53,12 +77,70 @@ public:
     }
     size_t storageTransfers() const { return transfers; }
     const FramePlan& description() const { return plan; }
-    void verify() const { issued.verify(plan); }
+    const FrameSchedule& schedule() const { return timeline.order(); }
+    const FrameSchedule& encoded() const { return issued; }
+    size_t completedUploads() const { return completed; }
+    void verify() const {
+        if (!uploads.empty()) throw std::logic_error("Unfinished frame uploads");
+        timeline.verify(plan);
+        issued.verify(plan);
+    }
+
+    // Only immutable, independently owned payloads can survive a call
+    // boundary. A fresh texture is invisible to the GPU until submission.
+    void deferTexture(Id target,std::function<void()> upload) {
+        if (!upload || !target || target>plan.resources().size() || plan.written(target) ||
+            plan.resources()[target-1].kind!=FramePlan::Kind::Image ||
+            plan.resources()[target-1].lifetime!=FramePlan::Lifetime::Transient ||
+            (target<binding.size() && binding[target]))
+            throw std::invalid_argument("Invalid deferred texture");
+        auto id=Id(plan.passes().size());
+        record({"texture-upload",FramePlan::Operation::Upload,false,{},{},{target}},id);
+        uploads.push_back({id,std::move(upload)});
+    }
+private:
+    template<class Encode>
+    void dispatch(Id first,Encode&& encode) {
+        auto jobs=std::exchange(uploads,{});
+        std::vector<Id> pending;
+        for (auto& job:jobs) pending.push_back(job.pass);
+        auto work=timeline.pending(first,std::move(pending));
+        for (auto& wave:work.waves) {
+            for (auto id:wave) {
+                if (id>=first) {
+                    encode(id-first);
+                } else {
+                    auto job=std::lower_bound(jobs.begin(),jobs.end(),id,
+                        [](const Upload& job,Id index){return job.pass<index;});
+                    job->run();
+                    ++completed;
+                }
+            }
+            issued.waves.push_back(std::move(wave));
+        }
+    }
+public:
+    void flushUploads() {
+        if (!uploads.empty()) dispatch(Id(plan.passes().size()),[](Id){});
+    }
 
     void seal(const FramePlan::Description& pass) {
-        std::vector<Id> wave{plan.append(pass)};
-        acquire(wave);
-        issued.waves.push_back(std::move(wave));
+        const auto start=plan.edges().size();
+        const auto id=record(pass,Id(plan.passes().size()));
+        // Unrelated immutable uploads can cross encoder boundaries. Drain
+        // before any consumer, overwrite, explicit dependency or CPU fence.
+        if (!uploads.empty()) {
+            bool drain=plan.passes()[id].sideEffect;
+            for (size_t i=start;!drain && i<plan.edges().size();++i) {
+                auto src=plan.edges()[i].source;
+                if (src==FramePlan::external || src<uploads.front().pass) continue;
+                auto it=std::lower_bound(uploads.begin(),uploads.end(),src,
+                    [](const Upload& job,Id index){return job.pass<index;});
+                drain=it!=uploads.end() && it->pass==src;
+            }
+            if (drain) flushUploads();
+        }
+        issued.waves.push_back({id});
     }
 
     template<class Segment,class Bind,class Encode>
@@ -102,14 +184,9 @@ public:
             for (auto write:pass.writes) desc.writes.push_back(resolve(write.resource));
             inputs(segment.step(index),desc.samples);
             desc.after=std::move(after[index++]);
-            plan.append(desc);
+            record(std::move(desc),first);
         }
-        auto schedule=FrameSchedule::build(plan,first);
-        for (auto& wave:schedule.waves) {
-            acquire(wave);
-            for (auto id:wave) encode(segment.step(id-first),local.passes()[id-first]);
-            issued.waves.push_back(std::move(wave));
-        }
+        dispatch(first,[&](Id index){encode(segment.step(index),local.passes()[index]);});
     }
 };
 }

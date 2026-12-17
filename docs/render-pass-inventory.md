@@ -964,3 +964,41 @@ copied a 1x1 source rectangle into a 2x2 region of a 4x4 target, checked
 every channel, and verified upload, copy, wait and readback dependencies
 in standard and SSR modes. The sanitized frame graph and memory checks
 passed. Of 168 tests, 167 passed and one lacked a real capture pair.
+
+## 17.21 Whole-frame scheduling
+
+[FrameTimeline](../runtime/render/frame_timeline.h) assigns the earliest
+legal wave when each pass enters the live plan. All edges refer to older
+passes, so later declarations cannot change that wave. A fence drains
+all preceding waves and sets the lower bound for subsequent work. The
+timeline spans uploads, shadows, geometry, post-processing, HUD and
+presentation. When a heap changes owner across segments, the new writer
+waits for all recorded accesses to the previous owner. Within a segment
+the placement must already provide non-overlapping lifetimes.
+
+The scheduler projects this order onto the work still available to issue.
+For example, camera motion can start later than bloom extraction when
+the depth chain is longer than the color chain. Already encoded Metal
+passes keep their physical order. Borrowed callbacks run before their
+scope returns. Immutable BC and ASTC uploads retain the texture and mip
+chain and can cross unrelated encoder boundaries. Consumers, overwrites,
+submissions and waits drain pending uploads. Mutable RGBA data and buffer
+copies still use their original immediate writes.
+
+With inventory enabled the runtime independently traverses the completed
+DAG, compares every wave with the online result and checks the actual
+issue order against all versions and fences. The live summary distinguishes
+logical waves from issued groups. A wider wave indicates independent
+work under the declared dependencies. It does not measure GPU concurrency
+or frame time.
+
+Seven muted macOS runs covered 11,129 frames including 6,737 race frames.
+The two algorithms agreed on 413,508 nodes and 4,367,745 edges. The
+global plan used 176,469 waves across these frames. The backend issued
+413,017 groups, including work already encoded as each scope closed.
+625 compressed texture uploads ran from owned jobs. The Rocket cube and
+Impact TAA runs used 1,024 FIFO entries. The first parallel SSR Stunt
+run timed out on the tutorial screen and is excluded. Its standalone
+repeat passed on 1,070 race frames. Standard and SSR Metal checks, CPU
+memory checks and the sanitized frame graph test passed. Of 169 tests,
+168 passed and one lacked a real capture pair.

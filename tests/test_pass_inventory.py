@@ -220,6 +220,18 @@ class PassInventoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_live_graph([actual, live.replace(field+'=1', field+'=0')])
 
+    def test_whole_frame_schedule(self):
+        actual = '[FO2 PASS INVENTORY] frame=1 race=0 count=1 clear|||1,|'
+        live = ('[FO2 LIVE GRAPH] frame=1 race=0 nodes=6 edges=7 scene=0 overlay=0 shadows=0 '
+                'transfers=0 buffers=1 textures=1 copies=0 reads=0 replay=0 '
+                'waves=3 encoded=5 width=3 moved=2 deferred=1')
+        stats = verify_live_graph([actual, live])
+        self.assertEqual((stats['planned_frames'], stats['merged_frames'], stats['max_width'],
+                          stats['deferred'], stats['moved']), (1, 1, 3, 1, 2))
+        for field in ('waves=3', 'encoded=5', 'width=3', 'moved=2'):
+            with self.assertRaises(ValueError):
+                verify_live_graph([actual, live.replace(field, field[:-1]+'1')])
+
     def test_live_graph(self):
         actual = '[FO2 PASS INVENTORY] frame=3 race=1 count=3 sun|||1,|;hdr|1,||2,|;resolve|2,||3,|'
         live = '[FO2 LIVE GRAPH] frame=3 race=1 nodes=5 edges=8 scene=1 overlay=1 shadows=1'

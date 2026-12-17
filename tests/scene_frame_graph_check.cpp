@@ -275,6 +275,56 @@ static void checkPlacement() {
     catch (const std::invalid_argument&) {}
 }
 
+static void checkWholeFrame() {
+    using namespace fo2render;
+    using P=PostGraph;
+    using Op=FramePlan::Operation;
+    using Life=FramePlan::Lifetime;
+    LiveFrameGraph frame;
+    auto color=frame.image(Life::Transient),depth=frame.image(),output=frame.image();
+    bool ready=false;
+    frame.deferTexture(color,[&]{assert(!ready);ready=true;});
+    frame.seal({"depth clear",Op::Render,false,{},{},{depth}});
+    frame.seal({"depth draw",Op::Render,false,{},{depth},{depth}});
+    assert(!ready);
+    try { frame.deferTexture(color,[]{}); assert(false); }
+    catch (const std::invalid_argument&) {}
+    // Local scheduling ties camera motion and highlights. In the complete
+    // graph the depth chain is longer, so bloom can begin first.
+    P post(false,true,P::Route::Spatial,false,P::Velocity::Camera);
+    std::vector<P::Step> steps;
+    frame.execute(post,[&](auto slot,auto) {
+        return slot==P::Scene ? color : slot==P::Depth ? depth : slot==P::Output ? output : 0u;
+    },[&](P::Step step,const auto&) {assert(ready);steps.push_back(step);});
+    assert(steps.front()==P::Step::Extract && frame.completedUploads()==1);
+    assert(frame.schedule().waves.front().size()==2);
+    frame.verify();
+
+    LiveFrameGraph heap;
+    auto a=heap.sharedImage(1),b=heap.sharedImage(1),other=heap.image();
+    heap.seal({"init",Op::Render,false,{},{},{a}});
+    heap.seal({"dependency",Op::Render,false,{a},{},{other}});
+    heap.seal({"long reader",Op::Render,false,{a,other}});
+    heap.seal({"short reader",Op::Render,false,{a}});
+    heap.seal({"reuse",Op::Render,false,{},{},{b}});
+    assert(heap.schedule().waves.size()==4 && heap.schedule().waves.back().front()==4);
+    heap.verify();
+
+    for (auto op:{Op::Wait,Op::Submit,Op::Readback,Op::Present,Op::Render}) {
+        LiveFrameGraph queue;
+        auto texture=queue.image(Life::Transient);
+        unsigned runs=0;
+        queue.deferTexture(texture,[&]{++runs;});
+        FramePlan::Description stop{"stop",op};
+        if (op==Op::Render) stop.samples.push_back(texture);
+        queue.seal(stop);
+        assert(runs==1);
+        queue.flushUploads();
+        assert(runs==1);
+        queue.verify();
+    }
+}
+
 static void checkUploads() {
     using namespace fo2render;
     using Op=FramePlan::Operation;
@@ -325,6 +375,7 @@ static void checkUploads() {
 }
 
 int main() {
+    checkWholeFrame();
     checkUploads();
     checkFrameStorage();
     checkEffects();

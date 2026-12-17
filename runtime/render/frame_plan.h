@@ -107,6 +107,7 @@ public:
         return index;
     }
 
+    bool written(Id id) const { return states.at(id-1).version!=0; }
     const std::vector<Resource>& resources() const { return storage; }
     const std::vector<Pass>& passes() const { return nodes; }
     const std::vector<Edge>& edges() const { return links; }

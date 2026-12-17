@@ -83,6 +83,13 @@ void finishLiveFrame() {
     if (inventory.enabled) {
         liveFrame.verify();
         const auto& plan=liveFrame.description();
+        const auto& waves=liveFrame.schedule().waves;
+        const auto& encoded=liveFrame.encoded().waves;
+        size_t width=0,position=0,moved=0;
+        for (const auto& wave:waves) {
+            width=std::max(width,wave.size());
+            for (auto id:wave) moved+=id!=position++;
+        }
         unsigned scene=0,display=0,shadow=0,buffers=0,textures=0,copies=0,reads=0,replay=0;
         for (const auto& pass:plan.passes()) {
             if (pass.name=="surface-copy") {
@@ -107,9 +114,9 @@ void finishLiveFrame() {
             if (dst=="overlay") ++display;
             if (src=="sun" && (dst=="hdr" || dst=="water-depth")) ++shadow;
         }
-        std::fprintf(stderr,"[FO2 LIVE GRAPH] frame=%llu race=%d nodes=%zu edges=%zu scene=%u overlay=%u shadows=%u transfers=%zu buffers=%u textures=%u copies=%u reads=%u replay=%u\n",
+        std::fprintf(stderr,"[FO2 LIVE GRAPH] frame=%llu race=%d nodes=%zu edges=%zu scene=%u overlay=%u shadows=%u transfers=%zu buffers=%u textures=%u copies=%u reads=%u replay=%u waves=%zu encoded=%zu width=%zu moved=%zu deferred=%zu\n",
             (unsigned long long)frames,int(fo2MetalRaceActive()),plan.passes().size(),plan.edges().size(),scene,display,shadow,liveFrame.storageTransfers(),
-            buffers,textures,copies,reads,replay);
+            buffers,textures,copies,reads,replay,waves.size(),encoded.size(),width,moved,liveFrame.completedUploads());
     }
     liveFrame={};
     frameImages.clear();

@@ -738,6 +738,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         phase = inventory['frontend' if name == 'garage' else 'race']
         checks['upload ranges'] = bool(phase['page_ranges'].get('RAW') and
                                        not any(phase['page_ranges'].get(k) for k in ('import', 'WAR', 'WAW')))
+        checks['whole frame'] = live.get('planned_frames') == live['frames'] and live.get('merged_frames', 0) > 0
         checks['live uploads'] = bool(inventory['live'].get('buffer_edges') and inventory['live'].get('texture_edges'))
         if pass_inventory in ('taa', 'cube') and name != 'garage':
             checks['replayed buffers'] = bool(inventory['live'].get('replay_edges'))

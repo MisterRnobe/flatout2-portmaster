@@ -358,7 +358,8 @@ def verify_live_graph(lines):
     """Match issued graph summaries with the independent encoder trace."""
     pattern = re.compile(r'\[FO2 LIVE GRAPH\] frame=(\d+) race=([01]) nodes=(\d+) edges=(\d+) '
                          r'scene=(\d+) overlay=(\d+) shadows=(\d+)(?: transfers=(\d+))?'
-                         r'(?: buffers=(\d+) textures=(\d+) copies=(\d+) reads=(\d+) replay=(\d+))?\s*$')
+                         r'(?: buffers=(\d+) textures=(\d+) copies=(\d+) reads=(\d+) replay=(\d+))?'
+                         r'(?: waves=(\d+) encoded=(\d+) width=(\d+) moved=(\d+) deferred=(\d+))?\s*$')
     expected = {}
     totals = Counter()
     for line in lines:
@@ -381,7 +382,14 @@ def verify_live_graph(lines):
         if not match:
             raise ValueError('Malformed live frame graph')
         (frame, race, nodes, edges, scene, overlay, shadows, transfers,
-         buffers, textures, copies, reads, replay) = map(int, match.groups("0"))
+         buffers, textures, copies, reads, replay, waves, encoded, width, moved, deferred) = map(int, match.groups("0"))
+        if match.group(14) is not None:
+            if not (1 <= waves <= encoded <= nodes and 1 <= width <= nodes and
+                    waves * width >= nodes and moved <= nodes and moved != 1 and deferred <= nodes):
+                raise ValueError(f'Invalid whole-frame schedule at frame {frame}')
+            totals.update(planned_frames=1, waves=waves, encoded_waves=encoded,
+                          merged_frames=waves < encoded, moved=moved, deferred=deferred)
+            totals['max_width'] = max(totals['max_width'], width)
         required = expected.pop(frame, None)
         if not required or race != required[0] or nodes < 2 or not edges:
             raise ValueError(f'Unexpected live graph at frame {frame}')

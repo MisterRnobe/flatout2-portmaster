@@ -819,6 +819,7 @@ struct Renderer::Impl {
     return image;
   }
   void submit(bool wait) {
+    liveFrame.flushUploads();
     if (!command)
       return;
     endPass();
@@ -967,38 +968,46 @@ struct Renderer::Impl {
       p->value = [device newTextureWithDescriptor:d];
       if (!p->value)
         throw error("Metal texture allocation");
-      bool uploaded=false;
-      if (!image->depth)
-        for (uint32_t face = 0; face < image->faces; ++face)
-          for (uint32_t mip = 0; mip < image->levels; ++mip) {
-            size_t i = face * image->levels + mip;
-            uint32_t w = std::max(1u, image->width >> mip),
-                     h = std::max(1u, image->height >> mip);
-            if (image->blocks) {
-              const auto& blocks=image->blocks->at(i);
-              const size_t pitch=((w+3)/4)*(image->blockFormat==Image::Blocks::BC1 ? 8 : 16);
-              if (blocks.size()!=pitch*((h+3)/4)) throw error("Bad compressed mip size");
-              uploaded=true;
-              [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip
-                            withBytes:blocks.data() bytesPerRow:pitch];
-              if (std::getenv("FO2_CONTENT_TRACE"))
-                std::fprintf(stderr,"[FO2 METAL %s] format=%u mip=%u bytes=%zu\n",
-                             image->blockFormat==Image::Blocks::ASTC4x4 ? "ASTC" : "BC",
-                             unsigned(d.pixelFormat),mip,blocks.size());
-            } else if (i < image->rgba.size() &&
-                image->rgba[i].size() >= size_t(w) * h * 4) {
-              uploaded=true;
-              [p->value replaceRegion:MTLRegionMake2D(0, 0, w, h)
-                          mipmapLevel:mip
-                                slice:face
-                            withBytes:image->rgba[i].data()
-                          bytesPerRow:w * 4
-                        bytesPerImage:w * h * 4];
-            }
+      if (image->blocks) {
+        // Compressed mip chains own immutable bytes. Keep the new texture
+        // and chain alive independently of subsequent guest handle reuse.
+        auto target=p->value;
+        const auto& chain=image->blocks;
+        const auto format=image->blockFormat;
+        const unsigned blockBytes=format==Image::Blocks::BC1 ? 8 : 16;
+        for (unsigned mip=0;mip<image->levels;++mip) {
+          size_t w=std::max(1u,image->width>>mip),h=std::max(1u,image->height>>mip);
+          if (chain->at(mip).size()!=((w+3)/4)*blockBytes*((h+3)/4))
+            throw error("Bad compressed mip size");
+        }
+        auto upload=[target,chain,format,blockBytes] {
+          for (unsigned mip=0;mip<target.mipmapLevelCount;++mip) {
+            auto w=std::max<NSUInteger>(1,target.width>>mip),h=std::max<NSUInteger>(1,target.height>>mip);
+            const auto& blocks=chain->at(mip);
+            [target replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip
+                        withBytes:blocks.data() bytesPerRow:((w+3)/4)*blockBytes];
+            if (std::getenv("FO2_CONTENT_TRACE"))
+              std::fprintf(stderr,"[FO2 METAL %s] format=%u mip=%u bytes=%zu\n",
+                  format==Image::Blocks::ASTC4x4 ? "ASTC" : "BC",unsigned(target.pixelFormat),mip,blocks.size());
           }
-      if (uploaded && !presenting)
-        liveFrame.seal({"texture-upload",FramePlan::Operation::Upload,false,{},{},
-                        {frameImage(p->value,FramePlan::Lifetime::Transient)}});
+        };
+        if (presenting) upload();
+        else liveFrame.deferTexture(frameImage(target,FramePlan::Lifetime::Transient),std::move(upload));
+      } else if (!image->depth) {
+        bool uploaded=false;
+        for (uint32_t face=0;face<image->faces;++face)
+          for (uint32_t mip=0;mip<image->levels;++mip) {
+            size_t i=face*image->levels+mip;
+            uint32_t w=std::max(1u,image->width>>mip),h=std::max(1u,image->height>>mip);
+            if (i>=image->rgba.size() || image->rgba[i].size()<size_t(w)*h*4) continue;
+            uploaded=true;
+            [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip slice:face
+                          withBytes:image->rgba[i].data() bytesPerRow:w*4 bytesPerImage:w*h*4];
+          }
+        if (uploaded && !presenting)
+          liveFrame.seal({"texture-upload",FramePlan::Operation::Upload,false,{},{},
+                          {frameImage(p->value,FramePlan::Lifetime::Transient)}});
+      }
       p->srgb = nil;
       p->version = image->version;
     }
