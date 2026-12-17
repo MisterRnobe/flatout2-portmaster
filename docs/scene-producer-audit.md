@@ -29,8 +29,9 @@ For the regular branch the mesh range is model+0x30..+0x34. At 0054CE40
 the loop skips meshes with bit 0x10000 at mesh+8 and uses the low byte
 as a bucket. At 0054CE5C a full bucket skips the mesh. The loop writes
 mesh, node+0x80, depth and flags into a 16-byte record and publishes the
-new end at 0054CE7D. The alternate branch at 0054CDBC uses node-local
-end and capacity at +0x114 and +0x118 and publishes at 0054CE09.
+new end at 0054CE7D. The driver branch uses node+0x114 for the palette.
+At 0054CDDE ESI changes to the queue base. Its +0x114 and +0x118
+are the end and capacity of slot 17. It publishes at 0054CE09.
 The regular shadow helper accepts at most three LODs. Keep that safety
 limit separate from any assumptions about other producers.
 
@@ -48,7 +49,7 @@ does not establish execution frequency or prove every writer was found.
 | 005A53E0 | 005A5427 | 005A5445 | Low byte selects a 16-byte bucket |
 
 The heuristic uses short instruction windows and does not follow register
-aliases or indirect calls. The node-local branch above is a known omission.
+aliases or indirect calls. The driver branch above is a known omission.
 Check the queue base against the captured view before attributing a writer.
 004C9B80 itself contains indirect calls at 004C9BE9, 004C9BF5, 004C9CB9
 and 004C9CC6. Establish runtime targets before assigning traversal ownership.
@@ -125,7 +126,7 @@ python3 -m unittest discover -s tests -p '*audit*.py'
 2. Compare predicted records with actual appends before any sorter clears
    a bucket. Track skips by reason, including full buckets, and compare
    ordered records per view and slot with multiplicity. Inventory unmatched
-   writers, node-local lists, trees, driver palettes and moving or damaged
+   writers, projection lists, trees, driver palettes and moving or damaged
    parts separately. Preserve the existing rendering path during comparison.
 3. Before independent culling in 18.3, reconcile this mirror with the
    loaded world and dynamic object lifecycle. Exercise camera turns,
@@ -143,7 +144,7 @@ the adapter's address map. No guest pointers or Metal objects are required
 to inspect a completed snapshot.
 
 [NodeMirror](../runtime/guest/node_mirror.h) observes 0054CD20 before the
-original flag test. Hidden nodes, alternate lists at node+0x118 and other
+original flag test. Hidden nodes, driver palettes at node+0x114 and other
 views have separate counters. For regular nodes it copies all three possible
 levels up to the actual count. The native selector predicts a level and
 depth using the scaled camera distance, forced index and original rounding.
@@ -335,3 +336,40 @@ appear as a mismatch. The live distant foliage extension runs later.
 Across 4,200 primary views all 1,261,708 predicted draws matched, including
 741,275 in slots 13–16. Only slots 4 and 17 still had unclassified records
 in these runs. Garage passed with the mirror disabled.
+
+
+## Stage 18.6 — projection and driver queues
+
+At 004CA343 the primary view walks the projector registry at 008DC890
+after the visible list. It calls 004C1DF0 with mask 0x3f. The
+[adapter](../runtime/guest/vehicle_audit.h) copies the bounds and both
+embedded mesh descriptors from each entry before sorting. The
+[planner](../runtime/scene/vehicle_draws.h) computes a nonnegative depth
+key and submits each part with a nonzero vertex count to slot 4 in order.
+The emptyA and emptyB counters distinguish missing geometry from a
+discrepancy between the plan and the populated queue.
+
+For slot 17 the node hook snapshots the pose before 0054CD20 executes.
+The selected driver level contributes every mesh up to capacity, including
+duplicates and meshes with the regular suppression bit. The check compares
+the ordered records and a second copy of each palette at inventory time.
+Driver draws already count toward node coverage. Only slot 4 adds to
+the reconciliation of unmatched records.
+
+The race runner with --mirror-nodes now requires both queues to be exercised
+and no unclassified records in any complete sample. Original writers still
+run and supply the actual sort inputs. This check covers the primary view
+and cannot detect objects omitted before registration or node traversal.
+
+| Scenario | Primary views | Registered projectors | Slot 4 | Slot 17 | Bone matrices |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 1,920 | 1,920 | 960 | 10,560 |
+| Derby | 1,080 | 9,720 | 17,280 | 8,640 | 95,040 |
+| Impact | 960 | 8,640 | 15,360 | 3,532 | 38,852 |
+| Rocket | 1,080 | 9,720 | 17,280 | 4,473 | 49,203 |
+
+All 51,840 projection draws and 17,605 driver draws matched across 4,080
+primary views. All 4,609,216 records had an identified source. Each
+projector part had 4,080 empty entries in aggregate. Impact had 960
+empty entries per part and 15,360 submitted records. R7 did not recur
+in this run. Garage passed with the mirror disabled.

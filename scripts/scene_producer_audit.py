@@ -75,6 +75,12 @@ def selection_samples(text):
                 pending['instances'] = {key: int(v) for key, v in fields.items()}
                 pending['instances']['lod'] = tuple(map(int, lod.groups()))
                 pending['instances']['slots'] = {}
+            elif '[FO2 VEHICLES]' in line:
+                data = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
+                fields = 'views invalid sources emptyA emptyB projections actual4 matched4 drivers actual17 matched17 bones'
+                if 'vehicles' in pending or not set(fields.split()) <= data.keys():
+                    raise ValueError('Invalid vehicle report')
+                pending['vehicles'] = data
             elif '[FO2 TREE LOD]' in line:
                 data = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
                 if 'foliage' in pending or not {'views', 'invalid', 'near', 'blended', 'far', 'rejected'} <= data.keys():
@@ -126,6 +132,17 @@ def check_selection(sample, nodes):
     if (sample['views'] != nodes['views'] or sample['invalid'] or sample['mismatches'] or sample['wrongKeys']):
         return False
     total = sum(sample['other'].values())
+    if 'vehicles' in sample:
+        data = sample['vehicles']
+        if (data['views'] != sample['views'] or data['invalid'] or
+                not data['projections'] == data['actual4'] == data['matched4'] or
+                not data['drivers'] == data['actual17'] == data['matched17'] or
+                not data['drivers'] <= data['bones'] <= 54 * data['drivers'] or
+                max(data['emptyA'], data['emptyB']) > data['sources'] or
+                data['projections'] > 2 * data['sources'] - data['emptyA'] - data['emptyB']):
+            return False
+        # The writer hook already accounts for drivers in nodes.covered.
+        total += data['matched4']
     if 'instances' in sample:
         data = sample['instances']
         if (data['views'] != sample['views'] or data['invalid'] or data['instances'] != sum(data['lod']) or

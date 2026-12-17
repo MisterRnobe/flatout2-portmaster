@@ -1,6 +1,7 @@
 #pragma once
 #include "instance_audit.h"
 #include "tree_audit.h"
+#include "vehicle_audit.h"
 #include "scene_track.h"
 #include <cstdio>
 
@@ -8,6 +9,7 @@ namespace fo2guest {
 struct TrackAudit {
     InstanceAudit instances;
     TreeAudit foliage;
+    VehicleAudit vehicles;
     struct Counts {
         uint64_t surfaces=0,visible=0,queued=0,shared=0,duplicates=0;
     } groups[2];
@@ -73,7 +75,7 @@ struct TrackAudit {
         }
         for (size_t slot=0;slot<view.buckets.size();++slot) {
             for (auto& draw:view.buckets[slot]) {
-                if (draw.node!=UINT32_MAX || (slot>=13 && draw.tree!=UINT32_MAX)) continue;
+                if (draw.node!=UINT32_MAX || draw.projection!=UINT32_MAX || (slot>=13 && draw.tree!=UINT32_MAX)) continue;
                 auto offset=mirror.addresses[draw.mesh-1]-track.base;
                 if (offset%52 || offset/52>=track.count || byObject[offset/52]==UINT32_MAX) {
                     ++other[slot];
@@ -100,6 +102,7 @@ struct TrackAudit {
                      views,invalid,skipped,mismatches,wrongKeys);
         instances.report();
         foliage.report();
+        vehicles.report();
         for (auto& g:groups)
             std::fprintf(stderr,"[FO2 TRACK VIEW] kind=%s surfaces=%llu visible=%llu queued=%llu shared=%llu duplicates=%llu\n",
                          &g==groups ? "track" : "trees",g.surfaces,g.visible,g.queued,g.shared,g.duplicates);

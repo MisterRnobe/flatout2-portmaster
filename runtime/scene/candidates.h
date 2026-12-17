@@ -16,17 +16,24 @@ struct CandidateModel {
     float threshold=0;
 };
 struct CandidateNode {
-    enum class Source { Regular, TrackInstance };
+    enum class Source { Regular, TrackInstance, Driver };
     Source source=Source::Regular;
     uint32_t id=0, transform=0, flags=0, count=0, forced=UINT32_MAX;
     Matrix world=identity;
+    uint32_t firstBone=0, boneCount=0;
     std::array<CandidateModel,3> levels{};
+};
+struct ProjectionNode {
+    struct Part { uint32_t mesh=0,material=0; uint16_t vertices=0; };
+    Bounds box{};
+    uint32_t flags=0;
+    Part parts[2];
 };
 // Source node is an index into nodes. A preselected draw has no known
 // alternatives. Skinned draws index the view's palette instead of a matrix.
 struct CandidateDraw {
     uint32_t node=UINT32_MAX, mesh=0, material=0, depthKey=0, flags=0;
-    uint32_t surface=UINT32_MAX, tree=UINT32_MAX, transform=0;
+    uint32_t surface=UINT32_MAX, tree=UINT32_MAX, projection=UINT32_MAX, transform=0;
     Matrix world=identity;
     uint32_t firstBone=0, boneCount=0;
 };
@@ -39,6 +46,7 @@ struct CandidateView {
     std::array<std::vector<CandidateDraw>,20> buckets;
     std::vector<Matrix> bones;
     std::vector<TrackSurface> surfaces;
+    std::vector<ProjectionNode> projections;
     TreeLod foliage;
     bool complete=false;
     void reset() {
@@ -46,6 +54,7 @@ struct CandidateView {
         for (auto& bucket:buckets) bucket.clear();
         bones.clear();
         surfaces.clear();
+        projections.clear();
         foliage.trees.clear();
         ++generation;
         camera=identity;

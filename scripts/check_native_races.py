@@ -528,6 +528,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['instance coverage'] = bool(track) and all(check_instances(sample, name) for sample in track)
         checks['tree coverage'] = bool(track) and all(
             'foliage' in sample and not any(sample['other'].get(i) for i in range(10, 17)) for sample in track)
+        checks['vehicle coverage'] = bool(track) and all(
+            'vehicles' in sample and not sample['other'] for sample in track) and all(
+                track[-1]['vehicles'][key] > 0 for key in ('matched4', 'matched17'))
         if checks['tree coverage']:
             foliage = track[-1]['foliage']
             checks['tree coverage'] = foliage['far'] + foliage['blended'] > 0

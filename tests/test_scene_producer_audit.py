@@ -86,6 +86,19 @@ class ProducerAuditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             selection_samples(log.replace('slot=16', 'slot=15'))
 
+    def test_vehicle_queues_count_driver_once(self):
+        log = """[FO2 SELECTION] views=2 invalid=0 skipped=0 mismatches=0 wrongKeys=0
+[FO2 VEHICLES] views=2 invalid=0 sources=2 emptyA=0 emptyB=1 projections=3 actual4=3 matched4=3 drivers=2 actual17=2 matched17=2 bones=22
+[FO2 TRACK VIEW] kind=track surfaces=1 visible=1 queued=1 shared=1 duplicates=0
+[FO2 TRACK VIEW] kind=trees surfaces=0 visible=0 queued=0 shared=0 duplicates=0
+[FO2 NODES]"""
+        nodes = dict(views=2, unmatched=4)
+        self.assertTrue(check_selection(selection_samples(log)[0], nodes))
+        for bad in ('matched4=3', 'matched17=2', 'bones=22', 'sources=2'):
+            self.assertFalse(check_selection(selection_samples(log.replace(bad, bad.split('=')[0] + '=0'))[0], nodes))
+        with self.assertRaises(ValueError):
+            selection_samples(log.replace('actual17=2', ''))
+
     def test_independent_ticks_and_fallback(self):
         log = """[FO2 VIEWS] primary=240 secondary=1 multi=0 invalid=0 views=1
 [FO2 SORT] mode=native queues=2 records=11 declined=0 direct=3 fallback=0

@@ -1,4 +1,4 @@
-#include "../runtime/guest/node_mirror.h"
+#include "../runtime/guest/vehicle_audit.h"
 #include <cassert>
 
 int main() {
@@ -8,6 +8,7 @@ int main() {
     uint8_t bytes[4096]{};
     auto put=[&](uint32_t p,auto value) { std::memcpy(bytes+p,&value,sizeof value); };
     auto read=[&](uint32_t p,void* out,size_t n) {
+        if (p==0x8dc890) p=0x830;
         if (uint64_t(p)+n>sizeof bytes) return false;
         std::memcpy(out,bytes+p,n);
         return true;
@@ -88,8 +89,51 @@ int main() {
     put(node+0x10,2u);
     assert(!begin() && mirror.stats.hidden==1);
     put(node+0x10,0u);
-    put(node+0x118,1u);
-    assert(!begin() && mirror.stats.local==1);
+    auto full=mirror.stats.full;
+    put(q+36,0xd00u);
+    put(0xc20,record);
+    mirror.reset(q,cam);
+    put(node+0x114,1u);
+    put(node+0x118,0xf00u);
+    put(q+17*16,NodeMirror::Slot{0xe00,0xe00,0xe30,0});
+    assert(begin() && mirror.stats.local==1);
+    // Include the hidden mesh and the duplicate, then stop at capacity.
+    for (unsigned j=0;j<3;++j)
+        put(0xe00+16*j,NodeMirror::Record{j==1 ? 0xb40u : 0xb00u,node+0x114,0x40a00000,0x10001});
+    put(q+17*16+4,0xe30u);
+    mirror.end(read);
+    assert(mirror.stats.mismatches==2 && mirror.stats.full==full+1);
+    put(0x830,0x840u);
+    put(0x834,0x844u);
+    put(0x840,0x10u);
+    put(0x10,0x673ba4u);
+    put(0x50,0x890u);
+    put(0x68,uint16_t(3));
+    put(q+64,NodeMirror::Slot{0xd40,0xd50,0xd60,0});
+    put(0xd40,NodeMirror::Record{0x50,0,0,0x3f<<8});
+    mirror.inventory(read);
+    VehicleAudit audit;
+    audit.compare(read,mirror);
+    assert(!audit.invalid && audit.projections.matched==1 && audit.empty[1]==1);
+    assert(audit.drivers.matched==3 && audit.bones==3);
+    assert(view.buckets[4][0].projection==0);
+    view.bones[0][0]=42;
+    view.projections.clear();
+    audit.compare(read,mirror);
+    assert(audit.drivers.actual==6 && audit.drivers.matched==3);
+    auto& projection=view.projections[0];
+    projection.parts[1]={3,4,5};
+    projection.box.lo[2]=projection.box.hi[2]=-1;
+    auto& plan=audit.plan;
+    assert(plan.build(view,1,1) && plan.projections.size()==1 && plan.drivers.size()==1);
+    assert(plan.projections[0].key==0 && plan.projections[0].mesh==projection.parts[0].mesh);
+    projection.parts[0].vertices=0;
+    projection.box.hi[2]=11;
+    assert(plan.build(view,2,0) && plan.empty[0]==1 && plan.projections.size()==1);
+    assert(plan.projections[0].key==0x40a00000 && plan.projections[0].mesh==3 && plan.drivers.empty());
+    projection.box.hi[2]=NAN;
+    assert(!plan.build(view,2,0));
+    put(0xe00,NodeMirror::Record{0xb40,0xe40,0,0});
     put(node+0x118,0u);
     put(stack+12,q+16);
     assert(!begin() && mirror.stats.other==1);

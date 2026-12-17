@@ -108,14 +108,14 @@ struct NodeMirror {
         if (!queues) return false;
         ++stats.visits;
         auto first=view.meshes.size();
-        auto invalid=[&] { view.meshes.resize(first); ++stats.invalid; return false; };
+        auto bones=view.bones.size();
+        auto invalid=[&] { view.bones.resize(bones); view.meshes.resize(first); ++stats.invalid; return false; };
         uint32_t args[3],flags,local;
         if (stack>UINT32_MAX-15 || !read(stack+4,args,12)) return invalid();
         if (args[0]!=camera || args[2]!=queues) { ++stats.other; return false; }
         if (!node || node>UINT32_MAX-0x11b || !read(node+0x10,&flags,4)) return invalid();
         if (flags&2) { ++stats.hidden; return false; }
         if (!read(node+0x118,&local,4)) return invalid();
-        if (local) { ++stats.local; return false; }
         fo2scene::CandidateNode candidate;
         fo2scene::Matrix current;
         float scale;
@@ -128,7 +128,8 @@ struct NodeMirror {
         view.camera=current;
         view.scale=scale;
         candidate.id=handle(node);
-        candidate.transform=handle(node+0x80);
+        const auto transform=node+(local ? 0x114 : 0x80);
+        candidate.transform=handle(transform);
         if (!levels(read,node+0xf0,candidate)) return invalid();
         uint32_t lod;
         float depth;
@@ -138,19 +139,24 @@ struct NodeMirror {
         std::memcpy(&key,&depth,4);
         for (auto& list:expected) list.clear();
         auto& level=candidate.levels[lod];
+        if (local) {
+            candidate.source=fo2scene::CandidateNode::Source::Driver;
+            if (level.count && !palette(read,transform,candidate)) return invalid();
+        }
         for (unsigned i=0;i<level.count;++i) {
             const auto& mesh=view.meshes[level.first+i];
-            if (mesh.hidden) { ++stats.filtered; continue; }
-            if (mesh.bucket>=before.size()) return invalid();
-            auto& slot=before[mesh.bucket];
-            auto& list=expected[mesh.bucket];
+            if (!local && mesh.hidden) { ++stats.filtered; continue; }
+            const auto bucket=local ? 17u : mesh.bucket;
+            if (bucket>=before.size()) return invalid();
+            auto& slot=before[bucket];
+            auto& list=expected[bucket];
             if (slot.end<slot.begin || slot.limit<slot.end || (slot.limit-slot.end)%16) return invalid();
             if (list.size()==(slot.limit-slot.end)/16) { ++stats.full; continue; }
-            list.push_back({addresses[mesh.mesh-1],node+0x80,key,candidate.flags});
+            list.push_back({addresses[mesh.mesh-1],transform,key,candidate.flags});
         }
         view.nodes.push_back(candidate);
-        ++stats.regular;
-        ++stats.lod[lod];
+        if (local) ++stats.local;
+        else { ++stats.regular; ++stats.lod[lod]; }
         if (!level.count) ++stats.empty;
         return true;
     }
@@ -201,15 +207,20 @@ struct NodeMirror {
                    type==0x67b190 && matrix(words[1]+16,draw.world);
         }
         if (slot!=17) return !words[1] || matrix(words[1],draw.world);
+        return palette(read,words[1],draw);
+    }
+    template<class Read,class Target>
+    bool palette(Read read,uint32_t address,Target& draw) {
         uint32_t descriptor[2];
-        if (!words[1] || !read(words[1],descriptor,8) || !descriptor[0] || descriptor[0]>54 ||
+        if (!address || address>UINT32_MAX-7 || !read(address,descriptor,8) || !descriptor[0] || descriptor[0]>54 ||
             !descriptor[1] || descriptor[1]>UINT32_MAX-(descriptor[0]*64-1) ||
             view.bones.size()+descriptor[0]>8192) return false;
         draw.firstBone=uint32_t(view.bones.size());
         draw.boneCount=descriptor[0];
         for (unsigned j=0;j<draw.boneCount;++j) {
             fo2scene::Matrix bone;
-            if (!matrix(descriptor[1]+64*j,bone)) return false;
+            if (!read(descriptor[1]+64*j,bone.data(),64)) return false;
+            for (float v:bone) if (!std::isfinite(v)) return false;
             view.bones.push_back(bone);
         }
         return true;
