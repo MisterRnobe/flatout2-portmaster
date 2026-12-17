@@ -49,6 +49,17 @@ int main() {
     assert(track.trees(read,14000,14016,11,mat,packet));
     assert(packet.material.surface.environment==fo2scene::Environment::Leaf);
     assert(packet.material.cutout && packet.material.baseColor==777);
+    auto assetsOnly=[&](uint32_t a,void* out,size_t n) {
+        assert(a<14000 || a>=14016);
+        return read(a,out,n);
+    };
+    std::vector<fo2guest::SceneRecord> records{{object,0,42,0x80ffffff},{object,0,43,0xffffffff}};
+    Packet host;
+    host.projection=projection;
+    assert(track.trees(assetsOnly,0,0,11,mat,host,&records));
+    assert(host.items.size()==2 && host.material.baseColor==packet.material.baseColor);
+    records[0][1]=1;
+    assert(!track.trees(assetsOnly,0,0,11,mat,host,&records));
     auto outside=track;
     outside.meshes.front().box=b;
     outside.selection={};

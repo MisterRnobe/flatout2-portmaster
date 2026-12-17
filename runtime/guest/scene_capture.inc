@@ -39,6 +39,22 @@ int fo2_mirror_nodes=[] {
     const char* value=std::getenv("FO2_MIRROR_NODES");
     return int(value && !std::strcmp(value,"1"));
 }();
+void* fo2_tree_begin(uint32_t descriptor) {
+    if (!fo2_mirror_nodes || !nodeMirror.counted || !nodeMirror.queues || !SceneQueues::usePrimary() ||
+        descriptor<nodeMirror.queues || (descriptor-nodeMirror.queues)%16) return nullptr;
+    auto slot=(descriptor-nodeMirror.queues)/16;
+    if (slot<13 || slot>16) return nullptr;
+    auto begin=read32(descriptor),end=read32(descriptor+4);
+    if (begin==end) return nullptr;
+    return trackAudit.primary.bindTree(slot,begin,end);
+}
+uint32_t fo2_tree_word(void* input,uint32_t address) {
+    uint32_t value;
+    if (!static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input)->word(address,value))
+        throw GuestStop("Tree record outside verified bucket");
+    return value;
+}
+void fo2_tree_end() { trackAudit.primary.finishTree(); }
 int fo2_node_begin(uint32_t node,uint32_t stack) {
     auto first=nodeMirror.view.meshes.size();
     if (!nodeMirror.begin(readSceneGuest,node,stack)) return 0;
@@ -275,9 +291,11 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             packet.camera=c.frame.camera;
             packet.lighting=c.lighting;
             packet.shadow=c.shadow;
+            auto* native=fo2_mirror_nodes && nodeMirror.counted && nodeMirror.queues==q && SceneQueues::usePrimary()
+                ? trackAudit.primary.take(slot,range[0],range[1]) : nullptr;
             if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection) ||
-                !c.track.trees(read,range[0],range[1],slot,arg(4),packet)) return;
+                !c.track.trees(read,range[0],range[1],slot,arg(4),packet,native)) return;
             size_t draws=packet.items.size();
             if (std::getenv("FO2_SCENE_NORMALS") && !std::strcmp(std::getenv("FO2_SCENE_NORMALS"),"1")) {
                 packet.material={};
@@ -294,8 +312,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             else if (!fo2QueueScene(std::move(packet))) return;
             // Both specialized pass loops consume the queue and reset the cached world.
             sceneSubmitted=true;
-            if (fo2_mirror_nodes && nodeMirror.counted && nodeMirror.queues==q)
+            if (native) {
+                trackAudit.primary.treeReads[slot-10]+=native->size();
                 trackAudit.primary.records[slot].clear();
+            }
             write32(q+slot*16+4,range[0]);
             write32(q+0x144,list);
             write32(q+0x14c,q);

@@ -91,6 +91,15 @@ def selection_samples(text):
                 if 'foliage' in pending or not {'views', 'invalid', 'near', 'blended', 'far', 'rejected'} <= data.keys():
                     raise ValueError('Invalid tree LOD report')
                 pending['foliage'] = dict(data, slots={})
+            elif '[FO2 TREE INPUT]' in line:
+                match = re.search(r'slot=(\d+) records=(\d+)', line)
+                if not match:
+                    raise ValueError('Malformed tree input')
+                slot, count = map(int, match.groups())
+                inputs = pending.setdefault('tree_inputs', {})
+                if not 10 <= slot <= 16 or slot in inputs:
+                    raise ValueError('Invalid tree input slot')
+                inputs[slot] = count
             elif '[FO2 TREE SLOT]' in line:
                 match = re.search(r'slot=(\d+) predicted=(\d+) actual=(\d+) matched=(\d+)', line)
                 if not match or 'foliage' not in pending:
@@ -170,6 +179,10 @@ def check_selection(sample, nodes):
                 any(not row['predicted'] == row['actual'] == row['matched'] for row in slots.values())):
             return False
         primary = sample.get('primary')
+        if 'tree_inputs' in sample:
+            if not primary or sample['tree_inputs'] != {
+                    i: row['matched'] if primary['sorted'] else 0 for i, row in slots.items()}:
+                return False
         if primary and primary['sorted'] and primary['sorted'] + sum(
                 row['matched'] for row in slots.values()) != primary['matched']:
             return False

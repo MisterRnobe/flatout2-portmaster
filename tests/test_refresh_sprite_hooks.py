@@ -17,6 +17,27 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_tree_records_preserve_other_loads_and_repeat_builds(self):
+        from refresh_guest_hooks import TREE_READS, tree_records
+        lines = ['void sub_005548A0(void) {',
+                 '    MEM32(ebp + 0x24) = ebx; /* 0x005548BF: bind */',
+                 '    eax = MEM32(eax); /* 0x00554BC3: pointer list */',
+                 '    MEM32(eax + 0x4) = ecx; /* 0x00554F82: done */',
+                 '    MEM32(ebp + (-0x30)) = ebx; /* 0x00554FBD: bind */',
+                 '    MEM32(eax + 0x4) = edx; /* 0x00555A47: done */']
+        lines.extend(f'    eax = MEM32({expr}); /* 0x{site}: load */' for site, expr in TREE_READS.items())
+        source = '\n'.join(lines)
+        result = tree_records(source)
+        self.assertEqual(tree_records(result), result)
+        self.assertIn(lines[2], result)
+        self.assertEqual(result.count(' = FO2_TREE_WORD('), 24)
+        self.assertEqual(result.count('    FO2_TREE_BIND(ebx);'), 2)
+        self.assertEqual(result.count('    FO2_TREE_DONE();'), 2)
+        with self.assertRaises(ValueError):
+            tree_records(source.replace('00554C4F', '00554C50'))
+        with self.assertRaises(ValueError):
+            tree_records(source + '\n' + lines[-1])
+
     def test_mip_writes(self):
         from refresh_guest_hooks import direct_mip_writes
         source = """#include <assert.h>

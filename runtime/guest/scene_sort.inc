@@ -16,6 +16,13 @@ struct SceneQueues {
     uint32_t expected=0,queue=0;
     uint64_t batches=0,records=0,declined=0,directGroups=0,guestGroups=0;
     const bool verify=std::getenv("FO2_VERIFY_SORT")!=nullptr;
+    static bool usePrimary() {
+        static const bool enabled=[] {
+            auto value=std::getenv("FO2_PRIMARY_QUEUES");
+            return value && !std::strcmp(value,"1") && !std::getenv("FO2_VERIFY_SORT");
+        }();
+        return enabled;
+    }
 
     void finish() {
         if (expected) throw GuestStop("Incomplete scene sort");
@@ -71,11 +78,7 @@ struct SceneQueues {
         uint32_t range[3],list[3];
         if (slot>=20 || q>UINT32_MAX-0x14f || !readSceneGuest(q+slot*16,range,12)) return false;
         if (range[0]==range[1]) return !verify;
-        static const bool usePrimary=[] {
-            auto value=std::getenv("FO2_PRIMARY_QUEUES");
-            return value && !std::strcmp(value,"1");
-        }();
-        auto* native=primary && usePrimary && !verify ? primary->take(slot,range[0],range[1]) : nullptr;
+        auto* native=primary && usePrimary() ? primary->take(slot,range[0],range[1]) : nullptr;
         if (range[1]>range[2] || !memory->writable(q+slot*16+4,4) ||
             !readSceneGuest(q+0x140,list,12) || !memory->writable(q+0x140,16) ||
             list[2]<list[0] || (list[2]-list[0])%4 ||

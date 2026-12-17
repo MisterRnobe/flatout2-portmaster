@@ -12,7 +12,39 @@ struct PrimaryQueueAudit {
     std::vector<Visit> order;
     SceneRecords records;
     uint64_t views=0,invalid=0,predicted=0,matched=0,sorted=0,declined=0,consumed=0,shadowViews=0;
+    std::array<uint64_t,7> treeReads{};
     bool ready=false;
+
+    // The two lifted foliage loops sort 32-bit record addresses. Treat
+    // them as offsets into the bound host sequence, even after sorting.
+    struct TreeInput {
+        const std::vector<SceneRecord>* records=nullptr;
+        uint32_t slot=0,base=0;
+        size_t depths=0,alphas=0;
+        bool word(uint32_t address,uint32_t& value) {
+            auto offset=address-base;
+            if (!records || address<base || offset%4 || offset/16>=records->size()) return false;
+            value=(*records)[offset/16][(offset%16)/4];
+            depths+=offset%16==8;
+            alphas+=offset%16==12;
+            return true;
+        }
+    } treeInput;
+    TreeInput* bindTree(uint32_t slot,uint32_t begin,uint32_t end) {
+        if (slot<13 || slot>16 || treeInput.records) return nullptr;
+        auto bucket=take(slot,begin,end);
+        if (!bucket) return nullptr;
+        treeInput={bucket,slot,begin};
+        return &treeInput;
+    }
+    void finishTree() {
+        auto slot=treeInput.slot;
+        auto count=records[slot].size();
+        if (treeInput.depths!=count || treeInput.alphas!=count) ++invalid;
+        else treeReads[slot-10]+=count;
+        records[slot].clear();
+        treeInput={};
+    }
     NodeMirror::Slots ranges{};
 
     // Guest addresses remain available for verification and declined groups.
@@ -59,6 +91,7 @@ struct PrimaryQueueAudit {
     void compare(const NodeMirror& mirror,uint32_t base,uint32_t count,
                  const fo2scene::TreePlan& trees,const fo2scene::VehicleDraws& vehicles,bool valid) {
         ready=false;
+        if (treeInput.records) { treeInput={}; ++invalid; }
         ++views;
         if (!valid || !assemble(mirror,base,count,trees,vehicles)) {
             ++invalid;
@@ -90,6 +123,8 @@ struct PrimaryQueueAudit {
         if (!equal) ++invalid;
     }
     void report() const {
+        for (unsigned i=0;i<treeReads.size();++i)
+            std::fprintf(stderr,"[FO2 TREE INPUT] slot=%u records=%llu\n",10+i,treeReads[i]);
         std::fprintf(stderr,"[FO2 PRIMARY] views=%llu invalid=%llu predicted=%llu matched=%llu sorted=%llu declined=%llu consumed=%llu shadowViews=%llu\n",
                      views,invalid,predicted,matched,sorted,declined,consumed,shadowViews);
     }

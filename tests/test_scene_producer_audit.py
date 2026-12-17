@@ -96,11 +96,12 @@ class ProducerAuditTest(unittest.TestCase):
         for i in range(10, 17):
             n = int(i in (10, 15))
             log += f'[FO2 TREE SLOT] slot={i} predicted={n} actual={n} matched={n}\n'
+            log += f'[FO2 TREE INPUT] slot={i} records={n}\n'
         log += '[FO2 NODES]'
         nodes = dict(views=2, unmatched=3, draws=10)
         self.assertTrue(check_selection(selection_samples(log)[0], nodes))
         for old, new in [('sorted=8', 'sorted=7'), ('declined=0', 'declined=1'),
-                         ('consumed=8', 'consumed=7'), ('shadowViews=2', 'shadowViews=3'),
+                         ('slot=15 records=1', 'slot=15 records=0'), ('consumed=8', 'consumed=7'), ('shadowViews=2', 'shadowViews=3'),
                          ('matched=10', 'matched=9'), ('predicted=10', 'predicted=9')]:
             self.assertFalse(check_selection(selection_samples(log.replace(old, new))[0], nodes))
         with self.assertRaises(ValueError):

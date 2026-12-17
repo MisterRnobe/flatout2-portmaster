@@ -45,6 +45,17 @@ int main() {
     assert(!audit.take(1,2000,2080));
     assert(audit.take(1,1000,1080)==&audit.records[1]);
     assert(!audit.take(1,1000,1080) && audit.declined==2);
+    audit.records[13]={{10,20,30,40},{50,60,70,80}};
+    audit.ranges[13]={2000,2032,2032,0};
+    auto input=audit.bindTree(13,2000,2032);
+    assert(input && !audit.bindTree(13,2000,2032));
+    uint32_t word;
+    assert(!input->word(1996,word) && !input->word(2001,word) && !input->word(2032,word));
+    assert(input->word(2008,word) && word==30 && input->word(2024,word) && word==70);
+    assert(input->word(2016,word) && word==50 && input->word(2020,word) && word==60);
+    assert(input->word(2028,word) && word==80 && input->word(2012,word) && word==40);
+    audit.finishTree();
+    assert(!audit.invalid && audit.treeReads[3]==2 && audit.records[13].empty());
     std::swap(actual[0],actual[1]);
     audit.compare(mirror,600,1,trees,vehicles,true);
     assert(!audit.ready && audit.invalid==1 && !audit.take(1,1000,1080));
@@ -53,4 +64,10 @@ int main() {
     mirror.traversal.clear();
     audit.compare(mirror,600,1,trees,vehicles,true);
     assert(!audit.ready && audit.invalid==2);
+    audit.ready=true;
+    audit.records[16]={{1,0,3,4}};
+    audit.ranges[16]={2000,2016,2016,0};
+    assert(audit.bindTree(16,2000,2016)->word(2008,word));
+    audit.finishTree();
+    assert(audit.invalid==3 && !audit.treeReads[6]);
 }

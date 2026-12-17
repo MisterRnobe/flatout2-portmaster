@@ -1193,6 +1193,59 @@ def texture_paths(source):
     return before + start + body + end + after
 
 
+# The detail and billboard passes retain their pointer sort. Only the
+# record loads change. Mesh, matrix and vertex addresses stay in the guest.
+TREE_READS = {
+    '00554A33': 'eax + 0x8', '00554A3F': 'eax + 0x18', '00554A4D': 'eax + 0x28',
+    '00554A58': 'eax + 0x38', '00554AA6': 'eax + 0x8',
+    '00554BC5': 'eax', '00554C45': 'ecx + 0x4', '00554C48': 'ecx', '00554C4F': 'ecx + 0xC',
+    '00555133': 'eax + 0x8', '0055513F': 'eax + 0x18', '0055514D': 'eax + 0x28',
+    '00555158': 'eax + 0x38', '005551A6': 'eax + 0x8',
+    **dict.fromkeys(('005552CB', '00555405', '0055553E', '00555677', '005557EC'), 'esi'),
+    **dict.fromkeys(('00555371', '005554AB', '005555E6', '00555720', '00555885'), 'esi + 0xC'),
+}
+
+TREE_BRIDGE = """#ifdef FO2_RT_SCENE_OBSERVER
+extern void* fo2_tree_begin(uint32_t);
+extern uint32_t fo2_tree_word(void*,uint32_t);
+extern void fo2_tree_end(void);
+#define FO2_TREE_BIND(p) void* tree_input=fo2_tree_begin(p)
+#define FO2_TREE_WORD(p) (tree_input ? fo2_tree_word(tree_input,(p)) : MEM32(p))
+#define FO2_TREE_DONE() do { if (tree_input) fo2_tree_end(); } while(0)
+#else
+#define FO2_TREE_BIND(p) ((void)0)
+#define FO2_TREE_WORD(p) MEM32(p)
+#define FO2_TREE_DONE() ((void)0)
+#endif
+"""
+
+
+def tree_records(source):
+    start = 'void sub_005548A0(void) {'
+    if source.count(start) != 1:
+        raise ValueError('Missing tree detail pass')
+    source = source.replace(TREE_BRIDGE + start, start).replace(start, TREE_BRIDGE + start)
+    for address, expr in TREE_READS.items():
+        pattern = rf'(?m)^(    \w+ = )(?:MEM32|FO2_TREE_WORD)\({re.escape(expr)}\)(; /\* 0x{address}: .*)$'
+        source, n = re.subn(pattern, rf'\g<1>FO2_TREE_WORD({expr})\g<2>', source)
+        if n != 1:
+            raise ValueError(f'Unexpected tree load at {address}')
+    for address, instruction, hook in (
+        ('005548BF', 'MEM32(ebp + 0x24) = ebx;', 'FO2_TREE_BIND(ebx);'),
+        ('00554FBD', 'MEM32(ebp + (-0x30)) = ebx;', 'FO2_TREE_BIND(ebx);'),
+        ('00554F82', 'MEM32(eax + 0x4) = ecx;', 'FO2_TREE_DONE();'),
+        ('00555A47', 'MEM32(eax + 0x4) = edx;', 'FO2_TREE_DONE();'),
+    ):
+        pattern = rf'(?m)^(    {re.escape(instruction)} /\* 0x{address}: .*)$'
+        matches = re.findall(pattern, source)
+        if len(matches) != 1:
+            raise ValueError(f'Unexpected tree boundary at {address}')
+        line = matches[0]
+        replacement = line + '\n    ' + hook
+        source = source.replace(replacement, line).replace(line, replacement)
+    return source
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -1205,6 +1258,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         # A lifted block can appear in more than one dispatch entry.
         unhooked = updated.replace(hook + instruction, instruction)
         updated = unhooked.replace(instruction, hook + instruction)
+    if path.name == 'recomp_0020.c':
+        updated = tree_records(updated)
     if path.name == 'recomp_0021.c':
         updated = model_windows(updated)
     if path.name == 'recomp_0023.c':

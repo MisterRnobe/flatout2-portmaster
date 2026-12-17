@@ -1,5 +1,6 @@
 #pragma once
 #include "track_bindings.h"
+#include "scene_records.h"
 #include "../scene/track_selection.h"
 #include "../scene/shadow_gather.h"
 #include "../scene/foliage.h"
@@ -160,9 +161,11 @@ struct Track {
     }
 
     template<class Read> bool trees(Read read,uint32_t begin,uint32_t end,uint32_t slot,
-                                  uint32_t material,fo2scene::Packet& packet) {
-        if (!begin || end<=begin || (end-begin)%16 || (end-begin)/16>8192 ||
-            slot<10 || slot>12 || !material) return false;
+                                  uint32_t material,fo2scene::Packet& packet,
+                                  const std::vector<SceneRecord>* native=nullptr) {
+        if (!native && (!begin || end<=begin || (end-begin)%16)) return false;
+        const size_t count=native ? native->size() : (end-begin)/16;
+        if (!count || count>8192 || slot<10 || slot>12 || !material) return false;
         packet.material.baseColor=baseColor(read,material);
         if (!packet.material.baseColor) return false;
         packet.material.tree=true;
@@ -174,9 +177,13 @@ struct Track {
             ++generation;
         }
         const auto& mask=select(packet.camera,packet.projection).visible;
-        for (uint32_t p=begin;p<end;p+=16) {
+        for (size_t i=0;i<count;++i) {
             uint32_t e[2];
-            if (!read(p,e,8) || e[1]) return false;
+            if (native) {
+                e[0]=(*native)[i][0];
+                e[1]=(*native)[i][1];
+            } else if (!read(begin+16*i,e,8)) return false;
+            if (e[1]) return false;
             auto it=lookup.find(e[0]);
             if (it==lookup.end()) return false;
             auto& m=meshes[it->second];
@@ -187,7 +194,7 @@ struct Track {
         // All records can be valid but outside the frustum.
         return true;
     }
-    // Called after validating the guest queue. Only fill the distant band
+    // Called after validating the tree queue. Only fill the distant band
     // using the same immutable meshes, material and camera as that queue.
     size_t extendTrees(uint32_t slot,uint32_t material,fo2scene::Packet& packet) {
         if (slot<10 || slot>12 || !generation || packet.items.empty()) return 0;

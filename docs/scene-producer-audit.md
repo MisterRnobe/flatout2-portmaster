@@ -458,3 +458,43 @@ The remaining 1,146,255 records belonged to tree slots 10–16. Garage
 passed separately.
 A Stunt control with only `--mirror-nodes` matched 2,097,600 records
 over 960 views with zero native sorts, consumers or shadow gathers.
+
+## Stage 18.9 — tree queue consumers
+
+The stage 18.7 command now enables host records for all seven tree slots.
+The same per-view verification and one-time range binding apply to each
+pass. The comparison-only mode keeps the original readers.
+
+* Slots 10–12 supply the trunk and two leaf passes in
+  [Track::trees](../runtime/guest/scene_track.h). They read mesh handles
+  directly from the verified records. Existing material, cutout, frustum
+  and distant extension rules still apply. The counter includes valid
+  culled inputs. It excludes extra geometry from the extension.
+* Slots 13–14 feed the detail loop at 005548A0. Slots 15–16 feed the
+  billboard loop at 00554FA0. [Build hooks](../scripts/refresh_guest_hooks.py)
+  redirect 24 record loads, including unrolled loops and their tails.
+  The original pointer sort still runs. [TreeInput](../runtime/guest/primary_queue_audit.h)
+  converts each address to a checked offset into the host bucket.
+  It checks the number of depth and alpha reads against the bucket size
+  before crediting the pass. Mesh data, transforms and vertex generation
+  still use the original game routines.
+
+The race check reconciles each slot independently at every reporting
+interval. The counters measure queue inputs before final visibility
+and batching decisions.
+
+| Scenario | Primary views | Trunks and leaves | Detail | Billboards | Other sorted inputs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 0 | 0 | 2,880 | 2,094,720 |
+| Derby | 960 | 95,650 | 47,825 | 34,386 | 194,467 |
+| Impact | 960 | 103,674 | 51,837 | 63,232 | 301,400 |
+| Rocket | 1,200 | 305,200 | 70,779 | 450,520 | 559,618 |
+
+All 4,376,188 verified inputs were accounted for, including 1,225,983
+tree records and 3,150,205 sorted group records. No binding was declined.
+Garage passed separately. A Rocket control with only `--mirror-nodes`
+matched 1,475,587 records over 1,200 views with zero native tree reads.
+
+The original writers still supply reference records and queue ranges.
+Before disabling them, provide the range and drain state independently
+for the four lifted tree slots, including the empty-bucket case.
