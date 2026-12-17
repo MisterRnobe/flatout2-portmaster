@@ -33,6 +33,11 @@ void postDraw(NSString* label,id<MTLRenderPipelineState> state,id<MTLTexture> ds
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=label;
+    if (inventory.enabled) {
+        inventory.render(label.UTF8String,p);
+        inventory.sample(src);
+        inventory.sample(second);
+    }
     [e setRenderPipelineState:state];
     [e setFragmentTexture:src atIndex:0];
     if (second) [e setFragmentTexture:second atIndex:1];

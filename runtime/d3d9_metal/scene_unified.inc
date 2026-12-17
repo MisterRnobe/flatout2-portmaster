@@ -32,6 +32,8 @@ bool seedScene(id<MTLTexture> output) {
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=@"Decode scene background";
+    inventory.render("background",p);
+    inventory.sample(output);
     [e setRenderPipelineState:seedPipeline];
     [e setFragmentTexture:output atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];

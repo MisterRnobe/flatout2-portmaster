@@ -102,6 +102,11 @@ void resolveLayer() {
         p.colorAttachments[0].storeAction=MTLStoreActionStore;
         auto e=[command renderCommandEncoderWithDescriptor:p];
         e.label=@"Native scene exposure and contact shadows";
+        inventory.render("resolve",p);
+        inventory.sample(hdrLayer);
+        inventory.sample(passDepth);
+        inventory.sample(metered ? exposureHistory : nil);
+        inventory.sample(glow ? highlights : nil);
         [e setRenderPipelineState:hdrPipeline];
         [e setFragmentTexture:hdrLayer atIndex:0];
         [e setFragmentTexture:passDepth atIndex:1];

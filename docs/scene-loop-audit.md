@@ -775,3 +775,8 @@ inside a 4×4 mip and checks all surrounding pixels. Compiled C tests cover
 all six sites, including a declined call, error status, disabled hooks,
 graphics tracing and the tail return. Of 145 tests, 144 passed and one
 lacked a real capture pair.
+
+## Stage 17.1 — render pass inventory
+
+See [frame passes and texture dependencies](render-pass-inventory.md) for
+the macOS measurements, trace commands and limits on reordering.

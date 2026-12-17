@@ -67,6 +67,11 @@ void applyTemporal(id<MTLTexture> output) {
     }
     auto e=[command renderCommandEncoderWithDescriptor:pass];
     e.label=@"Temporal antialiasing";
+    inventory.render("taa",pass);
+    inventory.sample(temporalInput);
+    inventory.sample(temporalRead);
+    inventory.sample(velocity);
+    inventory.sample(passDepth);
     [e setRenderPipelineState:temporalState];
     [e setFragmentTexture:temporalInput atIndex:0];
     [e setFragmentTexture:temporalRead atIndex:1];

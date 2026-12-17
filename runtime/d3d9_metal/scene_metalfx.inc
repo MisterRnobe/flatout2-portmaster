@@ -100,6 +100,10 @@ void transferFX(bool seed,id<MTLTexture> source,id<MTLTexture> target) {
     p.depthAttachment.storeAction=MTLStoreActionStore;
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=seed ? @"MetalFX seed scene" : @"MetalFX restore scene and depth";
+    inventory.render(seed ? "fx-seed" : "fx-restore",p);
+    inventory.sample(source);
+    inventory.sample(seed ? fxFullDepth : fxDepth);
+    if (masks) {inventory.sample(fxMaterial);inventory.sample(fxVehicle);}
     [e setRenderPipelineState:seed ? fxSeed : masks ? fxRestoreMasks : fxRestore];
     [e setDepthStencilState:fxDepthWrite];
     [e setFragmentTexture:source atIndex:0];
@@ -156,6 +160,9 @@ void resolveFX() {
         fxScaler.jitterOffsetY=-jitterY;
         fxScaler.reset=!fxValid || !history.valid;
         [fxScaler encodeToCommandBuffer:command];
+        inventory.transfer("fx-scale",fxInput,fxOutput);
+        inventory.sample(fxDepth);
+        inventory.sample(velocity);
         ++fxFrames;
         fxDone=fxValid=true;
     }

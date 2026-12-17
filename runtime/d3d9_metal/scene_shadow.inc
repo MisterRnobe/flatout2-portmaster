@@ -63,6 +63,7 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
         auto shadowEncoder=[impl->command renderCommandEncoderWithDescriptor:pass];
         if (!shadowEncoder) return false;
         shadowEncoder.label=@"Native sun shadows";
+        impl->inventory.render("sun",pass);
         [shadowEncoder setRenderPipelineState:impl->sunPipeline];
         [shadowEncoder setDepthStencilState:impl->nativeDepth];
         [shadowEncoder setDepthBias:1 slopeScale:1.25f clamp:0];
@@ -111,6 +112,7 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
                 if (current!=int(leaf)) {
                     [shadowEncoder setRenderPipelineState:(leaf ? impl->leafPipeline : impl->sunPipeline)];
                     if (leaf) [shadowEncoder setFragmentTexture:alphaMaps[leaf-1] atIndex:0];
+                    if (leaf) impl->inventory.sample(alphaMaps[leaf-1]);
                     current=int(leaf);
                 }
                 auto& item=packet.shadow->items[i];

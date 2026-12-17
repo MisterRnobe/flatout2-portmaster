@@ -34,11 +34,15 @@ void finishAtmosphere(id<MTLTexture> color) {
     endPass();
     begin();
     auto copy=[command blitCommandEncoder];
+    inventory.transfer("atmosphere-copy",color,atmosphereScratch);
     [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
           sourceSize:MTLSizeMake(color.width,color.height,1) toTexture:atmosphereScratch
           destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
     [copy endEncoding];
     auto e=pass(color,nil,false,nil,true);
+    inventory.tag("atmosphere");
+    inventory.sample(atmosphereScratch);
+    inventory.sample(depth);
     bindings={};
     [e setRenderPipelineState:atmospherePipeline];
     [e setFragmentTexture:atmosphereScratch atIndex:0];

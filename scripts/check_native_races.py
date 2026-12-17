@@ -220,7 +220,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
-             profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
+             pass_inventory=None, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
@@ -245,6 +245,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if pass_inventory:
+            env['FO2_PASS_INVENTORY'] = '1'
+            if pass_inventory == 'ssr':
+                env['FO2_REFLECTION_MODE'] = 'ssr'
+            if pass_inventory == 'taa':
+                env['FO2_SCENE_TAA'] = '1'
         if profile:
             env.update(FO2_FRAME_PROFILE='1', FO2_FRAME_LOG='1', FO2_RENDER=profile_size)
             if profile_cap > 60:
@@ -677,6 +683,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['scene queue'] = bool(rows) and all(a == q and failed == '0' for a, q, failed in rows)
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
+    if pass_inventory:
+        from pass_inventory import check_phase, summarize
+        inventory = summarize(text.splitlines())
+        (session / 'passes.json').write_text(json.dumps(inventory, indent=2) + '\n')
+        phase = inventory['frontend' if name == 'garage' else 'race']
+        checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')
+        print(f"{name}: {phase['frames']} traced frames, {len(phase['passes'])} pass types", flush=True)
     failed = [label for label, ok in checks.items() if not ok]
     print(f'{name}: windows={len(windows)} rejection reports={reports} failed={failed}', flush=True)
     return not failed
@@ -684,6 +697,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa'),
+                        help='Record Metal pass order and texture dependencies in passes.json')
     parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after race warmup')
     parser.add_argument('--profile-cap', type=int, choices=(60, 120, 240), default=60,
                         help='Caps above 60 also disable Metal display sync for profiling')
@@ -750,7 +765,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
     results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
-                        profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
+                        pass_inventory=args.pass_inventory, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,

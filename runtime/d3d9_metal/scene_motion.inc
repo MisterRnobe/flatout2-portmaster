@@ -82,6 +82,8 @@ void finishMotion() {
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=@"Camera and sky motion";
+    inventory.render("camera-motion",p);
+    inventory.sample(passDepth);
     [e setRenderPipelineState:cameraMotion];
     [e setFragmentTexture:passDepth atIndex:0];
     [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
@@ -95,6 +97,7 @@ void finishMotion() {
         p.depthAttachment.storeAction=MTLStoreActionStore;
         e=[command renderCommandEncoderWithDescriptor:p];
         e.label=@"Visible rigid and deforming object motion";
+        inventory.render("object-motion",p);
         [e setViewport:MTLViewport{jitterX,jitterY,double(width),double(height),0,1}];
         [e setDepthStencilState:equalDepth];
         [e setRenderPipelineState:objectMotion];

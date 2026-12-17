@@ -1,0 +1,96 @@
+# Stage 17.1 — frame passes and texture dependencies
+
+The macOS player already schedules two small segments in
+[frame_graph.h](../runtime/render/frame_graph.h). Resolve orders exposure,
+bloom and the selected AA path. Presentation orders debug or reflections,
+overlay, optional capture and present. The renderer still chooses the
+boundaries between these segments while consuming ordered commands.
+This audit observes that order. It does not change submission or scheduling.
+
+## Reproduce
+
+After a production build, run these separately. The harness mutes audio
+and prints a directory containing each case's session.log and passes.json.
+
+```sh
+python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory standard --case rocket --case stunt
+python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory ssr --case stunt
+python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory taa --case derby
+python3 scripts/pass_inventory.py PATH/TO/session.log --frame 700
+```
+
+FO2_PASS_INVENTORY=1 enables the same trace outside the harness. It is off
+by default. The analyzer groups frontend and race frames separately. A frame
+ends at Renderer::present. The most frequent sequences include copies,
+readbacks, waits, presentation and command submission. Several roles can
+share one render encoder. A role count measures events carrying the tag.
+
+## Observed macOS player runs at 960×540
+
+| Scene | Race frames | Most common event count | Frames with that order | HDR encoders per frame |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 944 | 38 | 937 | 1 |
+| Stunt standard | 1,056 | 24 | 1,055 | 1 |
+| Stunt SSR | 1,060 | 65 | 1,059 | 38 |
+| Derby TAA | 1,078 | 36 | 1,075 | 2 |
+
+These totals cover 4,138 frames marked as racing. Capture requests insert
+extra events. The trace is diagnostic and unsuitable for timing comparisons.
+The original Stunt SSR run stopped when poolFS could not produce the
+second color attachment for material parameters. The pool shader now uses
+the shared structured output contract. Both variants compile in the Metal
+check and both Stunt runs above completed after the fix.
+
+### Pass inventory in execution order
+
+| Producer or boundary | Inputs | Outputs and constraints |
+| --- | --- | --- |
+| Clears and offscreen material draws | Imported images, per-draw geometry and constants | Distinct temporary attachments. Preserve clear/load and subsequent sampling order. Rocket frame 823 starts with ten offscreen clear/draw pairs. |
+| Background and sun | Initial color, sprites, camera, caster geometry and foliage alpha | Background decodes into linear HDR. The sun pass writes the cascade atlas sampled by the scene. Their relative order alone does not establish a dependency. |
+| HDR scene | Background, depth, sun, material images, optional prior cube | Meshes, body, material draws, sprites and blending can share an encoder. Optional receiver and vehicle masks change the attachment set. Preserve transparent order. |
+| Shallow water | Current HDR and sampled road depth | Writes HDR with depth detached. Subsequent geometry resumes depth attachment access. |
+| Motion | Depth, camera history and retained geometry | Camera pass writes velocity. Object motion loads it and tests depth when history exists. Derby recorded 1,078 camera and 1,077 object motion passes. |
+| Exposure and bloom | HDR, prior exposure | Meter writes next exposure. Highlights → horizontal blur → vertical blur reuses the highlights texture. Resolve reads both results. |
+| Resolve and AA | HDR, depth, exposure, bloom | Resolve feeds SMAA edges → weights → blend or TAA. TAA also reads velocity and prior history, writes display plus next history. History swaps before the next frame. |
+| Snapshots and HUD | Scene color, depth and masks | SSR saves selected attachments and captures late color before HUD. HUD modifies the display image. |
+| SSR and composite | Saved scene, depth, masks, display, optional water layers | Reflection trace writes a reduced image. Composite consumes it and can share its encoder with the overlay. |
+| Capture and display | Final image or curtain | CPU capture requires an ordered wait. Drawable blit precedes present and submit. Preserve all externally visible side effects. |
+
+### Constraints for stage 17.2
+
+* In every Stunt SSR frame, 38 HDR encoders shared two textures. The
+  attachment set changed at all 37 transitions. Eighteen encoders bound
+  two textures, seventeen bound three and three bound four. There was one
+  HDR resolve. Model a logical scene independently from encoder splits.
+  Removing a split will require proving that disabled mask writes preserve
+  contents, blending and depth/stencil behavior.
+* In Derby, the depth read by water must complete before the next HDR
+  encoder can write depth. The sampled depth also depends on the earlier
+  scene. Bloom needs both the old and new versions of highlights. Model
+  reads after writes, writes after reads and writes after writes.
+* Cross-frame imports include exposure, motion and TAA histories and
+  rotating cube faces. The cube update can run at presentation and feed a
+  later frame. Treat history updates, waits, readbacks and presentation as
+  explicit roots even when no later pass in the same frame samples them.
+* Keep the current FIFO order as the reference. Before reordering, model
+  buffer uploads, mutable geometry, draw ordering, CPU visibility,
+  subresources, discarded stores and external synchronization explicitly.
+
+## Trace limits
+
+[PassInventory](../runtime/d3d9_metal/pass_inventory.inc) records bound
+fragment textures, attachment loads and conservative writes, plus explicit
+texture transfers. IDs are local to a frame. Views share their parent ID,
+so mips, cube faces and depth/stencil aspects can introduce extra edges.
+A binding does not prove a shader sampled it. A write marks exclusive
+access even for a discarded store. A first read is an import. The analyzer
+does not infer cross-frame edges or producer versions for imported assets.
+Aggregated names can repeat and produce apparent self-edges. Use frame
+indices to distinguish individual passes.
+
+The code also instruments atmosphere scratch copies, cube face renders,
+water snapshots and MetalFX transfers. The four runs did not exercise
+those paths. MetalFX internals, optional RT/compute and iOS probe work,
+standalone previews, buffer accesses and CPU uploads are outside the
+measured graph. These observations cannot by themselves authorize pass
+removal, transient aliasing or parallel execution.

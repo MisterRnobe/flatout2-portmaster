@@ -1,0 +1,46 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from pass_inventory import check_phase, dependencies, frames, summarize
+
+
+class PassInventoryTest(unittest.TestCase):
+    def test_in_place_and_repeated_versions(self):
+        # The second blur consumes the first and replaces the highlights.
+        trace = ('[FO2 PASS INVENTORY] frame=33 race=1 count=5 '
+                 'extract|9,||1,|;blur-x|1,||2,|;blur-y|2,||1,|;'
+                 'overlay||1,|1,|blend,hud,;present|1,|||')
+        number, phase, passes = next(frames([trace]))
+        self.assertEqual((number, phase), (33, 'race'))
+        self.assertCountEqual(dependencies(passes), [
+            ('RAW', -1, 0, 9), ('RAW', 0, 1, 1), ('RAW', 1, 2, 2),
+            ('WAW', 0, 2, 1), ('WAR', 1, 2, 1),
+            ('RAW', 2, 3, 1), ('WAW', 2, 3, 1), ('RAW', 3, 4, 1)])
+        self.assertEqual(summarize([trace])['race']['tags'], {'blend': 1, 'hud': 1})
+
+    def test_frame_local_ids_and_wait_boundaries(self):
+        report = summarize([
+            'unrelated message',
+            '[FO2 PASS INVENTORY] frame=1 race=0 count=1 clear|||1,|',
+            '[FO2 PASS INVENTORY] frame=2 race=1 count=4 read|1,|||;wait||||;copy|1,|||;clear|||1,|'])
+        self.assertEqual(report['race']['hazards'], {'WAR': 2})
+        self.assertEqual(report['race']['imports'], {'read': 1, 'copy': 1})
+        self.assertEqual(report['frontend']['passes'], {'clear': 1})
+
+    def test_requested_mode_must_run(self):
+        report = summarize([
+            '[FO2 PASS INVENTORY] frame=1 race=1 count=6 '
+            'hdr|||1,|;camera-motion|||2,|;resolve|1,||3,|;taa|2,3,||4,|;'
+            'draw|4,||5,|hud,;present|5,|||'])['race']
+        self.assertTrue(check_phase(report, 'taa'))
+        self.assertFalse(check_phase(report, 'ssr'))
+        self.assertFalse(check_phase(report, 'standard'))
+        del report['edges']['resolve -> taa (RAW)']
+        self.assertFalse(check_phase(report, 'taa'))
+
+    def test_truncated_trace_is_rejected(self):
+        for line in ('bad', 'frame=1 race=0 count=2 clear|||1,|', 'frame=1 race=0 count=1 draw|2'):
+            with self.assertRaises(ValueError):
+                summarize(['[FO2 PASS INVENTORY] ' + line])
