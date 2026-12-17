@@ -61,6 +61,8 @@ def race_windows(text, *, audit=False):
         fields.extend(('FRAME', key) for key in ('oldPresent', 'oldClear', 'oldSurfaceRefs'))
     if re.search(r'\[FO2 SURFACES\].*?\btargetPairs=', text):
         fields.extend(('SURFACES', key) for key in ('targetPairs', 'levels'))
+    if re.search(r'\[FO2 SURFACES\].*?\bmipTargets=', text):
+        fields.extend(('SURFACES', key) for key in ('mipTargets', 'cubeTargets'))
     # Older captures predate native material snapshots.
     if re.search(r'\[FO2 MATERIAL PASS\].*?\b(?:captures|restores)=', text):
         fields.extend([('MATERIAL PASS', 'captures'), ('MATERIAL PASS', 'restores')])

@@ -991,3 +991,22 @@ The SURFACES counters distinguish explicit target queries (`targets`),
 native restores (`targetPairs`) and texture subresource queries (`levels`).
 They describe CPU operations. A surface handle does not imply a new GPU
 texture allocation.
+
+## Stage 16.11 — transient texture targets
+
+The setter at `005AAE60` selects level zero of a 2D texture or the face
+specified by the third argument for a cube. Its local surface serves only
+as the source of a color-slot-zero update. The producer now looks up the
+texture, validates its kind and subresource, and retains the native view
+in the current frame arena. The same color binding helper updates the
+viewport for this path and for target restoration.
+
+A successful bind leaves the local surface null, so the lifted epilogue
+skips Release. The original depth selection still runs. If the device or
+texture is unavailable, the type or face is invalid, or async targets are
+disabled, the original code runs with its stack unchanged. Surface queries
+for transfers, locks and queries that escape the setter still publish handles.
+
+In the SURFACES report, `mipTargets` counts direct bindings, including
+`cubeTargets`. The latter counts face selections. The player loop audit
+requires activity and zero explicit level queries in complete race windows.

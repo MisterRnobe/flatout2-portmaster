@@ -7,6 +7,14 @@ from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
+    def test_mip_target_coverage(self):
+        from check_native_races import check_mip_targets
+        row = dict(levels=0, mipTargets=960, cubeTargets=0)
+        self.assertTrue(check_mip_targets(row))
+        self.assertTrue(check_mip_targets(dict(row, cubeTargets=720)))
+        for bad in ({}, dict(row, levels=1), dict(row, mipTargets=0), dict(row, cubeTargets=961)):
+            self.assertFalse(check_mip_targets(bad))
+
     def test_partial_window_and_scene_rejections(self):
         from check_native_races import check_submissions
         clean = '[FO2 STRICT] frame=120 frames=120 dropped=0\n[FO2 FRONTEND] paint=3 rejected=0\n'
@@ -45,6 +53,10 @@ class InventoryTest(unittest.TestCase):
         pairs = log.replace('targets=4', 'targets=0 levels=1200 targetPairs=120')
         _, counts = race_windows(pairs, audit=True)
         self.assertEqual((counts['targets'], counts['targetPairs'], counts['levels']), (0, 120, 1200))
+        self.assertNotIn('mipTargets', counts)
+        native = pairs.replace('levels=1200', 'levels=0 mipTargets=1200 cubeTargets=720')
+        _, counts = race_windows(native, audit=True)
+        self.assertEqual((counts['levels'], counts['mipTargets'], counts['cubeTargets']), (0, 1200, 720))
         fifo = ('[FO2 FIFO] compact=1 slots=230 standalone=2 drawPrefix=10 scenePrefix=3 '
                 'statePrefix=4 materialBytes=768 fixedBytes=9880')
         measured = log.replace('[FO2 SURFACES]', fifo + '\n[FO2 SURFACES]')

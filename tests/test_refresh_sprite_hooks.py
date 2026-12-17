@@ -17,6 +17,53 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_direct_mip_target(self):
+        from refresh_guest_hooks import direct_mip_target
+        code = """#include <assert.h>
+#include <stdint.h>
+#define FO2_STATE_HOOKS 1
+static uint32_t mem[128], device=77, active, expected, accept;
+#define MEM32(x) (*((x)==0x8DA788 ? &device : (x)==0x8DA790 ? &active : &mem[(x)/4]))
+int fo2_bind_mip_target(uint32_t d,uint32_t t,uint32_t cube,uint32_t face) {
+    assert(d==77 && t==53 && cube==(expected!=0) && face==expected);
+    return accept;
+}
+static void run(uint32_t ecx,uint32_t depth) {
+    uint32_t eax=53,esp=64,edi=0,esi=99,edx=0;
+    MEM32(esp+8)=42; MEM32(esp+20)=depth; MEM32(esp+24)=5;
+    MEM32(esp+28)=12; active=9;
+L_005AAE60:
+    edx = esp + 0x8; /* 0x005AAE6F: lea */
+    /* 0x005AAE90: cube */
+    /* 0x005AAE96: 2D */
+    /* 0x005AAEB3: bind */
+    assert(!accept && MEM32(edx)==42 && active==9 && esi==99 && edi==0);
+    return;
+    eax = MEM32(esp + 0x1C); /* 0x005AAEB9: mov */
+    assert(accept && eax==12 && esi==depth && edi==(depth ? 33 : 0));
+L_005AAEF8:
+    if (!MEM32(esp+8)) { assert(active==0 && esp==64); return; }
+L_005AAF02:
+    assert(0);
+}
+int main(void) {
+    MEM32(128+0x50)=33;
+    for(accept=0;accept<2;accept++) {
+        expected=0; run(3,0);
+        expected=5; run(4,128);
+    }
+}
+"""
+        result = direct_mip_target(code)
+        self.assertEqual(direct_mip_target(result), result)
+        for marker in ('005AAE90', '005AAE96', '005AAEB3', '005AAEB9', '005AAF02'):
+            with self.assertRaises(ValueError):
+                direct_mip_target(code.replace(marker, 'changed'))
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'mip'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)], input=result, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_target_pair(self):
         from refresh_guest_hooks import direct_target_pair
         source = """L_005AAD40:

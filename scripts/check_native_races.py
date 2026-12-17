@@ -43,6 +43,13 @@ def check_dispatches(frames, calls):
     return all(frames.get(phase, 0) > 0 for phase in ('frontend', 'race')) and not any(calls.values())
 
 
+def check_mip_targets(totals):
+    # The standard race passes must bind real views without querying guest
+    # surface handles. Cube faces are a subset of the direct binds.
+    binds = totals.get('mipTargets', 0)
+    return binds > 0 and totals.get('levels') == 0 and 0 <= totals.get('cubeTargets', -1) <= binds
+
+
 def check_group_fifo(totals, fifo_baseline, audit_graphics):
     # group_submission.inc requires effectEvalMode()==1. Register verification
     # runs the lifted writers (mode 2), with material compaction still enabled.
@@ -516,6 +523,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                   f"of {totals['fixedBytes']/samples/1024:.2f} KiB", flush=True)
         else:
             checks['FIFO accounting'] = False
+        if audit_graphics == 'player' and audit_loops:
+            checks['direct texture targets'] = check_mip_targets(totals)
         if audit_graphics in ('player', 'verified'):
             checks['no indirect graphics dispatches'] = check_dispatches(frames, calls)
             checks['no race state blocks'] = totals['blocks'] == totals['directBlocks'] == 0

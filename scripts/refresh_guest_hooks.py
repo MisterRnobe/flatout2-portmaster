@@ -398,6 +398,38 @@ SURFACE_SITES = {
 }
 
 
+def direct_mip_target(source: str) -> str:
+    """Bind the transient level-zero view in the lifted target setter."""
+    if 'L_005AAE60:' not in source:
+        return source
+    start = '    edx = esp + 0x8; /* 0x005AAE6F:'
+    end = '    eax = MEM32(esp + 0x1C); /* 0x005AAEB9:'
+    anchors = ('L_005AAE60:', start, '/* 0x005AAE90:', '/* 0x005AAE96:',
+               '/* 0x005AAEB3:', end, 'L_005AAEF8:', 'L_005AAF02:')
+    positions = [source.find(a) for a in anchors]
+    if positions != sorted(positions) or any(source.count(a) != 1 for a in anchors):
+        raise ValueError('Changed transient texture target setter')
+    # ESP is 12 bytes below entry. Leave the local surface null so the
+    # original epilogue skips Release. Depth selection still uses ESI/EDI.
+    hook = """#ifdef FO2_STATE_HOOKS
+    { extern int fo2_bind_mip_target(uint32_t, uint32_t, uint32_t, uint32_t);
+      if (fo2_bind_mip_target(MEM32(0x8DA788), eax, ecx == 4, ecx == 4 ? MEM32(esp + 0x18) : 0)) {
+          MEM32(esp + 0x8) = 0;
+          MEM32(0x8DA790) = 0;
+          esi = MEM32(esp + 0x14);
+          if (esi) edi = MEM32(esi + 0x50);
+          goto fo2_mip_depth;
+      } }
+#endif
+"""
+    label = 'fo2_mip_depth:\n'
+    if hook + start in source and label + end in source:
+        return source
+    if 'fo2_mip_depth' in source:
+        raise ValueError('Partial transient texture target hook')
+    return source.replace(start, hook + start).replace(end, label + end)
+
+
 def direct_target_pair(source: str) -> str:
     """Bypass only the temporary handles, preserving viewport and Z-enable logic."""
     if 'L_005AAD40:' not in source and 'L_005AADB0:' not in source:
@@ -1028,7 +1060,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
-        updated = direct_target_pair(updated)
+        updated = direct_mip_target(direct_target_pair(updated))
         updated = model_objects(model_materials(model_streams(model_surfaces(updated))))
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:

@@ -390,7 +390,7 @@ struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; }
 ReferenceStats referenceStats;
 struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0,groupWrites=0; };
 ResourceStats resourceStats;
-struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0,targetPairs=0; };
+struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0,targetPairs=0,mipTargets=0,cubeTargets=0; };
 SurfaceStats surfaceStats;
 void dropSurfaceShadows(uint32_t parent);
 void submitFunction(std::function<void()> fn,bool invalidate){
@@ -986,6 +986,21 @@ inline void rememberColorTarget(std::shared_ptr<BackendSurface> storage) {
     viewportKnown=surface!=nullptr;
     if (surface)
         viewportShadow={0,0,surface->view->width,surface->view->height,0.f,1.f};
+}
+
+// The game only borrows this view long enough to set color slot zero.
+// Pin it like a restored attachment, without allocating a guest handle.
+bool bindMipTarget(uint32_t texture,bool cube,unsigned face,unsigned level) {
+    auto* entry=cachedObject(texture);
+    if (!entry || entry->kind!=(cube ? Kind::Cube : Kind::Texture)) return false;
+    auto view=backendMip(entry->texture,face,level);
+    if (!view) return false;
+    targetPins[arenaIndex].push_back({view,{}});
+    rememberColorTarget(std::move(view));
+    publishState({fo2render::StateField::ColorTarget,0,0,0,colorBinding.storage.get()},commandContext);
+    ++surfaceStats.mipTargets;
+    if (cube) ++surfaceStats.cubeTargets;
+    return true;
 }
 
 bool saveTargets() {
@@ -1586,9 +1601,10 @@ void queuePresent(bool direct) {
                      resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
                      resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites);
         resourceStats={};
-        std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u targetPairs=%u\n",
+        std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u targetPairs=%u mipTargets=%u cubeTargets=%u\n",
                      surfaceStats.queries,surfaceStats.levels,surfaceStats.locks,surfaceStats.copies,
-                     surfaceStats.targets,surfaceStats.transfers,surfaceStats.slow,surfaceStats.targetPairs);
+                     surfaceStats.targets,surfaceStats.transfers,surfaceStats.slow,surfaceStats.targetPairs,
+                     surfaceStats.mipTargets,surfaceStats.cubeTargets);
         surfaceStats={};
     }
     if(frame%240==0){static uint64_t f0=0,s0=0;

@@ -1024,6 +1024,28 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             FAILED(cube->GetCubeMapSurface(D3DCUBEMAP_FACE_NEGATIVE_Z,1,&face)) ||
             FAILED(device->CreateDepthStencilSurface(8,8,D3DFMT_D24S8,D3DMULTISAMPLE_NONE,0,0,&temporary,nullptr)))
             throw std::runtime_error("Target fixture creation failed");
+        for (const bool isCube:{false,true}) {
+            const auto texture=publishTexture(backendAllocateTexture(device,16,16,2,isCube ? 6 : 1,
+                D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT));
+            const auto serial=nextObjectSerial;
+            const unsigned side=isCube ? 5 : 0;
+            if (rt::bindMipTarget(texture,!isCube,0,0) || rt::bindMipTarget(texture,isCube,side+1,0) ||
+                rt::bindMipTarget(texture,isCube,side,2) || !rt::bindMipTarget(texture,isCube,side,1) ||
+                nextObjectSerial!=serial || objects.at(texture).children || !rt::viewportKnown ||
+                rt::viewportShadow.Width!=8 || rt::viewportShadow.Height!=8)
+                throw std::runtime_error("Invalid direct texture target or unexpected guest surface");
+            std::weak_ptr<BackendSurface> view=rt::colorBinding.storage;
+            releaseGuest(texture);
+            rt::colorBinding={};
+            consume();
+            if (view.expired() || view.lock()->view->baseFace!=side || view.lock()->view->baseLevel!=1 ||
+                backendAttachment(device,false)!=view.lock())
+                throw std::runtime_error("Direct target lost its image or mip in flight");
+            backendApplyState(rt::commandContext,{fo2render::StateField::ColorTarget,0,0,0,backendSurface(back)});
+            rt::targetPins[rt::arenaIndex].clear();
+            if (!view.expired()) throw std::runtime_error("Retired direct target remained pinned");
+        }
+        std::puts("[Metal check] Direct 2D and cube targets survived texture retirement without guest surfaces");
         auto colorHandle=wrap(face,Kind::Surface),depthHandle=wrap(temporary,Kind::Surface);
         auto* colorStorage=objects.at(colorHandle).surface;
         auto* depthStorage=objects.at(depthHandle).surface;
@@ -1459,6 +1481,10 @@ static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
     if (rt::deviceHandleEpoch==handlesRetiredEpoch.load(std::memory_order_acquire)) return true;
     auto device=rt::cachedObject(handle);
     return device && device->kind==Kind::Device && device->native==rt::deviceNative && device->serial==rt::deviceSerial;
+}
+
+extern "C" int fo2_bind_mip_target(uint32_t device,uint32_t texture,uint32_t cube,uint32_t face) {
+    return rt::asyncTargetsOn() && sceneDeviceCurrent(device) && rt::bindMipTarget(texture,cube,face,0);
 }
 
 // Only the two lifted functions owning 0x8da7cc and 0x8da7d0 use this slot.

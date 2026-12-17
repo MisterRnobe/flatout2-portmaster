@@ -658,3 +658,28 @@ frames between the second, third and fourth confirmations. A scenario
 test reproduces a stalled profile transition. The subsequent full run
 passed with ordinary menu timing, so the slow path was exercised only
 in the scenario test.
+
+## Stage 16.11 — transient texture targets
+
+The macOS player used the standard reflection setting. Rocket and Stunt
+included pause. Impact and Derby used the 1,024-slot FIFO. Counts cover
+complete 120-present race windows of the passing runs.
+
+| Scene | Frames | Direct texture binds | Guest level queries | Guest target queries |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1,080 | 10,800 | 0 | 0 |
+| Stunt | 960 | 2,880 | 0 | 0 |
+| Impact repeat | 960 | 7,680 | 0 | 0 |
+| Derby | 960 | 7,680 | 0 | 0 |
+
+All 29,040 direct binds were 2D. Metal checks separately exercised cube
+face 5 and 2D level 1, invalid subresources, immediate texture retirement
+and release after the queued binding was consumed. Garage passed with
+1,540 frontend frames. Startup still issued explicit level queries.
+The suite ran 139 tests with one skip for a missing capture pair.
+
+The first Impact run reproduced [R7](renderer-defects.md#r7--impact-projection-input-count).
+Its two programs matched all 7,608 and 7,666 inputs over 960 camera frames.
+Both were below the required 7,680. That run had 7,794 direct binds and
+zero guest level queries. Repeating the same case passed with 7,680 inputs
+per program. The input coverage threshold remains unchanged.
