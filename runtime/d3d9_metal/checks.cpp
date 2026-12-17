@@ -16,6 +16,7 @@
 #include "../render/reflection_weights.h"
 #include "../render/terrain_specular.h"
 #include "vehicle_pass.h"
+#include "scene_program.h"
 #include "../guest/material_parameters.h"
 #include "overlay.h"
 #include "debug_views.h"
@@ -1520,6 +1521,13 @@ int checkMetalRenderer() {
   checkUnlitScene(renderer);
   checkVehicleParts(renderer);
   Renderer().checkSceneMotion();
+  // SSR appends the material attachment to the same pool fragment used in Stunt.
+  const std::string poolSource=
+#include "scene_pool_msl.inc"
+  ;
+  renderer.validateShader(sceneProgram::program(false,"poolFS",poolSource,15));
+  renderer.validateShader(sceneProgram::program(false,"poolFS",materialOutputSource(poolSource),15));
+  std::puts("[Metal check] Pool fragment with and without SSR material output passed");
 #ifndef FO2_NATIVE_ONLY
   fo2CheckMetalFixedShaders(&renderer);
   renderer.validateShader(testLiteralPS());
