@@ -38,13 +38,30 @@ def writers(source):
                     break
 
 
+def node_samples(text):
+    rows = []
+    for line in text.splitlines():
+        if '[FO2 NODES]' not in line:
+            continue
+        fields = dict(re.findall(r'(\w+)=(\d+)', line.split(' lod=')[0]))
+        lod = re.search(r' lod=(\d+),(\d+),(\d+)\b', line)
+        required = 'visits regular hidden local other invalid empty filtered full predicted actual mismatches meshes bounded views covered unmatched draws'
+        if not lod or not set(required.split()).issubset(fields):
+            raise ValueError('Incomplete node mirror report')
+        row = {key: int(value) for key, value in fields.items()}
+        row['lod'] = tuple(map(int, lod.groups()))
+        rows.append(row)
+    return rows
+
+
 def race(text):
     report = summarize(text)
     samples = SORT.findall(text)
     views = VIEWS.findall(text)
     if not report['frames'] or not samples or not views or '[FO2 SORT] mode=verify' in text:
         raise ValueError('Expected native race with loop, sort and view diagnostics')
-    return dict(frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
+    nodes = node_samples(text)
+    return dict(last_nodes=nodes[-1] if nodes else None, frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
                 ranges=report['ranges'], declined_ranges=report['declined'],
                 outside=report['accepted_scopes'][21],
                 last_sort=dict(zip(('queues', 'records', 'declined', 'direct', 'fallback'), map(int, samples[-1]))),

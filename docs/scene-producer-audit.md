@@ -132,3 +132,65 @@ python3 -m unittest discover -s tests -p '*audit*.py'
    forced LOD, distance boundaries, despawn, level reload and queue overflow.
    Require explained differences and no duplicate submissions before
    changing visibility, moving ordering decisions or removing guest calls.
+
+## Stage 18.2 — read-only primary view mirror
+
+[CandidateView](../runtime/scene/candidates.h) owns the camera, regular nodes,
+model alternatives, meshes, material handles, per-mesh local bounds when
+available, ordered draws in 20 buckets and copied driver bone matrices.
+Handles are valid only within one generation. A fresh frame or view clears
+the adapter's address map. No guest pointers or Metal objects are required
+to inspect a completed snapshot.
+
+[NodeMirror](../runtime/guest/node_mirror.h) observes 0054CD20 before the
+original flag test. Hidden nodes, alternate lists at node+0x118 and other
+views have separate counters. For regular nodes it copies all three possible
+levels up to the actual count. The native selector predicts a level and
+depth using the scaled camera distance, forced index and original rounding.
+The adapter predicts appends using mesh flags and free capacity, then checks
+each changed bucket on function exit, including ordering, all four words
+and duplicate entries. The original method always executes.
+
+At the first matching sorter the adapter reads all 20 buckets once. A draw
+receives a node index only after a match by slot, address and value. The
+sentinel UINT32_MAX means the game already selected the mesh and the mirror
+has no verified node for it. Slot 17 uses a bone palette. The snapshot
+retains duplicate draws and owns its matrices. The complete flag describes
+this queue snapshot only. It cannot establish visibility of objects that
+never reached the producer, or account for writes later in the frame.
+
+The observer is opt-in. The ordinary player keeps its existing draw path.
+To exercise the comparison, use the production build and run
+
+```sh
+python3 scripts/check_native_races.py --jobs 4 --mirror-nodes --audit-loops \
+  --audit-graphics player --case rocket --case stunt --case impact --case derby
+```
+
+The runner checks cumulative reports every 120 primary frames. The last
+sample per race gives the totals below. A record is one bucket entry,
+which may be repeated across views, objects and passes.
+
+| Scenario | Views | Regular nodes | Predicted and matched | All bucket records | Matched share |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1,200 | 157,171 | 263,369 | 1,360,188 | 19.4% |
+| Stunt | 960 | 29,760 | 46,080 | 2,097,600 | 2.2% |
+| Impact | 960 | 109,724 | 130,221 | 430,268 | 30.3% |
+| Derby | 960 | 247,476 | 321,046 | 713,258 | 45.0% |
+
+All regular predictions matched, including depth bits and order. The
+sample contained no invalid reads and all sampled regular mesh alternatives
+had bounds. Levels zero and one occurred. The third level, hidden flags and
+capacity skips remain outside this race sample. The synthetic check covers
+a full bucket, forced level, threshold equality, malformed input, repeated
+meshes, independent palette storage and mismatches.
+
+Rocket uses the isolated repeat. The parallel run also matched all 131,965
+predicted appends but missed the separate packed reset and fade checks.
+The repeat captured 1,212 faded paint and 101 faded driver draws in one
+report. Garage passed with the observer off.
+
+Before enabling independent culling, identify the producers behind the
+preselected draws, starting with the large Stunt population. Keep these
+draws in their original order until the source, lifetime and bounds are
+known. The queue share above cannot measure GPU time or whole-world coverage.

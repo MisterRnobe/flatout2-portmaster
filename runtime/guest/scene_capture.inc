@@ -32,6 +32,49 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
     return true;
 }
 #include "scene_sort.inc"
+static thread_local fo2guest::NodeMirror nodeMirror;
+extern "C" {
+int fo2_mirror_nodes=[] {
+    const char* value=std::getenv("FO2_MIRROR_NODES");
+    return int(value && !std::strcmp(value,"1"));
+}();
+int fo2_node_begin(uint32_t node,uint32_t stack) {
+    auto first=nodeMirror.view.meshes.size();
+    if (!nodeMirror.begin(readSceneGuest,node,stack)) return 0;
+    // Resolve only the candidate's geometry. Bounds are optional and cannot
+    // change queue membership. Deformed meshes use their current CPU bytes.
+    for (auto i=first;i<nodeMirror.view.meshes.size();++i) {
+        auto& mesh=nodeMirror.view.meshes[i];
+        ++nodeMirror.stats.meshes;
+        fo2scene::Item item{};
+        uint32_t object=nodeMirror.addresses[mesh.mesh-1];
+        if (!fo2guest::readMesh(readSceneGuest,{object,0,0,fo2scene::identity},0,item.mesh,
+                                nodeMirror.boundBudget)) continue;
+        nodeMirror.boundBudget-=item.mesh.updatedVertices.size()+item.mesh.updatedIndices.size();
+        item.bindBuffers();
+        if (!item.validRanges()) continue;
+        auto box=fo2scene::bounds(item);
+        bool finite=true;
+        for (unsigned k=0;k<3;++k)
+            finite=finite && std::isfinite(box.lo[k]) && std::isfinite(box.hi[k]);
+        if (!finite) continue;
+        mesh.local=box;
+        mesh.bounded=true;
+        ++nodeMirror.stats.bounded;
+    }
+    return 1;
+}
+void fo2_node_end() { nodeMirror.end(readSceneGuest); }
+}
+static void reportNodes() {
+    const auto& s=nodeMirror.stats;
+    uint64_t unmatched=0;
+    for (auto count:s.unmatched) unmatched+=count;
+    std::fprintf(stderr,"[FO2 NODES] visits=%llu regular=%llu hidden=%llu local=%llu other=%llu invalid=%llu "
+        "empty=%llu filtered=%llu full=%llu predicted=%llu actual=%llu mismatches=%llu meshes=%llu bounded=%llu views=%llu covered=%llu unmatched=%llu draws=%llu lod=%llu,%llu,%llu\n",
+        s.visits,s.regular,s.hidden,s.local,s.other,s.invalid,s.empty,s.filtered,s.full,
+        s.predicted,s.actual,s.mismatches,s.meshes,s.bounded,s.views,s.covered,unmatched,s.draws,s.lod[0],s.lod[1],s.lod[2]);
+}
 static thread_local bool sceneSubmitted=false;
 extern "C" int fo2_scene_submitted() { return sceneSubmitted; }
 static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
@@ -66,6 +109,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
     sceneSubmitted=false;
     auto* audit=fo2guest::sceneAudit();
     if (audit && va==0x004C9DC0u) audit->boundary();
+    if (fo2_mirror_nodes && (va==0x004C9DC0u || va==0x004C9B80u)) nodeMirror.reset();
     if (c.disabled) return;
     static thread_local SceneQueues sorter;
     const bool sort=va==0x00553CA0u || va==0x00554380u || va==0x00554670u || va==0x00555DC0u;
@@ -100,6 +144,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
             if (c.queues) ++c.number;
+            if (fo2_mirror_nodes && c.queues && c.number%120==0) reportNodes();
             if (audit && c.number && c.number%120==0)
                 std::fprintf(stderr,"[FO2 SORT] mode=%s queues=%llu records=%llu declined=%llu direct=%llu fallback=%llu\n",
                     sorter.verify ? "verify" : "native",(unsigned long long)sorter.batches,
@@ -167,6 +212,11 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             c.context=context;
             c.camera=camera;
             read(context+0x1b4,&c.queues,4);
+            if (fo2_mirror_nodes) {
+                nodeMirror.queues=c.queues;
+                nodeMirror.camera=camera;
+                nodeMirror.view.camera=c.frame.camera;
+            }
             if (audit) audit->active=c.queues!=0;
             if (fo2scene::live() && c.queues) {
 #if defined(FO2_METAL) && defined(__APPLE__)
@@ -251,6 +301,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         } else if (sort) {
             const bool two=va==0x00554380u,depth=va==0x00554670u;
             const auto q=(two || depth) ? g_esi : arg(4);
+            if (fo2_mirror_nodes && q==c.queues) nodeMirror.inventory(read);
             c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
 #if defined(FO2_METAL) && defined(NFS_R36S)
             if (c.slot<20 && fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load())

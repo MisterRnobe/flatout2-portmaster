@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from scene_producer_audit import race, writers
+from scene_producer_audit import node_samples, race, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
@@ -23,6 +23,16 @@ class ProducerAuditTest(unittest.TestCase):
                     source.replace(b'0x10', b'0x20'),
                     source.replace(b'/* 0x00553A29', b'}\nvoid sub_00000000(void) {\n/* 0x00553A29')):
             self.assertEqual(list(writers(bad)), [])
+
+    def test_node_samples_are_cumulative(self):
+        log = ('[FO2 NODES] visits=4 regular=3 hidden=1 local=0 other=0 invalid=0 empty=0 filtered=1 '
+               'full=0 predicted=5 actual=5 mismatches=0 meshes=9 bounded=8 views=1 covered=5 unmatched=7 draws=12 lod=1,2,0')
+        rows = node_samples(log + '\n' + log.replace('mismatches=0', 'mismatches=1'))
+        self.assertEqual(rows[1]['lod'], (1, 2, 0))
+        self.assertEqual(rows[1]['mismatches'], 1)
+        self.assertEqual(rows[1]['actual'], 5)
+        with self.assertRaises(ValueError):
+            node_samples(log.split(' lod=')[0])
 
     def test_independent_ticks_and_fallback(self):
         log = """[FO2 VIEWS] primary=240 secondary=1 multi=0 invalid=0 views=1

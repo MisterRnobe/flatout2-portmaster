@@ -203,7 +203,6 @@ public:
         return {};
     }
 };
-struct Bounds { float lo[3]{},hi[3]{}; };
 struct Item {
     Mesh mesh;
     Snapshot vertex,index;

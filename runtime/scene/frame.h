@@ -4,6 +4,7 @@
 #include <vector>
 
 namespace fo2scene {
+struct Bounds { float lo[3]{},hi[3]{}; };
 using Matrix = std::array<float,16>;
 constexpr Matrix identity{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 

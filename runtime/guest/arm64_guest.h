@@ -132,6 +132,10 @@ extern unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
 #ifdef FO2_RT_SCENE_OBSERVER
 extern int fo2_rt_scene_enabled;
 extern int fo2_scene_capture;
+extern int fo2_mirror_nodes;
+extern int fo2_node_begin(uint32_t,uint32_t);
+extern void fo2_node_end(void);
+static inline void fo2_node_leave(int* active) { if (*active) fo2_node_end(); }
 extern void fo2_scene_observe(uint32_t);
 extern int fo2_scene_submitted(void);
 // A material group may execute several draws, or be replaced at entry.
@@ -143,7 +147,9 @@ static inline void fo2_material_leave(uint32_t* saved) {
 extern void fo2_rt_scene_enter(uint32_t);
 extern void fo2_rt_scene_leave(uint32_t);
 static inline void nfs_rt_scope_leave(uint32_t* va){if(*va)fo2_rt_scene_leave(*va);}
-#define NFS_RT_SCOPE(va) uint32_t _fo2_material_scope __attribute__((cleanup(fo2_material_leave))) = \
+#define NFS_RT_SCOPE(va) int _fo2_node_scope __attribute__((cleanup(fo2_node_leave))) = \
+    (va)==0x0054CD20u && fo2_mirror_nodes && fo2_node_begin(ecx,esp); \
+    uint32_t _fo2_material_scope __attribute__((cleanup(fo2_material_leave))) = \
     (((va)==0x00557060u || (va)==0x00557320u) && fo2_scene_capture) ? fo2_exchange_material(0) : UINT32_MAX; \
     uint32_t _fo2_rt_scope __attribute__((cleanup(nfs_rt_scope_leave))) = \
     ((va)==0x00553CA0u&&fo2_rt_scene_enabled)?(va):0;

@@ -1,0 +1,64 @@
+#pragma once
+#include "frame.h"
+#include <cmath>
+
+namespace fo2scene {
+// All handles are local to one view generation. Zero denotes a missing asset.
+struct CandidateMesh {
+    uint32_t mesh, material, bucket;
+    bool hidden;
+    Bounds local{};
+    bool bounded=false;
+};
+struct CandidateModel {
+    uint32_t model=0, first=0, count=0;
+    float threshold=0;
+};
+struct CandidateNode {
+    uint32_t id=0, flags=0, count=0, forced=UINT32_MAX;
+    Matrix world=identity;
+    std::array<CandidateModel,3> levels{};
+};
+// Source node is an index into nodes. A preselected draw has no known
+// alternatives. Skinned draws index the view's palette instead of a matrix.
+struct CandidateDraw {
+    uint32_t node=UINT32_MAX, mesh=0, material=0, depthKey=0, flags=0;
+    Matrix world=identity;
+    uint32_t firstBone=0, boneCount=0;
+};
+struct CandidateView {
+    uint64_t generation=0;
+    Matrix camera=identity;
+    float scale=1;
+    std::vector<CandidateNode> nodes;
+    std::vector<CandidateMesh> meshes;
+    std::array<std::vector<CandidateDraw>,20> buckets;
+    std::vector<Matrix> bones;
+    bool complete=false;
+    void reset() {
+        complete=false;
+        for (auto& bucket:buckets) bucket.clear();
+        bones.clear();
+        ++generation;
+        camera=identity;
+        scale=1;
+        nodes.clear();
+        meshes.clear();
+    }
+    // Preserve the lifted order of operations and round at the original float stores.
+    bool select(const CandidateNode& node,uint32_t& level,float& depth) const {
+        if (!node.count || node.count>node.levels.size()) return false;
+        const double x=double(node.world[12])-camera[12],y=double(node.world[13])-camera[13],
+                     z=double(node.world[14])-camera[14];
+        depth=float((z*camera[10]+y*camera[9])+x*camera[8]);
+        const float distance=float(std::sqrt((z*z+y*y)+x*x)*scale);
+        if (!std::isfinite(depth) || !std::isfinite(distance)) return false;
+        if (node.forced!=UINT32_MAX) level=node.forced;
+        else {
+            level=0;
+            while (level+1<node.count && distance>node.levels[level+1].threshold) ++level;
+        }
+        return level<node.count;
+    }
+};
+}
