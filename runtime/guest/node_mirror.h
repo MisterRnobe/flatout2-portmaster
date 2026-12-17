@@ -112,13 +112,19 @@ struct NodeMirror {
     template<class Read>
     bool begin(Read read,uint32_t node,uint32_t stack) {
         if (!queues) return false;
+        uint32_t args[3];
+        if (stack>UINT32_MAX-15 || !read(stack+4,args,12)) { ++stats.invalid; return false; }
+        if (args[0]!=camera || args[2]!=queues) { ++stats.visits; ++stats.other; return false; }
+        return capture(read,node,true);
+    }
+
+    template<class Read>
+    bool capture(Read read,uint32_t node,bool predict) {
         ++stats.visits;
         auto first=view.meshes.size();
         auto bones=view.bones.size();
         auto invalid=[&] { view.bones.resize(bones); view.meshes.resize(first); ++stats.invalid; return false; };
-        uint32_t args[3],flags,local;
-        if (stack>UINT32_MAX-15 || !read(stack+4,args,12)) return invalid();
-        if (args[0]!=camera || args[2]!=queues) { ++stats.other; return false; }
+        uint32_t flags,local;
         if (!node || node>UINT32_MAX-0x11b || !read(node+0x10,&flags,4)) return invalid();
         if (flags&2) { ++stats.hidden; return false; }
         if (!read(node+0x118,&local,4)) return invalid();
@@ -139,31 +145,38 @@ struct NodeMirror {
         if (!levels(read,node+0xf0,candidate)) return invalid();
         uint32_t lod;
         float depth;
-        if (!view.select(candidate,lod,depth) || queues>UINT32_MAX-sizeof(before)+1 ||
-            !read(queues,before.data(),sizeof(before))) return invalid();
-        uint32_t key;
-        std::memcpy(&key,&depth,4);
-        for (auto& list:expected) list.clear();
+        if (!view.select(candidate,lod,depth)) return invalid();
         auto& level=candidate.levels[lod];
         if (local) {
             candidate.source=fo2scene::CandidateNode::Source::Driver;
             if (level.count && !palette(read,transform,candidate)) return invalid();
         }
-        for (unsigned i=0;i<level.count;++i) {
-            const auto& mesh=view.meshes[level.first+i];
-            if (!local && mesh.hidden) { ++stats.filtered; continue; }
-            const auto bucket=local ? 17u : mesh.bucket;
-            if (bucket>=before.size()) return invalid();
-            auto& slot=before[bucket];
-            auto& list=expected[bucket];
-            if (slot.end<slot.begin || slot.limit<slot.end || (slot.limit-slot.end)%16) return invalid();
-            if (list.size()==(slot.limit-slot.end)/16) { ++stats.full; continue; }
-            list.push_back({addresses[mesh.mesh-1],transform,key,candidate.flags});
-        }
+        if (predict && !predictAppends(read,level,transform,depth,candidate.flags,local!=0)) return invalid();
         view.nodes.push_back(candidate);
         if (local) ++stats.local;
         else { ++stats.regular; ++stats.lod[lod]; }
         if (!level.count) ++stats.empty;
+        return true;
+    }
+
+    template<class Read>
+    bool predictAppends(Read read,const fo2scene::CandidateModel& level,uint32_t transform,
+                        float depth,uint32_t flags,bool local) {
+        if (queues>UINT32_MAX-sizeof(before)+1 || !read(queues,before.data(),sizeof(before))) return false;
+        uint32_t key;
+        std::memcpy(&key,&depth,4);
+        for (auto& list:expected) list.clear();
+        for (unsigned i=0;i<level.count;++i) {
+            const auto& mesh=view.meshes[level.first+i];
+            if (!local && mesh.hidden) { ++stats.filtered; continue; }
+            const auto bucket=local ? 17u : mesh.bucket;
+            if (bucket>=before.size()) return false;
+            auto& slot=before[bucket];
+            auto& list=expected[bucket];
+            if (slot.end<slot.begin || slot.limit<slot.end || (slot.limit-slot.end)%16) return false;
+            if (list.size()==(slot.limit-slot.end)/16) { ++stats.full; continue; }
+            list.push_back({addresses[mesh.mesh-1],transform,key,flags});
+        }
         return true;
     }
 

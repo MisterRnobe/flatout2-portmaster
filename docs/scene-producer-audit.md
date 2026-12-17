@@ -498,3 +498,64 @@ matched 1,475,587 records over 1,200 views with zero native tree reads.
 The original writers still supply reference records and queue ranges.
 Before disabling them, provide the range and drain state independently
 for the four lifted tree slots, including the empty-bucket case.
+
+## Stage 18.10 — native primary queue production
+
+Use `--native-queues` for the production player, or set
+`FO2_NATIVE_QUEUES=1` for a manual run. Keep `--primary-queues` for
+a separate comparison run. It still executes the game writers and
+checks the 20 sequences against their output. The new mode has no
+reference records and reports production and consumption separately.
+
+The [dispatch hooks](../scripts/refresh_guest_hooks.py) at 004CA26A
+and 004CA359 preserve the caller's flag updates and the three-argument
+stack cleanup. The main single-camera race view bypasses five writers
+when the queue, camera and object type match.
+
+| Original method | Source | Host input |
+| --- | --- | --- |
+| 0054CD20 | Regular and skinned nodes | Capture transforms, model choices and poses at dispatch |
+| 005A5460 | Static track | Resolve visible surface indices in traversal order |
+| 005A5300 | Track instances | Gather external transforms and model tables |
+| 005538E0 | Trees | Gather LOD bands, transforms and parts |
+| 004C1DF0 | Projectors | Walk the registered projector list |
+
+Before the first sorter, [TrackAudit::produce](../runtime/guest/track_audit.h)
+requires all 20 guest spans to be empty. It assembles the host buckets
+without inventorying any draw records. Each consumer uses the host count
+and the original base as an address token. The physical guest spans remain
+empty. In particular, both the emptiness test and the sort length in each
+lifted foliage loop use the same host count. Each successful pass clears
+its host records. The next view checks for undrained buckets.
+
+This is an opt-in diagnostic mode. Once native production starts, a failed
+binding or declined group cannot safely replay an empty guest queue.
+The run stops on such failures. The original game still controls visibility,
+the visit order, object flags and pass scheduling. Guest range bases,
+capacities, materials and mesh data remain in use. Secondary views and
+the ray tracing path retain their original producers.
+
+```sh
+SDL_AUDIODRIVER=dummy work/venv/bin/python3 scripts/check_native_races.py \
+  --jobs 4 --native-queues --audit-loops --audit-graphics player \
+  --case rocket --case stunt --case impact --case derby
+```
+
+| Scenario | Primary views | Bypassed writer calls | Produced | Records in sorted groups | Tree records |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 2,079,360 | 2,097,600 | 2,094,720 | 2,880 |
+| Derby | 960 | 212,827 | 373,994 | 195,903 | 178,091 |
+| Impact | 960 | 331,535 | 512,817 | 296,974 | 215,843 |
+| Rocket | 1,200 | 1,005,151 | 1,450,494 | 570,232 | 880,262 |
+
+Across 4,080 primary views, 3,628,873 original writer calls were skipped.
+The native producer emitted 4,434,905 records. Sorted consumers accepted
+3,157,829 and tree passes consumed 1,277,076, with no declined bindings.
+All four races and the separate garage check passed. These runs measure
+queue coverage. Frame rate and pixel equality were outside this check.
+
+A separate `--primary-queues` control compared 4,443,491 records against
+the game writers in 4,200 views across the same four scenarios. All
+matched within that run. Start timing and vehicle motion vary between
+runs. Stunt also passed with `--native-queues --pause`, opening the pause
+menu at frame 1,122 and resuming at 1,212.

@@ -64,6 +64,22 @@ struct TrackAudit {
         return true;
     }
 
+    // Build without observing any guest draws. The original traversal
+    // supplies ordering and flags, while the host owns all record data.
+    template<class Read>
+    bool produce(Read read,uint32_t context,uint16_t control,Track& track,NodeMirror& mirror,
+                 const fo2scene::Matrix& projection) {
+        auto& view=mirror.view;
+        mirror.counted=true;
+        if (!Track::validProjection(projection) || !read(mirror.queues,mirror.inventorySlots.data(),sizeof mirror.inventorySlots)
+            || !primary.emptyInput(mirror.inventorySlots)) return false;
+        view.complete=true;
+        return instances.gather(read,context,mirror) && foliage.gather(read,context,control,mirror) &&
+            foliage.plan.build(view.foliage,view.camera,view.scale) && vehicles.gather(read,mirror) &&
+            gather(read,track,mirror,projection) &&
+            primary.assemble(mirror,surfaceBase,surfaceCount,foliage.plan,vehicles.plan) && primary.publish(mirror);
+    }
+
     template<class Read>
     void compare(Read read,Track& track,NodeMirror& mirror,const fo2scene::Matrix& projection) {
         auto& view=mirror.view;

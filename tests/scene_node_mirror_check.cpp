@@ -47,6 +47,15 @@ int main() {
     auto generation=mirror.view.generation;
     auto original=std::array<uint8_t,sizeof bytes>{};
     std::memcpy(original.data(),bytes,sizeof bytes);
+    NodeMirror host;
+    host.reset(q,cam);
+    auto inputsOnly=[&](uint32_t a,void* out,size_t n) {
+        assert(a<q || a>=q+sizeof(NodeMirror::Slots));
+        return read(a,out,n);
+    };
+    assert(host.capture(inputsOnly,node,false));
+    assert(host.view.nodes.size()==1 && host.view.meshes.size()==4);
+    assert(!host.stats.predicted && !host.stats.actual && host.expected[1].empty());
     assert(begin());
     assert(!std::memcmp(bytes,original.data(),sizeof bytes));
     auto& view=mirror.view;

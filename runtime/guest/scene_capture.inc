@@ -37,16 +37,48 @@ static thread_local fo2guest::TrackAudit trackAudit;
 extern "C" {
 int fo2_mirror_nodes=[] {
     const char* value=std::getenv("FO2_MIRROR_NODES");
-    return int(value && !std::strcmp(value,"1"));
+    return int(SceneQueues::ownPrimary() || (value && !std::strcmp(value,"1")));
 }();
+int fo2_skip_writer(uint32_t type,uint32_t node,uint32_t camera,uint32_t queues,uint32_t projection) {
+    auto& p=trackAudit.primary;
+    if (!p.owned || !queues || queues!=nodeMirror.queues || camera!=nodeMirror.camera) return 0;
+    unsigned index;
+    if (projection) {
+        if (type!=0x673ba4) return 0;
+        index=4;
+    } else {
+        switch (type) {
+        case 0x67ae30: {
+            auto errors=nodeMirror.stats.invalid;
+            nodeMirror.capture(readSceneGuest,node,false);
+            if (errors!=nodeMirror.stats.invalid) throw GuestStop("Invalid native scene node");
+            index=0;
+            break;
+        }
+        case 0x67d558: index=1; break;
+        case 0x67d550: index=2; break;
+        case 0x67b190: index=3; break;
+        default: return 0;
+        }
+    }
+    ++p.bypassed[index];
+    return 1;
+}
+uint32_t fo2_tree_limit(uint32_t descriptor,uint32_t end) {
+    const auto offset=descriptor-nodeMirror.queues;
+    if (offset%16 || offset<13*16 || offset>16*16) return end;
+    return trackAudit.primary.limit(offset/16,end);
+}
 void* fo2_tree_begin(uint32_t descriptor) {
     if (!fo2_mirror_nodes || !nodeMirror.counted || !nodeMirror.queues || !SceneQueues::usePrimary() ||
         descriptor<nodeMirror.queues || (descriptor-nodeMirror.queues)%16) return nullptr;
     auto slot=(descriptor-nodeMirror.queues)/16;
     if (slot<13 || slot>16) return nullptr;
-    auto begin=read32(descriptor),end=read32(descriptor+4);
+    auto begin=read32(descriptor),end=fo2_tree_limit(descriptor,read32(descriptor+4));
     if (begin==end) return nullptr;
-    return trackAudit.primary.bindTree(slot,begin,end);
+    auto input=trackAudit.primary.bindTree(slot,begin,end);
+    if (!input && trackAudit.primary.owned) throw GuestStop("Native tree binding failed");
+    return input;
 }
 uint32_t fo2_tree_word(void* input,uint32_t address) {
     uint32_t value;
@@ -127,7 +159,15 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
     sceneSubmitted=false;
     auto* audit=fo2guest::sceneAudit();
     if (audit && va==0x004C9DC0u) audit->boundary();
-    if (fo2_mirror_nodes && (va==0x004C9DC0u || va==0x004C9B80u)) nodeMirror.reset();
+    if (fo2_mirror_nodes && (va==0x004C9DC0u || va==0x004C9B80u)) {
+        auto& p=trackAudit.primary;
+        if (p.owned) {
+            if (!p.ready || p.treeInput.records) throw GuestStop("Incomplete native primary view");
+            for (auto& bucket:p.records) if (!bucket.empty()) throw GuestStop("Undrained native queue");
+        }
+        p.owned=p.ready=false;
+        nodeMirror.reset();
+    }
     if (c.disabled) return;
     static thread_local SceneQueues sorter;
     const bool sort=va==0x00553CA0u || va==0x00554380u || va==0x00554670u || va==0x00555DC0u;
@@ -162,7 +202,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
             if (c.queues) ++c.number;
-            if (fo2_mirror_nodes && c.queues && c.number%120==0) reportNodes();
+            if (fo2_mirror_nodes && c.queues && c.number%120==0) {
+                if (trackAudit.primary.produced) trackAudit.primary.reportOwned();
+                else reportNodes();
+            }
             if (audit && c.number && c.number%120==0)
                 std::fprintf(stderr,"[FO2 SORT] mode=%s queues=%llu records=%llu declined=%llu direct=%llu fallback=%llu\n",
                     sorter.verify ? "verify" : "native",(unsigned long long)sorter.batches,
@@ -243,6 +286,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 c.track.prepare(read,context);
 #endif
                 c.lighting.ground=c.track.ground;
+#if defined(FO2_METAL) && defined(NFS_R36S)
+                trackAudit.primary.owned=SceneQueues::ownPrimary() && !fo2_rt_scene_enabled &&
+                    !fo2scene::unavailable.load() && fo2scene::directBodies() && fo2guest::nativeTrees() && c.track.owner;
+#endif
             }
 #if defined(FO2_METAL) && defined(NFS_R36S)
         } else if (va==0x00557140u) {
@@ -286,6 +333,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             uint32_t range[3],list=0;
             if (!read(q+slot*16,range,12) || range[1]>range[2] || !read(q+0x140,&list,4) ||
                 !memory->writable(q+slot*16+4,4) || !memory->writable(q+0x144,12)) return;
+            range[1]=trackAudit.primary.limit(slot,range[1]);
             if (range[0]==range[1]) { sceneSubmitted=visit.culled=true; return; }
             fo2scene::Packet packet;
             packet.camera=c.frame.camera;
@@ -293,6 +341,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             packet.shadow=c.shadow;
             auto* native=fo2_mirror_nodes && nodeMirror.counted && nodeMirror.queues==q && SceneQueues::usePrimary()
                 ? trackAudit.primary.take(slot,range[0],range[1]) : nullptr;
+            if (trackAudit.primary.owned && !native) throw GuestStop("Native leaf binding failed");
             if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection) ||
                 !c.track.trees(read,range[0],range[1],slot,arg(4),packet,native)) return;
@@ -325,7 +374,12 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         } else if (sort) {
             const bool two=va==0x00554380u,depth=va==0x00554670u;
             const auto q=(two || depth) ? g_esi : arg(4);
-            if (fo2_mirror_nodes && q && q==c.queues && !nodeMirror.counted) {
+            if (trackAudit.primary.owned && q && q==c.queues && !nodeMirror.counted) {
+                fo2scene::Matrix projection{};
+                if (!fo2guest::transform(read,0x8e5f40,projection) ||
+                    !trackAudit.produce(read,c.context,g_fpu_cw,c.track,nodeMirror,projection))
+                    throw GuestStop("Native primary queue assembly failed");
+            } else if (fo2_mirror_nodes && q && q==c.queues && !nodeMirror.counted) {
                 auto failures=[] {
                     return trackAudit.invalid+trackAudit.instances.invalid+trackAudit.vehicles.invalid+
                            trackAudit.foliage.invalid+nodeMirror.stats.invalid;
@@ -617,7 +671,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
 #endif
         }
     } catch (...) {
-        if (startedGroup) throw; // Never fall back after material side effects.
+        if (startedGroup || trackAudit.primary.owned) throw; // Never fall back after material side effects.
         visit.reason="exception";
         c.disabled=true;
         std::fprintf(stderr,"[FO2 SCENE] Capture disabled after read failure\n");

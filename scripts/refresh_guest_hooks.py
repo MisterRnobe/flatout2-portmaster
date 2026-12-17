@@ -1221,10 +1221,11 @@ extern void fo2_tree_end(void);
 
 
 def tree_records(source):
+    source = source.replace(TREE_BRIDGE, '')
     start = 'void sub_005548A0(void) {'
     if source.count(start) != 1:
         raise ValueError('Missing tree detail pass')
-    source = source.replace(TREE_BRIDGE + start, start).replace(start, TREE_BRIDGE + start)
+    source = source.replace(start, TREE_BRIDGE + start)
     for address, expr in TREE_READS.items():
         pattern = rf'(?m)^(    \w+ = )(?:MEM32|FO2_TREE_WORD)\({re.escape(expr)}\)(; /\* 0x{address}: .*)$'
         source, n = re.subn(pattern, rf'\g<1>FO2_TREE_WORD({expr})\g<2>', source)
@@ -1246,6 +1247,62 @@ def tree_records(source):
     return source
 
 
+# Keep the caller's flag updates and loop bookkeeping. Each skipped
+# virtual method takes three stack arguments and returns with ret 0xc.
+WRITER_SITES = (
+    ('004CA26A', '0x4', 'eax + 4', '0'),
+    ('004CA359', '0', 'eax', '1'),
+)
+
+
+def primary_writers(source):
+    for pc, offset, operand, projection in WRITER_SITES:
+        call = f'    RECOMP_ICALL_LW(0, FO2_SLOT(eax,{offset})); /* 0x{pc}: call dword ptr [{operand}] */'
+        original = call + '\n    RECOMP_FLAGS_IN();'
+        replacement = f"""#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_skip_writer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+    if (fo2_mirror_nodes && fo2_skip_writer(eax,ecx,MEM32(esp),MEM32(esp + 8),{projection})) {{
+        esp += 12;
+    }} else
+#endif
+    {{
+{original}
+    }}"""
+        source = source.replace(replacement, original)
+        if source.count(original) != 1:
+            raise ValueError(f'Unexpected primary writer dispatch at {pc}')
+        source = source.replace(original, replacement)
+    return source
+
+
+# The lifted detail/billboard loops test end before binding and read it
+# again to size their pointer sort. Keep both reads on the same host range.
+TREE_ENDS = (
+    ('ecx = MEM32(eax + edi + 0x4); /* 0x005548B4:', 'eax + edi'),
+    ('ebx = MEM32(ebx + 0x4); /* 0x005549C6:', 'ebx'),
+    ('/* 0x00554FB8: cmp edx, dword ptr [ebx + 4] */\n    _flag_a = (uint32_t)(edx); _flag_b = (uint32_t)(MEM32(ebx + 0x4));', 'ebx'),
+    ('edi = MEM32(ebx + 0x4); /* 0x005550C0:', 'ebx'),
+)
+
+
+def tree_limits(source):
+    prefix = """#ifdef FO2_RT_SCENE_OBSERVER
+extern uint32_t fo2_tree_limit(uint32_t,uint32_t);
+#define FO2_TREE_LIMIT(p) fo2_tree_limit((p),MEM32((p) + 4))
+#else
+#define FO2_TREE_LIMIT(p) MEM32((p) + 4)
+#endif
+"""
+    start = 'void sub_005548A0(void) {'
+    for original, base in TREE_ENDS:
+        replacement = original.replace(f'MEM32({base} + 0x4)', f'FO2_TREE_LIMIT({base})')
+        source = source.replace(replacement, original)
+        if source.count(original) != 1:
+            raise ValueError(f'Unexpected tree range at {original}')
+        source = source.replace(original, replacement)
+    return source.replace(prefix, '').replace(start, prefix + start)
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -1259,7 +1316,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         unhooked = updated.replace(hook + instruction, instruction)
         updated = unhooked.replace(instruction, hook + instruction)
     if path.name == 'recomp_0020.c':
-        updated = tree_records(updated)
+        updated = tree_limits(tree_records(updated))
     if path.name == 'recomp_0021.c':
         updated = model_windows(updated)
     if path.name == 'recomp_0023.c':
@@ -1299,7 +1356,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
             updated = discard_device_results(updated)
         updated = descriptor_calls(updated)
         if path.name == 'recomp_0010.c':
-            updated = direct_stunt_registers(updated)
+            updated = primary_writers(direct_stunt_registers(updated))
         if path.name == "d3dx_recomp_0020.c":
             updated = remove_legacy_effect_hooks(updated)
         if path.name in ('recomp_0023.c', 'recomp_0024.c'):

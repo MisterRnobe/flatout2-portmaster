@@ -17,6 +17,23 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_primary_writer_dispatch_preserves_control_path(self):
+        from refresh_guest_hooks import primary_writers, tree_limits, TREE_ENDS
+        original = """    RECOMP_ICALL_LW(0, FO2_SLOT(eax,0x4)); /* 0x004CA26A: call dword ptr [eax + 4] */
+    RECOMP_FLAGS_IN();
+    RECOMP_ICALL_LW(0, FO2_SLOT(eax,0)); /* 0x004CA359: call dword ptr [eax] */
+    RECOMP_FLAGS_IN();"""
+        result = primary_writers(original)
+        self.assertEqual(primary_writers(result), result)
+        self.assertEqual(result.count('esp += 12;'), 2)
+        self.assertEqual(result.count('RECOMP_ICALL_LW'), 2)
+        with self.assertRaises(ValueError):
+            primary_writers(original.replace('004CA26A', '004CA26B'))
+        limits = 'void sub_005548A0(void) {\n' + '\n'.join(line for line, _ in TREE_ENDS)
+        self.assertEqual(tree_limits(limits), tree_limits(tree_limits(limits)))
+        with self.assertRaises(ValueError):
+            tree_limits(limits.replace('00554FB8', '00554FB9'))
+
     def test_tree_records_preserve_other_loads_and_repeat_builds(self):
         from refresh_guest_hooks import TREE_READS, tree_records
         lines = ['void sub_005548A0(void) {',

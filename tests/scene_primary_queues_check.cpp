@@ -30,6 +30,21 @@ int main() {
     // No observed records are needed for assembly.
     assert(audit.assemble(mirror,600,1,trees,vehicles));
     auto& draws=audit.plan.buckets[1];
+    // Host-only publication must reject any leftover guest input.
+    PrimaryQueueAudit host;
+    host.owned=true;
+    host.plan=audit.plan;
+    assert(!host.publish(mirror));
+    mirror.inventorySlots[1].end=1000;
+    assert(host.publish(mirror) && host.produced==5);
+    assert(mirror.inventorySlots[1].end==1000 && host.limit(1,1000)==1080);
+    assert(host.limit(2,0)==0 && !host.take(1,1000,1000));
+    auto records=host.take(1,1000,1080);
+    assert(records && records->at(0)==(NodeMirror::Record{400,0,7,0}));
+    assert(host.limit(1,1000)==1080);
+    host.records[1].clear();
+    assert(host.limit(1,1000)==1000);
+    mirror.inventorySlots[1].end=1080;
     assert(draws.size()==5 && draws.front().key==7 && draws.back().key==7);
     for (auto& d:draws) {
         CandidateDraw a;

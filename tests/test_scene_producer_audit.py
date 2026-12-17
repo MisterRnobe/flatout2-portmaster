@@ -86,6 +86,16 @@ class ProducerAuditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             selection_samples(log.replace('slot=16', 'slot=15'))
 
+    def test_owned_queues_require_all_writers_and_consumers(self):
+        from scene_producer_audit import check_producer, producer_samples
+        log = ('[FO2 PRODUCER] views=120 invalid=0 nodes=400 surfaces=700 instances=1 trees=2 '
+               'projectors=1 produced=19 sorted=12 consumed=12 declined=0 shadowViews=120 '
+               'slot10=1 slot11=1 slot12=1 slot13=1 slot14=1 slot15=1 slot16=1')
+        self.assertTrue(check_producer(producer_samples(log), 'rocket'))
+        for old in ('views=120', 'surfaces=700', 'trees=2', 'consumed=12', 'slot13=1', 'produced=19'):
+            self.assertFalse(check_producer(producer_samples(log.replace(old, old.split('=')[0]+'=0')), 'rocket'))
+        self.assertFalse(check_producer(producer_samples(log+'\n'+log), 'rocket'))
+
     def test_primary_queues_reconcile_sorted_and_tree_records(self):
         log = """[FO2 SELECTION] views=2 invalid=0 skipped=0 mismatches=0 wrongKeys=0
 [FO2 PRIMARY] views=2 invalid=0 predicted=10 matched=10 sorted=8 declined=0 consumed=8 shadowViews=2

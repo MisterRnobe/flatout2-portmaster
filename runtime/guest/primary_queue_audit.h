@@ -13,7 +13,51 @@ struct PrimaryQueueAudit {
     SceneRecords records;
     uint64_t views=0,invalid=0,predicted=0,matched=0,sorted=0,declined=0,consumed=0,shadowViews=0;
     std::array<uint64_t,7> treeReads{};
-    bool ready=false;
+    bool ready=false,owned=false;
+    uint64_t bypassed[5]{},produced=0;
+
+    // Project host counts into the address domain used for sorting. Guest
+    // storage remains empty, including while a bucket is being consumed.
+    uint32_t limit(unsigned slot,uint32_t guestEnd) const {
+        if (!owned || !ready || slot>=records.size() || records[slot].empty()) return guestEnd;
+        return guestEnd+uint32_t(records[slot].size()*16);
+    }
+
+    bool emptyInput(const NodeMirror::Slots& slots) const {
+        for (auto& s:slots)
+            if (s.begin!=s.end || s.limit<s.begin || (s.limit-s.begin)%16 || (!s.begin && s.limit)) return false;
+        return true;
+    }
+
+    bool publish(const NodeMirror& mirror) {
+        if (!emptyInput(mirror.inventorySlots) || treeInput.records) return false;
+        ranges=mirror.inventorySlots;
+        for (unsigned i=0;i<records.size();++i) {
+            auto& out=records[i];
+            out.clear();
+            auto& span=ranges[i];
+            if (plan.buckets[i].size()>(span.limit-span.begin)/16) return false;
+            for (auto& d:plan.buckets[i]) {
+                if (!d.mesh || d.mesh>mirror.addresses.size() || d.transform>mirror.addresses.size()) return false;
+                out.push_back({mirror.addresses[d.mesh-1],d.transform ? mirror.addresses[d.transform-1] : 0,
+                               d.key,d.flags});
+            }
+            span.end+=uint32_t(out.size()*16);
+            produced+=out.size();
+        }
+        ++views;
+        ready=true;
+        return true;
+    }
+
+    void reportOwned() const {
+        std::fprintf(stderr,"[FO2 PRODUCER] views=%llu invalid=%llu nodes=%llu surfaces=%llu instances=%llu trees=%llu "
+            "projectors=%llu produced=%llu sorted=%llu consumed=%llu declined=%llu shadowViews=%llu",
+            views,invalid,bypassed[0],bypassed[1],bypassed[2],bypassed[3],bypassed[4],
+            produced,sorted,consumed,declined,shadowViews);
+        for (unsigned i=0;i<treeReads.size();++i) std::fprintf(stderr," slot%u=%llu",10+i,treeReads[i]);
+        std::fprintf(stderr,"\n");
+    }
 
     // The two lifted foliage loops sort 32-bit record addresses. Treat
     // them as offsets into the bound host sequence, even after sorting.

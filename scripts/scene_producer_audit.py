@@ -13,6 +13,29 @@ SORT = re.compile(r'\[FO2 SORT\] mode=native queues=(\d+) records=(\d+) declined
 VIEWS = re.compile(r'\[FO2 VIEWS\] primary=(\d+) secondary=(\d+) multi=(\d+) invalid=(\d+)')
 
 
+def producer_samples(text):
+    return [{key: int(value) for key, value in re.findall(r'(\w+)=(\d+)', line)}
+            for line in text.splitlines() if '[FO2 PRODUCER]' in line]
+
+
+def check_producer(samples, case):
+    writers = ('nodes', 'surfaces', 'instances', 'trees', 'projectors')
+    trees = tuple(f'slot{i}' for i in range(10, 17))
+    required = {'views', 'invalid', 'declined', 'sorted', 'produced', 'consumed', 'shadowViews', *writers, *trees}
+    previous = {}
+    for row in samples:
+        if (not required <= row.keys() or row['invalid'] or row['declined'] or
+                row['views'] != previous.get('views', 0) + 120 or
+                any(row[k] < previous.get(k, 0) for k in required) or
+                not 0 < row['shadowViews'] <= row['views'] or
+                not row['sorted'] == row['consumed'] > 0 or
+                row['consumed'] + sum(row[k] for k in trees) != row['produced']):
+            return False
+        previous = row
+    return bool(samples) and all(previous[k] for k in writers) and (
+        case != 'rocket' or all(previous[k] for k in trees))
+
+
 def writers(source):
     """Match end/capacity checks followed by a 16-byte advance and end store."""
     parts = FUNCTION.split(source)
