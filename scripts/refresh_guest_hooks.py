@@ -408,6 +408,76 @@ UPLOAD_SITES = (
 )
 
 
+def direct_texture_ops(source: str) -> str:
+    """Replace only the identified texture queries and whole-texture copy."""
+    guard = '#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)'
+    # Each pair of 2D/cube paths converges on two comparisons. Other uses
+    # of slot 13 include LockRect and must keep the original argument list.
+    extents = {
+        '005AE157': ('esi', 'edx', 'ecx', 'eax', '005AE17E', '005AE18F'),
+        '005AE173': ('esi', 'eax', 'edx', 'ecx', '005AE17E', '005AE18F'),
+        '005AE6E8': ('ebp', 'edx', 'ecx', 'eax', '005AE710', '005AE721'),
+        '005AE705': ('ebp', 'eax', 'edx', 'ecx', '005AE710', '005AE721'),
+    }
+    functions = source.split('void sub_')
+    for index, body in enumerate(functions):
+        if 'FO2_SURFACE_STACK(' not in body or '/* native texture operations */' in body:
+            continue
+        lines = body.splitlines(keepends=True)
+        changed = False
+        comparisons = {}
+        for i, line in enumerate(lines):
+            call = re.match(r'    FO2_SURFACE_STACK\((\w+), (\d+), .* /\* 0x(\w+):', line)
+            if not call:
+                continue
+            table, method, site = call.groups()
+            if site in ('005AD9AE', '005ADB21'):
+                expected = ['PUSH32(esp, eax);']
+                signature = ('edx', '13')
+                hook = """    extern uint32_t fo2_texture_levels(uint32_t,uint32_t);
+    const uint32_t levels=fo2_texture_levels(eax,edx);
+    if (levels) { eax=levels; }"""
+            elif site in extents:
+                texture, receiver, level, output, width, height = extents[site]
+                expected = [f'PUSH32(esp, {reg});' for reg in (output, level, texture)]
+                signature = (receiver, '17')
+                comparisons.update({width: '(uint32_t)fo2_extent', height: '(uint32_t)(fo2_extent>>32)'})
+                hook = f"""    extern uint64_t fo2_texture_extent(uint32_t,uint32_t,uint32_t);
+    fo2_extent=fo2_texture_extent({texture},{receiver},{level});
+    if (fo2_extent) {{ eax=0; }}"""
+            elif site == '005AEAB4':
+                expected = ['PUSH32(esp, ecx);', 'ecx = MEM32(esp + 0x8);',
+                            'ecx = MEM32(ecx + 0x50);', 'PUSH32(esp, ecx);', 'PUSH32(esp, eax);']
+                signature = ('edx', '31')
+                # The destination is ECX before the first push. The source
+                # object is at entry ESP+4 and replaces ECX on success.
+                hook = """    extern int fo2_copy_texture(uint32_t,uint32_t,uint32_t,uint32_t);
+    const uint32_t source=MEM32(MEM32(esp + 4) + 0x50);
+    if (fo2_copy_texture(eax,edx,source,ecx)) { ecx=source; eax=0; }"""
+            else:
+                continue
+            start = i - len(expected)
+            if (table, method) != signature or [row.split('/*')[0].strip() for row in lines[start:i]] != expected:
+                raise ValueError(f'Changed texture arguments at {site}')
+            lines[start] = f'    {{\n{guard}\n{hook}\n    else\n#endif\n    {{\n' + lines[start]
+            lines[i] += '    }\n    }\n'
+            changed = True
+        if not changed:
+            continue
+        reg = lines.index('    RECOMP_REGS_LOCALS\n')
+        lines[reg] += '    /* native texture operations */\n'
+        if comparisons:
+            lines[reg] += '    uint64_t fo2_extent=0;\n'
+            for site, value in comparisons.items():
+                matches = [i for i, row in enumerate(lines) if f'0x{site}: cmp ' in row]
+                if len(matches) != 1 or '_flag_b = (uint32_t)(MEM32(esp +' not in lines[matches[0]+1]:
+                    raise ValueError(f'Changed texture dimension comparison at {site}')
+                pos = matches[0]+1
+                lines[pos] = lines[pos].replace('_flag_b = ', f'_flag_b = fo2_extent ? {value} : ')
+        functions[index] = ''.join(lines)
+    return 'void sub_'.join(functions)
+
+
 def direct_mip_uploads(source):
     guard = '#if defined(FO2_STATE_HOOKS) && defined(__APPLE__) && !defined(FO2_GRAPHICS_SITES)'
     functions = source.split('void sub_')
@@ -1110,6 +1180,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         updated = direct_surfaces(updated)
         if path.name in ("recomp_0023.c", "recomp_0024.c"):
             updated = direct_mip_uploads(updated)
+        if path.name == "recomp_0024.c":
+            updated = direct_texture_ops(updated)
     if descriptors:
         if path.name in STATE_UNITS:
             updated = discard_device_results(updated)

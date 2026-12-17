@@ -390,7 +390,9 @@ struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; }
 ReferenceStats referenceStats;
 struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0,groupWrites=0; };
 ResourceStats resourceStats;
-struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0,targetPairs=0,mipTargets=0,cubeTargets=0; };
+struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0,targetPairs=0,mipTargets=0,cubeTargets=0;
+    unsigned levelCounts=0,extents=0,textureCopies=0;
+};
 SurfaceStats surfaceStats;
 void dropSurfaceShadows(uint32_t parent);
 void submitFunction(std::function<void()> fn,bool invalidate){
@@ -1547,15 +1549,40 @@ bool queueSurfaceDevice(uint32_t method,const uint32_t* args,uint32_t* count,uin
     return false;
 }
 
-bool queueTextureCopy(const uint32_t* args,uint32_t* count,uint32_t* result) {
-    auto* src=cachedObject(args[1]);
-    auto* dst=cachedObject(args[2]);
+// Both the lifted producer and the compatibility dispatcher borrow the
+// same storage. Queue the copy before either handle can be retired.
+bool copyTexture(uint32_t source,uint32_t destination) {
+    auto* src=cachedObject(source);
+    auto* dst=cachedObject(destination);
     if (!src || !dst || !backendCanCopyTexture(src->texture,dst->texture)) return false;
     Cmd c{};c.op=OpTextureCopy;c.obj=src->texture;c.obj2=dst->texture;
     // The following unlock/release commands retire their objects in FIFO order.
-    dropSurfaceShadows(args[2]);
-    push(c);*count=3;*result=D3D_OK;
+    dropSurfaceShadows(destination);
+    push(c);
     return true;
+}
+
+bool queueTextureCopy(const uint32_t* args,uint32_t* count,uint32_t* result) {
+    if (!copyTexture(args[1],args[2])) return false;
+    *count=3;*result=D3D_OK;
+    return true;
+}
+
+static std::shared_ptr<fo2render::Image> textureImage(uint32_t handle,uint32_t descriptor) {
+    auto* object=cachedObject(handle);
+    if (!object || !descriptor || object->descriptor!=descriptor ||
+        (object->kind!=Kind::Texture && object->kind!=Kind::Cube)) return {};
+    return backendImage(object->texture);
+}
+
+// The two loaders compare only width and height. Zero signals a declined
+// lookup, including an out-of-range mip. Valid extents are at least 1x1.
+uint64_t textureExtent(uint32_t handle,uint32_t descriptor,uint32_t level) {
+    auto image=textureImage(handle,descriptor);
+    if (!image || level>=image->levels || level>=32) return 0;
+    const auto width=std::max(1u,image->width>>level);
+    const auto height=std::max(1u,image->height>>level);
+    return (uint64_t(height)<<32)|width;
 }
 
 void queuePresent(bool direct) {
@@ -1614,10 +1641,11 @@ void queuePresent(bool direct) {
                      resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
                      resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites);
         resourceStats={};
-        std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u targetPairs=%u mipTargets=%u cubeTargets=%u\n",
+        std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u targetPairs=%u mipTargets=%u cubeTargets=%u levelCounts=%u extents=%u textureCopies=%u\n",
                      surfaceStats.queries,surfaceStats.levels,surfaceStats.locks,surfaceStats.copies,
                      surfaceStats.targets,surfaceStats.transfers,surfaceStats.slow,surfaceStats.targetPairs,
-                     surfaceStats.mipTargets,surfaceStats.cubeTargets);
+                     surfaceStats.mipTargets,surfaceStats.cubeTargets,
+                     surfaceStats.levelCounts,surfaceStats.extents,surfaceStats.textureCopies);
         surfaceStats={};
     }
     if(frame%240==0){static uint64_t f0=0,s0=0;

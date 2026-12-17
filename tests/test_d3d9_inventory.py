@@ -7,6 +7,17 @@ from d3d9_inventory import names, race_windows, summarize
 
 
 class InventoryTest(unittest.TestCase):
+    def test_texture_operations_include_loading(self):
+        from check_native_races import direct_texture_operations
+        start = '[FO2 SURFACES] queries=0 copies=0 levelCounts=20 extents=0 textureCopies=120\n'
+        race = '[FO2 SURFACES] queries=0 copies=0 levelCounts=3 extents=4 textureCopies=0\n'
+        self.assertEqual(direct_texture_operations(start+race),
+                         dict(levelCounts=23, extents=4, textureCopies=120, queries=0, copies=0))
+        for bad in ('', race, start.replace('levelCounts=20', 'levelCounts=0'),
+                    start + race.replace('extents=4', ''), start.replace('copies=0', 'copies=1') + race,
+                    start + race.replace('queries=0', 'queries=1')):
+            self.assertIsNone(direct_texture_operations(bad))
+
     def test_mip_target_coverage(self):
         from check_native_races import check_mip_targets
         row = dict(levels=0, mipTargets=960, cubeTargets=0)

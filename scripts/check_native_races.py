@@ -51,6 +51,21 @@ def check_direct_uploads(text, storage):
                 for route, dst in uploads))
 
 
+def direct_texture_operations(text):
+    """Include startup and frontend windows, where texture creation and copies occur."""
+    keys = ('levelCounts', 'extents', 'textureCopies', 'queries', 'copies')
+    totals = dict.fromkeys(keys, 0)
+    for row in re.findall(r'\[FO2 SURFACES\] ([^\n]*)', text):
+        values = dict(re.findall(r'(\w+)=(\d+)', row))
+        if not all(key in values for key in keys):
+            return None
+        for key in keys:
+            totals[key] += int(values[key])
+    if not totals['levelCounts'] or not totals['textureCopies'] or totals['queries'] or totals['copies']:
+        return None
+    return totals
+
+
 def check_mip_targets(totals):
     # The standard race passes must bind real views without querying guest
     # surface handles. Cube faces are a subset of the direct binds.
@@ -500,6 +515,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
               f"queued={loops['outcomes']['queued']} culled={loops['outcomes']['culled']} "
               f"guest={loops['outcomes']['guest']} ranges={loops['ranges']} declined={loops['declined']}",
               flush=True)
+    if audit_graphics == 'player' and (audit_loops or name == 'garage'):
+        texture_ops = direct_texture_operations(text)
+        checks['direct texture metadata and copies'] = texture_ops is not None
+        print(f'{name}: texture operations={texture_ops}', flush=True)
     if audit_graphics and name == 'garage':
         from d3d9_inventory import summarize
         frames, calls, _ = summarize(text.splitlines())

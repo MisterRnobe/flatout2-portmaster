@@ -992,6 +992,13 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         auto& image=objects.at(parent);
         std::weak_ptr<void> owner=image.owner;
         const uint32_t face=cube ? 5 : 0;
+        auto native=rt::textureImage(parent,image.descriptor);
+        if (!native || native->levels!=2 || rt::textureImage(parent,image.descriptor+1) ||
+            rt::textureExtent(parent,image.descriptor,0)!=((uint64_t(8)<<32)|8) ||
+            rt::textureExtent(parent,image.descriptor,1)!=((uint64_t(4)<<32)|4) ||
+            rt::textureExtent(parent,image.descriptor,2) || rt::textureExtent(parent,image.descriptor,UINT32_MAX))
+            throw std::runtime_error("Invalid native texture level metadata");
+        native.reset();
         const UploadMip mip{parent,face,1};
         const auto serial=nextObjectSerial;
         auto info=guestSurfaceInfo(0,mip);
@@ -1154,10 +1161,10 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         };
         const auto rect=put(RECT{2,1,4,3}),point=put(POINT{3,4});
         const auto crop=put(RECT{3,4,5,6}),region=put(RECT{2,2,6,6});
-        uint32_t upload[]={handle,src,rect,dst,point},clone[]={handle,first,second};
+        uint32_t upload[]={handle,src,rect,dst,point};
         uint32_t blit[]={handle,sample,crop,rtHandle,region,D3DTEXF_POINT},download[]={handle,rtHandle,read};
         if (!rt::queueSurfaceTransfer(30,upload,&words,&status) || words!=5 || status ||
-            !rt::queueTextureCopy(clone,&words,&status) || words!=3 || status ||
+            rt::copyTexture(src,second) || !rt::copyTexture(first,second) ||
             !rt::queueSurfaceTransfer(34,blit,&words,&status) || words!=6 || status ||
             !rt::queueSurfaceTransfer(32,download,&words,&status) || words!=3 || status)
             throw std::runtime_error("Transfer queue rejected valid regions");
@@ -1665,9 +1672,34 @@ uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args) {
     }
 }
 
+static bool textureProducerReady() {
+    return rt::enabled && !rt::recordingBlock && !fo2scene::unavailable.load();
+}
+
+uint32_t fo2TextureLevels(uint32_t handle,uint32_t descriptor) {
+    if (!textureProducerReady()) return 0;
+    auto image=rt::textureImage(handle,descriptor);
+    if (!image) return 0;
+    ++rt::surfaceStats.levelCounts;
+    return image->levels;
+}
+
+uint64_t fo2TextureExtent(uint32_t handle,uint32_t descriptor,uint32_t level) {
+    if (!textureProducerReady()) return 0;
+    const auto extent=rt::textureExtent(handle,descriptor,level);
+    if (extent) ++rt::surfaceStats.extents;
+    return extent;
+}
+
+bool fo2CopyTexture(uint32_t device,uint32_t descriptor,uint32_t source,uint32_t destination) {
+    if (!sceneDeviceCurrent(device) || descriptor!=rt::deviceDescriptor ||
+        !rt::copyTexture(source,destination)) return false;
+    ++rt::surfaceStats.textureCopies;
+    return true;
+}
+
 uint32_t fo2SurfaceWords(uint32_t handle,uint32_t table,uint32_t method) {
-    if (!rt::enabled || !table ||
-        rt::recordingBlock || fo2scene::unavailable.load()) return 0;
+    if (!textureProducerReady() || !table) return 0;
     auto* obj=rt::cachedObject(handle);
     if (!obj || obj->descriptor!=table) return 0;
     if (obj->kind==Kind::Device && !sceneDeviceCurrent(handle)) return 0;

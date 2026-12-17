@@ -713,3 +713,28 @@ initial attachment capture. Of 141 tests, one lacked a real capture pair.
 The first Impact run reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
 with 7,622 and 7,680 inputs, all accounted for. The repeat matched 7,680
 per program over 960 camera frames without changing the coverage threshold.
+
+## Stage 16.13 — texture operations during loading and play
+
+Muted macOS player runs include all complete 120-present counter windows
+from startup. Impact and Derby used cold surface caches and a small FIFO.
+Rocket and Stunt included pause and resume.
+
+| Scene | Level counts | Mip dimensions | Whole-texture copies | Generic queries / copies |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 281 | 0 | 134 | 0 / 0 |
+| Stunt | 242 | 0 | 271 | 0 / 0 |
+| Impact | 219 | 0 | 271 | 0 / 0 |
+| Derby | 219 | 0 | 271 | 0 / 0 |
+| Garage | 89 | 22 | 254 | 0 / 0 |
+
+All four race audits passed over 4,080 camera frames combined, with zero
+guest loop calls and zero published surface handles. Garage covered
+1,691 frontend frames. Only garage exercised dimension reads. The player
+audit requires direct count reads and copies and rejects generic queries
+or copies even during startup. These counters measure dispatch routing.
+
+CPU and Metal checks passed, including invalid descriptors, out-of-range
+mips and transfer readback. Compiled C fixtures exercised all four
+dimension call sites with hooks enabled, declined and disabled. Of 143
+tests, 142 passed and one lacked a real capture pair.

@@ -17,6 +17,91 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_texture_ops(self):
+        source = """#include <assert.h>
+#include <stdint.h>
+#define RECOMP_REGS_LOCALS
+#define MEM32(x) mem[(x)/4]
+#define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); } while(0)
+#define FO2_SURFACE_STACK(reg,method,fallback) do { \\
+    assert(!accept && (reg)==55); ++calls; \\
+    if (method==13) { assert(MEM32(esp)==7); esp+=4; eax=3; } \\
+    else { assert(MEM32(esp)==7 && MEM32(esp+4)==2 && MEM32(esp+8)==(method==17?236:36)); \\
+           if(method==17) { MEM32(260)=64; MEM32(264)=8; } esp+=12; eax=0; } \\
+} while(0)
+static uint32_t mem[128],accept,calls;
+uint32_t fo2_texture_levels(uint32_t h,uint32_t d) {
+    assert(h==7 && d==55); return accept ? 3 : 0;
+}
+uint64_t fo2_texture_extent(uint32_t h,uint32_t d,uint32_t level) {
+    assert(h==7 && d==55 && level==2);
+    return accept ? ((uint64_t)8<<32)|64 : 0;
+}
+int fo2_copy_texture(uint32_t h,uint32_t d,uint32_t src,uint32_t dst) {
+    assert(h==7 && d==55 && src==2 && dst==36); return accept;
+}
+void sub_check(void) {
+    RECOMP_REGS_LOCALS
+    uint32_t esp=128,eax=7,edx=55,ecx=2,esi=7,ebp=7,_flag_b;
+    PUSH32(esp, eax);
+    FO2_SURFACE_STACK(edx, 13, fallback); /* 0x005AD9AE: call */
+    assert(esp==128 && eax==3);
+    OUTPUT=236; TABLE=55; LEVEL=2; MEM32(260)=MEM32(264)=0;
+    PUSH32(esp, OUTPUT);
+    PUSH32(esp, LEVEL);
+    PUSH32(esp, TEXTURE);
+    FO2_SURFACE_STACK(TABLE, 17, fallback); /* 0xSITE: call */
+    assert(esp==128 && eax==0);
+    /* 0xWIDTH: cmp width */
+    _flag_b = (uint32_t)(MEM32(esp + 0x84));
+    assert(_flag_b==64);
+    /* 0xHEIGHT: cmp height */
+    _flag_b = (uint32_t)(MEM32(esp + 0x88));
+    assert(_flag_b==8);
+    assert(!accept || (!MEM32(260) && !MEM32(264)));
+    eax=7; edx=55; ecx=36; MEM32(esp+4)=200; MEM32(280)=2;
+    PUSH32(esp, ecx);
+    ecx = MEM32(esp + 0x8);
+    ecx = MEM32(ecx + 0x50);
+    PUSH32(esp, ecx);
+    PUSH32(esp, eax);
+    FO2_SURFACE_STACK(edx, 31, fallback); /* 0x005AEAB4: call */
+    assert(esp==128 && !eax && ecx==2);
+}
+int main(void) {
+    sub_check(); assert(calls==3);
+#ifdef FO2_STATE_HOOKS
+    accept=1; sub_check(); assert(calls==3);
+#endif
+}
+"""
+        keys = ('SITE', 'TEXTURE', 'TABLE', 'LEVEL', 'OUTPUT', 'WIDTH', 'HEIGHT')
+        for variant in (
+            ('005AE157', 'esi', 'edx', 'ecx', 'eax', '005AE17E', '005AE18F'),
+            ('005AE173', 'esi', 'eax', 'edx', 'ecx', '005AE17E', '005AE18F'),
+            ('005AE6E8', 'ebp', 'edx', 'ecx', 'eax', '005AE710', '005AE721'),
+            ('005AE705', 'ebp', 'eax', 'edx', 'ecx', '005AE710', '005AE721'),
+        ):
+            with self.subTest(site=variant[0]):
+                program = source
+                for key, value in zip(keys, variant):
+                    program = program.replace(key, value)
+                self.check_texture_program(program, variant[1], variant[-1])
+
+    def check_texture_program(self, source, texture, height):
+        from refresh_guest_hooks import direct_texture_ops
+        result = direct_texture_ops(source)
+        self.assertEqual(direct_texture_ops(result), result)
+        for marker in (height, f'PUSH32(esp, {texture})', 'ecx = MEM32(esp + 0x8)'):
+            with self.assertRaises(ValueError):
+                direct_texture_ops(source.replace(marker, 'changed'))
+        for flags in ([], ['-DFO2_STATE_HOOKS']):
+            with tempfile.TemporaryDirectory() as directory:
+                exe = Path(directory) / 'texture'
+                subprocess.run(['cc', '-std=c11', *flags, '-x', 'c', '-', '-o', str(exe)],
+                               input=result, text=True, check=True)
+                subprocess.run([str(exe)], check=True)
+
     def test_direct_mip_upload(self):
         from refresh_guest_hooks import direct_mip_uploads
         source = """#include <assert.h>

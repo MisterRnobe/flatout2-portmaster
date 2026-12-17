@@ -1035,3 +1035,20 @@ then uses the ordinary saved-target pair. The race audit accepts zero
 published surfaces with evidence of attachment restores and texture binds.
 The player additionally requires direct uploads and zero surface handles
 throughout the reported storage inventory.
+
+## Stage 16.13 — texture metadata and copies
+
+The lifted loaders read mip counts at 005AD9AE and 005ADB21 from the
+native image. At 005AE157/005AE173 and 005AE6E8/005AE705 the only consumers
+of the level descriptor compare width and height. Both 2D and cube paths
+use a local pair of dimensions and skip writing the guest descriptor.
+The producer validates the object kind, descriptor and mip range.
+An unavailable producer, a declined lookup or a graphics-site trace
+preserves the original call and guest stack layout.
+
+At 005AEAB4 the game supplies a destination in ECX and a source object on
+the stack. After device validation the producer queues the same texture
+copy as the compatibility handler. Both paths invalidate destination
+shadows and enqueue the transfer before subsequent releases in the FIFO.
+The transfer still consumes bandwidth. The hook matches specific call
+sites and argument layouts because slot 13 can also mean a surface lock.

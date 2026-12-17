@@ -2841,6 +2841,28 @@ extern "C" uint64_t fo2_setup_call(uint32_t table,uint32_t method,uint32_t stack
     return (uint64_t(words*4)<<32) | status;
 }
 
+uint32_t fo2TextureLevels(uint32_t,uint32_t);
+uint64_t fo2TextureExtent(uint32_t,uint32_t,uint32_t);
+bool fo2CopyTexture(uint32_t,uint32_t,uint32_t,uint32_t);
+extern "C" uint32_t fo2_texture_levels(uint32_t handle,uint32_t descriptor) {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    const auto levels=fo2TextureLevels(handle,descriptor);
+    if (levels) qpcStreak=0;
+    return levels;
+}
+extern "C" uint64_t fo2_texture_extent(uint32_t handle,uint32_t descriptor,uint32_t level) {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    const auto extent=fo2TextureExtent(handle,descriptor,level);
+    if (extent) qpcStreak=0;
+    return extent;
+}
+extern "C" int fo2_copy_texture(uint32_t device,uint32_t descriptor,uint32_t source,uint32_t destination) {
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled() ||
+        !fo2CopyTexture(device,descriptor,source,destination)) return 0;
+    qpcStreak=0;
+    return 1;
+}
+
 uint32_t fo2SurfaceWords(uint32_t handle,uint32_t table,uint32_t method);
 uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args);
 #if defined(__APPLE__) && defined(FO2_METAL)
