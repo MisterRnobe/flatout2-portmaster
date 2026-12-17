@@ -141,34 +141,43 @@ public:
         split(entries,0,uint32_t(order.size()));
     }
 
+    // Broad phase shared by the camera and shadow projections. A missing
+    // index means every surface needs an individual test.
+    template<class Intersects>
+    void candidates(size_t count,Intersects intersects,std::vector<uint8_t>& mask) const {
+        mask.clear();
+        if (nodes.empty() || order.size()!=count) return;
+        mask.resize(count);
+        for (size_t i=0;i<nodes.size();) {
+            const auto& node=nodes[i];
+            if (!intersects(node.box)) {
+                i=node.after;
+                continue;
+            }
+            if (node.after==i+1)
+                for (auto k=node.first;k<node.first+node.count;++k) mask[order[k]]=1;
+            ++i;
+        }
+    }
+
     template<class Entries,class Visit>
     void visit(const Entries& entries,const std::array<Matrix,2>& projections,
                bool enabled,GatherStats& stats,Visit visitEntry) const {
         stats.surfaces+=entries.size();
-        std::vector<uint8_t> candidates;
-        if (enabled && !nodes.empty() && order.size()==entries.size()) {
-            candidates.resize(order.size());
-            for (size_t i=0;i<nodes.size();) {
-                const auto& node=nodes[i];
-                if (!cascadeMask(node.box,identity,projections)) {
-                    stats.skipped+=node.count;
-                    i=node.after;
-                    continue;
-                }
-                if (node.after==i+1)
-                    for (auto k=node.first;k<node.first+node.count;++k) candidates[order[k]]=1;
-                ++i;
-            }
-        }
+        std::vector<uint8_t> mask;
+        if (enabled) candidates(entries.size(),[&](const Bounds& box) {
+            return cascadeMask(box,identity,projections);
+        },mask);
         for (size_t i=0;i<entries.size();++i) {
-            if (!candidates.empty() && !candidates[i]) {
+            if (!mask.empty() && !mask[i]) {
+                ++stats.skipped;
                 if (verifySkipped && cascadeMask(entries[i].box,entries[i].item.mesh.world,projections))
                     throw std::logic_error("FSP1 missed visible caster");
                 continue;
             }
             const auto& entry=entries[i];
-            auto mask=cascadeMask(entry.box,entry.item.mesh.world,projections);
-            if (mask) visitEntry(entry,mask);
+            auto cascades=cascadeMask(entry.box,entry.item.mesh.world,projections);
+            if (cascades) visitEntry(entry,cascades);
         }
     }
 };

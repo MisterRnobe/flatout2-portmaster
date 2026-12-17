@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from scene_producer_audit import node_samples, race, writers
+from scene_producer_audit import check_selection, node_samples, race, selection_samples, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
@@ -33,6 +33,20 @@ class ProducerAuditTest(unittest.TestCase):
         self.assertEqual(rows[1]['actual'], 5)
         with self.assertRaises(ValueError):
             node_samples(log.split(' lod=')[0])
+
+    def test_track_records_reconcile_with_preselected_draws(self):
+        log = """[FO2 SELECTION] views=120 invalid=0 skipped=3 mismatches=0 wrongKeys=0
+[FO2 TRACK VIEW] kind=track surfaces=10 visible=6 queued=5 shared=4 duplicates=1
+[FO2 TRACK VIEW] kind=trees surfaces=9 visible=3 queued=4 shared=2 duplicates=0
+[FO2 OTHER] slot=15 records=2
+[FO2 NODES]"""
+        nodes = dict(views=120, unmatched=12)
+        self.assertTrue(check_selection(selection_samples(log)[0], nodes))
+        for bad in (log.replace('shared=4', 'shared=7'), log.replace('wrongKeys=0', 'wrongKeys=1'),
+                    log.replace('records=2', 'records=1'), log.replace('views=120', 'views=119')):
+            self.assertFalse(check_selection(selection_samples(bad)[0], nodes))
+        with self.assertRaises(ValueError):
+            selection_samples(log.split('[FO2 NODES]')[0])
 
     def test_independent_ticks_and_fallback(self):
         log = """[FO2 VIEWS] primary=240 secondary=1 multi=0 invalid=0 views=1

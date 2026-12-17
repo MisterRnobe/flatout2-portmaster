@@ -51,6 +51,7 @@ int main() {
     assert(packet.material.cutout && packet.material.baseColor==777);
     auto outside=track;
     outside.meshes.front().box=b;
+    outside.selection={};
     Packet hidden;
     hidden.projection=projection;
     assert(outside.trees(read,14000,14016,11,mat,hidden) && hidden.items.empty());
@@ -59,7 +60,6 @@ int main() {
         auto m=track.meshes.front();
         m.material=material;
         m.box={{x,0,z},{x+1,1,z+1}};
-        extended.treeSlots[1].push_back(extended.meshes.size());
         extended.submitted.push_back(0);
         extended.meshes.push_back(m);
     };

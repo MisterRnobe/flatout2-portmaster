@@ -1,5 +1,6 @@
 #pragma once
 #include "track_bindings.h"
+#include "../scene/track_selection.h"
 #include "../scene/shadow_gather.h"
 #include "../scene/foliage.h"
 #include <unordered_map>
@@ -12,24 +13,7 @@ inline bool nativeTrees() {
     return !mode || std::strcmp(mode,"0");
 }
 
-// Camera frustum in the same column-major convention as nativeVS.
-// Reject only boxes wholly outside one clip plane, including Metal z in [0,w].
-inline bool visibleBox(const fo2scene::Bounds& b,const fo2scene::Matrix& camera,
-                       const fo2scene::Matrix& p) {
-    unsigned outside=63;
-    for (unsigned corner=0;corner<8;++corner) {
-        float v[4]={0,0,0,1},clip[4]{};
-        for (unsigned j=0;j<3;++j) for (unsigned i=0;i<3;++i)
-            v[j]+=camera[4*j+i]*(((corner>>i)&1 ? b.hi[i]:b.lo[i])-camera[12+i]);
-        v[2]*=p[11];
-        for (unsigned j=0;j<4;++j) for (unsigned i=0;i<4;++i) clip[j]+=p[4*i+j]*v[i];
-        float w=clip[3];
-        outside&=(clip[0]<-w) | ((clip[0]>w)<<1) | ((clip[1]<-w)<<2) |
-                 ((clip[1]>w)<<3) | ((clip[2]<0)<<4) | ((clip[2]>w)<<5);
-        if (!outside) return true;
-    }
-    return false;
-}
+using fo2scene::visibleBox;
 
 struct Track {
     static bool validProjection(const fo2scene::Matrix& p) {
@@ -46,7 +30,14 @@ struct Track {
     std::vector<Entry> meshes;
     fo2scene::ShadowTree shadowTree;
     float ground=0;
-    std::array<std::vector<size_t>,3> treeSlots;
+    fo2scene::TrackSelection selection;
+    // The table and spatial index are immutable until prepare replaces this
+    // Track. Auxiliary passes may supply a different projection mid-frame.
+    const fo2scene::TrackSelection& select(const fo2scene::Matrix& camera,const fo2scene::Matrix& projection) {
+        if (selection.visible.size()!=meshes.size() || selection.camera!=camera || selection.projection!=projection)
+            selection.select(meshes,shadowTree,camera,projection);
+        return selection;
+    }
     std::vector<uint32_t> submitted;
     uint32_t generation=0;
     std::unordered_map<uint32_t,size_t> lookup;
@@ -136,7 +127,6 @@ struct Track {
             buffers.emplace(item.mesh.ib,item.index);
             lookup.emplace(object,meshes.size());
             item.bounded=true;
-            if (tree) treeSlots[leaf].push_back(meshes.size());
             meshes.push_back({object,mat,leaf,tree,item.staticBox,std::move(item)});
         }
         submitted.resize(meshes.size());
@@ -183,6 +173,7 @@ struct Track {
             std::fill(submitted.begin(),submitted.end(),0);
             ++generation;
         }
+        const auto& mask=select(packet.camera,packet.projection).visible;
         for (uint32_t p=begin;p<end;p+=16) {
             uint32_t e[2];
             if (!read(p,e,8) || e[1]) return false;
@@ -191,7 +182,7 @@ struct Track {
             auto& m=meshes[it->second];
             if (!m.tree || m.material!=material || m.leaf!=slot-10) return false;
             submitted[it->second]=generation;
-            if (visibleBox(m.box,packet.camera,packet.projection)) packet.items.push_back(m.item);
+            if (mask[it->second]) packet.items.push_back(m.item);
         }
         // All records can be valid but outside the frustum.
         return true;
@@ -204,14 +195,13 @@ struct Track {
         size_t extra=0;
         const float nearLimit=slot==12 ? 90.f : 175.f;
         const float farLimit=slot==12 ? 165.f : 300.f;
-        for (auto i:treeSlots[slot-10]) {
+        for (auto i:select(packet.camera,packet.projection).indices) {
             auto& m=meshes[i];
-            if (submitted[i]==generation || m.material!=material) continue;
+            if (!m.tree || m.leaf!=slot-10 || submitted[i]==generation || m.material!=material) continue;
             float x=.5f*(m.box.lo[0]+m.box.hi[0])-packet.camera[12];
             float z=.5f*(m.box.lo[2]+m.box.hi[2])-packet.camera[14];
             float d=x*x+z*z;
-            if (!(d>=nearLimit*nearLimit && d<farLimit*farLimit) ||
-                !visibleBox(m.box,packet.camera,packet.projection)) continue;
+            if (!(d>=nearLimit*nearLimit && d<farLimit*farLimit)) continue;
             batch.append(packet,m.item);
             ++extra;
             submitted[i]=generation;

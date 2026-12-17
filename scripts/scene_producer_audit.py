@@ -54,6 +54,54 @@ def node_samples(text):
     return rows
 
 
+def selection_samples(text):
+    rows = []
+    pending = None
+    for line in text.splitlines():
+        if '[FO2 SELECTION]' in line:
+            if pending is not None:
+                raise ValueError('Missing end of track report')
+            pending = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
+            if not {'views', 'invalid', 'mismatches', 'wrongKeys', 'skipped'} <= pending.keys():
+                raise ValueError('Incomplete selection counters')
+            pending['other'] = {}
+        elif pending is not None:
+            if '[FO2 TRACK VIEW]' in line:
+                kind = re.search(r'kind=(track|trees)\b', line)
+                if not kind or kind[1] in pending:
+                    raise ValueError('Invalid track group')
+                pending[kind[1]] = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
+            elif '[FO2 OTHER]' in line:
+                match = re.search(r'slot=(\d+) records=(\d+)', line)
+                if not match:
+                    raise ValueError('Malformed track slot')
+                slot, count = map(int, match.groups())
+                if slot >= 20 or slot in pending['other']:
+                    raise ValueError('Invalid track slot')
+                pending['other'][slot] = count
+            elif '[FO2 NODES]' in line:
+                rows.append(pending)
+                pending = None
+    if pending is not None:
+        raise ValueError('Incomplete track report')
+    return rows
+
+
+def check_selection(sample, nodes):
+    if (sample['views'] != nodes['views'] or sample['invalid'] or sample['mismatches'] or sample['wrongKeys']):
+        return False
+    total = sum(sample['other'].values())
+    for name in ('track', 'trees'):
+        group = sample.get(name)
+        if not group or not {'surfaces', 'queued', 'visible', 'shared', 'duplicates'} <= group.keys():
+            return False
+        if not (group['shared'] <= min(group['queued'], group['visible']) and
+                max(group['queued'], group['visible']) <= group['surfaces']):
+            return False
+        total += group['queued'] + group['duplicates']
+    return total == nodes['unmatched'] and sample['track']['shared'] > 0
+
+
 def race(text):
     report = summarize(text)
     samples = SORT.findall(text)
@@ -61,7 +109,9 @@ def race(text):
     if not report['frames'] or not samples or not views or '[FO2 SORT] mode=verify' in text:
         raise ValueError('Expected native race with loop, sort and view diagnostics')
     nodes = node_samples(text)
-    return dict(last_nodes=nodes[-1] if nodes else None, frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
+    selection = selection_samples(text)
+    return dict(last_selection=selection[-1] if selection else None,
+                last_nodes=nodes[-1] if nodes else None, frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
                 ranges=report['ranges'], declined_ranges=report['declined'],
                 outside=report['accepted_scopes'][21],
                 last_sort=dict(zip(('queues', 'records', 'declined', 'direct', 'fallback'), map(int, samples[-1]))),

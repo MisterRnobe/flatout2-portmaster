@@ -194,3 +194,54 @@ Before enabling independent culling, identify the producers behind the
 preselected draws, starting with the large Stunt population. Keep these
 draws in their original order until the source, lifetime and bounds are
 known. The queue share above cannot measure GPU time or whole-world coverage.
+
+## Stage 18.3 — track visibility and vegetation
+
+The [camera selector](../runtime/scene/track_selection.h) traverses the
+same [spatial index](../runtime/scene/shadow_gather.h) as shadow gathering
+with a separate camera test. It rejects whole branches using their bounds,
+checks the remaining boxes individually and emits visible indices in track
+table order. Small or unindexed tables use the same test on every box.
+The [live track](../runtime/guest/scene_track.h) reuses the result for
+resident static geometry, trunks, leaves and distant foliage. Changes to
+either matrix invalidate the result. Rebuilding the track replaces the
+cache. Existing material, distance, duplicate and pass ordering rules apply.
+
+The [mirror](../runtime/guest/track_audit.h) independently enumerates the
+full static table at track+0x120 with count at +0x170. This covers more
+materials than the resident opaque subset. Vtable 0067D558 points at
+005A5460 in slot 1. Its capacity comparison at 005A5505 uses two registers,
+so the 18.1 scan missed this writer. Each 36-byte record holds a surface
+reference, box center and half extents. Project the center onto camera
+forward and offset by 0.9 times the projected radius, adding for mesh flag
+bit 31 and subtracting otherwise. Compare the float bits against the queue
+key. The low byte selects the bucket.
+
+With the 18.2 command, each report compares indexed visibility with a
+full scan of the same resident boxes. It separately matches preselected
+draws to static or tree candidates by mesh, material, bucket and identity
+transform. Shared counts are unique per surface and view. Duplicates and
+unclassified records by slot reconcile with the remaining 18.2 total.
+A box inside the camera frustum can still be suppressed by game rules.
+
+| Case | Views | Static visible | Static queued | Static shared | Trees visible | Trees queued | Trees shared |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 998,400 | 998,400 | 998,400 | 9,600 | 0 | 0 |
+| Derby | 960 | 46,522 | 46,522 | 46,522 | 91,767 | 95,364 | 86,243 |
+| Impact | 1,080 | 75,829 | 75,829 | 75,829 | 135,455 | 112,748 | 103,119 |
+| Rocket | 1,200 | 276,841 | 109,803 | 109,803 | 1,259,749 | 279,535 | 270,980 |
+
+Across these 4,200 views every indexed decision agreed with the exhaustive
+resident test. All 1,230,554 matched static keys agreed bit for bit. Rocket
+had 167,038 additional static candidates in the frustum. Keep the game's
+membership and tree LOD rules while tracing these differences. 005538E0
+uses scaled depth and category-specific fade thresholds. Frustum
+membership alone cannot predict tree queues or billboard substitutions.
+
+Rocket uses the isolated repeat after the parallel run missed the reset
+fade. Garage passed with the mirror off. An intermediate Impact sample
+reproduced [R7](renderer-defects.md) and the final run passed.
+The remaining Stunt records are concentrated in slots 1 and 6 with
+727,680 and 319,680 entries. Identify those producers before replacing
+queue ordering. The comparison covers only the first matching sorter
+of each primary view.

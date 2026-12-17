@@ -33,6 +33,7 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
 }
 #include "scene_sort.inc"
 static thread_local fo2guest::NodeMirror nodeMirror;
+static thread_local fo2guest::TrackAudit trackAudit;
 extern "C" {
 int fo2_mirror_nodes=[] {
     const char* value=std::getenv("FO2_MIRROR_NODES");
@@ -67,6 +68,7 @@ int fo2_node_begin(uint32_t node,uint32_t stack) {
 void fo2_node_end() { nodeMirror.end(readSceneGuest); }
 }
 static void reportNodes() {
+    trackAudit.report();
     const auto& s=nodeMirror.stats;
     uint64_t unmatched=0;
     for (auto count:s.unmatched) unmatched+=count;
@@ -301,7 +303,13 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         } else if (sort) {
             const bool two=va==0x00554380u,depth=va==0x00554670u;
             const auto q=(two || depth) ? g_esi : arg(4);
-            if (fo2_mirror_nodes && q==c.queues) nodeMirror.inventory(read);
+            if (fo2_mirror_nodes && q && q==c.queues && !nodeMirror.counted) {
+                nodeMirror.inventory(read);
+                fo2scene::Matrix projection{};
+                if (fo2guest::transform(read,0x8e5f40,projection))
+                    trackAudit.compare(read,c.track,nodeMirror,projection);
+                else ++trackAudit.invalid;
+            }
             c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
 #if defined(FO2_METAL) && defined(NFS_R36S)
             if (c.slot<20 && fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load())
@@ -455,7 +463,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                         if (found!=c.track.lookup.end()) {
                             const auto& fixed=c.track.meshes[found->second];
                             if (!fixed.tree && fixed.material==material) {
-                                if (fo2guest::visibleBox(fixed.box,packet.camera,p))
+                                if (c.track.select(packet.camera,p).visible[found->second])
                                     packet.items.push_back(fixed.item);
                                 continue;
                             }

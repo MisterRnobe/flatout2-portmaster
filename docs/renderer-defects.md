@@ -40,3 +40,8 @@ Keep both input coverage and exact output checks. Trace scope 4 by vehicle
 and frame before culling and at submission, including pause and respawn.
 Determine whether fewer vehicles legitimately contribute or the producer
 misses a projection before the audited groups. The cause remains open.
+
+Stage 18.3 reproduced this on Impact without pause. The intermediate
+mirror run received 7,614 and 7,642 inputs in 960 frames. Both outputs
+matched and the native route total was 15,256. The subsequent production
+run passed the same checks over 1,080 frames.
