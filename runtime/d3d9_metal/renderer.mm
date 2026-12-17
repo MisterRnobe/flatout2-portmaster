@@ -11,6 +11,7 @@
 #include "../render/scene_post.h"
 #include "../render/frame_graph.h"
 #include "../render/pass_declarations.h"
+#include "../render/frame_schedule.h"
 #include "../scene/post_gate.h"
 #include "../scene/reflection_capture.h"
 #include "../render/vkbd.h"

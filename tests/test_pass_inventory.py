@@ -70,3 +70,19 @@ class PassInventoryTest(unittest.TestCase):
         for line in ('bad', 'frame=1 race=0 count=2 clear|||1,|', 'frame=1 race=0 count=1 draw|2'):
             with self.assertRaises(ValueError):
                 summarize(['[FO2 PASS INVENTORY] ' + line])
+
+    def test_schedule_matches_independent_levels_and_history_boundaries(self):
+        inventory = ('[FO2 PASS INVENTORY] frame=9 race=1 count=6 '
+                     'clear|||1,|;sample|1,|||;sun|||2,|;HDR exposure|||3,|;clear|||4,|;submit||||')
+        plan = '[FO2 FRAME PLAN] frame=9 count=6 waves=0,2/1/3/4/5 edges=R0,1,1,1;'
+        result = verify_plans([inventory, plan], require_schedule=True)
+        self.assertEqual(result, dict(frames=1, edges=1, passes=6, waves=5, max_width=2, reordered_frames=1))
+        for bad in ('0/1/2/3/4/5', '0,1,2/3/4/5', '0,2,4/1/3/5', '0,2/1/3/4,5',
+                    '0,2/1/3/5', '0,2/1/3/4/4', '2,0/1/3/4/5'):
+            with self.assertRaises(ValueError):
+                verify_plans([inventory, plan.replace('0,2/1/3/4/5', bad)])
+        old = plan.replace(' waves=0,2/1/3/4/5', '')
+        with self.assertRaises(ValueError):
+            verify_plans([inventory, old], require_schedule=True)
+        with self.assertRaises(ValueError):
+            verify_plans([inventory, plan, inventory, old])

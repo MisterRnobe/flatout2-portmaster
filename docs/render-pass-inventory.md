@@ -196,3 +196,57 @@ The runs included 4,430 race frames and 934 water-depth passes. Cube-face,
 atmosphere-copy, water-z, water-color and MetalFX were absent. CPU memory
 and Metal checks passed. The standalone graph fixture passed ASan and
 UBSan. The suite passed 150 tests and skipped one missing capture pair.
+
+## Stage 17.4 — independent frame scheduling
+
+[FrameSchedule](../runtime/render/frame_schedule.h) computes a candidate
+schedule after declarations close, only when FO2_PASS_INVENTORY=1.
+The renderer continues to encode the original order. Each pass appears
+exactly once. Imported versions are available at frame start. Each
+read-after-write, write-after-read, write-after-write and explicit order
+edge must cross a wave boundary. The scheduler removes all ready passes
+together, using recording order to break ties within each wave.
+
+History writes, present, wait, submit, readback and explicit side effects
+are conservative barriers. Each occupies a wave of its own. All earlier
+passes must finish before the barrier and all later passes must follow it.
+C++ replays resource versions and checks barriers and dependencies.
+The trace stores pass indices separated by commas within a wave and
+slashes between waves. Python reconstructs the earliest wave of each
+pass from the observed accesses and known effect names using longest
+predecessor paths. Add new effect names to that oracle when introducing
+new Metal history producers or external effects.
+
+```sh
+python3 scripts/pass_inventory.py PATH/TO/session.log --verify-schedules
+python3 scripts/pass_inventory.py PATH/TO/session.log --frame 1337
+```
+
+The race harness requires a schedule for each complete frame. The older
+--verify-plans option accepts pre-17.4 logs too. In Rocket frame 1337,
+38 passes formed 17 waves. The first held eleven clears and the sun
+shadow pass. The second held ten draws. The long chain from HDR through
+presentation stayed sequential. Width measures independence under the
+declared resources. Actual reordering still needs buffer lifetimes,
+CPU updates and other constraints listed above. These counts give no
+estimate of GPU concurrency or FPS.
+
+Fresh muted macOS captures passed strict schedule and edge verification.
+Totals include the frontend. The last column describes the most frequent
+race frame as pass count, wave count and maximum wave width.
+
+| Case | Frames | Passes | Waves | Typical race frame |
+| --- | ---: | ---: | ---: | --- |
+| Rocket standard | 1,830 | 50,270 | 24,440 | 38 / 17 / 12 |
+| Stunt standard | 1,423 | 27,201 | 19,830 | 24 / 17 / 5 |
+| Stunt SSR repeat | 1,427 | 70,718 | 60,137 | 65 / 55 / 6 |
+| Derby TAA | 1,430 | 44,154 | 21,593 | 40 / 19 / 12 |
+| Total | 6,110 | 192,343 | 126,000 | |
+
+The candidate order differed in 4,771 frames including all 4,396 race
+frames. All 965,865 edges including imports matched. The first SSR run
+stopped mid-record after 1,437 complete frames. The table uses the full
+repeat. In the first run at frame 879, all 38 HDR encoders occupied
+separate waves. Scheduling alone leaves their attachment dependencies
+intact. CPU memory and GPU checks passed, as did ASan and UBSan on the
+graph fixture. Of 152 tests, 151 passed and one lacked a real capture pair.

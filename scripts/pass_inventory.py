@@ -86,10 +86,33 @@ def expected_edges(events):
         yield f"{codes[kind]}{src if src >= 0 else '-'},{dst},{key},{version};"
 
 
-def verify_plans(lines):
+def expected_waves(events):
+    """Longest predecessor path in recording order, independent of the C++ ready queue."""
+    fences = {'present', 'wait', 'submit', 'readback', 'HDR exposure', 'taa', 'cube-face'}
+    parents = [[] for _ in events]
+    for _, src, dst, _ in dependencies(events):
+        if src >= 0:
+            parents[dst].append(src)
+    levels = []
+    waves = []
+    floor = 0
+    for i, event in enumerate(events):
+        if event.name in fences:
+            level = len(waves)
+            floor = level + 1
+        else:
+            level = max(floor, max((levels[src] + 1 for src in parents[i]), default=0))
+        levels.append(level)
+        if level == len(waves):
+            waves.append([])
+        waves[level].append(i)
+    return waves
+
+
+def verify_plans(lines, require_schedule=False):
     """Compare every C++ edge, including imports and overwritten versions."""
-    pattern = re.compile(r'\[FO2 FRAME PLAN\] frame=(\d+) count=(\d+) edges=(.*)')
-    verified = edges = 0
+    pattern = re.compile(r'\[FO2 FRAME PLAN\] frame=(\d+) count=(\d+)(?: waves=([0-9,/]*))? edges=(.*)')
+    verified = edges = scheduled = changed = width = passes = groups = 0
     pending = None
     for line in lines:
         if '[FO2 PASS INVENTORY]' in line:
@@ -101,18 +124,34 @@ def verify_plans(lines):
             if not match or pending is None:
                 raise ValueError('Malformed or unexpected frame plan')
             number, _, events = pending
-            frame, count, actual = match.groups()
+            frame, count, order, actual = match.groups()
             if int(frame) != number or int(count) != len(events):
                 raise ValueError(f'Frame plan identity mismatch at frame {number}')
             expected = ''.join(expected_edges(events))
             if expected != actual:
                 raise ValueError(f'Frame plan dependency mismatch at frame {number}')
+            if order is not None:
+                waves = expected_waves(events)
+                if order != '/'.join(','.join(map(str, wave)) for wave in waves):
+                    raise ValueError(f'Frame schedule mismatch at frame {number}')
+                scheduled += 1
+                groups += len(waves)
+                passes += len(events)
+                width = max(width, max(map(len, waves), default=0))
+                changed += [i for wave in waves for i in wave] != list(range(len(events)))
+            elif require_schedule:
+                raise ValueError(f'Missing frame schedule at frame {number}')
             verified += 1
             edges += expected.count(';')
             pending = None
     if pending is not None or not verified:
         raise ValueError('Missing frame plan')
-    return {'frames': verified, 'edges': edges}
+    result = {'frames': verified, 'edges': edges}
+    if scheduled:
+        if scheduled != verified:
+            raise ValueError('Mixed scheduled and unscheduled frame plans')
+        result.update(passes=passes, waves=groups, max_width=width, reordered_frames=changed)
+    return result
 
 
 def summarize(lines):
@@ -158,11 +197,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
     parser.add_argument('--verify-plans', action='store_true', help='Compare C++ plans with the inventory')
-    parser.add_argument('--frame', type=int, help='Show the ordered texture accesses and edges for one frame')
+    parser.add_argument('--verify-schedules', action='store_true', help='Require and check every wave and dependency')
+    parser.add_argument('--frame', type=int, help='Show texture accesses, edges and expected waves for one frame')
     args = parser.parse_args()
     with args.log.open(errors='replace') as lines:
-        if args.verify_plans:
-            print(json.dumps(verify_plans(lines)))
+        if args.verify_plans or args.verify_schedules:
+            print(json.dumps(verify_plans(lines, require_schedule=args.verify_schedules)))
             return
         if args.frame is None:
             print(json.dumps(summarize(lines), indent=2))
@@ -176,6 +216,8 @@ def main():
             for kind, src, dst, key in dependencies(events):
                 if src != -1:
                     print(f'{src} -> {dst} {kind} texture {key}')
+            for index, wave in enumerate(expected_waves(events)):
+                print('expected wave', index, ', '.join(f'{i} {events[i].name}' for i in wave))
             return
     parser.error(f'No trace for frame {args.frame}')
 

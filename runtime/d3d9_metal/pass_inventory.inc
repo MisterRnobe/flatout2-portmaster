@@ -100,6 +100,16 @@ struct PassInventory {
                 throw std::logic_error("Resource mismatch in frame "+std::to_string(frame)+
                                        " pass "+std::to_string(i)+" "+e.name);
         }
+        const auto schedule=FrameSchedule::build(graph);
+        schedule.verify(graph);
+        std::string order;
+        for (const auto& wave:schedule.waves) {
+            if (!order.empty()) order+='/';
+            for (auto id:wave) {
+                if (id!=wave.front()) order+=',';
+                order+=std::to_string(id);
+            }
+        }
         std::string edges;
         for (const auto& edge:graph.edges()) {
             using H=FramePlan::Hazard;
@@ -111,9 +121,9 @@ struct PassInventory {
                    ","+std::to_string(edge.before.number)+";";
         }
         std::fprintf(stderr,"[FO2 PASS INVENTORY] frame=%llu race=%d count=%zu %s\n"
-                     "[FO2 FRAME PLAN] frame=%llu count=%zu edges=%s\n",
+                     "[FO2 FRAME PLAN] frame=%llu count=%zu waves=%s edges=%s\n",
                      (unsigned long long)frame,int(race),events.size(),row.c_str(),
-                     (unsigned long long)frame,graph.passes().size(),edges.c_str());
+                     (unsigned long long)frame,graph.passes().size(),order.c_str(),edges.c_str());
         declarations={};
         events.clear();
         ids.clear();

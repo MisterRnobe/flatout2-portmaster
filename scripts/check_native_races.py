@@ -689,7 +689,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
         inventory = summarize(trace)
-        inventory['plan'] = verify_plans(trace)
+        inventory['plan'] = verify_plans(trace, require_schedule=True)
         inventory['plan']['partial_tail'] = partial
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
         (session / 'passes.json').write_text(json.dumps(inventory, indent=2) + '\n')

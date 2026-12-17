@@ -1,3 +1,4 @@
+#include "../runtime/render/frame_schedule.h"
 #include "../runtime/render/pass_declarations.h"
 #include <cassert>
 
@@ -106,4 +107,42 @@ int main() {
     recording.begin({"last"},true);
     recording.input(1);
     assert(recording.seal().passes().size()==1 && recording.seal().passes().size()==1);
+
+    using Schedule=fo2render::FrameSchedule;
+    assert(Schedule::build(Plan{}).waves.empty());
+    Schedule::build(graph).verify(graph);
+    Schedule::build(repeated).verify(repeated);
+    Plan independent;
+    auto buffer=independent.resource(Kind::Buffer,Life::Imported);
+    auto target=independent.resource(Kind::Image,Life::Transient);
+    auto past=independent.resource(Kind::Image,Life::History);
+    independent.append({"start",Op::Copy,false,{buffer},{},{target}});
+    independent.append({"update",Op::Render,false,{},{target},{target}});
+    independent.append({"reader",Op::Compute,false,{buffer}});
+    independent.append({"overwrite",Op::Copy,false,{},{},{buffer}});
+    independent.append({"ordered",Op::Render,false,{},{},{},{1,3}});
+    independent.append({"history",Op::Render,false,{},{},{past}});
+    independent.append({"unrelated"});
+    independent.append({"external",Op::Compute,true});
+    independent.append({"wait",Op::Wait});
+    independent.append({"after"});
+    auto schedule=Schedule::build(independent);
+    schedule.verify(independent);
+    Schedule expected{{{0,2},{1,3},{4},{5},{6},{7},{8},{9}}};
+    assert(schedule.waves==expected.waves);
+    auto invalid=[&](Schedule bad) {
+        try { bad.verify(independent); assert(false); }
+        catch (const std::logic_error&) {}
+    };
+    invalid({{{0,2},{1,3,4},{5},{6},{7},{8},{9}}}); // order edge inside wave
+    invalid({{{0,2,3},{1},{4},{5},{6},{7},{8},{9}}}); // WAR
+    invalid({{{1,2},{0,3},{4},{5},{6},{7},{8},{9}}}); // stale load
+    invalid({{{0,2},{1,3},{6},{5},{4},{7},{8},{9}}}); // history crossed in both directions
+    invalid({{{0,2},{1,3},{4},{5},{6},{7,8},{9}}});
+    invalid({{{0,2},{1,3},{4},{5},{6},{7},{8}}});
+    invalid({{{0,2},{1,3},{4},{5},{6},{7},{8},{9,9}}});
+    invalid({{{0,2},{1,3},{4},{5},{6},{7},{8},{10}}});
+    Plan wide;
+    for (int i=0;i<80;++i) wide.append({"independent"});
+    assert(Schedule::build(wide).waves.front().size()==80);
 }
