@@ -30,6 +30,7 @@ bool seedScene(id<MTLTexture> output) {
     p.colorAttachments[0].texture=hdrLayer;
     p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    if (inventory.enabled) inventory.declare("background",{output},{hdrLayer});
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=@"Decode scene background";
     inventory.render("background",p);

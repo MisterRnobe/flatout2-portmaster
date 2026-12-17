@@ -13,14 +13,35 @@ struct PassInventory {
         std::set<std::string> tags;
     };
     std::vector<Event> events;
-    std::set<unsigned> histories;
+    PassDeclarations declarations;
+    using Life=FramePlan::Lifetime;
+    using Texture=id<MTLTexture>;
+    using Images=std::initializer_list<Texture>;
     std::unordered_map<const void*,unsigned> ids;
 
-    unsigned key(id<MTLTexture> texture) {
+    unsigned key(Texture texture,Life life=Life::Imported) {
         // Views (including sRGB aliases) share the parent's storage.
         // Conservatively group all faces, levels and depth/stencil aspects.
         while (texture.parentTexture) texture=texture.parentTexture;
-        return ids.emplace((__bridge const void*)texture,unsigned(ids.size()+1)).first->second;
+        auto [it,inserted]=ids.emplace((__bridge const void*)texture,0);
+        if (inserted) it->second=declarations.image(life);
+        return it->second;
+    }
+    void declare(const char* name,Images samples,Images writes,Images loads={},
+                 Operation operation=Operation::Render,bool streaming=false) {
+        FramePlan::Description pass;
+        pass.name=name;
+        pass.operation=operation;
+        for (auto t:samples) if (t) pass.samples.push_back(key(t));
+        for (auto t:writes) if (t) pass.writes.push_back(key(t));
+        for (auto t:loads) if (t) pass.loads.push_back(key(t));
+        declarations.begin(std::move(pass),streaming);
+    }
+    void input(Texture t) {
+        if (enabled && t) declarations.input(key(t));
+    }
+    void output(Texture t) {
+        if (enabled && t) declarations.output(key(t));
     }
     void sample(id<MTLTexture> texture) {
         if (enabled && texture) events.back().samples.insert(key(texture));
@@ -32,7 +53,7 @@ struct PassInventory {
         if (enabled) events.back().tags.insert(role);
     }
     void history(id<MTLTexture> texture) {
-        if (enabled && texture) histories.insert(key(texture));
+        if (enabled && texture) key(texture,Life::History);
     }
     void start(const char* name,Operation operation) {
         events.emplace_back();
@@ -59,25 +80,6 @@ struct PassInventory {
         sample(src);
         write(dst);
     }
-    // Build after recording, leaving the live command stream untouched.
-    // Unknown initial contents are imports until the producer can declare
-    // transient images explicitly.
-    FramePlan plan() const {
-        FramePlan graph;
-        for (unsigned i=1;i<=ids.size();++i)
-            graph.resource(FramePlan::Kind::Image,histories.count(i) ?
-                FramePlan::Lifetime::History : FramePlan::Lifetime::Imported);
-        for (const auto& event:events) {
-            FramePlan::Description pass;
-            pass.name=event.name;
-            pass.operation=event.operation;
-            pass.samples.assign(event.samples.begin(),event.samples.end());
-            pass.loads.assign(event.loads.begin(),event.loads.end());
-            pass.writes.assign(event.writes.begin(),event.writes.end());
-            graph.append(pass);
-        }
-        return graph;
-    }
     void finish(uint64_t frame,bool race) {
         std::string row;
         for (const auto& event:events) {
@@ -90,7 +92,14 @@ struct PassInventory {
             row+='|';
             for (const auto& tag:event.tags) { row+=tag; row+=','; }
         }
-        const auto graph=plan();
+        const auto& graph=declarations.seal();
+        if (graph.passes().size()!=events.size()) throw std::logic_error("Frame pass count mismatch");
+        for (size_t i=0;i<events.size();++i) {
+            const auto& e=events[i];
+            if (!PassDeclarations::matches(graph.passes()[i],e.name,e.operation,e.samples,e.loads,e.writes))
+                throw std::logic_error("Resource mismatch in frame "+std::to_string(frame)+
+                                       " pass "+std::to_string(i)+" "+e.name);
+        }
         std::string edges;
         for (const auto& edge:graph.edges()) {
             using H=FramePlan::Hazard;
@@ -105,7 +114,7 @@ struct PassInventory {
                      "[FO2 FRAME PLAN] frame=%llu count=%zu edges=%s\n",
                      (unsigned long long)frame,int(race),events.size(),row.c_str(),
                      (unsigned long long)frame,graph.passes().size(),edges.c_str());
-        histories.clear();
+        declarations={};
         events.clear();
         ids.clear();
     }

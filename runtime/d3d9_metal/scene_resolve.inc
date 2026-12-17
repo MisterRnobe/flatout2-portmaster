@@ -100,6 +100,12 @@ void resolveLayer() {
         p.colorAttachments[0].texture=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
         p.colorAttachments[0].loadAction=(fxActive || aa || taa) ? MTLLoadActionDontCare : MTLLoadActionLoad;
         p.colorAttachments[0].storeAction=MTLStoreActionStore;
+        if (inventory.enabled) {
+            auto target=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
+            if (fxActive || taa || aa) inventory.key(target,PassInventory::Life::Transient);
+            inventory.declare("resolve",{hdrLayer,passDepth,metered ? exposureHistory : nil,glow ? highlights : nil},
+                              {target},{(fxActive || taa || aa) ? nil : hdrOutput});
+        }
         auto e=[command renderCommandEncoderWithDescriptor:p];
         e.label=@"Native scene exposure and contact shadows";
         inventory.render("resolve",p);

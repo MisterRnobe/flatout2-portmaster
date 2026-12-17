@@ -60,8 +60,12 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
         pass.depthAttachment.loadAction=MTLLoadActionClear;
         pass.depthAttachment.clearDepth=1;
         pass.depthAttachment.storeAction=MTLStoreActionStore;
+        if (impl->inventory.enabled) impl->inventory.declare("sun",{},{impl->sunMap},{},FramePlan::Operation::Render,true);
         auto shadowEncoder=[impl->command renderCommandEncoderWithDescriptor:pass];
-        if (!shadowEncoder) return false;
+        if (!shadowEncoder) {
+            if (impl->inventory.enabled) impl->inventory.declarations.cancelStream();
+            return false;
+        }
         shadowEncoder.label=@"Native sun shadows";
         impl->inventory.render("sun",pass);
         [shadowEncoder setRenderPipelineState:impl->sunPipeline];
@@ -111,6 +115,7 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
                 unsigned leaf=key.cutout;
                 if (current!=int(leaf)) {
                     [shadowEncoder setRenderPipelineState:(leaf ? impl->leafPipeline : impl->sunPipeline)];
+                    if (leaf) impl->inventory.input(alphaMaps[leaf-1]);
                     if (leaf) [shadowEncoder setFragmentTexture:alphaMaps[leaf-1] atIndex:0];
                     if (leaf) impl->inventory.sample(alphaMaps[leaf-1]);
                     current=int(leaf);

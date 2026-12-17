@@ -69,10 +69,11 @@ void updateCube() {
     pass.depthAttachment.loadAction=MTLLoadActionClear;
     pass.depthAttachment.clearDepth=1;
     pass.depthAttachment.storeAction=MTLStoreActionDontCare;
+    inventory.history(trackCube);
+    if (inventory.enabled) inventory.declare("cube-face",{},{trackCube,cubeDepth},{},FramePlan::Operation::Render,true);
     auto e=[command renderCommandEncoderWithDescriptor:pass];
     e.label=@"Track cube face";
     inventory.render("cube-face",pass);
-    inventory.history(trackCube);
     [e setRenderPipelineState:cubePipeline];
     [e setDepthStencilState:nativeDepth];
     auto camera=fo2scene::cubeCamera(cubeFace,cubeDraws.front().params.camera);
@@ -88,6 +89,8 @@ void updateCube() {
         [e setVertexBuffer:draw.vb.buffer offset:draw.vb.offset atIndex:0];
         [e setVertexBytes:&draw.params length:sizeof(draw.params) atIndex:1];
         [e setFragmentBytes:&flags length:4 atIndex:0];
+        inventory.input(draw.base);
+        inventory.input(draw.detail);
         [e setFragmentTexture:draw.base atIndex:0];
         inventory.sample(draw.base);
         inventory.sample(draw.detail);

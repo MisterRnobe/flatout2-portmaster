@@ -156,3 +156,43 @@ The first standard Stunt run ended during the last plan record at frame
 1,450. The repeat and the other three logs passed strict verification
 without dropping any tail. CPU memory and GPU checks passed. Of 151 tests,
 150 passed and one lacked a real capture pair.
+
+## Stage 17.3 — declare texture access before encoding
+
+With FO2_PASS_INVENTORY=1, [PassDeclarations](../runtime/render/pass_declarations.h)
+builds the frame plan directly from the producers. Fixed passes declare
+their complete inputs and outputs before opening the encoder. Draw, HDR,
+water-depth, sun and cube-face passes declare attachments up front and
+add inputs before each texture binding. Snapshot declares its main copy
+up front and adds optional pairs before their copy commands. The next
+declaration or frame end seals a streamed pass. This still requires the
+existing draw order.
+
+The Metal adapter registers history for exposure, temporal AA and cube
+reflections. Motion vectors, intermediate resolve targets and atmosphere
+scratch use transient storage when first declared by their producers.
+Other images default to imported. Each frame has a fresh resource table.
+
+A second record observes Metal attachment descriptors, binding calls and
+transfers. The renderer compares pass count, label, operation and the
+exact sets of sampled, loaded and written textures before publishing a
+trace. The Python check independently reconstructs versioned dependencies
+from that record. Both records share texture identity and alias resolution.
+This checks the instrumented calls only. GPU shader execution and accesses
+outside those hooks remain outside the audit. Scheduling is unchanged.
+
+Fresh muted macOS captures verified all four logs with no partial tails.
+Counts include frontend, transfers and command boundaries.
+
+| Case | Frames | Fixed passes | Streamed passes | Edges including imports |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,824 | 28,424 | 21,144 | 203,312 |
+| Stunt standard | 1,447 | 16,949 | 10,790 | 169,399 |
+| Stunt SSR | 1,434 | 18,717 | 51,556 | 414,537 |
+| Derby TAA | 1,476 | 22,552 | 18,240 | 155,540 |
+| Total | 6,181 | 86,642 | 101,730 | 942,788 |
+
+The runs included 4,430 race frames and 934 water-depth passes. Cube-face,
+atmosphere-copy, water-z, water-color and MetalFX were absent. CPU memory
+and Metal checks passed. The standalone graph fixture passed ASan and
+UBSan. The suite passed 150 tests and skipped one missing capture pair.

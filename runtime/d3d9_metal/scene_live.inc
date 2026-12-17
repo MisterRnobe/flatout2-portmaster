@@ -571,6 +571,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       if (part) impl->setTexture(3,impl->image(bodyMaps[1]));
       if (body) for (unsigned j=0;j<3;j++)
           impl->setTexture(j+2,impl->image(bodyMaps[j]));
+      if (body && impl->cubeReady==6) impl->inventory.history(impl->trackCube);
       if (body) impl->setTexture(5,impl->cubeReady==6 ? impl->trackCube : impl->image(bodyMaps[1]));
       if (terrain) impl->setTexture(2,tiled);
       if (useShadow) {

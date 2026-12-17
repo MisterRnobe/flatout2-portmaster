@@ -80,6 +80,10 @@ void finishMotion() {
     p.colorAttachments[0].texture=velocity;
     p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    if (inventory.enabled) {
+        inventory.key(velocity,PassInventory::Life::Transient);
+        inventory.declare("camera-motion",{passDepth},{velocity});
+    }
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=@"Camera and sky motion";
     inventory.render("camera-motion",p);
@@ -95,6 +99,7 @@ void finishMotion() {
         p.depthAttachment.texture=passDepth;
         p.depthAttachment.loadAction=MTLLoadActionLoad;
         p.depthAttachment.storeAction=MTLStoreActionStore;
+        if (inventory.enabled) inventory.declare("object-motion",{},{velocity,passDepth},{velocity,passDepth});
         e=[command renderCommandEncoderWithDescriptor:p];
         e.label=@"Visible rigid and deforming object motion";
         inventory.render("object-motion",p);

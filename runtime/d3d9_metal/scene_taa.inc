@@ -65,13 +65,14 @@ void applyTemporal(id<MTLTexture> output) {
         pass.colorAttachments[i].loadAction=MTLLoadActionDontCare;
         pass.colorAttachments[i].storeAction=MTLStoreActionStore;
     }
+    inventory.history(temporalRead);
+    inventory.history(temporalWrite);
+    if (inventory.enabled) inventory.declare("taa",{temporalInput,temporalRead,velocity,passDepth},{output,temporalWrite});
     auto e=[command renderCommandEncoderWithDescriptor:pass];
     e.label=@"Temporal antialiasing";
     inventory.render("taa",pass);
     inventory.sample(temporalInput);
     inventory.sample(temporalRead);
-    inventory.history(temporalRead);
-    inventory.history(temporalWrite);
     inventory.sample(velocity);
     inventory.sample(passDepth);
     [e setRenderPipelineState:temporalState];

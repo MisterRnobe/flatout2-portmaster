@@ -45,6 +45,7 @@ void setDepth(id<MTLDepthStencilState> depth) {
     if (changeBinding(bindings.depth,depth)) [encoder setDepthStencilState:depth];
 }
 void setTexture(unsigned slot,id<MTLTexture> texture) {
+    inventory.input(texture);
     if (changeBinding(bindings.textures[slot],texture)) {
         inventory.sample(texture);
         [encoder setFragmentTexture:texture atIndex:slot];

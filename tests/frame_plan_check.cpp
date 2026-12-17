@@ -1,4 +1,4 @@
-#include "../runtime/render/frame_plan.h"
+#include "../runtime/render/pass_declarations.h"
 #include <cassert>
 
 using Plan=fo2render::FramePlan;
@@ -75,4 +75,35 @@ int main() {
     assert(repeated.passes().size()==38 && repeated.resources().size()==39);
     assert(repeated.passes().back().writes.front().number==38);
     assert(repeated.edges().size()==3*38-1);
+
+    using Declarations=fo2render::PassDeclarations;
+    Declarations recording;
+    auto src=recording.image(Life::Imported);
+    auto dst=recording.image(Life::Transient);
+    auto history=recording.image(Life::History);
+    recording.begin({"cancelled",Op::Render,false,{},{},{dst}},true);
+    recording.input(history);
+    recording.cancelStream();
+    recording.begin({"copy",Op::Copy,false,{src},{},{dst}});
+    try { recording.input(src); assert(false); }
+    catch (const std::logic_error&) {}
+    recording.begin({"draw",Op::Render,false,{},{dst},{dst}},true);
+    recording.input(src);
+    recording.input(src);
+    recording.output(history);
+    recording.begin({"present",Op::Present,false,{dst}});
+    const auto& recorded=recording.seal().passes();
+    assert(recorded.size()==3 && recorded[1].sideEffect);
+    assert(Declarations::matches(recorded[1],"draw",Op::Render,{src},{dst},{history,dst}));
+    assert(!Declarations::matches(recorded[1],"draw",Op::Render,{dst},{src},{history,dst}));
+    assert(!Declarations::matches(recorded[1],"draw",Op::Render,{src,history},{dst},{history,dst}));
+    assert(!Declarations::matches(recorded[1],"draw",Op::Render,{},{dst},{history,dst}));
+    assert(!Declarations::matches(recorded[1],"draw",Op::Render,{src},{dst},{dst}));
+    assert(!Declarations::matches(recorded[1],"draw",Op::Copy,{src},{dst},{history,dst}));
+    assert(recorded[2].reads.front().version.number==2);
+    recording={};
+    assert(recording.image(Life::Imported)==1);
+    recording.begin({"last"},true);
+    recording.input(1);
+    assert(recording.seal().passes().size()==1 && recording.seal().passes().size()==1);
 }

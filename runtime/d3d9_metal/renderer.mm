@@ -10,7 +10,7 @@
 #include "../scene/exposure.h"
 #include "../render/scene_post.h"
 #include "../render/frame_graph.h"
-#include "../render/frame_plan.h"
+#include "../render/pass_declarations.h"
 #include "../scene/post_gate.h"
 #include "../scene/reflection_capture.h"
 #include "../render/vkbd.h"
@@ -491,6 +491,7 @@ struct Renderer::Impl {
       }
       endPass();begin();
       auto source=image(debugSource),target=image(debugDepth);
+      if (inventory.enabled) inventory.declare("snapshot",{source},{target},{},FramePlan::Operation::Copy,true);
       auto blit=[command blitCommandEncoder];
       inventory.transfer("snapshot",source,target);
       [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -502,6 +503,8 @@ struct Renderer::Impl {
           debugScene->rgba={Bytes(size_t(width)*height*4)};
         }
         auto src=image(debugColorSource),dst=image(debugScene);
+        inventory.input(src);
+        inventory.output(dst);
         inventory.sample(src);
         inventory.write(dst);
         [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -512,6 +515,8 @@ struct Renderer::Impl {
       if(vehicleWritten){
         if(!vehicleSaved||vehicleSaved->width!=width||vehicleSaved->height!=height)vehicleSaved=colorImage();
         auto src=image(vehicleLive),dst=image(vehicleSaved);
+        inventory.input(src);
+        inventory.output(dst);
         inventory.sample(src);
         inventory.write(dst);
         [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -521,6 +526,8 @@ struct Renderer::Impl {
       if(debugCaptureMaterials&&materialLive){
         if(!materialSaved||materialSaved->width!=width||materialSaved->height!=height)materialSaved=colorImage();
         auto src=image(materialLive),dst=image(materialSaved);
+        inventory.input(src);
+        inventory.output(dst);
         inventory.sample(src);
         inventory.write(dst);
         [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -784,6 +791,8 @@ struct Renderer::Impl {
       return;
     endPass();
     id<MTLCommandBuffer> submitted = command;
+    if (inventory.enabled) inventory.declare(wait ? "wait" : "submit",{},{},{},
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
     if (inventory.enabled) inventory.start(wait ? "wait" : "submit",
         wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
     auto sem = slots;
@@ -1160,6 +1169,14 @@ struct Renderer::Impl {
     auto pending=hdrOutput;
     if (resume) hdrOutput=nil;
     endPass();
+    if (inventory.enabled) {
+      auto z=sampleDepth ? nil : depth;
+      bool loadVehicle=vehicleWritten && !(fxActive && vehicle==fxVehicle && !fxMasksWritten);
+      bool loadMaterial=!(fxActive && material==fxMaterial && !fxMasksWritten);
+      inventory.declare(sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw",
+          {},{color,material,vehicle,z},{clearColor ? nil : color,loadMaterial ? material : nil,
+          loadVehicle ? vehicle : nil,z},FramePlan::Operation::Render,true);
+    }
     if (resume) hdrOutput=pending;
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
     p.colorAttachments[0].texture = color;
@@ -1233,6 +1250,7 @@ struct Renderer::Impl {
     }
     auto encoder = pass(target, nil, false, nil, clearOutside);
     inventory.tag("blit");
+    inventory.input(source);
     inventory.sample(source);
     bindings={};
     [encoder setRenderPipelineState:pipeline];
@@ -1397,6 +1415,11 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
         p.stencilAttachment.clearStencil = stencil;
       }
     }
+    if (impl->inventory.enabled) {
+      auto c=p.colorAttachments[0].texture,zTarget=p.depthAttachment.texture;
+      bool loadDepth=!(flags & 2) || (depth && depth->stencil && !(flags & 4));
+      impl->inventory.declare("clear",{},{c,zTarget},{flags & 1 ? nil : c,loadDepth ? zTarget : nil});
+    }
     auto e = [impl->command renderCommandEncoderWithDescriptor:p];
     impl->inventory.render("clear",p);
     [e endEncoding];
@@ -1459,8 +1482,10 @@ void Renderer::draw(const Draw &input) {
       if(impl->debugValid&&impl->selectedColorSource==d.color&&d.color->width==impl->width&&d.color->height==impl->height&&
          d.raster.viewport[0]==0&&d.raster.viewport[1]==0&&d.raster.viewport[2]==impl->width&&d.raster.viewport[3]==impl->height){
         if(!impl->lateScene||impl->lateScene->width!=impl->width||impl->lateScene->height!=impl->height)impl->lateScene=impl->colorImage();
-        impl->endPass();impl->begin();auto blit=[impl->command blitCommandEncoder];
+        impl->endPass();impl->begin();
         auto copySrc=impl->image(d.color),copyDst=impl->image(impl->lateScene);
+        if (impl->inventory.enabled) impl->inventory.declare("pre-hud",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
+        auto blit=[impl->command blitCommandEncoder];
         impl->inventory.transfer("pre-hud",copySrc,copyDst);
         [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
                   sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:copyDst
@@ -1734,8 +1759,10 @@ void Renderer::draw(const Draw &input) {
           if(!layer.legacy||layer.legacy->width!=impl->width||layer.legacy->height!=impl->height)layer.legacy=impl->colorImage();
           clear(layer.legacy,{},1,zero,1,0);
         }
-        impl->endPass();impl->begin();auto blit=[impl->command blitCommandEncoder];
+        impl->endPass();impl->begin();
         auto copySrc=impl->image(input.depth),copyDst=impl->image(layer.depth);
+        if (impl->inventory.enabled) impl->inventory.declare("water-z",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
+        auto blit=[impl->command blitCommandEncoder];
         impl->inventory.transfer("water-z",copySrc,copyDst);
         [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
                   sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:copyDst
@@ -1776,8 +1803,10 @@ void Renderer::draw(const Draw &input) {
       if(input.physicalWaterAsset==stuntPoolCollision)layer.pool=true;
       if(physical)std::copy(physicalNormal.begin(),physicalNormal.end(),surface.effects.begin()+48);
       else std::copy(input.waterBasis.begin(),input.waterBasis.end(),surface.effects.begin()+48);draw(surface);
-      impl->endPass();impl->begin();auto blit=[impl->command blitCommandEncoder];
+      impl->endPass();impl->begin();
       auto copySrc=impl->image(input.color),copyDst=impl->image(layer.color);
+      if (impl->inventory.enabled) impl->inventory.declare("water-color",{copySrc},{copyDst},{},FramePlan::Operation::Copy);
+      auto blit=[impl->command blitCommandEncoder];
       impl->inventory.transfer("water-color",copySrc,copyDst);
       [blit copyFromTexture:copySrc sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
                 sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:copyDst
@@ -1998,6 +2027,7 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
     if (image->depth)
       throw error("Depth CPU readback unavailable");
     Bytes data(size_t(image->width) * image->height * 4);
+    if (impl->inventory.enabled) impl->inventory.declare("readback",{texture},{},{},FramePlan::Operation::Readback);
     impl->inventory.transfer("readback",texture,nil,FramePlan::Operation::Readback);
     [texture getBytes:data.data()
           bytesPerRow:image->width * 4
@@ -2276,6 +2306,7 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       auto input=impl->image(before),output=impl->image(after);
       impl->endPass();
       impl->begin();
+      if (impl->inventory.enabled) impl->inventory.declare("inspect-aa",{impl->aaInput},{input},{},FramePlan::Operation::Copy);
       auto blit=[impl->command blitCommandEncoder];
       impl->inventory.transfer("inspect-aa",impl->aaInput,input);
       [blit copyFromTexture:impl->aaInput sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -2511,6 +2542,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
 #else
         impl->blit(impl->image(shown), drawable.texture);
 #endif
+        if (impl->inventory.enabled) impl->inventory.declare("present",{drawable.texture},{},{},FramePlan::Operation::Present);
         [impl->command presentDrawable:drawable];
         if (impl->inventory.enabled) impl->inventory.transfer("present",drawable.texture,nil,FramePlan::Operation::Present);
       }

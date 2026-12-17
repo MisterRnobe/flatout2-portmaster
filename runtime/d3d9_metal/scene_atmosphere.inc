@@ -33,6 +33,10 @@ void finishAtmosphere(id<MTLTexture> color) {
     }
     endPass();
     begin();
+    if (inventory.enabled) {
+        inventory.key(atmosphereScratch,PassInventory::Life::Transient);
+        inventory.declare("atmosphere-copy",{color},{atmosphereScratch},{},FramePlan::Operation::Copy);
+    }
     auto copy=[command blitCommandEncoder];
     inventory.transfer("atmosphere-copy",color,atmosphereScratch);
     [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -41,6 +45,8 @@ void finishAtmosphere(id<MTLTexture> color) {
     [copy endEncoding];
     auto e=pass(color,nil,false,nil,true);
     inventory.tag("atmosphere");
+    inventory.input(atmosphereScratch);
+    inventory.input(depth);
     inventory.sample(atmosphereScratch);
     inventory.sample(depth);
     bindings={};

@@ -31,6 +31,7 @@ void postDraw(NSString* label,id<MTLRenderPipelineState> state,id<MTLTexture> ds
     p.colorAttachments[0].texture=dst;
     p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
+    if (inventory.enabled) inventory.declare(label.UTF8String,{src,second},{dst});
     auto e=[command renderCommandEncoderWithDescriptor:p];
     e.label=label;
     if (inventory.enabled) {
@@ -57,9 +58,9 @@ bool meterScene() {
     auto now=std::chrono::steady_clock::now();
     auto step=fo2scene::exposureStep(frames,meterFrame,std::chrono::duration<double>(now-meterTime).count(),
                                      meterTime!=std::chrono::steady_clock::time_point{});
-    postDraw(@"HDR exposure",meterState,exposureNext,hdrLayer,step.close,step.open,exposureHistory);
     inventory.history(exposureHistory);
     inventory.history(exposureNext);
+    postDraw(@"HDR exposure",meterState,exposureNext,hdrLayer,step.close,step.open,exposureHistory);
     auto previous=exposureHistory;
     exposureHistory=exposureNext;
     exposureNext=previous;
