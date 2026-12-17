@@ -800,6 +800,9 @@ See the [stage 15.1 scene loop audit](scene-loop-audit.md) for original CPU loop
 
 ## Remaining dependencies
 
+This inventory predates stage 16. For current scene selection and queue
+ownership see the [stage 18.1 producer audit](scene-producer-audit.md).
+
 - Scene capture accepts selected geometry in `runtime/guest/scene_capture.inc`.
   Unhandled cases can still execute the original loop. Compare capture
   attempts, queued draws and strict drops before retiring each loop.

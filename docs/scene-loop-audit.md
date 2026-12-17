@@ -41,6 +41,9 @@ python3 scripts/scene_loop_audit.py work/production/races-XXXXXXXX/*/session.log
 
 ## Static map
 
+This is the historical stage 15.1 map. See the [stage 18.1 producer audit](scene-producer-audit.md)
+for current queue writers, five group hooks and remaining guest decisions.
+
 | Original entry | Function | What remains |
 | --- | --- | --- |
 | 0x4C9B80, 0x4C9DC0 | Camera and frame boundary | Observation only. The original code still controls the view and queue lifecycle. |

@@ -1,0 +1,134 @@
+# Stage 18.1 — who selects the race scene?
+
+Baseline `f0b6c5c`, macOS production player. Stage 17.22 schedules the
+commands that reach the frame graph. The original game still determines
+which candidates enter many of those commands. A mesh rejected before queue
+insertion is invisible to the native sorter and to the graph.
+
+## Where decisions happen
+
+| Boundary | Original game or guest memory | Native responsibility |
+| --- | --- | --- |
+| Frame and view | 004C9DC0 drives the race frame. Its call at 004CA1CA enters 004C9B80. Another caller, 004CBD10, enters at 004CBF03. | [Entry hooks](../runtime/guest/arm64_guest.h) observe both functions without skipping their bodies. [observeScene](../runtime/guest/scene_capture.inc) resets capture, checks race visibility, excludes secondary views and requires one view at context+0x1bc. It reads camera+0x80, lighting and the queue pointer at context+0x1b4. |
+| Candidate selection | Node flags, distance, forced LOD, model, mesh eligibility, bucket and queue capacity can all affect membership before sorting. See the worked example below. | [Track](../runtime/guest/scene_track.h) supplies static geometry and extra vegetation. [Shadow collection](../runtime/guest/scene_shadows.h) can find off-camera casters and models a subset of node LOD rules. Neither enumerates every race object for the main view. |
+| Queue order | The frame still invokes specific sorters and tree passes in game order. It supplies bucket contents, depth keys and material identity. | [SceneSort](../runtime/guest/scene_sort.h) orders the supplied records and forms groups. [SceneQueues](../runtime/guest/scene_sort.inc) dispatches them, resets the consumed end pointer and mirrors scratch, world and depth state. |
+| Material and object | Group records refer to meshes, matrices or palettes and live material data. Some paths can invoke guest methods. | [Reader](../runtime/guest/scene_reader.h) builds [Frame](../runtime/scene/frame.h) snapshots. [Group submission](../runtime/guest/group_submission.inc) and direct packets resolve materials, geometry, deformation and pose. Additional box tests can drop selected instances. |
+| Execution | Original code can still submit independent ranges outside the group scopes. | [Submission](../runtime/scene/submission.h), [opaque ordering](../runtime/scene/opaque_order.h), [live frame graph](../runtime/render/live_frame_graph.h) and [Metal](../runtime/d3d9_metal/scene_live.inc) operate on submitted work. They have no general record of missing candidates. |
+
+### A concrete producer before sorting
+
+In the lifted x86 comments for `sub_0054CD20`, 0054CD2D tests bit 1 at
+node+0x10. The early exit skips the entire node. The code computes two
+different values from the position delta at +0xb0..+0xb8. A dot product
+provides a depth key. Euclidean distance scaled by the view's +0x11c
+feeds 0054DEB0 at 0054CDAF. That selector uses the table at node+0xf0,
+count at +0x108 and forced index at +0x10c. With the sentinel -1 it
+advances while distance exceeds each threshold. A null model exits.
+
+For the regular branch the mesh range is model+0x30..+0x34. At 0054CE40
+the loop skips meshes with bit 0x10000 at mesh+8 and uses the low byte
+as a bucket. At 0054CE5C a full bucket skips the mesh. The loop writes
+mesh, node+0x80, depth and flags into a 16-byte record and publishes the
+new end at 0054CE7D. The alternate branch at 0054CDBC uses node-local
+end and capacity at +0x114 and +0x118 and publishes at 0054CE09.
+The regular shadow helper accepts at most three LODs. Keep that safety
+limit separate from any assumptions about other producers.
+
+The following candidates were found by scanning the generated C for a
+load of end at +4, comparison with capacity at +8, a 16-byte advance
+and a store to end. These are static instruction addresses. The scan
+does not establish execution frequency or prove every writer was found.
+
+| Function | Capacity test | Publish end | Evidence in the lifted instructions |
+| --- | --- | --- | --- |
+| 0054CD20 | 0054CE5C | 0054CE7D | Regular node branch above |
+| 005538E0 | 00553A07 | 00553A2C | Index offset by 11, zero second word |
+| 005538E0 | 00553A50 | 00553A6D | Another indexed range with a populated second word |
+| 005A5300 | 005A53A9 | 005A53CA | Low byte selects a 16-byte bucket |
+| 005A53E0 | 005A5427 | 005A5445 | Low byte selects a 16-byte bucket |
+
+The heuristic uses short instruction windows and does not follow register
+aliases or indirect calls. The node-local branch above is a known omission.
+Check the queue base against the captured view before attributing a writer.
+004C9B80 itself contains indirect calls at 004C9BE9, 004C9BF5, 004C9CB9
+and 004C9CC6. Establish runtime targets before assigning traversal ownership.
+
+### How far native takeover extends
+
+The primary frame body has eight direct call sites for 00553CA0, two
+each for 00554670 and 00554380, one for 00555DC0, one for trunk 00555A60
+and two for leaves 00555B60. Branches determine which execute. The queue
+adapter accepts slots 0–19. The four sorters dispatch material 00557060,
+two-pass 00557320 or driver 00557140 groups. Trees use slots 10–12
+separately. Slot 17 carries a palette descriptor in the transform field.
+
+Three dependencies survive even when every monitored group succeeds.
+
+* Live capture requires an eligible view, matching queue, supported slot and
+  available native scene. The hook skips an original body only after successful
+  takeover. Verification mode deliberately retains the original sort.
+* A declined group can rebuild the guest pointer list at queue+0x140 and
+  call the original pass. The material interpreter can also call guest
+  methods inside a successfully handled group. Preserve state at +0x14c
+  and avoid replay after any side effects. See [known risks](renderer-defects.md).
+* Frame batches represent selected instances. Snapshot-local object and
+  transform keys do not provide durable identity across level reloads.
+  A mesh may participate in several passes or be shared by multiple nodes.
+
+## Production sample
+
+[Loop audit](scene-loop-audit.md) totals below include only validated
+120-frame windows. Entries count visits to the five group hooks, including
+native dispatch and culls. Scope 21 counts accepted ranges outside both
+material scopes. It does not identify a graphics API or a fallback.
+
+| Scenario | Frames | Entries | Ranges | Scope 21 | Last sort queues | Last sort records |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1,080 | 128,803 | 241,553 | 43,090 | 11,880 | 455,670 |
+| Stunt | 960 | 92,160 | 1,453,525 | 39,445 | 8,640 | 2,094,720 |
+| Impact | 1,080 | 87,926 | 67,582 | 33,818 | 9,720 | 309,139 |
+| Derby | 960 | 120,078 | 68,648 | 34,878 | 8,640 | 478,902 |
+
+Across 4,080 frames there were 428,967 visits, zero guest outcomes and
+zero declined ranges. All four last native sort samples reported zero
+declines and zero fallback groups. Sort totals are cumulative snapshots
+with their own reporting cadence. Never sum successive snapshots or
+interpret records as unique objects. View counters also tick independently.
+Derby reported 1,080 primary views with 960 complete loop frames. The
+last samples reported no secondary, multi or invalid views. Rare paths,
+split screen and all pre-queue rejection counts remain unmeasured.
+Garage passed its separate frontend check with 1,683 frames and zero
+graphics dispatches. It has no race windows. These runs measure coverage
+only and do not close intermittent issues in the defect log.
+
+### Reproduce
+
+Use the production player and matching generated sources. The runner
+mutes audio. Substitute the race output directory printed by the first
+command for RACE_DIR.
+
+```sh
+python3 scripts/check_native_races.py --jobs 4 --audit-loops --audit-graphics player \
+  --case rocket --case stunt --case impact --case derby
+python3 scripts/check_native_races.py --case garage --audit-graphics player
+python3 scripts/scene_producer_audit.py --generated work/gen RACE_DIR/*/session.log
+python3 -m unittest discover -s tests -p '*audit*.py'
+```
+
+## Handoff to 18.2
+
+1. Start with a read-only mirror of regular nodes at 0054CD20 before
+   the flag test. Capture view, node identity with a scene generation,
+   bounds, transform, model alternatives, thresholds, forced LOD and
+   material references. Keep guest addresses inside the adapter. A node
+   reaching this function may already have passed upstream visibility tests.
+2. Compare predicted records with actual appends before any sorter clears
+   a bucket. Track skips by reason, including full buckets, and compare
+   ordered records per view and slot with multiplicity. Inventory unmatched
+   writers, node-local lists, trees, driver palettes and moving or damaged
+   parts separately. Preserve the existing rendering path during comparison.
+3. Before independent culling in 18.3, reconcile this mirror with the
+   loaded world and dynamic object lifecycle. Exercise camera turns,
+   forced LOD, distance boundaries, despawn, level reload and queue overflow.
+   Require explained differences and no duplicate submissions before
+   changing visibility, moving ordering decisions or removing guest calls.
