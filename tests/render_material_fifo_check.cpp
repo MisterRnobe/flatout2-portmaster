@@ -1,3 +1,4 @@
+#include "../runtime/render/resolved_object.h"
 #include "../runtime/render/command_queue.h"
 #include "../runtime/guest/group_builder.h"
 #include <cassert>
@@ -72,7 +73,71 @@ static void checkGroupPackets() {
     assert(builder.seal()==packet && packet->objects.size()==1 && packet->parameters.empty());
 }
 
+static void checkIndependentObjects() {
+    struct Resources {
+        ResourceBindings::Texture texture(BackendTexture* t) const {
+            assert(!t);
+            return {};
+        }
+        VertexLayout layout(BackendPipelineResource*) const { return {}; }
+        ProgramId program(BackendPipelineResource* p) const { return p ? ProgramId{17,8} : ProgramId{}; }
+        ResourceBindings::Stream stream(BackendGeometry* b) const { return {b->data,b->dynamic}; }
+        std::pair<std::shared_ptr<Buffer>,unsigned> indices(BackendGeometry* b) const {
+            return {b->data,b->indexBytes};
+        }
+    };
+    using namespace fo2guest::gfx;
+    using F=StateField;
+    DrawState pass;
+    pass.viewport.width=640;
+    pass.colorTarget=std::make_shared<Image>();
+    pass.depthTarget=std::make_shared<Image>();
+    pass.sampled[14].image=std::make_shared<Image>();
+    pass.pipeline.raster.depthWrite=true;
+    MaterialState defaults;
+    defaults.projectionMatrix[0]=42;
+    BackendGeometry vb(256,0,true),ib(24,2,false);
+    BackendPipelineResource vs{F::VertexProgram};
+    fo2guest::GroupBuilder builder;
+    fo2scene::MaterialBatch batch{};
+    batch.triangles=1;
+    batch.indexed=true;
+    float row[4]={1,2,3,4};
+    builder.append(StateUpdate{F::Stream,0,8,24,&vb});
+    builder.append(StateUpdate{F::Indices,0,0,0,&ib});
+    builder.append(StateUpdate{F::VertexProgram,0,0,0,&vs});
+    builder.append(StateUpdate{F::VertexFloat,1,0,1,nullptr,row});
+    builder.append(batch);
+    batch.start=3;
+    builder.append(StateUpdate{F::Texture,14,0,0,nullptr});
+    builder.append(StateUpdate{F::Raster,0,D3DRS_ZWRITEENABLE,0});
+    builder.append(StateUpdate{F::VertexProgram,0,0,0,nullptr});
+    builder.append(batch);
+    const auto& g=*builder.seal();
+    // Resolve the second draw first, without executing any preceding writes.
+    const auto b=resolveObject(pass,defaults,g,g.objects.at(1),Resources{});
+    const auto a=resolveObject(pass,defaults,g,g.objects.at(0),Resources{});
+    assert(a.bindings.sampled[14].image && !b.bindings.sampled[14].image);
+    assert(a.bindings.pipeline.raster.depthWrite && !b.bindings.pipeline.raster.depthWrite);
+    assert(a.bindings.vertexProgram.hash==17 && !b.bindings.vertexProgram);
+    assert(a.range.start==0 && b.range.start==3);
+    pass={};
+    defaults={};
+    row[0]=99;
+    builder.reset();
+    builder.append(batch);
+    assert(builder.seal()==&g);
+    for (auto* object:{&a,&b}) {
+        const auto& d=object->bindings;
+        assert(d.viewport.width==640 && d.colorTarget && d.depthTarget);
+        assert(d.offsets[0]==8 && d.strides[0]==24 && d.vertices[0].data==vb.data);
+        assert(d.vertices[0].dynamic && d.indexBuffer==ib.data && d.indexBytes==2);
+        assert(object->properties.clip()[0]==42 && object->properties.clip()[4]==1);
+    }
+}
+
 int main() {
+    checkIndependentObjects();
     checkGroupPackets();
     CommandContext device,other;
     Cmd cmd{};

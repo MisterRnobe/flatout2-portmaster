@@ -1,4 +1,4 @@
-#include "../render/group_packet.h"
+#include "../render/resolved_object.h"
 #include "../render/material_selector.h"
 #include "../scene/coverage.h"
 #include <sys/resource.h>
@@ -1242,15 +1242,36 @@ static std::shared_ptr<Image> surfaceImage(SurfaceHandle *p) {
     return {};
   return s->storage->view;
 }
+struct ObjectResources {
+  static ResourceBindings::Texture texture(BackendTexture* raw) {
+    auto* data=static_cast<TextureData*>(raw);
+    if (!data) return {};
+    return {data->image,bool(data->usage&D3DUSAGE_RENDERTARGET),
+            bool(data->usage&D3DUSAGE_DEPTHSTENCIL),!data->image};
+  }
+  static ResourceBindings::Stream stream(BackendGeometry* raw) {
+    auto* vb=static_cast<BufferStorage*>(raw);
+    return vb ? ResourceBindings::Stream{vb->data,vb->dynamic} : ResourceBindings::Stream{};
+  }
+  static std::pair<std::shared_ptr<Buffer>,unsigned> indices(BackendGeometry* raw) {
+    auto* ib=static_cast<BufferStorage*>(raw);
+    return {ib ? ib->data : nullptr,ib ? ib->indexBytes : 0u};
+  }
+  static ProgramId program(BackendPipelineResource* raw) {
+    auto* shader=static_cast<ShaderStorage*>(raw);
+    return shader ? ProgramId{shader->codeHash,shader->bytecode.size()} : ProgramId{};
+  }
+  static VertexLayout layout(BackendPipelineResource* raw) {
+    auto* decl=static_cast<DeclarationStorage*>(raw);
+    return decl ? decl->layout : VertexLayout{};
+  }
+};
 void State::textureSlot(unsigned slot,std::shared_ptr<TextureData> data) {
-  sampled[slot]=data ? Texture{data->image,bool(data->usage&D3DUSAGE_RENDERTARGET),
-                               bool(data->usage&D3DUSAGE_DEPTHSTENCIL)} : Texture{};
-  sampled[slot].unresolved=data && !sampled[slot].image;
+  sampled[slot]=ObjectResources::texture(data.get());
   textures[slot]=std::move(data);
 }
 void State::streamSlot(unsigned slot,std::shared_ptr<BufferStorage> owner,UINT offset,UINT stride) {
-  auto* vb=owner.get();
-  vertices[slot]=vb ? Stream{vb->data,vb->dynamic} : Stream{};
+  vertices[slot]=ObjectResources::stream(owner.get());
   offsets[slot]=offset;
   strides[slot]=stride;
   streams[slot]=std::move(owner);
@@ -1262,9 +1283,7 @@ void State::streamRate(unsigned slot,UINT frequency) {
                frequency&D3DSTREAMSOURCE_INSTANCEDATA ? count : 0,frequency>1};
 }
 void State::indexSlot(std::shared_ptr<BufferStorage> owner) {
-  auto* ib=owner.get();
-  indexBuffer=ib ? ib->data : nullptr;
-  indexBytes=ib ? ib->indexBytes : 0;
+  std::tie(indexBuffer,indexBytes)=ObjectResources::indices(owner.get());
   indices=std::move(owner);
 }
 void State::surfaceSlot(bool isDepth,std::shared_ptr<SurfaceStorage> owner) {
@@ -2294,16 +2313,16 @@ static void captureParticleStrip(const State &state, const uint8_t *before,
     shader.write(reinterpret_cast<const char *>(vs->bytecode.data()), vs->bytecode.size());
   }
 }
-static std::shared_ptr<Buffer> particleStream(const State& source,bool strip,
+static std::shared_ptr<Buffer> particleStream(const DrawState& state,const MaterialState& params,
+                                               const State* diagnostic,bool strip,
                                                uint32_t start,uint32_t count,bool indexed) {
-  const DrawState& state=source;
   std::shared_ptr<Buffer> particleSnapshot;
   if (state.vertexProgram && state.strides[0] == 24) {
     const auto& vb=state.vertices[0];
     if (vb.data && vb.dynamic && vb.data->bytes.size() >= (512u << 10)) {
       ++particleCounters.candidates;
       if (indexed) ++particleCounters.indexed;
-      auto c = source.materials().clip() + 12;
+      auto c = params.clip() + 12;
       if (std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) < 1e-6f)
         ++particleCounters.flat;
     }
@@ -2315,7 +2334,7 @@ static std::shared_ptr<Buffer> particleStream(const State& source,bool strip,
   if (repair && !indexed && strip && state.vertexProgram &&
       state.strides[0] == 24) {
     const auto& vb=state.vertices[0];
-    auto c = source.materials().clip() + 12;
+    auto c = params.clip() + 12;
     if (vb.data && vb.dynamic &&
         vb.data->bytes.size() >= (512u << 10) &&
         std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) >= 1e-6f) {
@@ -2338,9 +2357,9 @@ static std::shared_ptr<Buffer> particleStream(const State& source,bool strip,
         const size_t changed=repairParticleStrip(original,bytes/24,jump,snapshot);
         if (changed) { ++particleCounters.corrected; particleCounters.vertices += changed; }
         static const bool capture=std::getenv("FO2_PARTICLE_CAPTURE")!=nullptr;
-        if (capture) {
+        if (capture && diagnostic) {
           if (!particleSnapshot) snapshot();
-          captureParticleStrip(source,original,particleSnapshot->bytes,changed);
+          captureParticleStrip(*diagnostic,original,particleSnapshot->bytes,changed);
         }
         if (auto* stats=geometryMetrics()) {
           stats->strip+=bytes;
@@ -2397,9 +2416,10 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   }
 }
 
-static bool drawMaterialBatch(RenderContext& device,const State& source,const fo2scene::MaterialBatch& batch) {
-  const DrawState& state=source;
-  const auto& params=source.materials();
+static bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const State* diagnostic) {
+  const auto& state=object.bindings;
+  const auto& params=object.properties;
+  const auto& batch=object.range;
   const bool strict=strictRace();
   auto reject=[&](const char* reason) {
     if (strict) logRejectedDraw(state,reason,unsigned(batch.program),batch.indexed);
@@ -2459,7 +2479,7 @@ static bool drawMaterialBatch(RenderContext& device,const State& source,const fo
   if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
   bool rebased=false;
   if (sprite!=fo2scene::Sprite::None) {
-    auto repaired=particleStream(source,batch.strip,batch.start,batch.count(),batch.indexed);
+    auto repaired=particleStream(state,params,diagnostic,batch.strip,batch.start,batch.count(),batch.indexed);
     if (repaired) {
       geometry.vertices=std::move(repaired);
       geometry.offset=0;
@@ -2472,9 +2492,9 @@ static bool drawMaterialBatch(RenderContext& device,const State& source,const fo
   if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) return reject("sampler-mask");
   if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
   bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
-  device.renderer->setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
-  if (screen!=O::None) traceHudDraw(source,d);
-  device.renderer->draw(d);
+  renderer.setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
+  if (diagnostic && screen!=O::None) traceHudDraw(*diagnostic,d);
+  renderer.draw(d);
   if (pass==Pass::FadedPaint && !particleCounters.fadedPaint && fo2scene::coverage::inventory()) {
     std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",unsigned(presentCount),int(fromGroup));
     if (const auto* capture=std::getenv("FO2_SCENE_RESET_CAPTURE"); capture && !std::strcmp(capture,"1"))
@@ -2570,7 +2590,7 @@ HRESULT Device::draw(const DrawRange& range) {
   if (drawFrontend(*this,range)) return D3D_OK;
   fo2scene::coverage::Timer coverageTimer(fo2scene::coverage::window.legacy);
   const auto start=range.start;
-  auto particleSnapshot=particleStream(state,range.primitive==Primitive::TriangleStrip,start,range.count,indexed);
+  auto particleSnapshot=particleStream(state,state.materials(),&state,range.primitive==Primitive::TriangleStrip,start,range.count,indexed);
   auto d = prepare();
   d.count = range.count;
   d.baseVertex = range.base;
@@ -4482,45 +4502,63 @@ static void objectGeometry(State& state,const ObjectGeometry& geometry) {
     }
 }
 
-static void drawObject(RenderContext& context,State& state,const fo2scene::MaterialBatch& batch) {
-    if (drawMaterialBatch(context,state,batch)) return;
-    // Diagnostic players can still request the original unclassified draw.
-    const bool staged=&state!=&context.state;
-    if (staged) std::swap(context.state,state);
+// Compatibility reads and diagnostics need the original owners and register
+// mirrors. Only the last cumulative description of a pass escapes the pass.
+static void publishObject(State& state,const GroupPacket& group,const SceneObject& item) {
+    objectMaterial(state,group.materials[item.material]);
+    objectGeometry(state,item.geometry);
+    for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(state.properties);
+    for (auto i=item.firstSpan;i<item.endSpan;++i) {
+        const auto& span=group.parameters[i];
+        auto& bank=span.vertex ? state.vsF : state.psF;
+        std::memcpy(bank.data()+4*span.first,span.rows,16*span.count);
+    }
+}
+
+static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatch& batch) {
     const auto range=materialRange(batch);
 #ifdef FO2_NATIVE_ONLY
     submitRange(context,range);
 #else
     static_cast<Device&>(context).draw(range);
 #endif
-    if (staged) std::swap(context.state,state);
 }
 
 static void drawObjects(RenderContext& context,const GroupPacket& group) {
-    State state=context.state;
-    unsigned upload=0,material=UINT32_MAX,first=UINT32_MAX,end=0;
+    static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
+    State pass=context.state;
+    unsigned upload=0;
     for (const auto& item:group.objects) {
         while (upload<item.endUpload) group.uploads[upload++].apply();
-        if (item.material!=material) {
-            material=item.material;
-            objectMaterial(state,group.materials[material]);
-        }
-        if (first!=item.firstSpan || end!=item.endSpan) {
-            first=item.firstSpan;
-            end=item.endSpan;
-            for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(state.properties);
-            for (auto i=first;i<end;++i) {
-                const auto& span=group.parameters[i];
-                auto& bank=span.vertex ? state.vsF : state.psF;
-                std::memcpy(bank.data()+4*span.first,span.rows,16*span.count);
+        if (item.range.triangles) {
+            const auto object=resolveObject(pass,pass.properties,group,item,ObjectResources{});
+            std::unique_ptr<State> diagnostic;
+            auto snapshot=[&]() -> State& {
+                if (!diagnostic) {
+                    diagnostic=std::make_unique<State>(pass);
+                    publishObject(*diagnostic,group,item);
+                }
+                return *diagnostic;
+            };
+            if (!drawMaterialBatch(*context.renderer,object,trace ? &snapshot() : nullptr)) {
+                // Optional unclassified draw in diagnostic players only.
+                auto& staged=snapshot();
+                std::swap(context.state,staged);
+                unclassifiedDraw(context,item.range);
+                std::swap(context.state,staged);
             }
         }
-        objectGeometry(state,item.geometry);
-        if (item.range.triangles) drawObject(context,state,item.range);
+        if (item.boundary.bindings || &item==&group.objects.back()) publishObject(pass,group,item);
         if (item.boundary.bindings)
-            materialBoundary(state,item.boundary.bindings,item.boundary.restore);
+            materialBoundary(pass,item.boundary.bindings,item.boundary.restore);
     }
-    context.state=std::move(state);
+    context.state=std::move(pass);
+}
+
+static void drawBound(RenderContext& context,const fo2scene::MaterialBatch& batch) {
+    const auto& state=context.state;
+    const ResolvedObject object{state,state.properties,batch};
+    if (!drawMaterialBatch(*context.renderer,object,&state)) unclassifiedDraw(context,batch);
 }
 }
 
@@ -4529,6 +4567,6 @@ bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& p
     auto& context=*static_cast<fo2metal::RenderContext*>(raw);
     if (auto* mesh=std::get_if<const fo2scene::Submission*>(&packet)) return drawMeshes(raw,**mesh);
     if (auto* group=std::get_if<const fo2render::GroupPacket*>(&packet)) fo2metal::drawObjects(context,**group);
-    else fo2metal::drawObject(context,context.state,std::get<fo2scene::MaterialBatch>(packet));
+    else fo2metal::drawBound(context,std::get<fo2scene::MaterialBatch>(packet));
     return true;
 }

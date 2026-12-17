@@ -841,3 +841,30 @@ The garage exercised car selection but recorded no glass draws.
 
 See [open renderer review items](renderer-defects.md) for reproduction
 criteria independent of this extraction.
+
+## Stage 16.5 — independent object resolution
+
+The render thread resolves a grouped object after its preceding uploads.
+`runtime/render/resolved_object.h` combines the pass's DrawState and
+MaterialState with the cumulative description from GroupBuilder. Missing
+fields come from this fixed input. An explicit empty binding clears a slot.
+The resource adapter supplies native images, streams, indices, layouts and
+program identities. The result owns its values and retains resource storage
+through shared references. It has no guest handles or pointers into the
+packet arena.
+
+The material selector, geometry validation, particle repair and submission
+consume those inputs. Only optional HUD and particle dumps need the original
+registers or storage metadata. The compatibility adapter publishes the final
+cumulative description on reaching a capture/restore boundary or packet end.
+A packet split therefore also carries forward the preceding pass values.
+
+This contract separates resolution order from draw order. A newer upload can
+overwrite the same buffer, and transparent draws and target dependencies
+still require ordering. Single bound batches take a snapshot at consumption
+and still depend on preceding FIFO bindings. They lack the producer-side
+description available for grouped objects.
+
+The material FIFO fixture resolves two objects in reverse order, reuses the
+packet arena and modifies the original constants. It checks explicit unbind,
+inherited targets, partial matrix writes, raster state and geometry.

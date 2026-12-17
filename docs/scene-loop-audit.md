@@ -505,3 +505,22 @@ Impact run with pause missed the projection input floor, tracked in
 The Metal memory and GPU checks passed, including cube texture restoration
 in slot 14. The standalone material test passed under ASan and UBSan.
 No device performance measurements were taken.
+
+## Stage 16.5 — independent object resolution
+
+See [the resolution contract](renderer-dependencies.md#stage-165--independent-object-resolution).
+The silent macOS production runs covered 4,320 camera frames, with zero
+declined ranges and zero reported program mismatches. The FIFO audit matched
+1,732,714 grouped object descriptions to submitted ranges in 4,080 presents
+from complete race windows. These counts do not measure GPU draw calls.
+
+| Run | Camera frames | Race presents | Compiled objects | Bound batches |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket, pause | 1200 | 1200 | 259574 | 115326 |
+| Stunt, pause | 960 | 960 | 1414080 | 61005 |
+| Impact, small FIFO | 1080 | 960 | 30260 | 75783 |
+| Derby, small FIFO | 1080 | 960 | 28800 | 79382 |
+
+Both Impact projection programs matched all 8,640 inputs each. R7 remains
+open. CPU memory checks, the Metal check and the ASan/UBSan material FIFO
+fixture passed. Performance and iOS behavior remain unmeasured.
