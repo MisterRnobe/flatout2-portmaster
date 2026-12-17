@@ -42,14 +42,21 @@ void Renderer::checkSceneMotion() {
     previous[13]=.125f;
     impl->history.now.emplace(1,fo2scene::MotionPose{});
     Impl::SceneParams params{world,packet.camera,p,3,0,0,1};
+    // Same geometry, distinct pose. The visible triangle must read instance 1.
+    auto hidden=params;
+    hidden.world[14]=1;
+    hidden.attributes=0;
+    impl->moving.push_back({hidden,world,vb,ib,old,2,3,false});
     impl->moving.push_back({params,previous,vb,ib,old,1,3,false});
     params.world[14]=1; // Hidden triangle must not overwrite the visible one.
     params.attributes=0;
     impl->moving.push_back({params,world,vb,ib,vb,2,3,false});
+    const auto calls=impl->batches.motionCalls;
     const auto motion=impl->planMotion();
     impl->postGraphs.get(false,false,PostGraph::Route::MotionOnly,false,motion).run(
         [&](PostGraph::Step step,const FramePlan::Pass&){impl->encodeMotion(step,motion);});
     impl->hdrOutput=nil;
+    if (impl->batches.motionCalls-calls!=(impl->batchEnabled ? 2 : 3)) throw error("Motion batching");
     if (!impl->motionDone) throw error("Motion pipeline");
     auto output=[impl->device newBufferWithLength:row*size options:MTLResourceStorageModeShared];
     auto blit=[impl->command blitCommandEncoder];

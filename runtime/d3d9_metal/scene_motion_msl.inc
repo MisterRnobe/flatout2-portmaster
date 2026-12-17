@@ -33,9 +33,12 @@ fragment float2 cameraMotionFS(float4 pos [[position]],depth2d<float> depth [[te
     return historyUV(old,uv);
 }
 struct MotionVertex {float4 position [[position,invariant]];float4 old;};
-vertex MotionVertex objectMotionVS(uint id [[vertex_id]],device const uint* data [[buffer(0)]],
-    constant Params& u [[buffer(1)]],device const uint* oldData [[buffer(2)]],
-    constant float4x4& oldWorld [[buffer(3)]],constant MotionFrame& frame [[buffer(4)]]) {
+struct MotionInstance { Params params; float4x4 previous; };
+vertex MotionVertex objectMotionVS(uint id [[vertex_id]],uint instance [[instance_id]],device const uint* data [[buffer(0)]],
+    constant MotionInstance* poses [[buffer(1)]],device const uint* oldData [[buffer(2)]],
+    constant MotionFrame& frame [[buffer(4)]]) {
+    constant Params& u=poses[instance].params;
+    constant float4x4& oldWorld=poses[instance].previous;
     uint i=(id-u.minimum)*u.stride;
     float3 p=as_type<float3>(uint3(data[i],data[i+1],data[i+2]));
     float3 q=as_type<float3>(uint3(oldData[i],oldData[i+1],oldData[i+2]));

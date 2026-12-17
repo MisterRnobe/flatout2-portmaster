@@ -609,6 +609,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         [e setScissorRect:MTLScissorRect{0,0,rasterTarget.width,rasterTarget.height}];
         static_assert(sizeof(Impl::SceneParams)==208);
         InstanceBatch<Impl::SceneParams> sceneBatch;
+        size_t contiguous=0;
         runEnd=0;
         for (size_t i=0;i<packet.items.size();++i) {
           const auto& item=packet.items[i];
@@ -664,11 +665,24 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
               key.count=buffers.count;
               sceneBatch.append(params,false,key,nullptr);
               impl->drawBatch(e,merged,key,sceneBatch,false);
-              if (impl->measureBuffers) impl->batches.scene+=buffers.run-1;
+              if (impl->measureBuffers) {
+                  impl->batches.scene+=buffers.run-1;
+                  ++impl->batches.contiguousCalls;
+              }
           } else if (i>=runEnd) {
               const auto key=Impl::geometryKey(buffers,item);
-              const bool more=combine && i+1<packet.items.size() && !resources[i+1].run && resources[i+1].vb.buffer;
-              const auto next=more ? Impl::geometryKey(resources[i+1],packet.items[i+1]) : InstanceGeometry{};
+              const auto j=combine ? fo2render::nextVisible(i,resources.size(),
+                  [&](size_t k){return resources[k].vb.buffer!=nil;}) : resources.size();
+              const bool more=j<resources.size() && !resources[j].run;
+              const auto next=more ? Impl::geometryKey(resources[j],packet.items[j]) : InstanceGeometry{};
+              if (impl->measureBuffers) {
+                  // Count calls the previous contiguous-only grouping would issue.
+                  ++contiguous;
+                  if (!more || j!=i+1 || !(key==next) || contiguous==sceneBatch.capacity) {
+                      ++impl->batches.contiguousCalls;
+                      contiguous=0;
+                  }
+              }
               if (!sceneBatch.append(params,combine,key,more ? &next : nullptr))
                   impl->drawBatch(e,buffers,key,sceneBatch,false);
           }

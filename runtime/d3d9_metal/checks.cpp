@@ -1435,7 +1435,7 @@ static void checkUnlitScene(Renderer& renderer) {
     nearPixel(pixels,4,8,{36,128,210,255},"First instance");
     nearPixel(pixels,12,8,{36,128,210,255},"Second instance");
     nearPixel(pixels,8,8,{0,0,0,0},"Between instances");
-    // An invisible middle instance must terminate the previous batch.
+    // A culled middle instance can be skipped inside the same batch.
     // In particular, never bind its empty slot or lose either neighbor.
     auto hidden=submission->items.front();
     hidden.mesh.world[12]=12;

@@ -18,6 +18,15 @@ struct InstanceGeometry {
     bool operator==(const InstanceGeometry& other) const { return key()==other.key(); }
 };
 
+// Only skip entries with no encoded draw. A merged static run is a
+// visible entry and therefore terminates the search like any other draw.
+template<class Visible>
+size_t nextVisible(size_t current,size_t end,Visible visible) {
+    size_t i=current+1;
+    while (i<end && !visible(i)) ++i;
+    return i;
+}
+
 template<class Params> struct InstanceBatch {
     // Stay below the inline Metal argument size limit.
     static constexpr size_t capacity=4095/sizeof(Params);

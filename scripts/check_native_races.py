@@ -433,9 +433,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             print(f'{name}: draw uploads KiB/frame {fields}', flush=True)
         batches = geometry_windows(text, 'BATCH')
         checks['draw batches'] = bool(batches) and len(batches) == len(windows_gpu) and all(
-            row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved'} and
+            row.keys() >= {'enabled', 'sceneCalls', 'scene', 'shadowCalls', 'shadow', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved', 'contiguousCalls', 'motion', 'motionCalls'} and
             row['enabled'] == int(not batch_baseline) and
-            0 <= row['sceneCalls'] <= row['scene'] and 0 <= row['shadowCalls'] <= row['shadow'] and
+            0 <= row['sceneCalls'] <= row['contiguousCalls'] <= row['scene'] and 0 <= row['shadowCalls'] <= row['shadow'] and
+            0 <= row['motionCalls'] <= row['motion'] <= 15*row['motionCalls'] and
+            (not batch_baseline or row['motionCalls'] == row['motion']) and
             2*row['runs'] <= row['joined'] <= row['scene'] and
             row['sceneCalls'] + row['joined'] - row['runs'] <= row['scene'] and
             bool(row['runs']) == bool(row['joined']) and
@@ -449,7 +451,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             for row in batches)
         if checks['draw batches']:
             fields = ' '.join(f'{key}={sum(r[key] for r in batches)/frames_gpu:.2f}'
-                              for key in ('scene', 'sceneCalls', 'shadow', 'shadowCalls', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved'))
+                              for key in ('scene', 'sceneCalls', 'shadow', 'shadowCalls', 'sets', 'skips', 'joined', 'runs', 'indexBytes', 'indexHits', 'indexSaved', 'contiguousCalls', 'motion', 'motionCalls'))
             print(f'{name}: batches per frame {fields}', flush=True)
         cull = geometry_windows(text, 'CULL')
         keys = ('objects', 'hidden', 'triangles', 'casters', 'unused', 'tiles', 'shadowTriangles')

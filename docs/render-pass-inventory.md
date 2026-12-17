@@ -703,3 +703,34 @@ on the same binary after a separate SSR Stunt retry. The first SSR
 control timed out and failed the scenario and race rendering checks.
 Race captures used different frames. Exact readback equality was
 checked only in the Metal fixture.
+
+## 17.14 Adjacent visible instances and motion vectors
+
+Within a submission the scene pass looks past culled slots while preserving
+motion history and the order of every visible draw. A merged static run
+stops the lookahead. Object motion uses up to 15 poses per inline argument
+(272 bytes each). Consecutive instances must share current vertex and index
+slices, topology, count and the previous vertex slice. Each instance retains
+its own transform, previous transform and history validity.
+
+With `--buffers pooled`, `[FO2 BATCH]` reports actual sceneCalls and
+motionCalls. contiguousCalls simulates the previous scene grouping on the
+same visible inputs, including the 19-instance limit. Previously each
+motion replay issued one draw. The comparison uses complete 120-frame
+race windows. It excludes shadows and fullscreen passes.
+
+| Case | Frames | Scene calls saved | Motion calls saved |
+| --- | ---: | ---: | ---: |
+| Rocket standard | 1,080 | 511 | 0 |
+| Stunt standard | 960 | 0 | 0 |
+| Stunt SSR | 960 | 0 | 0 |
+| Derby TAA | 960 | 221 | 0 |
+| Impact TAA, small FIFO | 960 | 528 | 4 |
+| Rocket TAA, small FIFO | 960 | 317 | 109 |
+
+Scene calls fell from a modeled 2,077,212 to 2,075,635 and motion calls
+from 421,354 to 421,241. The combined saving was 0.068%. No timing
+or device measurements were taken. Metal checks passed with batching on,
+off and with SSR. The culled-slot fixture compares complete color readbacks.
+The velocity fixture checks selected samples and the actual draw count
+with shared geometry and a separate previous vertex slice.

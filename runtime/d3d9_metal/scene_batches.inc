@@ -14,6 +14,7 @@ const bool cacheStatic=joinStatic && !std::getenv("FO2_INDEX_BASELINE");
 fo2scene::StaticIndexCache<id<MTLBuffer>> staticCache;
 std::vector<uint16_t> staticIndices;
 struct BatchStats {
+    uint64_t contiguousCalls=0,motion=0,motionCalls=0;
     uint64_t joined=0,runs=0,indexBytes=0,indexHits=0,indexSaved=0;
     uint64_t scene=0,sceneCalls=0,shadow=0,shadowCalls=0,sets=0,skips=0;
 } batches;

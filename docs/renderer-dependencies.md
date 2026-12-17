@@ -462,7 +462,8 @@ uses local bounds from the current vertex snapshot, including deformation.
 The camera planes include off-axis projection and the native depth sign,
 with a guard for jitter. Identity transforms remain available for the
 reflection probe. Puddles keep their separate path. Hidden moving objects
-still enter motion history and interrupt any pending instance batch.
+still enter motion history. Since 17.14 their empty slots can be skipped
+when grouping neighboring visible instances in the same submission.
 
 The sun pass reuses the bounds computed during cascade selection. A caster
 outside the camera may still shadow a visible receiver. For each inward
