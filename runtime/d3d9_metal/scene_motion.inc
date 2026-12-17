@@ -63,15 +63,19 @@ bool prepareMotion() {
     }
     return equalDepth!=nil;
 }
-void finishMotion() {
-    if (!motionActive) return;
+PostGraph::Velocity planMotion() {
+    using V=PostGraph::Velocity;
+    if (!motionActive) return V::None;
     motionActive=false;
     if (!prepareMotion()) {
         motionFailed=true;
         moving.clear();
         NSLog(@"Scene motion vectors disabled");
-        return;
+        return V::None;
     }
+    return history.valid && !moving.empty() ? V::Objects : V::Camera;
+}
+void encodeMotion(PostGraph::Step step,PostGraph::Velocity velocityMode) {
     auto& a=history.current;
     auto width=a.width,height=a.height;
     auto& b=history.valid ? history.previous : a;
@@ -80,28 +84,30 @@ void finishMotion() {
     p.colorAttachments[0].texture=velocity;
     p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
-    if (inventory.enabled) {
-        inventory.key(velocity,PassInventory::Life::Transient);
-        inventory.declare("camera-motion",{passDepth},{velocity});
-    }
-    auto e=[command renderCommandEncoderWithDescriptor:p];
-    e.label=@"Camera and sky motion";
-    inventory.render("camera-motion",p);
-    inventory.sample(passDepth);
-    [e setRenderPipelineState:cameraMotion];
-    [e setFragmentTexture:passDepth atIndex:0];
-    inventory.constants();
-    [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [e endEncoding];
-    ++passes;
-    if (history.valid && !moving.empty()) {
+    if (step==PostGraph::Step::CameraMotion) {
+        if (inventory.enabled) {
+            inventory.key(velocity,PassInventory::Life::Transient);
+            inventory.declare("camera-motion",{passDepth},{velocity});
+        }
+        auto e=[command renderCommandEncoderWithDescriptor:p];
+        e.label=@"Camera and sky motion";
+        inventory.render("camera-motion",p);
+        inventory.sample(passDepth);
+        [e setRenderPipelineState:cameraMotion];
+        [e setFragmentTexture:passDepth atIndex:0];
+        inventory.constants();
+        [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [e endEncoding];
+        ++passes;
+        if (velocityMode==PostGraph::Velocity::Objects) return;
+    } else {
         p.colorAttachments[0].loadAction=MTLLoadActionLoad;
         p.depthAttachment.texture=passDepth;
         p.depthAttachment.loadAction=MTLLoadActionLoad;
         p.depthAttachment.storeAction=MTLStoreActionStore;
         if (inventory.enabled) inventory.declare("object-motion",{},{velocity,passDepth},{velocity,passDepth});
-        e=[command renderCommandEncoderWithDescriptor:p];
+        auto e=[command renderCommandEncoderWithDescriptor:p];
         e.label=@"Visible rigid and deforming object motion";
         inventory.render("object-motion",p);
         [e setViewport:MTLViewport{jitterX,jitterY,double(width),double(height),0,1}];

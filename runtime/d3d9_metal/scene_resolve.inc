@@ -40,18 +40,11 @@ PostGraphCache postGraphs;
 void resolveLayer() {
     const bool show=motionActive && motionMode()==2;
     const bool temporal=temporalActive && motionActive;
-    finishMotion();
+    const auto motion=planMotion();
+    const bool hasMotion=motionDone || motion!=PostGraph::Velocity::None;
     temporalActive=false;
-
-    const bool taa=temporal && motionDone;
-    if (show && motionDone) {
-        postDraw(@"Motion vector preview",showMotion,hdrOutput,velocity,0,0);
-        atmosphereDepth=nil;
-        atmosphereDone=true;
-        ++hdrResolves;
-        hdrOutput=nil;
-        return;
-    }
+    const bool preview=show && hasMotion;
+    const bool taa=temporal && hasMotion;
     static const float overrideExposure=[] {
         auto s=std::getenv("FO2_SCENE_EXPOSURE");
         float value=s ? std::strtof(s,nullptr) : 0;
@@ -74,19 +67,19 @@ void resolveLayer() {
         auto s=std::getenv("FO2_SCENE_BLOOM");
         return !s || std::strcmp(s,"0");
     }();
-    const bool grade=unifiedActive && atmosphereDepth==passDepth && atmosphereDepth && !atmosphereDone;
+    const bool grade=!preview && unifiedActive && atmosphereDepth==passDepth && atmosphereDepth && !atmosphereDone;
     static const bool enabled=[] {
         auto flag=std::getenv("FO2_SCENE_SMAA");
         return !flag || std::strcmp(flag,"0");
     }();
-    const bool aa=!fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
+    const bool aa=!preview && !fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
     const bool metered=grade && adapt && !overrideExposure && prepareMeter();
     const bool glow=grade && bloom && prepareBloom();
     using R=PostGraph::Route;
     using P=PostGraph::Step;
-    const auto route=fxActive ? (motionDone ? R::Scale : R::Restore) :
+    const auto route=preview ? R::Preview : fxActive ? (hasMotion ? R::Scale : R::Restore) :
                      taa ? R::Temporal : aa ? R::Spatial : R::Direct;
-    const auto& graph=postGraphs.get(metered,glow,route,fxActive && fxFullMaterial && fxFullVehicle);
+    const auto& graph=postGraphs.get(metered,glow,route,fxActive && fxFullMaterial && fxFullVehicle,motion);
     auto target=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
 
     // Freeze the slot mapping before exposure and temporal history rotate.
@@ -154,6 +147,13 @@ void resolveLayer() {
     };
     graph.run([&](P step,const FramePlan::Pass& pass) {
         switch (step) {
+        case P::CameraMotion: case P::ObjectMotion: encodeMotion(step,motion); break;
+        case P::Preview:
+            postDraw(@"Motion vector preview",showMotion,hdrOutput,velocity,0,0);
+            atmosphereDepth=nil;
+            atmosphereDone=true;
+            ++hdrResolves;
+            break;
         case P::Meter: meterScene(); break;
         case P::Extract:
             postDraw(@"HDR highlights",extractState,highlights,hdrLayer,float(highlights.width),float(highlights.height));

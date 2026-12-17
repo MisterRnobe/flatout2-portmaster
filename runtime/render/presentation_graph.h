@@ -7,13 +7,13 @@ namespace fo2render {
 class PresentationGraph {
 public:
     enum class Route { Base, Debug, Reflections };
-    enum class Step { Trace, Composite, Debug, Overlay, Capture, Present };
-    enum Slot : FramePlan::Id { Base=1, Scene, Depth, Reflected, View };
+    enum class Step { Trace, Composite, Debug, Overlay, Capture, CubeFace, Present };
+    enum Slot : FramePlan::Id { Base=1, Scene, Depth, Reflected, View, CubeHistory, CubeDepth };
 private:
     FramePlan plan;
     FrameSchedule schedule;
     std::vector<Step> steps;
-    PresentationGraph(Route route,bool capture) {
+    PresentationGraph(Route route,bool capture,bool cube) {
         using Op=FramePlan::Operation;
         using Life=FramePlan::Lifetime;
         for (unsigned i=Base;i<=View;++i)
@@ -32,16 +32,26 @@ private:
         const auto image=route==Route::Base ? Base : View;
         add(Step::Overlay,{"overlay",Op::Render,false,{},{image},{image}});
         if (capture) add(Step::Capture,{"screenshot",Op::Readback,false,{image}});
+        if (cube) {
+            plan.resource(FramePlan::Kind::Image,Life::History);
+            plan.resource(FramePlan::Kind::Image,Life::Transient);
+            add(Step::CubeFace,{"cube-face",Op::Render,false,{},{},{CubeHistory,CubeDepth}});
+        }
         add(Step::Present,{"display",Op::Present,false,{image}});
         schedule=FrameSchedule::build(plan);
         schedule.verify(plan);
     }
 public:
-    static const PresentationGraph& get(Route route,bool capture) {
-        static const PresentationGraph variants[]={
-            {Route::Base,false},{Route::Base,true},{Route::Debug,false},{Route::Debug,true},
-            {Route::Reflections,false},{Route::Reflections,true}};
-        return variants[2*unsigned(route)+unsigned(capture)];
+    static const PresentationGraph& get(Route route,bool capture,bool cube=false) {
+        static const auto variants=[] {
+            std::vector<PresentationGraph> result;
+            for (auto r:{Route::Base,Route::Debug,Route::Reflections})
+                for (bool screenshot:{false,true})
+                    for (bool probe:{false,true})
+                        result.push_back(PresentationGraph(r,screenshot,probe));
+            return result;
+        }();
+        return variants[4*unsigned(route)+2*unsigned(capture)+unsigned(cube)];
     }
     template<class Execute> void run(Execute&& execute) const {
         for (const auto& wave:schedule.waves)

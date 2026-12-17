@@ -137,6 +137,18 @@ class PassInventoryTest(unittest.TestCase):
         self.assertFalse(check_phase(scaled, 'direct'))
         self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))
 
+    def test_scene_graph_coverage(self):
+        def audit(event):
+            line = '[FO2 PASS INVENTORY] frame=1 race=1 count=1 ' + event
+            summarize([line], require_post=True, require_presentation=True)
+        for event in ('sun|||1,|graph-sun,', 'cube-face|||2,3,|graph-cube,',
+                      'camera-motion|1,||2,|post-graph,', 'object-motion||1,2,|1,2,|post-graph,'):
+            audit(event)
+            with self.assertRaises(ValueError):
+                audit(event.rsplit('|', 1)[0] + '|')
+        with self.assertRaises(ValueError):
+            audit('cube-face|||2,|graph-cube,')
+
     def test_presentation_sources_and_curtain(self):
         def audit(*events):
             line = f'[FO2 PASS INVENTORY] frame=1 race=1 count={len(events)} ' + ';'.join(events)

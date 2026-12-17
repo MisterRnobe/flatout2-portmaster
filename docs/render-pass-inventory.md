@@ -457,3 +457,45 @@ graph fixture passed ASan and UBSan. No iOS or performance measurements
 were made.
 
 Of 159 tests, 158 passed and one lacked a real capture pair.
+
+## Stage 17.9 — sun atlas, velocity and cube history
+
+[ShadowGraph](../runtime/render/shadow_graph.h) schedules caster preparation
+and atlas rendering at the first shadow receiver. The caster list is one
+logical buffer. Both cascades share the uploaded slices and one encoder.
+The renderer publishes the view only after successful encoding. The
+existing direct lighting fallback handles failures.
+
+PostGraph produces velocity from depth and optionally loads that texture
+and depth for object corrections. TAA, MetalFX and the motion preview
+consume the latest version. The motion-only route serves the GPU fixture.
+PresentationGraph schedules one face of the optional reflection probe
+after capture and before display. The history write fences the update.
+The default settings are unchanged.
+
+These schedules run at existing scene boundaries. The full-frame audit
+tracks concrete mesh slices, material textures, shadow receivers and cube
+readers across segments. Main geometry and transfers still follow the
+producer. There is no global reordering of the scene yet.
+
+Six muted macOS runs used the parallel matrix plus two concurrent Rocket
+runs with `--pass-inventory cube` and `--pass-inventory fx`. The cube
+test enables standalone motion alongside SMAA.
+
+| Case | Total frames | Race frames / sun passes | Camera motion | Object motion |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,824 | 1,224 | 0 | 0 |
+| Stunt standard | 1,444 | 1,074 | 0 | 0 |
+| Stunt SSR | 1,435 | 1,066 | 0 | 0 |
+| Derby TAA | 1,450 | 1,073 | 1,073 | 1,072 |
+| Rocket cube | 1,721 | 1,123 | 1,123 | 1,121 |
+| Rocket MetalFX | 1,796 | 1,198 | 1,198 | 1,196 |
+| Total | 9,670 | 6,758 | 3,394 | 3,389 |
+
+The audit verified 4,475,951 edges with no partial traces. The cube
+sequence matched frame index modulo six for all 1,123 updates. The
+1,117 frames after warmup had HDR reads before cube writes. Production
+memory and Metal checks passed, including SSR. The graph fixture passed
+ASan and UBSan. No device or performance measurements were made.
+
+Of 160 tests, 159 passed and one lacked a real capture pair.

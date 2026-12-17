@@ -250,6 +250,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_PASS_INVENTORY'] = '1'
             if pass_inventory == 'ssr':
                 env['FO2_REFLECTION_MODE'] = 'ssr'
+            if pass_inventory == 'cube':
+                env.update(FO2_SCENE_CUBE='1', FO2_SCENE_MOTION='1')
             if pass_inventory == 'taa':
                 env['FO2_SCENE_TAA'] = '1'
             if pass_inventory == 'fx':
@@ -702,6 +704,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['upload ranges'] = bool(phase['page_ranges'].get('RAW') and
                                        not any(phase['page_ranges'].get(k) for k in ('import', 'WAR', 'WAW')))
         checks['buffer inventory'] = check_buffers(phase, pass_inventory, name == 'garage')
+        if name != 'garage':
+            edges = phase['edges']
+            checks['shadow graph'] = bool(edges.get('sun -> hdr (RAW)'))
+            if pass_inventory in ('taa', 'fx', 'cube'):
+                checks['motion graph'] = bool(edges.get('camera-motion -> object-motion (RAW)'))
+                if pass_inventory != 'cube':
+                    target = 'taa' if pass_inventory == 'taa' else 'fx-scale'
+                    checks['velocity input'] = bool(edges.get(f'object-motion -> {target} (RAW)'))
+            if pass_inventory == 'cube':
+                checks['cube graph'] = all(phase['tags'].get(f'cube-face-{i}') for i in range(6))
+                checks['cube reuse'] = bool(edges.get('hdr -> cube-face (WAR)'))
         if pass_inventory == 'ssr' and name != 'garage':
             checks['reflection graph'] = bool(phase['tags'].get('graph-trace') and phase['tags'].get('graph-composite'))
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')
@@ -714,7 +727,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jobs', type=int, default=1, help='Concurrent isolated correctness runs')
-    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa', 'fx', 'direct', 'matrix'),
+    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa', 'fx', 'direct', 'cube', 'matrix'),
                         help='Record pass order, texture and buffer dependencies in passes.json')
     parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after race warmup')
     parser.add_argument('--profile-cap', type=int, choices=(60, 120, 240), default=60,

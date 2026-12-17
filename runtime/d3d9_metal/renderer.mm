@@ -11,6 +11,7 @@
 #include "../render/scene_post.h"
 #include "../render/post_graph.h"
 #include "../render/presentation_graph.h"
+#include "../render/shadow_graph.h"
 #include "../render/pass_declarations.h"
 #include "../render/frame_schedule.h"
 #include "../render/upload_page_ranges.h"
@@ -2570,7 +2571,12 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
   }
   std::shared_ptr<Image> view;
   std::optional<Draw> composite;
-  PresentationGraph::get(route,bool(capture)).run([&](Step step,const FramePlan::Pass& pass) {
+  const bool cube=impl->prepareCube();
+  auto finishScene=[&] {
+    if (impl->unifiedActive) impl->endPass();
+    impl->scenePost.reset();
+  };
+  PresentationGraph::get(route,bool(capture),cube).run([&](Step step,const FramePlan::Pass& pass) {
     auto selected=[&]() -> const std::shared_ptr<Image>& {
       return pass.reads.front().version.resource==PresentationGraph::View ? view : base;
     };
@@ -2596,16 +2602,18 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
       capture(image,pixels);
       break;
     }
+    case Step::CubeFace:
+      finishScene();
+      impl->encodeCubeFace();
+      break;
     case Step::Present:
+      if (!cube) finishScene();
       display(selected());
       break;
     }
   });
 }
 void Renderer::display(const std::shared_ptr<Image> &image) {
-  if (impl->unifiedActive) impl->endPass();
-  impl->scenePost.reset();
-  impl->updateCube();
   impl->atmosphereDepth=nil;
   impl->atmosphereDone=false;
   impl->aaDone=false;

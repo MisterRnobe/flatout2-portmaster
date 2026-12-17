@@ -7,8 +7,9 @@ namespace fo2render {
 // compiled schedule owns no backend objects or frame-local constants.
 class PostGraph {
 public:
-    enum class Route { Direct, Spatial, Temporal, Scale, Restore };
-    enum class Step { Meter, Extract, BlurX, BlurY, Resolve, Edges, Weights, Blend, Temporal, Scale, Restore };
+    enum class Velocity { None, Camera, Objects };
+    enum class Route { MotionOnly, Preview, Direct, Spatial, Temporal, Scale, Restore };
+    enum class Step { CameraMotion, ObjectMotion, Preview, Meter, Extract, BlurX, BlurY, Resolve, Edges, Weights, Blend, Temporal, Scale, Restore };
     enum Slot : FramePlan::Id {
         Scene=1, Depth, Output, Motion, ExposureIn, ExposureOut, Highlights,
         Scratch, Resolved, EdgeMap, WeightMap, HistoryIn, HistoryOut,
@@ -19,12 +20,15 @@ private:
     FrameSchedule schedule;
     std::vector<Step> steps;
 public:
-    PostGraph(bool meter,bool bloom,Route route,bool masks) {
+    PostGraph(bool meter,bool bloom,Route route,bool masks,Velocity velocity=Velocity::None) {
         using Life=FramePlan::Lifetime;
         using Op=FramePlan::Operation;
         for (unsigned slot=1;slot<Count;++slot) {
             Life life=Life::Imported;
             switch (slot) {
+            case Motion:
+                if (velocity!=Velocity::None) life=Life::Transient;
+                break;
             case ExposureIn: case ExposureOut: case HistoryIn: case HistoryOut:
                 life=Life::History; break;
             case Highlights: case Scratch: case Resolved: case EdgeMap: case WeightMap: case Scaled:
@@ -36,6 +40,17 @@ public:
             plan.append(desc);
             steps.push_back(step);
         };
+        if (velocity!=Velocity::None)
+            add(Step::CameraMotion,{"camera-motion",Op::Render,false,{Depth},{},{Motion}});
+        if (velocity==Velocity::Objects)
+            add(Step::ObjectMotion,{"object-motion",Op::Render,false,{},{Motion,Depth},{Motion,Depth}});
+        if (route==Route::MotionOnly || route==Route::Preview) {
+            if (route==Route::Preview)
+                add(Step::Preview,{"Motion vector preview",Op::Render,false,{Motion},{},{Output}});
+            schedule=FrameSchedule::build(plan);
+            schedule.verify(plan);
+            return;
+        }
         if (meter) add(Step::Meter,{"HDR exposure",Op::Render,false,{Scene,ExposureIn},{},{ExposureOut}});
         if (bloom) {
             add(Step::Extract,{"HDR highlights",Op::Render,false,{Scene},{},{Highlights}});
@@ -49,7 +64,7 @@ public:
         resolve.writes.push_back(route==Route::Direct ? Output : Resolved);
         add(Step::Resolve,std::move(resolve));
         switch (route) {
-        case Route::Direct: break;
+        case Route::MotionOnly: case Route::Preview: case Route::Direct: break;
         case Route::Spatial:
             add(Step::Edges,{"SMAA edge detection",Op::Render,false,{Resolved},{},{EdgeMap}});
             add(Step::Weights,{"SMAA area weights",Op::Render,false,{EdgeMap},{},{WeightMap}});
@@ -84,10 +99,11 @@ public:
 
 class PostGraphCache {
     using Route=PostGraph::Route;
-    std::map<std::tuple<bool,bool,Route,bool>,PostGraph> graphs;
+    using Velocity=PostGraph::Velocity;
+    std::map<std::tuple<bool,bool,Route,bool,Velocity>,PostGraph> graphs;
 public:
-    const PostGraph& get(bool meter,bool bloom,Route route,bool masks) {
-        return graphs.try_emplace(std::make_tuple(meter,bloom,route,masks),meter,bloom,route,masks).first->second;
+    const PostGraph& get(bool meter,bool bloom,Route route,bool masks,Velocity velocity=Velocity::None) {
+        return graphs.try_emplace(std::make_tuple(meter,bloom,route,masks,velocity),meter,bloom,route,masks,velocity).first->second;
     }
 };
 }

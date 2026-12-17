@@ -1225,13 +1225,14 @@ Scene groups keep their richer mesh packet. The consumer resolves bindings
 against its context in FIFO order. Production draws do not call Device
 draw methods. The development build can still exercise the translator.
 
-**Pass dependencies (17.7 and 17.8).** `post_graph.h` uses the versioned
-frame scheduler for live HDR postprocessing. It imports scene attachments
-after motion completion. Exposure and bloom can feed HDR resolve. At most one of MetalFX, temporal AA and
-spatial AA runs afterwards. `presentation_graph.h` selects reflections or a
-debug view, then overlay, optional capture and presentation. Each segment
-checks for cycles before encoding. Scene geometry, shadow maps, motion
-and transfers still run in producer order outside these two graphs.
+**Pass dependencies (17.7–17.9).** `shadow_graph.h` prepares casters once
+for the two tiles of the sun atlas. `post_graph.h` imports the scene
+attachments and schedules camera velocity, optional object corrections,
+exposure, bloom and HDR resolve. TAA and MetalFX use the latest velocity
+version. Spatial AA remains available independently. `presentation_graph.h`
+selects reflections or a debug view, then overlay, optional capture,
+optional cube face update and presentation. Each segment checks for cycles
+before encoding. Main scene draws and transfers still run in producer order.
 
 **Cleanup (8.8).** The FIFO has one draw opcode for the three ranges.
 The experimental state replay bypass and the old geometry mapping methods

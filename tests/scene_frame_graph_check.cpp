@@ -1,3 +1,4 @@
+#include "../runtime/render/shadow_graph.h"
 #include "../runtime/render/post_graph.h"
 #include "../runtime/render/presentation_graph.h"
 #include <cassert>
@@ -50,18 +51,48 @@ int main() {
             assert(&graph==&cache.get(meter,bloom,route,masks));
         }
     }
+    for (bool gather:{false,true}) for (bool render:{false,true}) {
+        int calls=0;
+        bool ok=ShadowGraph::run([&]{++calls;return gather;},[&]{assert(calls==1);++calls;return render;});
+        assert(ok==(gather && render) && calls==(gather ? 2 : 1));
+    }
+    using V=G::Velocity;
+    for (auto mode:{V::Camera,V::Objects}) {
+        for (auto route:{R::Temporal,R::Scale,R::Preview,R::MotionOnly}) {
+            unsigned version=0;
+            bool consumed=false;
+            cache.get(false,false,route,false,mode).run([&](S step,const FramePlan::Pass& pass) {
+                for (auto read:pass.reads) if (read.version.resource==G::Motion) {
+                    assert(version && read.version.number==version);
+                    if (step==S::ObjectMotion) assert(read.loaded && version==1);
+                    else {
+                        assert(read.sampled && (step==S::Temporal || step==S::Scale || step==S::Preview));
+                        consumed=true;
+                    }
+                }
+                for (auto write:pass.writes) if (write.resource==G::Motion) {
+                    assert(step==(version ? S::ObjectMotion : S::CameraMotion));
+                    ++version;
+                    assert(write.number==version);
+                }
+            });
+            assert(version==(mode==V::Camera ? 1u : 2u));
+            assert(consumed==(route!=R::MotionOnly));
+        }
+    }
     using Display=PresentationGraph;
     using Route=Display::Route;
     using Step=Display::Step;
     for (auto route:{Route::Base,Route::Debug,Route::Reflections}) {
-        for (bool capture:{false,true}) {
-            const auto& graph=Display::get(route,capture);
-            assert(&graph==&Display::get(route,capture));
+        for (bool capture:{false,true}) for (bool cube:{false,true}) {
+            const auto& graph=Display::get(route,capture,cube);
+            assert(&graph==&Display::get(route,capture,cube));
             std::vector<Step> order,expected;
             if (route==Route::Debug) expected.push_back(Step::Debug);
             if (route==Route::Reflections) expected.insert(expected.end(),{Step::Trace,Step::Composite});
             expected.push_back(Step::Overlay);
             if (capture) expected.push_back(Step::Capture);
+            if (cube) expected.push_back(Step::CubeFace);
             expected.push_back(Step::Present);
             const auto selected=route==Route::Base ? Display::Base : Display::View;
             const auto version=route==Route::Base ? 1u : 2u;
@@ -71,6 +102,11 @@ int main() {
                     assert(pass.reads.size()==4 && pass.reads.back().version.resource==Display::Reflected);
                     assert(pass.reads.back().version.number==1);
                     assert(pass.writes.front().resource==Display::View);
+                }
+                if (step==Step::CubeFace) {
+                    assert(pass.sideEffect && pass.writes.size()==2);
+                    assert(pass.writes.front().resource==Display::CubeHistory);
+                    assert(pass.writes.back().resource==Display::CubeDepth);
                 }
                 if (step==Step::Overlay) {
                     assert(pass.reads.front().loaded && pass.reads.front().version.resource==selected);

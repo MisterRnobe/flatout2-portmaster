@@ -46,7 +46,9 @@ void Renderer::checkSceneMotion() {
     params.world[14]=1; // Hidden triangle must not overwrite the visible one.
     params.attributes=0;
     impl->moving.push_back({params,world,vb,ib,vb,2,3,false});
-    impl->finishMotion();
+    const auto motion=impl->planMotion();
+    impl->postGraphs.get(false,false,PostGraph::Route::MotionOnly,false,motion).run(
+        [&](PostGraph::Step step,const FramePlan::Pass&){impl->encodeMotion(step,motion);});
     impl->hdrOutput=nil;
     if (!impl->motionDone) throw error("Motion pipeline");
     auto output=[impl->device newBufferWithLength:row*size options:MTLResourceStorageModeShared];

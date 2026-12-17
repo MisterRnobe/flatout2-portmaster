@@ -2,7 +2,10 @@
 // encoded on the same command queue as the subsequent color pass.
 if (useShadow && (impl->sunView.lock()!=packet.shadow ||
     (impl->cullEnabled && !impl->sunVisibility.matches(packet.camera,packet.projection)))) {
-    auto renderSun=[&]()->bool {
+    struct Geometry { Slice vb,ib; };
+    std::vector<Geometry> geometry;
+    id<MTLTexture> alphaMaps[2]={nil,nil};
+    auto prepareSun=[&]()->bool {
         if (!impl->sunPipeline) {
             NSError* error=nil;
             auto desc=[MTLRenderPipelineDescriptor new];
@@ -20,7 +23,6 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
             impl->sunMap=[impl->device newTextureWithDescriptor:map];
             if (!impl->sunMap) return false;
         }
-        id<MTLTexture> alphaMaps[2]={nil,nil};
         if (packet.shadow->foliage) {
             if (!impl->leafPipeline) {
                 NSError* error=nil;
@@ -37,8 +39,6 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
             for (unsigned i=0;i<2;++i) alphaMaps[i]=impl->image(packet.shadow->leafTextures[i]);
         }
         // Upload streamed/deformed geometry only once even when both tiles use it.
-        struct Geometry { Slice vb,ib; };
-        std::vector<Geometry> geometry;
         geometry.reserve(packet.shadow->items.size());
         for (auto& item:packet.shadow->items) {
             auto& m=item.mesh;
@@ -53,6 +53,9 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
             if (!vb.buffer || !ib.buffer) return false;
             geometry.push_back({vb,ib});
         }
+        return true;
+    };
+    auto renderSun=[&]()->bool {
         impl->endPass();
         impl->begin();
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -131,9 +134,10 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
             }
         }
         [shadowEncoder endEncoding];
+        if (impl->inventory.enabled) impl->inventory.composition("graph-sun",{},impl->sunMap);
         return true;
     };
-    if (renderSun()) {
+    if (ShadowGraph::run(prepareSun,renderSun)) {
         impl->sunView=packet.shadow;
         impl->sunVisibility=impl->visibility;
     }

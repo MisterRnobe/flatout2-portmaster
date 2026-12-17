@@ -209,7 +209,8 @@ def page_comparison(events):
     return baseline, ranges
 
 
-POST_PASSES = {'HDR exposure', 'HDR highlights', 'HDR bloom X', 'HDR bloom Y', 'resolve',
+POST_PASSES = {'camera-motion', 'object-motion', 'Motion vector preview',
+               'HDR exposure', 'HDR highlights', 'HDR bloom X', 'HDR bloom Y', 'resolve',
                'SMAA edge detection', 'SMAA area weights', 'SMAA neighbourhood blend',
                'taa', 'fx-scale', 'fx-restore'}
 
@@ -222,6 +223,10 @@ def verify_presentation(events):
     captured = presented = False
     for event in events:
         tags = event.tags
+        if (event.name == 'cube-face') != ('graph-cube' in tags):
+            raise ValueError('Unexpected cube graph coverage')
+        if event.name == 'cube-face' and (drawable or len(event.writes) != 2):
+            raise ValueError('Unexpected cube targets or order')
         if 'graph-trace' in tags:
             if 'ssr' not in tags or reflection or selected or captured or drawable:
                 raise ValueError('Unexpected reflection trace')
@@ -270,6 +275,8 @@ def summarize(lines, require_post=False, require_presentation=False):
         report['page_ranges'].update(ranges)
         report['orders'][' > '.join(p.name for p in events)] += 1
         for event in events:
+            if require_post and (event.name == 'sun') != ('graph-sun' in event.tags):
+                raise ValueError('Unexpected shadow graph coverage')
             if require_post and (event.name in POST_PASSES) != ('post-graph' in event.tags):
                 raise ValueError(f'Unexpected post graph coverage for {event.name}')
             report['passes'][event.name] += 1

@@ -25,11 +25,11 @@ bool captureCube() const {
     }();
     return enabled && !cubeFailed && fo2scene::directBodies();
 }
-void updateCube() {
+bool prepareCube() {
     if (cubeDraws.empty() || !fo2MetalRaceActive()) {
         cubeDraws.clear();
         cubeReady=cubeFace=0;
-        return;
+        return false;
     }
     if (!cubePipeline) {
         auto desc=[MTLRenderPipelineDescriptor new];
@@ -54,9 +54,12 @@ void updateCube() {
             NSLog(@"Track cube unavailable: %@",error);
             cubeFailed=true;
             cubeDraws.clear();
-            return;
+            return false;
         }
     }
+    return true;
+}
+void encodeCubeFace() {
     endPass();
     begin();
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
@@ -103,6 +106,12 @@ void updateCube() {
            indexCount:draw.count indexType:MTLIndexTypeUInt16 indexBuffer:draw.ib.buffer indexBufferOffset:draw.ib.offset];
     }
     [e endEncoding];
+    if (inventory.enabled) {
+        inventory.composition("graph-cube",{},trackCube);
+        if (!inventory.events.back().writes.count(inventory.key(cubeDepth)))
+            throw std::logic_error("Missing cube depth");
+        inventory.tag(("cube-face-"+std::to_string(cubeFace)).c_str());
+    }
     ++passes;
     ++cubeUpdates;
     cubeDraws.clear();
