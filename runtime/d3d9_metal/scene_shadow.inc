@@ -133,6 +133,7 @@ auto refreshSun=[&]()->bool {
             }
         }
         [shadowEncoder endEncoding];
+        impl->liveFrame.seal({"sun",FramePlan::Operation::Render,false,{},{},{impl->frameImage(impl->sunMap)}});
         if (impl->inventory.enabled) impl->inventory.composition("graph-sun",{},impl->sunMap);
         return true;
     };

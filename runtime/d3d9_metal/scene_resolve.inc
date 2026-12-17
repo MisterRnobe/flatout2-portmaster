@@ -83,29 +83,26 @@ void resolveLayer() {
     auto target=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
 
     // Freeze the slot mapping before exposure and temporal history rotate.
-    std::optional<PassInventory::PostImages> images;
-    if (inventory.enabled) {
-        auto& slots=images.emplace();
-        slots[PostGraph::Scene]=hdrLayer;
-        slots[PostGraph::Depth]=passDepth;
-        slots[PostGraph::Output]=hdrOutput;
-        slots[PostGraph::Motion]=velocity;
-        slots[PostGraph::ExposureIn]=exposureHistory;
-        slots[PostGraph::ExposureOut]=exposureNext;
-        slots[PostGraph::Highlights]=highlights;
-        slots[PostGraph::Scratch]=blurTemp;
-        slots[PostGraph::Resolved]=target;
-        slots[PostGraph::EdgeMap]=aaEdges;
-        slots[PostGraph::WeightMap]=aaWeights;
-        slots[PostGraph::HistoryIn]=temporalRead;
-        slots[PostGraph::HistoryOut]=temporalWrite;
-        slots[PostGraph::Scaled]=fxOutput;
-        slots[PostGraph::FullDepth]=fxFullDepth;
-        slots[PostGraph::Material]=fxMaterial;
-        slots[PostGraph::Vehicle]=fxVehicle;
-        slots[PostGraph::FullMaterial]=fxFullMaterial;
-        slots[PostGraph::FullVehicle]=fxFullVehicle;
-    }
+    PassInventory::PostImages slots{};
+    slots[PostGraph::Scene]=hdrLayer;
+    slots[PostGraph::Depth]=passDepth;
+    slots[PostGraph::Output]=hdrOutput;
+    slots[PostGraph::Motion]=velocity;
+    slots[PostGraph::ExposureIn]=exposureHistory;
+    slots[PostGraph::ExposureOut]=exposureNext;
+    slots[PostGraph::Highlights]=highlights;
+    slots[PostGraph::Scratch]=blurTemp;
+    slots[PostGraph::Resolved]=target;
+    slots[PostGraph::EdgeMap]=aaEdges;
+    slots[PostGraph::WeightMap]=aaWeights;
+    slots[PostGraph::HistoryIn]=temporalRead;
+    slots[PostGraph::HistoryOut]=temporalWrite;
+    slots[PostGraph::Scaled]=fxOutput;
+    slots[PostGraph::FullDepth]=fxFullDepth;
+    slots[PostGraph::Material]=fxMaterial;
+    slots[PostGraph::Vehicle]=fxVehicle;
+    slots[PostGraph::FullMaterial]=fxFullMaterial;
+    slots[PostGraph::FullVehicle]=fxFullVehicle;
     auto encodeResolve=[&] {
         if (grade) {
             atmosphereDone=true;
@@ -145,7 +142,9 @@ void resolveLayer() {
         ++passes;
         ++hdrResolves;
     };
-    graph.run([&](P step,const FramePlan::Pass& pass) {
+    liveFrame.execute(graph,[&](FramePlan::Id slot,const FramePlan::Resource& resource) {
+        return frameImage(slots.at(slot),resource.lifetime);
+    },[&](P step,const FramePlan::Pass& pass) {
         switch (step) {
         case P::CameraMotion: case P::ObjectMotion: encodeMotion(step,motion); break;
         case P::Preview:
@@ -171,7 +170,7 @@ void resolveLayer() {
         case P::Scale: scaleFX(); break;
         case P::Restore: restoreFX(); break;
         }
-        if (inventory.enabled) inventory.verifyPost(pass,*images);
+        if (inventory.enabled) inventory.verifyPost(pass,slots);
     });
     jitterX=jitterY=0;
     hdrOutput=nil;

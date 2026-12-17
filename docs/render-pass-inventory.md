@@ -544,3 +544,58 @@ pixel equivalence. Production memory and Metal checks passed, including
 SSR. The portable fixture passed ASan and UBSan.
 
 Of 161 tests, 160 passed and one lacked a real capture pair.
+
+## Stage 17.11 — incremental frame execution
+
+[LiveFrameGraph](../runtime/render/live_frame_graph.h) joins the segments
+using one frame-local resource and pass namespace. It runs in production
+with tracing disabled. Metal uses parent textures for identity and retains
+the participating attachments until presentation. Reusing an address
+after a resize or a history swap cannot accidentally join two resources.
+
+* Clears, shadow refreshes, shared geometry encoders and debug snapshots
+  publish their attachment versions. Water reads depth without writing
+  it. Probe readers precede the next face update.
+* HDR resolve binds the actual layer, depth and history slots before
+  rotation. Presentation binds the current color and any selected
+  snapshots. Intermediates private to presentation use local storage.
+* Each new segment rebuilds dependencies after binding. The scheduler
+  uses the completed prefix as input and only issues the new interval.
+  Earlier waves stay fixed. No callback captures survive execution.
+* The geometry producer still determines packet order. A shared encoder
+  contributes a single completed node. Individual material texture reads,
+  upload pages, auxiliary transfers and command submissions remain in
+  the detailed inventory. The incremental plan cannot move those commands
+  or sort transparent draws.
+
+With `FO2_PASS_INVENTORY=1`, the runtime replays the issued waves against
+the full version history at display. The harness pairs `[FO2 LIVE GRAPH]`
+with the encoder inventory and checks scene, shadow and overlay inputs.
+The existing `[FO2 FRAME PLAN]` audit separately covers physical accesses
+and candidate waves. Its edge totals include buffer traffic.
+
+Eight muted macOS cases produced complete final traces. The first Derby
+run stopped after the last encoder inventory and plan, before their live
+summary. The harness now validates the final pair before omitting it on
+an intentional stop in a three-record trace. The totals use a full rerun.
+
+| Case | Frames | Race frames | Live nodes | Live edges |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,811 | 1,210 | 44,672 | 68,668 |
+| Stunt standard | 1,433 | 1,063 | 23,511 | 43,537 |
+| Stunt SSR | 1,431 | 1,061 | 66,969 | 260,961 |
+| Derby TAA | 1,453 | 1,078 | 36,776 | 72,169 |
+| Rocket cube | 1,784 | 1,177 | 46,880 | 76,153 |
+| Rocket MetalFX | 1,762 | 1,154 | 43,433 | 72,189 |
+| Rocket direct | 1,804 | 1,208 | 36,121 | 54,011 |
+| Garage | 1,680 | 0 | 8,322 | 19,063 |
+| Total | 13,158 | 7,951 | 306,684 | 666,751 |
+
+Every race frame had both a shadow reader and a scene input to resolve.
+All frames had a producer for the overlay input, including a frontend
+frame with only a clear before the overlay. The independent physical audit
+verified 5,265,224 edges. Production memory, normal and SSR Metal checks,
+developer GPU checks and the ASan/UBSan fixture passed. Of 162 tests,
+161 passed and one lacked a real capture pair. The 15 inventory tests
+also passed after the shutdown handling change. No iOS or FPS measurements
+were made.

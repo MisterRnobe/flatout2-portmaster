@@ -691,12 +691,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
     if pass_inventory:
-        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_plans
+        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_live_graph, verify_plans
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
         inventory = summarize(trace, require_post=True, require_presentation=True, require_geometry=True)
         inventory['plan'] = verify_plans(trace, require_schedule=True)
+        inventory['live'] = verify_live_graph(trace)
         inventory['plan']['partial_tail'] = partial
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
         (session / 'passes.json').write_text(json.dumps(inventory, indent=2) + '\n')
@@ -707,6 +708,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if name != 'garage':
             edges = phase['edges']
             tags = phase['tags']
+            checks['live graph'] = all(inventory['live'].get(k) for k in ('scene_frames', 'overlay_frames', 'shadow_frames'))
             checks['geometry graph'] = bool(tags.get('graph-geometry') and tags.get('mesh'))
             checks['shadow graph'] = bool(tags.get('graph-receiver') and edges.get('sun -> hdr (RAW)'))
             if name == 'derby':

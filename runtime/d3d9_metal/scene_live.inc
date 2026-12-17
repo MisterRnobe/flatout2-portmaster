@@ -533,6 +533,8 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         }
         bool restart=hdr && !impl->unifiedActive && (!impl->hdrOutput || impl->passMaterial!=material || impl->passVehicle!=vehicle);
         auto e=impl->pass(hdr ? impl->hdrLayer : target,z,depth->stencil,material,restart,vehicle,sampleDepth);
+        impl->frameSun|=readSun;
+        impl->frameProbe|=readProbe;
         impl->inventory.tag(puddle ? "puddle" : body ? "body" : "mesh");
         if (hdr && e) impl->hdrOutput=target;
         if (!e) return false;

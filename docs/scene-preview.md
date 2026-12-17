@@ -1225,7 +1225,11 @@ Scene groups keep their richer mesh packet. The consumer resolves bindings
 against its context in FIFO order. Production draws do not call Device
 draw methods. The development build can still exercise the translator.
 
-**Pass dependencies (17.7–17.10).** `geometry_graph.h` schedules each
+**Pass dependencies (17.7–17.11).** `live_frame_graph.h` maintains one
+version history for the frame. It seals completed scene encoders, then
+schedules postprocessing and presentation against their actual attachment
+versions. A completed encoder cannot move across a later draw or readback.
+`geometry_graph.h` schedules each
 native submission, including any shadow refresh, geometry preparation
 and rasterization. Compatible draws share an encoder. Changing masks or
 sampling road depth can split the encoder while retaining the HDR layer.

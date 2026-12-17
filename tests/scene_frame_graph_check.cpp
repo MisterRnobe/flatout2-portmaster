@@ -1,3 +1,4 @@
+#include "../runtime/render/live_frame_graph.h"
 #include "../runtime/render/geometry_graph.h"
 #include "../runtime/render/shadow_graph.h"
 #include "../runtime/render/post_graph.h"
@@ -64,7 +65,58 @@ static void checkGeometry() {
     assert(scene.transition(masked,false,true)==T::Restart);
 }
 
+static void checkLiveFrame() {
+    using namespace fo2render;
+    using P=PostGraph;
+    using D=PresentationGraph;
+    using Op=FramePlan::Operation;
+    LiveFrameGraph frame;
+    auto hdr=frame.image(),depth=frame.image(),output=frame.image(),atlas=frame.image();
+    auto cube=frame.image(FramePlan::Lifetime::History);
+    frame.seal({"sun",Op::Render,false,{},{},{atlas}});
+    frame.seal({"hdr",Op::Render,false,{atlas,cube},{depth},{hdr,depth}});
+    frame.seal({"water-depth",Op::Render,false,{depth},{hdr},{hdr}});
+    auto bind=[&](FramePlan::Id slot,const FramePlan::Resource&)->FramePlan::Id {
+        if (slot==P::Scene) return hdr;
+        if (slot==P::Depth) return depth;
+        if (slot==P::Output) return output;
+        return 0;
+    };
+    P post(false,true,P::Route::Spatial,false,P::Velocity::Objects);
+    std::vector<std::string> executed;
+    frame.execute(post,bind,[&](P::Step,const auto& pass){executed.push_back(pass.name);});
+    assert(executed.size()==post.description().passes().size());
+    assert(executed.front()=="camera-motion" && executed.back()=="SMAA neighbourhood blend");
+    frame.seal({"hud",Op::Render,false,{},{output},{output}});
+    auto& show=D::get(D::Route::Base,true,true);
+    frame.execute(show,[&](FramePlan::Id slot,const FramePlan::Resource&)->FramePlan::Id {
+        if (slot==D::Base) return output;
+        if (slot==D::CubeHistory) return cube;
+        return 0;
+    },[&](D::Step,const auto& pass){executed.push_back(pass.name);});
+    frame.verify();
+    auto& plan=frame.description();
+    auto has=[&](const char* from,const char* to,FramePlan::Hazard kind=FramePlan::Hazard::RAW) {
+        for (auto e:plan.edges()) if (e.source!=FramePlan::external && e.hazard==kind &&
+            plan.passes()[e.source].name==from && plan.passes()[e.destination].name==to) return true;
+        return false;
+    };
+    assert(has("sun","hdr") && has("hdr","camera-motion") && has("water-depth","resolve"));
+    assert(has("SMAA neighbourhood blend","hud") && has("hud","overlay"));
+    assert(has("hdr","cube-face",FramePlan::Hazard::WAR));
+    assert(has("overlay","screenshot") && has("overlay","display"));
+    assert(executed.back()=="display");
+    assert(FrameSchedule::build(plan,plan.passes().size()).waves.empty());
+    bool rejected=false;
+    try {
+        LiveFrameGraph invalid;
+        invalid.execute(show,[](auto,auto){return 0u;},[](auto,auto){assert(false);});
+    } catch (const std::logic_error&) { rejected=true; }
+    assert(rejected);
+}
+
 int main() {
+    checkLiveFrame();
     checkGeometry();
     using namespace fo2render;
     using G=PostGraph;

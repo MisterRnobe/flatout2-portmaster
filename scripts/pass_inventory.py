@@ -95,11 +95,24 @@ def dependencies(events):
 def capture_lines(text, stopped=False):
     """The scenario runner may stop the process during its last fprintf."""
     lines = text.splitlines()
-    if not stopped or not lines or text.endswith('\n'):
+    if not stopped or not lines:
+        return lines, False
+    if text.endswith('\n'):
+        # The device audit and live summary use two separate writes. A
+        # deliberate stop can land between them. Validate the complete
+        # pair first and only trim a final record in a three-line trace.
+        if (len(lines) >= 3 and lines[-1].startswith('[FO2 FRAME PLAN]') and
+                lines[-2].startswith('[FO2 PASS INVENTORY]') and
+                any(line.startswith('[FO2 LIVE GRAPH]') for line in lines[:-2])):
+            verify_plans(lines[-2:], require_schedule=True)
+            return lines[:-2], True
         return lines, False
     # Admit only an unfinished final record on a deliberate stop. Keep
     # malformed complete lines and all interior gaps for strict verification.
     last = lines[-1]
+    if (last.startswith('[FO2 LIVE GRAPH]') and len(lines) >= 3 and
+            lines[-2].startswith('[FO2 FRAME PLAN]') and lines[-3].startswith('[FO2 PASS INVENTORY]')):
+        return lines[:-3], True
     if last.startswith('[FO2 PASS INVENTORY]'):
         return lines[:-1], True
     if (last.startswith('[FO2 FRAME PLAN]') and len(lines) >= 2 and
@@ -258,6 +271,40 @@ def verify_presentation(events):
             presented = True
     if bool(drawable) != presented or (reflection and not any('graph-composite' in e.tags for e in events)):
         raise ValueError('Incomplete presentation')
+
+
+def verify_live_graph(lines):
+    """Match issued graph summaries with the independent encoder trace."""
+    pattern = re.compile(r'\[FO2 LIVE GRAPH\] frame=(\d+) race=([01]) nodes=(\d+) edges=(\d+) '
+                         r'scene=(\d+) overlay=(\d+) shadows=(\d+)')
+    expected = {}
+    totals = Counter()
+    for line in lines:
+        if '[FO2 PASS INVENTORY]' in line:
+            frame, phase, events = next(frames([line]))
+            links = {(events[src].name, events[dst].name) for kind, src, dst, _ in dependencies(events)
+                     if src >= 0 and kind == 'RAW'}
+            if frame in expected:
+                raise ValueError(f'Duplicate inventory at frame {frame}')
+            overlay_load = any('graph-overlay' in e.tags and e.loads for e in events)
+            expected[frame] = (phase == 'race', any((name, 'resolve') in links for name in ('hdr', 'water-depth')),
+                               any(('sun', name) in links for name in ('hdr', 'water-depth')), overlay_load)
+        if '[FO2 LIVE GRAPH]' not in line:
+            continue
+        match = pattern.search(line)
+        if not match:
+            raise ValueError('Malformed live frame graph')
+        frame, race, nodes, edges, scene, overlay, shadows = map(int, match.groups())
+        required = expected.pop(frame, None)
+        if not required or race != required[0] or nodes < 2 or not edges:
+            raise ValueError(f'Unexpected live graph at frame {frame}')
+        if (required[1] and not scene) or (required[2] and not shadows) or (required[3] and not overlay):
+            raise ValueError(f'Missing scene dependencies at frame {frame}')
+        totals.update(frames=1, nodes=nodes, edges=edges, scene_frames=bool(scene),
+                      overlay_frames=bool(overlay), shadow_frames=bool(shadows))
+    if expected:
+        raise ValueError('Missing live frame graph')
+    return dict(totals)
 
 
 def verify_geometry(event):

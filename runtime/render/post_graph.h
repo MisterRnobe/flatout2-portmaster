@@ -91,6 +91,8 @@ public:
         schedule.verify(plan);
     }
 
+    const FramePlan& description() const { return plan; }
+    Step step(FramePlan::Id id) const { return steps.at(id); }
     template<class Encode> void run(Encode&& encode) const {
         for (const auto& wave:schedule.waves)
             for (auto id:wave) encode(steps[id],plan.passes()[id]);

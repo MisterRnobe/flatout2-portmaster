@@ -13,6 +13,7 @@
 #include "../render/presentation_graph.h"
 #include "../render/shadow_graph.h"
 #include "../render/geometry_graph.h"
+#include "../render/live_frame_graph.h"
 #include "../render/pass_declarations.h"
 #include "../render/frame_schedule.h"
 #include "../render/upload_page_ranges.h"
@@ -503,6 +504,7 @@ struct Renderer::Impl {
       }
       endPass();begin();
       auto source=image(debugSource),target=image(debugDepth);
+      FramePlan::Description snapshot{"snapshot",FramePlan::Operation::Copy,false,{frameImage(source)},{},{frameImage(target)}};
       if (inventory.enabled) inventory.declare("snapshot",{source},{target},{},FramePlan::Operation::Copy,true);
       auto blit=[command blitCommandEncoder];
       inventory.transfer("snapshot",source,target);
@@ -515,6 +517,8 @@ struct Renderer::Impl {
           debugScene->rgba={Bytes(size_t(width)*height*4)};
         }
         auto src=image(debugColorSource),dst=image(debugScene);
+        snapshot.samples.push_back(frameImage(src));
+        snapshot.writes.push_back(frameImage(dst));
         inventory.input(src);
         inventory.output(dst);
         inventory.sample(src);
@@ -527,6 +531,8 @@ struct Renderer::Impl {
       if(vehicleWritten){
         if(!vehicleSaved||vehicleSaved->width!=width||vehicleSaved->height!=height)vehicleSaved=colorImage();
         auto src=image(vehicleLive),dst=image(vehicleSaved);
+        snapshot.samples.push_back(frameImage(src));
+        snapshot.writes.push_back(frameImage(dst));
         inventory.input(src);
         inventory.output(dst);
         inventory.sample(src);
@@ -538,6 +544,8 @@ struct Renderer::Impl {
       if(debugCaptureMaterials&&materialLive){
         if(!materialSaved||materialSaved->width!=width||materialSaved->height!=height)materialSaved=colorImage();
         auto src=image(materialLive),dst=image(materialSaved);
+        snapshot.samples.push_back(frameImage(src));
+        snapshot.writes.push_back(frameImage(dst));
         inventory.input(src);
         inventory.output(dst);
         inventory.sample(src);
@@ -547,6 +555,7 @@ struct Renderer::Impl {
              destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
       }
       [blit endEncoding];
+      liveFrame.seal(snapshot);
       bestWeight=pendingWeight;selectedColorSource=debugColorSource;selectedDepthSource=debugSource;selectedProjection=pendingProjection;selectedShift=pendingShift;debugValid=true;
       selectedWaterTrace=rtWaterOn&&waterTraceRequested.load()?waterTraceScene.copyDisplayFrame(frames,selectedColorSource,selectedDepthSource,selectedProjection.values):std::nullopt;
     }
@@ -770,6 +779,7 @@ struct Renderer::Impl {
       command.label = @"FlatOut 2 frame";
     }
   }
+#include "live_frame.inc"
 #include "scene_batches.inc"
 #include "scene_post.inc"
 #include "scene_smaa.inc"
@@ -784,6 +794,7 @@ struct Renderer::Impl {
   void endPass(bool resumeLayer=false) {
     if (encoder) {
       [encoder endEncoding];
+      sealGeometry();
       bindings={};
       if (hdrOutput && !resumeLayer) {resolveLayer();unifiedActive=false;}
       encoder = nil;
@@ -1232,6 +1243,8 @@ struct Renderer::Impl {
         p.stencilAttachment.storeAction = MTLStoreActionStore;
       }
     }
+    if (!presenting)
+      pendingGeometry=attachments(sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw",p);
     encoder = [command renderCommandEncoderWithDescriptor:p];
     inventory.render(sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw",p);
     passColor = color;
@@ -1438,6 +1451,7 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
       impl->inventory.declare("clear",{},{c,zTarget},{flags & 1 ? nil : c,loadDepth ? zTarget : nil});
     }
     auto e = [impl->command renderCommandEncoderWithDescriptor:p];
+    if (!impl->presenting) impl->liveFrame.seal(impl->attachments("clear",p));
     impl->inventory.render("clear",p);
     [e endEncoding];
   }
@@ -2572,12 +2586,26 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
   }
   std::shared_ptr<Image> view;
   std::optional<Draw> composite;
+  // Finish all prior producers before binding the presentation inputs.
+  impl->endPass();
   const bool cube=impl->prepareCube();
   auto finishScene=[&] {
     if (impl->unifiedActive) impl->endPass();
     impl->scenePost.reset();
   };
-  PresentationGraph::get(route,bool(capture),cube).run([&](Step step,const FramePlan::Pass& pass) {
+  auto bind=[&](FramePlan::Id slot,const FramePlan::Resource& resource)->FramePlan::Id {
+    switch (slot) {
+    case PresentationGraph::Base: return impl->frameImage(impl->image(base));
+    case PresentationGraph::Scene:
+      return impl->frameImage(impl->image(impl->lateSceneReady ? impl->lateScene : impl->debugScene));
+    case PresentationGraph::Depth: return impl->frameImage(impl->image(impl->debugDepth));
+    case PresentationGraph::CubeHistory: return impl->frameImage(impl->trackCube,resource.lifetime);
+    case PresentationGraph::CubeDepth: return impl->frameImage(impl->cubeDepth);
+    default: return 0; // Graph-local reflection and view intermediates.
+    }
+  };
+  impl->presenting=true;
+  impl->liveFrame.execute(PresentationGraph::get(route,bool(capture),cube),bind,[&](Step step,const FramePlan::Pass& pass) {
     auto selected=[&]() -> const std::shared_ptr<Image>& {
       return pass.reads.front().version.resource==PresentationGraph::View ? view : base;
     };
@@ -2613,6 +2641,7 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
       break;
     }
   });
+  impl->finishLiveFrame();
 }
 void Renderer::display(const std::shared_ptr<Image> &image) {
   impl->atmosphereDepth=nil;

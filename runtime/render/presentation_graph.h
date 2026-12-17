@@ -53,6 +53,8 @@ public:
         }();
         return variants[4*unsigned(route)+2*unsigned(capture)+unsigned(cube)];
     }
+    const FramePlan& description() const { return plan; }
+    Step step(FramePlan::Id id) const { return steps.at(id); }
     template<class Execute> void run(Execute&& execute) const {
         for (const auto& wave:schedule.waves)
             for (auto id:wave) execute(steps[id],plan.passes()[id]);

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_plans
+from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_live_graph, verify_plans
 
 
 class PassInventoryTest(unittest.TestCase):
@@ -136,6 +136,28 @@ class PassInventoryTest(unittest.TestCase):
         self.assertTrue(check_phase(scaled, 'fx'))
         self.assertFalse(check_phase(scaled, 'direct'))
         self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))
+
+    def test_live_graph(self):
+        actual = '[FO2 PASS INVENTORY] frame=3 race=1 count=3 sun|||1,|;hdr|1,||2,|;resolve|2,||3,|'
+        live = '[FO2 LIVE GRAPH] frame=3 race=1 nodes=5 edges=8 scene=1 overlay=1 shadows=1'
+        self.assertEqual(verify_live_graph([actual, live])['scene_frames'], 1)
+        menu = '[FO2 PASS INVENTORY] frame=3 race=0 count=2 clear|||1,|;draw||1,|1,|graph-overlay,'
+        with self.assertRaises(ValueError):
+            verify_live_graph([menu, live.replace('race=1', 'race=0').replace('overlay=1', 'overlay=0')])
+        pair = ('[FO2 PASS INVENTORY] frame=4 race=0 count=1 submit||||\n'
+                '[FO2 FRAME PLAN] frame=4 count=1 waves=0 edges=\n')
+        text = live + '\n' + pair
+        self.assertEqual(capture_lines(text, stopped=True), ([live], True))
+        self.assertFalse(capture_lines(text)[1])
+        self.assertFalse(capture_lines(pair, stopped=True)[1])
+        with self.assertRaises(ValueError):
+            capture_lines(text.replace('waves=0', 'waves=1'), stopped=True)
+        partial = menu + '\n[FO2 FRAME PLAN] frame=3\n[FO2 LIVE GRAPH] frame='
+        self.assertEqual(capture_lines(partial, stopped=True), ([], True))
+        for lines in ([actual], [live], [actual, live, live], [actual, live.replace('race=1', 'race=0')],
+                      [actual, live.replace('scene=1', 'scene=0')], [actual, live.replace('shadows=1', 'shadows=0')]):
+            with self.assertRaises(ValueError):
+                verify_live_graph(lines)
 
     def test_geometry_graph_coverage(self):
         def audit(event):
