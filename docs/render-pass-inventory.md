@@ -932,3 +932,35 @@ handled atmosphere in these runs. The separate path has CPU graph and
 synthetic inventory coverage. Metal, SSR, memory and sanitized frame
 graph checks passed. Of 167 tests, 166 passed and one lacked a real
 capture pair.
+
+## 17.20 Uploads, surface copies and readback
+
+FrameUploads tracks immutable buffers and page allocations in the live
+graph. Each checkout starts a new page lifetime. Slices first consumed
+together on a page share an upload node. A later bind inside an existing
+slice uses its original producer. Resident buffers from previous frames
+are imported. Geometry and sun encoders publish these dependencies before
+sealing. Motion and cube replay add their prepared inputs before scheduling
+the relevant graph segment. Cube dependencies conservatively include
+prepared candidates that may be culled during encoding.
+
+Texture uploads publish a single image version after all supplied mips
+and faces are copied. Views share their parent identity. A surface copy
+samples the source and loads the destination because the shader may
+update only a rectangle. Mid-frame submissions, waits and CPU readbacks
+are ordering boundaries. Presentation retains its existing capture and
+display steps. Inline shader constants and private ray tracing workspaces
+remain local to their encoders. CPU writes still execute immediately.
+The graph records their availability for subsequent reads.
+
+The macOS matrix, garage, Rocket cube and Impact TAA recorded 11,075
+frames including loading and menus. The last two used 1,024 FIFO entries.
+All seven runs passed without strict rejection reports. The audit counted
+173,362 buffer upload dependencies, including 23,587 replay dependencies,
+and 2,418 texture upload dependencies. These counts measure graph edges,
+not bytes or unique transfers. The traces contained no standalone surface
+copies or CPU readbacks outside presentation. A separate GPU fixture
+copied a 1x1 source rectangle into a 2x2 region of a 4x4 target, checked
+every channel, and verified upload, copy, wait and readback dependencies
+in standard and SSR modes. The sanitized frame graph and memory checks
+passed. Of 168 tests, 167 passed and one lacked a real capture pair.

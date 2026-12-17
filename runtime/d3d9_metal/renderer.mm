@@ -15,6 +15,7 @@
 #include "../render/shadow_graph.h"
 #include "../render/geometry_graph.h"
 #include "../render/live_frame_graph.h"
+#include "../render/frame_uploads.h"
 #include "../render/pass_declarations.h"
 #include "../render/frame_schedule.h"
 #include "../render/upload_page_ranges.h"
@@ -626,7 +627,7 @@ struct Renderer::Impl {
     const size_t bytes=size/SpriteQuad::inputBytes*sizeof(SpriteQuad);
     auto slice=allocateUniforms(bytes);
     SpriteQuad::pack(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,src,size);
-    inventory.copiedRange(slice.buffer,slice.offset,bytes);
+    copiedSlice(slice.buffer,slice.offset,bytes);
     lastQuad={source,source->version,start,end,slice};
     if (measureBuffers) {
         uploads.bytes+=bytes;
@@ -660,7 +661,7 @@ struct Renderer::Impl {
                                                options:MTLResourceStorageModeShared];
                 if (buffer) {
                     ++nativeCreates;
-                    inventory.copied(buffer);
+                    copiedBuffer(buffer);
                     nativeBytes+=length;
                     if (measureBuffers) {
                         ++uploads.creates;
@@ -691,7 +692,7 @@ struct Renderer::Impl {
   UniformSlice uniforms(const void *bytes, size_t size) {
     auto slice=allocateUniforms(size);
     std::memcpy(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,bytes,size);
-    inventory.copiedRange(slice.buffer,slice.offset,size);
+    copiedSlice(slice.buffer,slice.offset,size);
     return slice;
   }
   UniformSlice allocateUniforms(size_t size) {
@@ -723,6 +724,7 @@ struct Renderer::Impl {
         page->buffer.label = @"FlatOut 2 frame uploads";
         if (measureBuffers) ++uploads.pages;
       }
+      if (!presenting) frameUploads.checkout(bufferKey(page->buffer));
       if (inventory.enabled) inventory.checkout(page->buffer);
       page->used = 0;
       uniformPages.push_back(page);
@@ -820,6 +822,8 @@ struct Renderer::Impl {
     if (!command)
       return;
     endPass();
+    if (!presenting) liveFrame.seal({wait ? "wait" : "submit",
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit,true});
     id<MTLCommandBuffer> submitted = command;
     if (inventory.enabled) inventory.declare(wait ? "wait" : "submit",{},{},{},
         wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
@@ -903,7 +907,7 @@ struct Renderer::Impl {
       if (!p->value)
         throw error("Metal buffer allocation");
       if (measureBuffers) { ++uploads.creates;uploads.bytes+=b->bytes.size(); }
-      inventory.copied(p->value);
+      copiedBuffer(p->value);
       p->version = b->version;
     }
     return p->value;
@@ -963,6 +967,7 @@ struct Renderer::Impl {
       p->value = [device newTextureWithDescriptor:d];
       if (!p->value)
         throw error("Metal texture allocation");
+      bool uploaded=false;
       if (!image->depth)
         for (uint32_t face = 0; face < image->faces; ++face)
           for (uint32_t mip = 0; mip < image->levels; ++mip) {
@@ -973,6 +978,7 @@ struct Renderer::Impl {
               const auto& blocks=image->blocks->at(i);
               const size_t pitch=((w+3)/4)*(image->blockFormat==Image::Blocks::BC1 ? 8 : 16);
               if (blocks.size()!=pitch*((h+3)/4)) throw error("Bad compressed mip size");
+              uploaded=true;
               [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip
                             withBytes:blocks.data() bytesPerRow:pitch];
               if (std::getenv("FO2_CONTENT_TRACE"))
@@ -980,14 +986,19 @@ struct Renderer::Impl {
                              image->blockFormat==Image::Blocks::ASTC4x4 ? "ASTC" : "BC",
                              unsigned(d.pixelFormat),mip,blocks.size());
             } else if (i < image->rgba.size() &&
-                image->rgba[i].size() >= size_t(w) * h * 4)
+                image->rgba[i].size() >= size_t(w) * h * 4) {
+              uploaded=true;
               [p->value replaceRegion:MTLRegionMake2D(0, 0, w, h)
                           mipmapLevel:mip
                                 slice:face
                             withBytes:image->rgba[i].data()
                           bytesPerRow:w * 4
                         bytesPerImage:w * h * 4];
+            }
           }
+      if (uploaded && !presenting)
+        liveFrame.seal({"texture-upload",FramePlan::Operation::Upload,false,{},{},
+                        {frameImage(p->value,FramePlan::Lifetime::Transient)}});
       p->srgb = nil;
       p->version = image->version;
     }
@@ -1281,6 +1292,12 @@ struct Renderer::Impl {
       blitPipelines[key] = pipeline;
     }
     auto encoder = pass(target, nil, false, nil, clearOutside);
+    if (!presenting) {
+      pendingGeometry.name="surface-copy";
+      // A filtered or partial rectangle is a render pass and preserves the target.
+      sampleGeometry(source);
+      inventory.tag("graph-copy");
+    }
     inventory.tag("blit");
     inventory.input(source);
     inventory.sample(source);
@@ -1295,7 +1312,7 @@ struct Renderer::Impl {
       uv[3] = float(sr[3]) / source.height;
     }
     auto uvSlice = uniforms(uv, sizeof(uv));
-    inventory.bind(uvSlice.buffer,uvSlice.offset,"constant");
+    bindBuffer(uvSlice.buffer,uvSlice.offset,"constant");
     [encoder setFragmentBuffer:uvSlice.buffer offset:uvSlice.offset atIndex:0];
     Sampler sm;
     sm.address[0] = sm.address[1] = AddressMode::ClampToEdge;
@@ -1629,7 +1646,7 @@ void Renderer::draw(const Draw &input) {
       if (bytes.empty())
         return;
       auto slice = impl->uniforms(bytes.data(), bytes.size());
-      impl->inventory.bind(slice.buffer,slice.offset,"constant");
+      impl->bindBuffer(slice.buffer,slice.offset,"constant");
       if (vertex) {
         [e setVertexBuffer:slice.buffer offset:slice.offset atIndex:0];
         if (body) [e setFragmentBuffer:slice.buffer offset:slice.offset atIndex:29];
@@ -1642,7 +1659,7 @@ void Renderer::draw(const Draw &input) {
     bindConstants(d.vsConstants, true);
     bindConstants(d.psConstants, false);
     auto effects = impl->uniforms(effectValues, sizeof(d.effects));
-    impl->inventory.bind(effects.buffer,effects.offset,"constant");
+    impl->bindBuffer(effects.buffer,effects.offset,"constant");
     [e setVertexBuffer:effects.buffer offset:effects.offset atIndex:30];
     [e setFragmentBuffer:effects.buffer offset:effects.offset atIndex:30];
     uint32_t streams = 0;
@@ -1654,7 +1671,7 @@ void Renderer::draw(const Draw &input) {
       if (streams & (1u << i)) {
         const auto& source=d.streams[i];
         if (quad.buffer) {
-          impl->inventory.bind(quad.buffer,quad.offset,"vertex");
+          impl->bindBuffer(quad.buffer,quad.offset,"vertex");
           [e setVertexBuffer:quad.buffer offset:quad.offset atIndex:1];
           baseVertex=0;
         } else if (source->transient || (impl->streamGeometry && source->streamed)) {
@@ -1671,11 +1688,11 @@ void Renderer::draw(const Draw &input) {
             else vertexStart=0;
           }
           auto slice=impl->stream(source,source->version,source->bytes,start,end-start,false,d.streamKind);
-          impl->inventory.bind(slice.buffer,slice.offset+binding,"vertex");
+          impl->bindBuffer(slice.buffer,slice.offset+binding,"vertex");
           [e setVertexBuffer:slice.buffer offset:slice.offset+binding atIndex:i+1];
         } else {
           auto buffer=impl->buffer(d.streams[i]);
-          impl->inventory.bind(buffer,d.offsets[i],"vertex");
+          impl->bindBuffer(buffer,d.offsets[i],"vertex");
           [e setVertexBuffer:buffer offset:d.offsets[i] atIndex:i + 1];
         }
       }
@@ -1689,7 +1706,6 @@ void Renderer::draw(const Draw &input) {
             if (hd) texture=hd;
         }
         auto bound=impl->formatImage(texture,bool(d.textureSrgbMask & (1u << i)));
-        if ((d.scheduledEffect || d.scheduledFrontend) && !impl->presenting) impl->sampleEffect(bound);
         impl->setTexture(i,bound);
         impl->setSampler(i,impl->sampler(d.samplers[i]));
       }
@@ -1714,7 +1730,7 @@ void Renderer::draw(const Draw &input) {
       auto slice=impl->streamGeometry && (source->streamed || source->transient)
           ? impl->stream(source,source->version,source->bytes,offset,size_t(d.count)*d.indexSize,false,d.streamKind,true)
           : Impl::UniformSlice{impl->buffer(source),offset};
-      impl->inventory.bind(slice.buffer,slice.offset,"index",size_t(d.count)*d.indexSize);
+      impl->bindBuffer(slice.buffer,slice.offset,"index",size_t(d.count)*d.indexSize);
       [e drawIndexedPrimitives:primitive
                     indexCount:d.count
                      indexType:d.indexSize == 4 ? MTLIndexTypeUInt32
@@ -2056,6 +2072,39 @@ void Renderer::copy(const std::shared_ptr<Image> &from,
     impl->blit(impl->image(from), impl->image(to), sr, dr, linear);
   }
 }
+void Renderer::checkTransfers() {
+  auto src=std::make_shared<Image>(),dst=std::make_shared<Image>();
+  src->width=src->height=dst->width=dst->height=4;
+  src->rgba={Bytes(64,0)};
+  dst->rgba={Bytes(64,37)};
+  std::fill_n(src->rgba[0].begin()+4,4,211);
+  uint32_t from[]={1,0,1,1},to[]={1,1,2,2};
+  copy(src,dst,from,to,false);
+  auto pixels=read(dst);
+  for (unsigned y=0;y<4;++y) for (unsigned x=0;x<4;++x) {
+      auto expected=(x==1 || x==2) && (y==1 || y==2) ? 211 : 37;
+      for (unsigned c=0;c<4;++c)
+          if (pixels[4*(y*4+x)+c]!=expected) throw error("Partial surface copy");
+  }
+  impl->liveFrame.verify();
+  const auto& plan=impl->liveFrame.description();
+  unsigned images=0,buffers=0,result=0;
+  for (const auto& edge:plan.edges()) {
+      if (edge.hazard!=FramePlan::Hazard::RAW || edge.source==FramePlan::external) continue;
+      const auto& producer=plan.passes()[edge.source];
+      const auto& consumer=plan.passes()[edge.destination];
+      if (consumer.name=="surface-copy") {
+          images+=producer.name=="texture-upload";
+          buffers+=producer.name=="cpu-upload";
+      }
+      if (producer.name=="surface-copy" && consumer.operation==FramePlan::Operation::Readback) ++result;
+  }
+  const auto& passes=plan.passes();
+  if (images!=2 || buffers!=1 || result!=1 || passes.size()<2 ||
+      passes[passes.size()-2].operation!=FramePlan::Operation::Wait)
+      throw error("Missing partial copy dependencies");
+  std::puts("[Metal check] Partial surface copy, preserved target and synchronized readback passed");
+}
 void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_ptr<Image>& dst) {
   @autoreleasepool {
     auto input=impl->image(src),output=impl->image(dst);
@@ -2151,6 +2200,10 @@ Bytes Renderer::read(const std::shared_ptr<Image> &image) {
     Bytes data(size_t(image->width) * image->height * 4);
     if (impl->inventory.enabled) impl->inventory.declare("readback",{texture},{},{},FramePlan::Operation::Readback);
     impl->inventory.transfer("readback",texture,nil,FramePlan::Operation::Readback);
+    if (!impl->presenting) {
+      impl->liveFrame.seal({"readback",FramePlan::Operation::Readback,true,{impl->frameImage(texture)}});
+      impl->inventory.tag("graph-readback");
+    }
     [texture getBytes:data.data()
           bytesPerRow:image->width * 4
            fromRegion:MTLRegionMake2D(0, 0, image->width, image->height)
@@ -2707,6 +2760,14 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
     default: return 0; // Graph-local reflection and view intermediates.
     }
   };
+  std::vector<FramePlan::Id> cubeInputs;
+  if (cube) {
+    impl->replayInputs(impl->cubeDraws,cubeInputs);
+    for (const auto& draw:impl->cubeDraws) {
+      if (draw.base) cubeInputs.push_back(impl->frameImage(draw.base));
+      if (draw.detail) cubeInputs.push_back(impl->frameImage(draw.detail));
+    }
+  }
   impl->presenting=true;
   impl->liveFrame.execute(PresentationGraph::get(route,bool(capture),cube,layer),bind,[&](Step step,const FramePlan::Pass& pass) {
     auto selected=[&]() -> const std::shared_ptr<Image>& {
@@ -2743,6 +2804,8 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
       display(selected());
       break;
     }
+  },[&](Step step,auto& inputs) {
+    if (step==Step::CubeFace) inputs.insert(inputs.end(),cubeInputs.begin(),cubeInputs.end());
   });
   impl->finishLiveFrame();
 }

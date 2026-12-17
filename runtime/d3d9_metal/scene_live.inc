@@ -393,7 +393,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
       if (!entry.data || entry.owner.expired() || entry.revision!=source->revision) {
         entry.data=[impl->device newBufferWithBytes:bytes.data() length:bytes.size()
                                            options:MTLResourceStorageModeShared];
-        impl->inventory.copied(entry.data);
+        impl->copiedBuffer(entry.data);
         entry.owner=source;
         entry.revision=source->revision;
         ++impl->nativeCreates;
@@ -454,7 +454,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
                           // even if the cache evicts this entry before completion.
                           *slot=[impl->device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
                           if (*slot) {
-                              impl->inventory.copied(*slot);
+                              impl->copiedBuffer(*slot);
                               ++impl->nativeCreates;
                               if (impl->measureBuffers) ++impl->uploads.creates;
                           }

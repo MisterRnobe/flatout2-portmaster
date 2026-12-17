@@ -357,7 +357,8 @@ def verify_geometry_windows(lines):
 def verify_live_graph(lines):
     """Match issued graph summaries with the independent encoder trace."""
     pattern = re.compile(r'\[FO2 LIVE GRAPH\] frame=(\d+) race=([01]) nodes=(\d+) edges=(\d+) '
-                         r'scene=(\d+) overlay=(\d+) shadows=(\d+)(?: transfers=(\d+))?')
+                         r'scene=(\d+) overlay=(\d+) shadows=(\d+)(?: transfers=(\d+))?'
+                         r'(?: buffers=(\d+) textures=(\d+) copies=(\d+) reads=(\d+) replay=(\d+))?\s*$')
     expected = {}
     totals = Counter()
     for line in lines:
@@ -369,18 +370,28 @@ def verify_live_graph(lines):
                 raise ValueError(f'Duplicate inventory at frame {frame}')
             overlay_load = any('graph-overlay' in e.tags and e.loads for e in events)
             expected[frame] = (phase == 'race', any((name, 'resolve') in links for name in ('hdr', 'water-depth')),
-                               any(('sun', name) in links for name in ('hdr', 'water-depth')), overlay_load)
+                               any(('sun', name) in links for name in ('hdr', 'water-depth')), overlay_load,
+                               sum('graph-copy' in e.tags for e in events),
+                               sum('graph-readback' in e.tags for e in events),
+                               sum(len(ids) for e in events if e.name in ('hdr', 'water-depth', 'sun')
+                                   for _, ids in e.pages.values()))
         if '[FO2 LIVE GRAPH]' not in line:
             continue
         match = pattern.search(line)
         if not match:
             raise ValueError('Malformed live frame graph')
-        frame, race, nodes, edges, scene, overlay, shadows, transfers = map(int, match.groups("0"))
+        (frame, race, nodes, edges, scene, overlay, shadows, transfers,
+         buffers, textures, copies, reads, replay) = map(int, match.groups("0"))
         required = expected.pop(frame, None)
         if not required or race != required[0] or nodes < 2 or not edges:
             raise ValueError(f'Unexpected live graph at frame {frame}')
         if (required[1] and not scene) or (required[2] and not shadows) or (required[3] and not overlay):
             raise ValueError(f'Missing scene dependencies at frame {frame}')
+        # Older captures lack transfer counters. New captures must represent
+        # at least the page reads seen by the independent Metal inventory.
+        if (copies, reads) != required[4:6] or (match.group(9) is not None and buffers < required[6]):
+            raise ValueError(f'Missing transfer dependencies at frame {frame}')
+        totals.update(buffer_edges=buffers, texture_edges=textures, copies=copies, readbacks=reads, replay_edges=replay)
         totals.update(frames=1, nodes=nodes, edges=edges, scene_frames=bool(scene),
                       overlay_frames=bool(overlay), shadow_frames=bool(shadows),
                       storage_transfers=transfers, shared_frames=bool(transfers))

@@ -38,6 +38,9 @@ public:
     Id image(FramePlan::Lifetime life=FramePlan::Lifetime::Imported) {
         return plan.resource(FramePlan::Kind::Image,life);
     }
+    Id buffer(FramePlan::Lifetime life=FramePlan::Lifetime::Imported) {
+        return plan.resource(FramePlan::Kind::Buffer,life);
+    }
     Id sharedImage(uintptr_t key) {
         if (!key) throw std::invalid_argument("Missing frame storage");
         size_t index=0;
@@ -60,6 +63,12 @@ public:
 
     template<class Segment,class Bind,class Encode>
     void execute(const Segment& segment,Bind&& bind,Encode&& encode) {
+        execute(segment,bind,encode,[](auto,auto&){});
+    }
+
+    // Dynamic replay streams are known only after geometry preparation.
+    template<class Segment,class Bind,class Encode,class Inputs>
+    void execute(const Segment& segment,Bind&& bind,Encode&& encode,Inputs&& inputs) {
         const auto& local=segment.description();
         const auto first=Id(plan.passes().size());
         std::vector<Id> slots(local.resources().size()+1);
@@ -91,6 +100,7 @@ public:
                 if (read.loaded) desc.loads.push_back(id);
             }
             for (auto write:pass.writes) desc.writes.push_back(resolve(write.resource));
+            inputs(segment.step(index),desc.samples);
             desc.after=std::move(after[index++]);
             plan.append(desc);
         }

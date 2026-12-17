@@ -49,6 +49,7 @@ void setDepth(id<MTLDepthStencilState> depth) {
 void setTexture(unsigned slot,id<MTLTexture> texture) {
     inventory.input(texture);
     if (changeBinding(bindings.textures[slot],texture)) {
+        if (!presenting) sampleGeometry(texture);
         inventory.sample(texture);
         [encoder setFragmentTexture:texture atIndex:slot];
     }
@@ -67,8 +68,8 @@ template<class Params,class Pair>
 void drawBatch(id<MTLRenderCommandEncoder> e,const Pair& buffers,const InstanceGeometry& key,
                InstanceBatch<Params>& batch,bool shadow) {
     const auto count=batch.finish();
-    inventory.bind(buffers.vb.buffer,buffers.vb.offset,"vertex");
-    inventory.bind(buffers.ib.buffer,buffers.ib.offset,"index",size_t(key.count)*2);
+    bindBuffer(buffers.vb.buffer,buffers.vb.offset,"vertex");
+    bindBuffer(buffers.ib.buffer,buffers.ib.offset,"index",size_t(key.count)*2);
     [e setVertexBuffer:buffers.vb.buffer offset:buffers.vb.offset atIndex:0];
     inventory.constants();
     [e setVertexBytes:batch.data length:sizeof(Params)*count atIndex:1];

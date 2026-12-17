@@ -209,6 +209,7 @@ public:
   void resize(uint32_t, uint32_t);
   void overlay(const std::shared_ptr<Image> &, const char *);
   void checkSceneMotion();
+  void checkTransfers();
   void checkSceneAA(const std::shared_ptr<Image>&,const std::shared_ptr<Image>&);
   void validateShader(const std::shared_ptr<Shader> &);
   void draw(const Draw &);

@@ -69,6 +69,7 @@ auto refreshSun=[&]()->bool {
             return false;
         }
         shadowEncoder.label=@"Native sun shadows";
+        impl->pendingGeometry={"sun",FramePlan::Operation::Render,false,{},{},{impl->frameImage(impl->sunMap)}};
         impl->inventory.render("sun",pass);
         [shadowEncoder setRenderPipelineState:impl->sunPipeline];
         [shadowEncoder setDepthStencilState:impl->nativeDepth];
@@ -120,7 +121,10 @@ auto refreshSun=[&]()->bool {
                     [shadowEncoder setRenderPipelineState:(leaf ? impl->leafPipeline : impl->sunPipeline)];
                     if (leaf) impl->inventory.input(alphaMaps[leaf-1]);
                     if (leaf) [shadowEncoder setFragmentTexture:alphaMaps[leaf-1] atIndex:0];
-                    if (leaf) impl->inventory.sample(alphaMaps[leaf-1]);
+                    if (leaf) {
+                        impl->sampleGeometry(alphaMaps[leaf-1]);
+                        impl->inventory.sample(alphaMaps[leaf-1]);
+                    }
                     current=int(leaf);
                 }
                 auto& item=packet.shadow->items[i];
@@ -133,7 +137,8 @@ auto refreshSun=[&]()->bool {
             }
         }
         [shadowEncoder endEncoding];
-        impl->liveFrame.seal({"sun",FramePlan::Operation::Render,false,{},{},{impl->frameImage(impl->sunMap)}});
+        impl->frameUploads.publish(impl->liveFrame,impl->pendingGeometry.samples);
+        impl->liveFrame.seal(impl->pendingGeometry);
         if (impl->inventory.enabled) impl->inventory.composition("graph-sun",{},impl->sunMap);
         return true;
     };

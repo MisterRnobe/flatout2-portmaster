@@ -205,6 +205,21 @@ class PassInventoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_geometry_windows([frame])
 
+    def test_live_transfers(self):
+        actual = ('[FO2 PASS INVENTORY] frame=3 race=0 count=2 '
+                  'draw|1,|2,|2,|graph-copy,blit,;readback|2,|||graph-readback,')
+        live = ('[FO2 LIVE GRAPH] frame=3 race=0 nodes=6 edges=7 scene=0 overlay=0 shadows=0 '
+                'transfers=0 buffers=3 textures=1 copies=1 reads=1 replay=0')
+        stats = verify_live_graph([actual, live])
+        self.assertEqual((stats['copies'], stats['readbacks'], stats['texture_edges']), (1, 1, 1))
+        pages = ('[FO2 PASS INVENTORY] frame=3 race=0 count=2 '
+                 'cpu-upload|||3,4,|;hdr||||vertex,|3,4,|W1:3,W2:4,')
+        with self.assertRaises(ValueError):
+            verify_live_graph([pages, live.replace('copies=1 reads=1', 'copies=0 reads=0').replace('buffers=3', 'buffers=1')])
+        for field in ('copies', 'reads'):
+            with self.assertRaises(ValueError):
+                verify_live_graph([actual, live.replace(field+'=1', field+'=0')])
+
     def test_live_graph(self):
         actual = '[FO2 PASS INVENTORY] frame=3 race=1 count=3 sun|||1,|;hdr|1,||2,|;resolve|2,||3,|'
         live = '[FO2 LIVE GRAPH] frame=3 race=1 nodes=5 edges=8 scene=1 overlay=1 shadows=1'

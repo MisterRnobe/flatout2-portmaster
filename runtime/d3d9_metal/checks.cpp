@@ -1580,6 +1580,7 @@ int checkMetalRenderer() {
   checkOpaqueOrder(renderer);
   checkVehicleParts(renderer);
   Renderer().checkSceneMotion();
+  Renderer().checkTransfers();
   // SSR appends the material attachment to the same pool fragment used in Stunt.
   const std::string poolSource=
 #include "scene_pool_msl.inc"

@@ -154,6 +154,12 @@ void resolveLayer() {
         ++passes;
         ++hdrResolves;
     };
+    std::vector<FramePlan::Id> motionInputs;
+    if (motion==PostGraph::Velocity::Objects) {
+        for (const auto& draw:moving)
+            if (draw.old.buffer) frameUploads.bind(liveFrame,bufferKey(draw.old.buffer),draw.old.offset);
+        replayInputs(moving,motionInputs);
+    }
     liveFrame.execute(graph,[&](FramePlan::Id slot,const FramePlan::Resource& resource) {
         return frameImage(slots.at(slot),resource.lifetime);
     },[&](P step,const FramePlan::Pass& pass) {
@@ -183,6 +189,8 @@ void resolveLayer() {
         case P::Restore: restoreFX(); break;
         }
         if (inventory.enabled) inventory.verifyPost(pass,slots);
+    },[&](P step,auto& inputs) {
+        if (step==P::ObjectMotion) inputs.insert(inputs.end(),motionInputs.begin(),motionInputs.end());
     });
     jitterX=jitterY=0;
     hdrOutput=nil;

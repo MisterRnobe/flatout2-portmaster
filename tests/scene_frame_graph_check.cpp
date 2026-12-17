@@ -1,4 +1,5 @@
 #include "../runtime/render/live_frame_graph.h"
+#include "../runtime/render/frame_uploads.h"
 #include "../runtime/render/effect_graph.h"
 #include "../runtime/render/geometry_graph.h"
 #include "../runtime/render/shadow_graph.h"
@@ -274,7 +275,57 @@ static void checkPlacement() {
     catch (const std::invalid_argument&) {}
 }
 
+static void checkUploads() {
+    using namespace fo2render;
+    using Op=FramePlan::Operation;
+    LiveFrameGraph graph;
+    FrameUploads uploads;
+    uploads.checkout(1);
+    uploads.append(1,0,64,512);
+    uploads.append(1,256,64,512);
+    const auto first=uploads.bind(graph,1,16,48);
+    assert(first==uploads.bind(graph,1,0));
+    try { uploads.bind(graph,1,63,2); assert(false); }
+    catch (const std::out_of_range&) {}
+    uploads.copied(2);
+    const auto resident=uploads.bind(graph,2,0);
+    const auto imported=uploads.bind(graph,3,0);
+    FramePlan::Description draw{"draw"};
+    uploads.publish(graph,draw.samples);
+    assert(draw.samples.size()==3);
+    graph.seal(draw);
+    assert(graph.description().passes()[0].writes.size()==2);
+    assert(graph.description().resources()[imported-1].lifetime==FramePlan::Lifetime::Imported);
+
+    const auto second=uploads.bind(graph,1,256,64);
+    assert(second!=first && first==uploads.bind(graph,1,12));
+    assert(resident==uploads.bind(graph,2,4));
+    FramePlan::Description replay{"replay"};
+    uploads.publish(graph,replay.samples);
+    graph.seal(replay);
+    assert(graph.description().passes()[2].writes.size()==1);
+    graph.seal({"wait",Op::Wait});
+    uploads.checkout(1);
+    uploads.append(1,0,32,512);
+    assert(first!=uploads.bind(graph,1,0));
+    uploads.copied(2);
+    assert(resident!=uploads.bind(graph,2,0));
+    FramePlan::Description next{"next"};
+    uploads.publish(graph,next.samples);
+    graph.seal(next);
+
+    auto texture=graph.image(FramePlan::Lifetime::Transient),target=graph.image();
+    graph.seal({"texture-upload",Op::Upload,false,{},{},{texture}});
+    graph.seal({"surface-copy",Op::Render,false,{texture},{target},{target}});
+    graph.seal({"readback",Op::Readback,false,{target}});
+    graph.verify();
+    const auto& passes=graph.description().passes();
+    assert(passes.back().sideEffect && passes.back().reads.front().version.number==1);
+    assert(passes[passes.size()-2].reads.front().version.number==1);
+}
+
 int main() {
+    checkUploads();
     checkFrameStorage();
     checkEffects();
     checkPlacement();
