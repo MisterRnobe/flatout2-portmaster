@@ -2843,6 +2843,30 @@ extern "C" uint64_t fo2_setup_call(uint32_t table,uint32_t method,uint32_t stack
 
 uint32_t fo2SurfaceWords(uint32_t handle,uint32_t table,uint32_t method);
 uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args);
+#if defined(__APPLE__) && defined(FO2_METAL)
+extern "C" int fo2_locate_upload(uint32_t table,uint32_t stack,uint32_t words,uint32_t* local) {
+    // The comparison mode calls the original import with a real surface.
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled() || std::getenv("FO2_VERIFY_PACKED_SURFACES") ||
+        (words!=3 && words!=4)) return 0;
+    const auto texture=read32(stack);
+    if (!texture || fo2SurfaceWords(texture,table,18)!=words) return 0;
+    const auto output=read32(stack+4*(words-1));
+    UploadMip mip{texture,words==4 ? read32(stack+4) : 0,read32(stack+4*(words-2))};
+    if (!output || !fo2CanUploadMip(mip)) return 0;
+    // The address is a private stack slot. The subsequent conversion uses
+    // the local subresource instead of publishing a surface into that slot.
+    write32(output,0);
+    local[0]=texture;local[1]=mip.face;local[2]=mip.level;
+    return 1;
+}
+extern "C" uint32_t fo2_upload_mip(uint32_t stack,const uint32_t* local) {
+    std::vector<uint32_t> args(10);
+    std::memcpy(args.data(),ptr(stack,40),40);
+    qpcStreak=0;
+    return convertGameSurface(args,{local[0],local[1],local[2]});
+}
+#endif
+
 extern "C" uint64_t fo2_surface_call(uint32_t table,uint32_t method,uint32_t stack) {
     if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
     uint32_t args[12]{};

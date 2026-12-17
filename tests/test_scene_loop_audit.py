@@ -19,6 +19,20 @@ class LoopAuditTest(unittest.TestCase):
         self.assertIsNone(native_storage(row.replace('surfaces=23', 'surfaces=0')))
         self.assertIsNone(native_storage(row.replace('legacy=0', '')))
 
+    def test_direct_surface_activity(self):
+        from check_native_races import check_direct_uploads
+        row = ('[FO2 STORAGE] textures=72 cubes=3 surfaces=0 layouts=44 geometry=6 legacy=0\n'
+               '[FO2 SURFACES] levels=0 targets=0 targetPairs=120 mipTargets=960 cubeTargets=0\n')
+        storage = native_storage(row)
+        self.assertIsNotNone(storage)
+        for key in ('targetPairs=120', 'mipTargets=960', 'surfaces=0'):
+            self.assertIsNone(native_storage(row.replace(key, key.split('=')[0]+'=0' if key!='surfaces=0' else '')))
+        trace = row + '[FO2 D3DX] native src=15 pitch=512 filter=5 dst=15 128x128 upload=mip\n'
+        self.assertTrue(check_direct_uploads(trace, storage))
+        self.assertFalse(check_direct_uploads(row, storage))
+        self.assertFalse(check_direct_uploads(trace, dict(storage, surfaces=1)))
+        self.assertFalse(check_direct_uploads(trace+trace.replace('upload=mip', 'upload=surface'), storage))
+
     def test_extra_projection_is_counted(self):
         log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1000
 [FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=6 result=queued count=960

@@ -119,7 +119,14 @@ def native_storage(text):
     if any(row.get('legacy') != 0 for row in snapshots):
         return None
     final = snapshots[-1]
-    if not all(final.get(k, 0) > 0 for k in ('textures', 'cubes', 'surfaces', 'layouts', 'geometry')):
+    if not all(final.get(k, 0) > 0 for k in ('textures', 'cubes', 'layouts', 'geometry')):
+        return None
+    # Older captures published handles for all surfaces. With direct uploads
+    # require evidence that attachment and texture work actually occurred.
+    if 'surfaces' not in final:
+        return None
+    if not final['surfaces'] and not re.search(
+            r'\[FO2 SURFACES\].*?\btargetPairs=[1-9]\d* .*?\bmipTargets=[1-9]', text):
         return None
     return final
 

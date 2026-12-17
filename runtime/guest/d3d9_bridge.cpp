@@ -992,9 +992,19 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         auto& image=objects.at(parent);
         std::weak_ptr<void> owner=image.owner;
         const uint32_t face=cube ? 5 : 0;
+        const UploadMip mip{parent,face,1};
+        const auto serial=nextObjectSerial;
+        auto info=guestSurfaceInfo(0,mip);
+        std::vector<uint8_t> pixels(4*4*4,0x71),readback(pixels.size());
+        if (!fo2CanUploadMip(mip) || fo2CanUploadMip({parent,face,2}) ||
+            fo2CanUploadMip({parent,face+1,1}) || info.width!=4 || info.height!=4 ||
+            !transferPackedSurface(0,mip,info,pixels,true) ||
+            !transferPackedSurface(0,mip,info,readback,false) || pixels!=readback ||
+            image.children || serial!=nextObjectSerial)
+            throw std::runtime_error("Direct texture upload lost face, level or pixels");
         const uint32_t args[]={parent,cube ? face : 1,cube ? 1 : out,out};
         auto query=[&] { return querySurfaceObject(cube ? 4 : 3,18,image,args); };
-        if (image.native || !image.texture || owner.expired() || query())
+        if (image.native || !image.texture || owner.expired() || query() || fo2CanUploadMip(mip))
             throw std::runtime_error("Native image view creation failed");
         const auto child=guest[out/4];
         auto& view=objects.at(child);
@@ -1062,7 +1072,10 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         }
         consume();
         const auto published=nextObjectSerial;
-        if (!rt::saveTargets()) throw std::runtime_error("Missing native attachments");
+        rt::resetBindings();
+        if (!rt::saveTargets() || rt::savedTargets.color.get()!=colorStorage ||
+            rt::savedTargets.depth.get()!=depthStorage || nextObjectSerial!=published)
+            throw std::runtime_error("Initial attachment snapshot created handles or lost targets");
         call(2,39,handle,0);
         if (rt::restoreTargets()!=2 || rt::restoreTargets()!=0)
             throw std::runtime_error("Native attachments were not consumed once");
@@ -1425,45 +1438,6 @@ int fo2CheckMetalBridgeResetCPU(){
 #endif
 
 
-#if defined(FO2_METAL) && defined(__APPLE__)
-static CompressedView startupSurfaceView(uint32_t address) {
-    auto object = objects.find(address);
-    if (object == objects.end() || object->second.kind != Kind::Surface ||
-        !object->second.parent || resourceLocks.count(lockKey(address, 0))) return {};
-    auto view = object->second.compressed;
-    if (!view.texture || view.level != 0 || view.face != 0 || view.texture->faces != 1 ||
-        view.texture->width != view.texture->height ||
-        (view.texture->width != 1024 && view.texture->width != 2048)) return {};
-    return view;
-}
-bool transferStartupSurface(uint32_t address, uint32_t format, std::vector<uint8_t>& bytes, bool upload) {
-    bool success = false;
-    rt::runOnRenderThread([&]{
-        std::lock_guard<std::recursive_mutex> guard(objectsMutex);
-        auto view = startupSurfaceView(address);
-        if (!view.texture || view.texture->format != format) return;
-        auto& blocks = view.texture->bytes(0, 0);
-        if (bytes.size()!=blocks.size()) return;
-        if (!upload) {
-            std::memcpy(bytes.data(), blocks.data(), blocks.size());
-            success = true;
-            return;
-        }
-        // Use the ordinary compressed LockRect/UnlockRect path to update both
-        // the guest-visible DXT blocks and the decoded Metal texture.
-        const uint32_t output = allocateGuest(8);
-        if (!output) return;
-        const HRESULT result = lockSurface(address, output, nullptr, D3DLOCK_DISCARD);
-        freeGuest(output);
-        if (FAILED(result)) return;
-        auto& lock = resourceLocks.at(lockKey(address, 0));
-        std::memcpy(pointer(lock.guest), bytes.data(), blocks.size());
-        success = SUCCEEDED(finishPixels(address,0));
-    });
-    return success;
-}
-#endif
-
 bool tryQueueGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* argumentCount,uint32_t* result){
 #if defined(NFS_R36S)
     if(!rt::enabled)return false;
@@ -1552,12 +1526,29 @@ template<class Work> static uint32_t orderedResource(Work work) {
     return status;
 }
 
-fo2guest::SurfaceInfo guestSurfaceInfo(uint32_t handle) {
+static fo2render::PixelTarget uploadTarget(const Object& object,UploadMip mip) {
+    if (!mip.texture) return object.kind==Kind::Surface ? object.pixels : fo2render::PixelTarget{};
+    if (!object.texture) return {};
+    return {object.pixels.storage,mip.face,mip.level};
+}
+
+bool fo2CanUploadMip(UploadMip mip) {
+    auto* entry=rt::cachedObject(mip.texture);
+    if (!entry || !entry->texture || entry->children || mip.face>=6 || mip.level>=32 ||
+        rt::texLocks.count(lockKey(mip.texture,mip.level))) return false;
+    auto image=backendImage(entry->texture);
+    if (!image || mip.face>=image->faces || mip.level>=image->levels || image->depth) return false;
+    return true;
+}
+
+fo2guest::SurfaceInfo guestSurfaceInfo(uint32_t handle,UploadMip mip) {
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
+    if (mip.texture) handle=mip.texture;
     auto it=objects.find(handle);
-    if (it==objects.end() || it->second.kind!=Kind::Surface) return {};
+    if (it==objects.end()) return {};
     D3DSURFACE_DESC desc{};
-    if (FAILED(backendDescribe(it->second.pixels,&desc))) return {};
+    auto target=uploadTarget(it->second,mip);
+    if (!target.storage || FAILED(backendDescribe(target,&desc))) return {};
     describeOriginal(handle,&desc);
     return {desc.Width,desc.Height,uint32_t(desc.Format)};
 }
@@ -1571,13 +1562,41 @@ static bool prepareSurfaceWrite(uint32_t handle) {
     return true;
 }
 
-bool transferPackedSurface(uint32_t handle,fo2guest::SurfaceInfo dst,std::vector<uint8_t>& bytes,bool upload) {
-    if (!dst.height || bytes.empty() || (upload && !prepareSurfaceWrite(handle))) return false;
+#ifdef __APPLE__
+bool uploadStartupBlocks(uint32_t surface,UploadMip mip,uint32_t format,const std::vector<uint8_t>& bytes) {
+    const auto handle=mip.texture ? mip.texture : surface;
+    if (mip.face || mip.level || (!mip.texture && !prepareSurfaceWrite(surface))) return false;
     return orderedResource([&]() -> uint32_t {
-        const auto info=guestSurfaceInfo(handle);
+        auto it=objects.find(handle);
+        if (it==objects.end() || resourceLocks.count(lockKey(handle,0))) return 0;
+        const auto& entry=it->second;
+        if (mip.texture ? entry.kind!=Kind::Texture : entry.kind!=Kind::Surface || !entry.parent) return 0;
+        const auto& view=entry.compressed;
+        auto& texture=view.texture;
+        if (!texture || texture->format!=format || view.face || view.level || texture->faces!=1 ||
+            texture->width!=texture->height || (texture->width!=1024 && texture->width!=2048)) return 0;
+        auto& raw=texture->bytes(0,0);
+        if (bytes.size()!=raw.size()) return 0;
+        // The texture stores RGBA for rendering and the original blocks for
+        // guest locks. Only commit the block shadow after a successful upload.
+        auto decoded=texturePixels(texture->mode(),texture->width,texture->height,bytes.data(),bytes.size());
+        const uint32_t pitch=texture->width*4;
+        if (!entry.pixels.upload({decoded.data(),decoded.size(),pitch,texture->height,pitch})) return 0;
+        std::copy(bytes.begin(),bytes.end(),raw.begin());
+        return 1;
+    })!=0;
+}
+#endif
+
+bool transferPackedSurface(uint32_t handle,UploadMip mip,fo2guest::SurfaceInfo dst,std::vector<uint8_t>& bytes,bool upload) {
+    if (!dst.height || bytes.empty()) return false;
+    if (mip.texture) handle=mip.texture;
+    else if (upload && !prepareSurfaceWrite(handle)) return false;
+    return orderedResource([&]() -> uint32_t {
+        const auto info=guestSurfaceInfo(handle,mip);
         if (info.width!=dst.width || info.height!=dst.height || info.format!=dst.format ||
-            resourceLocks.count(lockKey(handle,0))) return 0;
-        const auto& target=objects.at(handle).pixels;
+            resourceLocks.count(lockKey(handle,mip.face*32+mip.level))) return 0;
+        const auto target=uploadTarget(objects.at(handle),mip);
         const uint32_t pitch=uint32_t(bytes.size()/dst.height);
         return upload ? target.upload({bytes.data(),bytes.size(),pitch,dst.height,pitch})
                       : target.read(bytes.data(),bytes.size(),pitch);

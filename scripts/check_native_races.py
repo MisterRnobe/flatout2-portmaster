@@ -43,6 +43,14 @@ def check_dispatches(frames, calls):
     return all(frames.get(phase, 0) > 0 for phase in ('frontend', 'race')) and not any(calls.values())
 
 
+def check_direct_uploads(text, storage):
+    uploads = re.findall(r'\[FO2 D3DX\] (\S+) src=.*? upload=(\w+)', text)
+    return (storage is not None and storage.get('surfaces') == 0 and
+            any(route == 'native' for route, _ in uploads) and
+            all(dst == 'mip' and route in ('native', 'native-cache', 'native-blocks')
+                for route, dst in uploads))
+
+
 def check_mip_targets(totals):
     # The standard race passes must bind real views without querying guest
     # surface handles. Cube faces are a subset of the direct binds.
@@ -469,6 +477,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                              int(groups[-1][0]) and all(f == '0' for _, f in groups))
             storage = native_storage(text)
             checks['native resource ownership'] = storage is not None
+            checks['direct startup uploads'] = check_direct_uploads(text, storage)
             print(f'{name}: storage={storage}', flush=True)
             routes = loops['group_routes']
             print(f"{name}: packed groups {dict(routes)}", flush=True)

@@ -16,8 +16,11 @@ void setD3D9RenderSize(unsigned width,unsigned height);
 void setD3D9Compatibility(bool cpuTextures,unsigned backBuffers);
 #ifdef FO2_METAL
 uint32_t openGuestAdapter();
-bool transferPackedSurface(uint32_t handle,fo2guest::SurfaceInfo dst,std::vector<uint8_t>& bytes,bool upload);
-fo2guest::SurfaceInfo guestSurfaceInfo(uint32_t handle);
+// A zero texture selects the original standalone surface argument.
+struct UploadMip { uint32_t texture=0,face=0,level=0; };
+bool fo2CanUploadMip(UploadMip mip);
+bool transferPackedSurface(uint32_t handle,UploadMip mip,fo2guest::SurfaceInfo dst,std::vector<uint8_t>& bytes,bool upload);
+fo2guest::SurfaceInfo guestSurfaceInfo(uint32_t handle,UploadMip mip);
 uint32_t guestSurfaceBitmap(uint32_t handle,const fo2guest::BitmapRect* crop,std::vector<uint8_t>& out);
 #endif
 uint32_t createGuestD3D9(uint32_t sdk);
@@ -35,6 +38,6 @@ void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera&);
 #endif
 
 #if defined(FO2_METAL) && defined(__APPLE__)
-// Transfer a full 2048x2048 compressed startup texture level.
-bool transferStartupSurface(uint32_t address, uint32_t format, std::vector<uint8_t>& bytes, bool upload);
+// Transfer a full compressed startup texture level.
+bool uploadStartupBlocks(uint32_t surface,UploadMip mip,uint32_t format,const std::vector<uint8_t>& bytes);
 #endif

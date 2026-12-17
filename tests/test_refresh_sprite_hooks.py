@@ -17,6 +17,60 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_direct_mip_upload(self):
+        from refresh_guest_hooks import direct_mip_uploads
+        source = """#include <assert.h>
+#include <stdint.h>
+#define FO2_STATE_HOOKS 1
+#define __APPLE__ 1
+#define RECOMP_REGS_LOCALS
+static int accept, cube, releases, imports, uploads;
+#define FO2_SURFACE_STACK(reg,method,fallback) do { assert(!accept); esp+=cube?16:12; eax=0; } while(0)
+#define RECOMP_CALL(fn) do { assert(!accept); ++imports; esp+=40; eax=0; } while(0)
+#define FO2_RESOURCE_REF(obj,release) (++releases)
+int fo2_locate_upload(uint32_t table,uint32_t stack,uint32_t words,uint32_t* local) {
+    assert(stack==(cube?84:88) && words==(cube?4:3) && table==20);
+    if (!accept) return 0;
+    local[0]=33; local[1]=cube?5:0; local[2]=2;
+    return 1;
+}
+uint32_t fo2_upload_mip(uint32_t stack,const uint32_t* local) {
+    assert(accept && stack==60 && local[0]==33 && local[1]==(cube?5:0) && local[2]==2);
+    ++uploads; return 0;
+}
+void sub_test(void) {
+    RECOMP_REGS_LOCALS
+    uint32_t eax=20,esp=cube?84:88;
+    if(cube) {
+    FO2_SURFACE_STACK(eax, 18, fallback); /* 0x005ADDF0: call */
+    } else {
+    FO2_SURFACE_STACK(eax, 18, fallback); /* 0x005ADE0C: call */
+    }
+    assert(!eax && esp==100);
+    esp-=40;
+    RECOMP_CALL(sub_005FFA86); /* 0x005ADE51: call */
+    assert(esp==100 && !eax);
+    eax=42; /* 0x005ADE69: mov */
+    {
+        const uint64_t ref_result = FO2_RESOURCE_REF(eax, 1);
+        assert(ref_result);
+    }
+}
+int main(void) {
+    for(cube=0;cube<2;cube++) for(accept=0;accept<2;accept++) sub_test();
+    assert(uploads==2 && imports==2 && releases==2);
+}
+"""
+        result = direct_mip_uploads(source)
+        self.assertEqual(direct_mip_uploads(result), result)
+        for marker in ('005ADE0C', '005ADE51', '005ADE69', 'sub_005FFA86', 'FO2_RESOURCE_REF'):
+            with self.assertRaises(ValueError):
+                direct_mip_uploads(source.replace(marker, 'changed'))
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'upload'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)], input=result, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_direct_mip_target(self):
         from refresh_guest_hooks import direct_mip_target
         code = """#include <assert.h>

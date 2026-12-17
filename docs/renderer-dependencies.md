@@ -1010,3 +1010,28 @@ for transfers, locks and queries that escape the setter still publish handles.
 In the SURFACES report, `mipTargets` counts direct bindings, including
 `cubeTargets`. The latter counts face selections. The player loop audit
 requires activity and zero explicit level queries in complete race windows.
+
+## Stage 16.12 — upload directly into texture levels
+
+Four lifted call sequences temporarily acquire a surface, call the memory
+converter and release the result. The acquisition sites at 005A9BB0,
+005ADDF0/005ADE0C, 005AE2BA/005AE2D6 and 005AE863/005AE87F now keep the
+texture handle, face and level local to the lifted function. The converter
+receives the original ten arguments and the selected subresource. A direct
+upload leaves the private output slot empty and skips the paired release.
+The hook applies to each overlapping entry in the generated units.
+
+The existing surface path handles shared child views, unavailable textures,
+the reference comparison and unrecognized call sites. The renderer still
+orders writes after earlier commands. The startup block converter writes
+decoded pixels to native storage and updates the compressed shadow after
+the upload succeeds. No temporary guest lock buffer is needed for this
+operation. Whole-texture copies continue to use ordered texture copy
+commands.
+
+At the first temporary pass after startup or reset, the producer can lack
+the current attachments. It reads both views in one ordered operation and
+then uses the ordinary saved-target pair. The race audit accepts zero
+published surfaces with evidence of attachment restores and texture binds.
+The player additionally requires direct uploads and zero surface handles
+throughout the reported storage inventory.

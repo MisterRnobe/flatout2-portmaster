@@ -1004,7 +1004,20 @@ bool bindMipTarget(uint32_t texture,bool cube,unsigned face,unsigned level) {
 }
 
 bool saveTargets() {
-    if (!colorBinding.known || !colorBinding.storage || !depthBinding.known) return false;
+    if (!colorBinding.known || !depthBinding.known) {
+        // Startup and reset have no producer mirror yet. Read both bindings
+        // after earlier FIFO commands without publishing guest surfaces.
+        auto* device=static_cast<DeviceHandle*>(deviceNative);
+        if (!device) return false;
+        SavedTargets initial;
+        submitFunction([&]{
+            initial.color=backendAttachment(device,false);
+            initial.depth=backendAttachment(device,true);
+        },false);
+        colorBinding={std::move(initial.color),true};
+        depthBinding={std::move(initial.depth),true};
+    }
+    if (!colorBinding.storage) return false;
     savedTargets={colorBinding.storage,depthBinding.storage};
     return true;
 }

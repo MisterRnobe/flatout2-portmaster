@@ -683,3 +683,33 @@ Its two programs matched all 7,608 and 7,666 inputs over 960 camera frames.
 Both were below the required 7,680. That run had 7,794 direct binds and
 zero guest level queries. Repeating the same case passed with 7,680 inputs
 per program. The input coverage threshold remains unchanged.
+
+## Stage 16.12 — startup and scene transitions
+
+Cumulative guest surface handle counts include startup, menu and race
+through the last reported inventory window. The macOS player used a cold
+surface cache and 1,024 FIFO slots for Derby and Impact, and ordinary
+caching with pause for Rocket and Stunt.
+
+| Scene | Stage 16.11 handles | Stage 16.12 handles | Direct uploads | Camera frames |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 45 | 0 | 43 | 1,200 |
+| Stunt | 44 | 0 | 42 | 960 |
+| Impact repeat | 44 | 0 | 42 | 960 |
+| Derby | 44 | 0 | 42 | 960 |
+
+All 169 converted uploads in the four passing runs used texture destinations.
+The garage run recorded another 24 and passed over 1,697 frontend frames.
+The garage has no cumulative loop inventory. Explicit descriptor queries
+and whole-texture copies still occur. These counts describe guest handles
+and do not measure graphics memory, loading time or FPS.
+
+A separate Derby run of fo2-effects with FO2_VERIFY_PACKED_SURFACES and
+FO2_VERIFY_STARTUP_SURFACE_CACHE compared 39 uncompressed conversions with
+the original import, with zero byte mismatches. Two compressed cache hits
+matched recomputation. Metal checks covered 2D and cube mip readback and
+initial attachment capture. Of 141 tests, one lacked a real capture pair.
+
+The first Impact run reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+with 7,622 and 7,680 inputs, all accounted for. The repeat matched 7,680
+per program over 960 camera frames without changing the coverage threshold.

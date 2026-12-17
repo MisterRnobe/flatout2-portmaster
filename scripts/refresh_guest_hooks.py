@@ -398,6 +398,69 @@ SURFACE_SITES = {
 }
 
 
+# Each tuple identifies one closed acquire / convert / release sequence.
+# Overlapping lifted entries each need their own local destination.
+UPLOAD_SITES = (
+    (('005A9BB0',), '005A9BEB', '005A9BF0'),
+    (('005ADDF0', '005ADE0C'), '005ADE51', '005ADE69'),
+    (('005AE2BA', '005AE2D6'), '005AE306', '005AE314'),
+    (('005AE863', '005AE87F'), '005AE8AF', '005AE8BD'),
+)
+
+
+def direct_mip_uploads(source):
+    guard = '#if defined(FO2_STATE_HOOKS) && defined(__APPLE__) && !defined(FO2_GRAPHICS_SITES)'
+    functions = source.split('void sub_')
+    for index, body in enumerate(functions):
+        if 'FO2_SURFACE_STACK(' not in body or 'fo2_upload_local' in body:
+            continue
+        for queries, convert, release in UPLOAD_SITES:
+            if not any(f'0x{site}:' in body for site in queries):
+                continue
+            markers = (*queries, convert, release)
+            positions = [body.find(f'0x{site}:') for site in markers]
+            if positions != sorted(positions) or any(body.count(f'0x{site}:') != 1 for site in markers):
+                raise ValueError(f'Incomplete texture upload near {convert}')
+            lines = body.splitlines(keepends=True)
+            reg = lines.index('    RECOMP_REGS_LOCALS\n')
+            lines[reg] += f"""{guard}
+    uint32_t fo2_upload_local[3] = {{0}};
+    extern int fo2_locate_upload(uint32_t,uint32_t,uint32_t,uint32_t*);
+    extern uint32_t fo2_upload_mip(uint32_t,const uint32_t*);
+#endif
+"""
+            for i, line in enumerate(lines):
+                if any(f'0x{site}:' in line for site in queries):
+                    match = re.match(r'    FO2_SURFACE_STACK\((\w+), 18,', line)
+                    if not match:
+                        raise ValueError(f'Changed texture query near {convert}')
+                    words = 4 if len(queries)==2 and queries[0] in line else 3
+                    lines[i] = f"""{guard}
+    if (fo2_locate_upload({match[1]},esp,{words},fo2_upload_local)) {{ eax=0; esp+={4*words}; }}
+    else
+#endif
+""" + line
+                elif f'0x{convert}:' in line:
+                    if 'sub_005FFA86)' not in line:
+                        raise ValueError(f'Changed surface import at {convert}')
+                    lines[i] = f"""{guard}
+    if (fo2_upload_local[0]) {{ eax=fo2_upload_mip(esp,fo2_upload_local); esp+=40; }}
+    else
+#endif
+""" + line
+                elif f'0x{release}:' in line:
+                    if lines[i+1] != '    {\n' or 'FO2_RESOURCE_REF(eax, 1)' not in lines[i+2]:
+                        raise ValueError(f'Changed surface release at {release}')
+                    lines[i] += f"""{guard}
+    if (fo2_upload_local[0]) {{ fo2_upload_local[0]=0; eax=0; }}
+    else
+#endif
+"""
+            functions[index] = ''.join(lines)
+            break
+    return 'void sub_'.join(functions)
+
+
 def direct_mip_target(source: str) -> str:
     """Bind the transient level-zero view in the lifted target setter."""
     if 'L_005AAE60:' not in source:
@@ -1045,6 +1108,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         updated = direct_references(updated, SETUP_REFS[path.name])
     if path.name in SURFACE_UNITS:
         updated = direct_surfaces(updated)
+        if path.name in ("recomp_0023.c", "recomp_0024.c"):
+            updated = direct_mip_uploads(updated)
     if descriptors:
         if path.name in STATE_UNITS:
             updated = discard_device_results(updated)

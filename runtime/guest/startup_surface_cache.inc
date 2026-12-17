@@ -59,9 +59,7 @@ bool writeStartupSurface(const std::filesystem::path& path, const StartupDigest&
     return false;
 }
 
-void loadGameSurface() {
-    std::vector<uint32_t> args(10);
-    for (unsigned i = 0; i < args.size(); ++i) args[i] = arg(i);
+static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip mip) {
     const auto reference = [&]{
         uint32_t va=0;
         const auto module=guestModuleHandle("d3dx9_30.dll");
@@ -71,14 +69,14 @@ void loadGameSurface() {
     };
     const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
     const auto report=[&](const char* route) {
-        const auto dst=guestSurfaceInfo(args[0]);
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 D3DX","%s src=%x pitch=%u filter=%x dst=%x %ux%u",
-                        route,args[4],args[5],args[8],dst.format,dst.width,dst.height);
+        const auto dst=guestSurfaceInfo(args[0],mip);
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 D3DX","%s src=%x pitch=%u filter=%x dst=%x %ux%u upload=%s",
+                        route,args[4],args[5],args[8],dst.format,dst.width,dst.height,mip.texture ? "mip" : "surface");
     };
     if (!args[1] && !args[2] && args[3] && !args[6] && !args[9] &&
         (args[4]==21 || args[4]==22) && (args[8]==2 || args[8]==5) &&
         memory->readable(args[7],16) && !read32(args[7]) && !read32(args[7]+4)) {
-        const auto dst=guestSurfaceInfo(args[0]);
+        const auto dst=guestSurfaceInfo(args[0],mip);
         const uint64_t span=dst.height ? uint64_t(dst.height-1)*args[5]+uint64_t(dst.width)*4 : 0;
         std::vector<uint8_t> pixels;
         if (dst.width==read32(args[7]+8) && dst.height==read32(args[7]+12) &&
@@ -87,7 +85,7 @@ void loadGameSurface() {
             if (std::getenv("FO2_VERIFY_PACKED_SURFACES")) {
                 const auto status=reference();
                 std::vector<uint8_t> actual(pixels.size());
-                const bool read=!status && transferPackedSurface(args[0],dst,actual,false);
+                const bool read=!status && transferPackedSurface(args[0],mip,dst,actual,false);
                 const bool equal=read && actual==pixels;
                 if (!equal) {
                     const auto first=std::mismatch(actual.begin(),actual.end(),pixels.begin()).first;
@@ -96,24 +94,22 @@ void loadGameSurface() {
                         status,read,index,index<pixels.size()?pixels[index]:0,index<actual.size()?actual[index]:0);
                 }
                 report(equal ? "matched" : "mismatch");
-                ret(status,10);
-                return;
+                return status;
             }
-            if (transferPackedSurface(args[0],dst,pixels,true)) {
+            if (transferPackedSurface(args[0],mip,dst,pixels,true)) {
                 if (trace) report("native");
-                ret(0,10);
-                return;
+                return 0;
             }
         }
     }
-    const auto dst=guestSurfaceInfo(args[0]);
+    const auto dst=guestSurfaceInfo(args[0],mip);
     const bool resize=args[4]==fo2guest::blocks::bc3 && args[8]==0x80004 &&
         dst.width==2048 && (dst.format==fo2guest::blocks::bc3 || dst.format==fo2guest::blocks::bc1);
     const bool compress=args[4]==22 && args[8]==5 && dst.format==fo2guest::blocks::bc1 &&
         (dst.width==1024 || dst.width==2048);
     auto reject=[&] {
         report("unsupported");
-        ret(0x8876086cu,10);
+        return 0x8876086cu;
     };
     if ((!resize && !compress) || args[1] || args[2] || !args[3] || args[6] || args[9] ||
         dst.width!=dst.height || !memory->readable(args[7],16) ||
@@ -150,7 +146,13 @@ void loadGameSurface() {
         pixels=std::move(converted);
         if (cache && !hit) writeStartupSurface(path,key,pixels);
     }
-    if (!transferStartupSurface(args[0],dst.format,pixels,true)) return reject();
+    if (!uploadStartupBlocks(args[0],mip,dst.format,pixels)) return reject();
     if (trace) report(hit ? "native-cache" : "native-blocks");
-    ret(0,10);
+    return 0;
+}
+
+void loadGameSurface() {
+    std::vector<uint32_t> args(10);
+    for (unsigned i=0;i<args.size();++i) args[i]=arg(i);
+    ret(convertGameSurface(args,{}),10);
 }
