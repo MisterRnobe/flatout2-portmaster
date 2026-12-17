@@ -6,7 +6,6 @@
 
 namespace fo2render {
 struct ShaderRegisters {
-  std::array<float,1024> vsF{}, psF{};
   std::array<int32_t,64> vsI{}, psI{};
   std::array<uint32_t,16> vsB{}, psB{};
 

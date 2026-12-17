@@ -43,7 +43,7 @@ static void checkGroupPackets() {
     assert(packet->uploads.size()==1 && packet->uploads[0].data==vertices);
     assert(packet->objects[1].endUpload==1);
     auto& style=packet->materials.at(packet->objects[1].material);
-    assert(style.raster.size()==1 && style.textures[14] && !*style.textures[14] && !style.textures[0]);
+    assert(packet->raster.size()==1 && packet->raster.front().value==0 && packet->samplers.size()==1 && style.textures[14] && !*style.textures[14] && !style.textures[0]);
     PipelineState pipe;
     pipe.raster.depthWrite=true;
     style.pipeline.resolve(pipe);
@@ -57,9 +57,7 @@ static void checkGroupPackets() {
         for (auto k=object.firstSlice;k<object.endSlice;++k) packet->slices[k].apply(properties);
         assert(properties.clip()[0]==1 && properties.clip()[15]==16);
         assert(properties.clip()[4]==(order.size()==1 ? 5 : 30));
-        unsigned rows=0;
-        for (auto k=object.firstSpan;k<object.endSpan;++k) rows+=packet->parameters[k].count;
-        assert(rows==4);
+        assert(object.firstGap==object.endGap);
     }
     assert((order==std::vector<unsigned>{2,1,0,0,1,2}));
     for (unsigned i=0;i<10000;++i) {
@@ -67,13 +65,23 @@ static void checkGroupPackets() {
         if (i%37==0 || i==9999) {
             auto* p=builder.seal();
             assert(p->objects.size()==1 && !p->objects[0].range.triangles);
-            assert(p->materials[0].raster.size()==1 && p->materials[0].raster[0].value==i);
+            assert(p->raster.size()==1 && p->raster[0].value==i);
         }
     }
     assert(packet->objects.size()==6 && packet->uploads[0].data==vertices);
     builder.reset();
     builder.append(batch);
-    assert(builder.seal()==packet && packet->objects.size()==1 && packet->parameters.empty());
+    assert(builder.seal()==packet && packet->objects.size()==1 && packet->gaps.empty());
+    assert(packet->raster.empty() && packet->samplers.empty());
+    builder.append(StateUpdate{F::VertexFloat,6,0,4,nullptr,matrix});
+    builder.append(batch);
+    const auto* mixed=builder.seal();
+    assert(mixed->gaps.size()==2 && mixed->gaps[0].rows==matrix+4 && mixed->gaps[1].rows==matrix+12);
+    GraphicsState state;
+    for (const auto& slice:mixed->slices) slice.apply(state.properties);
+    for (const auto& gap:mixed->gaps) state.unmapped.store(gap.vertex,gap.offset,gap.rows,gap.count);
+    float recovered[16]{};
+    assert(state.readFloats(true,6,recovered,4) && !std::memcmp(matrix,recovered,sizeof matrix));
 }
 
 static void checkMaterialScope() {
@@ -225,8 +233,9 @@ static void checkSingleSnapshots() {
     for (unsigned i=0;i<512;++i) {
         const auto* next=pages.capture(sh,batch);
         assert(!next->objects[0].geometry.vertices && !next->objects[0].geometry.indices);
-        assert(next->parameters.empty() && next->slices.empty());
+        assert(next->gaps.empty() && next->slices.empty());
     }
+    assert(first->raster.empty() && first->samplers.empty());
     const auto& item=first->objects.front();
     assert(item.geometry.vertices->buffer==vertex.lock().get() && item.geometry.vertices->offset==16);
     assert(item.geometry.indices && (*item.geometry.indices)->indexBytes==2);

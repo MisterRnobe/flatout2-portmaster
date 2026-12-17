@@ -2008,7 +2008,7 @@ Draw Device::prepare() {
             e.Type == D3DDECLTYPE_D3DCOLOR)
           colors |= 1u << a[0];
     d.vs = vs->translated(colors, 0);
-    d.vsConstants = packConstants(*d.vs, state.vsF.data(), state.vsI.data(),
+    d.vsConstants = packConstants(*d.vs, state.floatRows<256>(true).data(), state.vsI.data(),
                                   state.vsB.data());
   } else {
     bool transformed =
@@ -2043,7 +2043,7 @@ Draw Device::prepare() {
     if (auto ps = state.ps.get()) {
       d.ps = ps->translated(
           0, cubes, d.vs->source.find("[[user(fog)]]") != std::string::npos);
-      d.psConstants = packConstants(*d.ps, state.psF.data(), state.psI.data(),
+      d.psConstants = packConstants(*d.ps, state.floatRows<256>(false).data(), state.psI.data(),
                                     state.psB.data());
     } else {
       d.ps = fixedPixel(state, *d.vs);
@@ -2100,14 +2100,14 @@ Draw Device::prepare() {
   if(d.ps->terrainSpecularMask){
     d.material={};
     if(terrainSpecularPass(d.ps->samplerMask,cubes,r.depthOn,r.depthWrite,r.blendOn,
-                           bool(rs[D3DRS_ALPHATESTENABLE]),r.stencilOn))
+                           state.pipeline.alphaTest(),r.stencilOn))
       d.material=terrainSpecularMaterial();
   }
   // pro_lightmapped_spec binds Colormap in s0 and the tiled surface in s1.
   unsigned surfaceSlot=d.ps->terrainSpecularMask?1:0;
   auto trackMaterial=trackMaterials[surfaceSlot];
   if(rtSurfaces && trackMaterial!=MaterialCue::Unknown && (d.ps->samplerMask&(1u<<surfaceSlot)) && !(cubes&(1u<<surfaceSlot)) &&
-     r.depthOn && r.depthWrite && !r.blendOn && !r.stencilOn && !rs[D3DRS_ALPHATESTENABLE] &&
+     r.depthOn && r.depthWrite && !r.blendOn && !r.stencilOn && !state.pipeline.alphaTest() &&
      (d.material.cue==MaterialCue::Unknown || d.material.cue==MaterialCue::DiffuseLighting || d.material.cue==MaterialCue::TerrainSpecular))
     d.material=rtSurfaceMaterial(trackMaterial);
   if(state.vs && debugMode()!=DebugView::Off)d.debugProjection=extractDebugProjection(state.materials().clip(d.vs->driverSkin));
@@ -2117,10 +2117,10 @@ Draw Device::prepare() {
     d.material={};
     const bool accepted=worldWaterProgram(ps->codeHash,ps->bytecode.size(),d.ps->samplerMask&d.ps->cubeSamplerMask&cubes,
       r.blendOn&&r.src==Blend::One&&r.dst==Blend::InvSrcAlpha&&r.blend==BlendOp::Add&&r.depthCompare==Compare::LessEqual,
-      r.depthOn,r.depthWrite,bool(rs[D3DRS_ALPHATESTENABLE]),r.stencilOn);
+      r.depthOn,r.depthWrite,state.pipeline.alphaTest(),r.stencilOn);
     if(accepted){
       d.material=worldWaterMaterial();
-      d.waterBasisValid=d.debugProjection.valid&&waterViewBasis(state.vsF.data(),d.waterBasis);
+      d.waterBasisValid=d.debugProjection.valid&&waterViewBasis(state.materials().clip(),d.waterBasis);
       if(d.waterBasisValid && fo2MetalRaceActive() && debugMaterials() && waterLegacyCubeDisabled() &&
          (debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask)){
         d.effects[worldWaterDisableReflectionSlot]=1;
@@ -2136,7 +2136,7 @@ Draw Device::prepare() {
     static unsigned logged=0;
     if(logged<8&&fo2MetalRaceActive()&&(debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)&&vp.width>512&&d.color->width==vp.width){
       ++logged;std::printf("[FO2 WATER STATE] accepted=%d basis=%d viewport=%ux%u depth=%d/write=%d blend=%d/%d/%d alpha=%u stencil=%d\n",
-        int(accepted),int(d.waterBasisValid),vp.width,vp.height,int(r.depthOn),int(r.depthWrite),int(r.blendOn),int(r.src),int(r.dst),unsigned(rs[D3DRS_ALPHATESTENABLE]),int(r.stencilOn));
+        int(accepted),int(d.waterBasisValid),vp.width,vp.height,int(r.depthOn),int(r.depthWrite),int(r.blendOn),int(r.src),int(r.dst),unsigned(state.pipeline.alphaTest()),int(r.stencilOn));
     }
   }
   if(d.captureMaterial)d.physicalWaterAsset=fo2WaterPhysicalAsset();
@@ -2179,7 +2179,7 @@ static void traceHudDraw(const State &state, const Draw &draw) {
   if (position < 0)
     return;
   if (!rhw) {
-    auto w = state.vsF.data() + 12;
+    auto w = state.materials().clip() + 12;
     if (!state.vs ||
         std::fabs(w[0]) + std::fabs(w[1]) + std::fabs(w[2]) > 1e-6f)
       return;
@@ -2225,7 +2225,7 @@ static void traceHudDraw(const State &state, const Draw &draw) {
       float clip[4]{};
       for (unsigned row = 0; row < 4; ++row)
         for (unsigned col = 0; col < 4; ++col)
-          clip[row] += state.vsF[row * 4 + col] * p[col];
+          clip[row] += state.materials().clip()[row * 4 + col] * p[col];
       if (std::fabs(clip[3]) < 1e-10f)
         continue;
       x = vp.x + (clip[0] / clip[3] + 1) * 0.5f * vp.width;
@@ -2261,8 +2261,9 @@ static void traceHudDraw(const State &state, const Draw &draw) {
                unsigned(draw.raster.dst), texture.get(),
                texture ? texture->width : 0, texture ? texture->height : 0,
                state.tss[0][D3DTSS_ALPHAOP]);
-  for (unsigned i = 0; i < 32; ++i)
-    std::fprintf(file, "%s%.6g", i ? " " : "", state.vsF[i]);
+  const auto constants=state.floatRows<8>(true);
+  for (unsigned i = 0; i < constants.size(); ++i)
+    std::fprintf(file, "%s%.6g", i ? " " : "", constants[i]);
   std::fprintf(file, "] pconst=[");
   for (size_t i = 0; i < std::min<size_t>(32, draw.psConstants.size() / 4);
        ++i) {
@@ -2306,7 +2307,7 @@ static void captureParticleStrip(const State &state, const uint8_t *before,
            << "\ndiscards=" << buffer.discards << '\n';
   metadata << "stride=24\nvertices=" << after.size() / 24
            << "\nchanged=" << changed << "\nvs_f0_3=";
-  for (unsigned i = 0; i < 16; ++i) metadata << ' ' << state.vsF[i];
+  for (unsigned i = 0; i < 16; ++i) metadata << ' ' << state.materials().clip()[i];
   metadata << '\n';
   if (auto vs = state.vs.get()) {
     std::ofstream shader(prefix.string() + "-vs.bin", std::ios::binary);
@@ -2994,8 +2995,8 @@ bool backendReadState(const fo2render::CommandContext* context,const fo2render::
     if (slot>=s.ss.size() || key>=s.ss[slot].size()) return false;
     std::memcpy(out,&s.ss[slot][key],4);break;
   case F::VertexFormat: std::memcpy(out,&s.fvf,4);break;
-  case F::VertexFloat: return registers(s.vsF,4);
-  case F::PixelFloat: return registers(s.psF,4);
+  case F::VertexFloat: return s.readFloats(true,slot,out,read.count);
+  case F::PixelFloat: return s.readFloats(false,slot,out,read.count);
   case F::VertexInt: return registers(s.vsI,4);
   case F::PixelInt: return registers(s.psI,4);
   case F::VertexBool: return registers(s.vsB,1);
@@ -3201,8 +3202,6 @@ void backendMaterialPass(fo2render::CommandContext* raw,fo2render::MaterialRun p
     }
     case F::VertexFloat: case F::PixelFloat: {
       const bool vertex=u.field==F::VertexFloat;
-      auto& shadow=vertex ? state.vsF : state.psF;
-      std::memcpy(shadow.data()+4*u.slot,u.data,16*u.value);
       state.updateProperties(vertex,u.slot,static_cast<const float*>(u.data),u.value);
       break;
     }
@@ -3588,7 +3587,7 @@ int fo2CheckMetalAdapter() {
     if (!backendReadState(&context,{Field::Raster,0,D3DRS_CULLMODE},&cull) || cull!=D3DCULL_CW ||
         !backendReadBinding(&context,{Field::Texture,15},binding) || binding.texture ||
         backendReadBinding(&context,{Field::Texture,16},binding) ||
-        backendReadState(&context,{Field::VertexFloat,256},&cull) || context.state.vsF.back()!=4 ||
+        backendReadState(&context,{Field::VertexFloat,256},&cull) || context.state.properties.bones.back()!=4 ||
         context.state.psI.back()!=0 || context.recordState.psI.back()!=7 ||
         context.recordState.vsB.back()!=2 || !context.recordMask.pi[15] ||
         !context.recordMask.vb[15] || !context.recordMask.ss[3][D3DSAMP_ADDRESSU] ||
@@ -3806,7 +3805,7 @@ int fo2CheckMetalAdapter() {
     BlockHandle* recorded=nullptr;
     check(device->EndStateBlock(&recorded));
     auto restore=adopt(recorded);
-    if (live.vertexProgram || live.pixelProgram || live.psF[4] || live.vsI[60] || live.psB[15])
+    if (live.vertexProgram || live.pixelProgram || live.properties.light.modulation[0] || live.vsI[60] || live.psB[15])
       throw std::runtime_error("Shader recording changed live parameters");
     vertex.reset();
     pixel.reset();
@@ -3822,7 +3821,7 @@ int fo2CheckMetalAdapter() {
         live.fvf || live.layout.size()!=2 || !live.layout.matches(1,12,Element::Float2,VertexSemantic::TexCoord) ||
         live.vertexProgram.bytes!=sizeof vcode || live.pixelProgram.bytes!=sizeof pcode ||
         lighting.modulation[0]!=1 || lighting.sunlight[0]!=5 ||
-        live.psF[4]!=1 || live.psF[8]!=5 || live.vsI[63]!=10 || live.psB[15]!=1)
+        live.vsI[63]!=10 || live.psB[15]!=1)
       throw std::runtime_error("Native shader identity or partial constants lost");
 #ifndef FO2_NATIVE_ONLY
     if (!live.vs->variants.empty() || !live.ps->variants.empty())
@@ -4481,8 +4480,6 @@ namespace fo2metal {
 // live device untouched until the packet's final compatibility state is known.
 static void objectMaterial(State& state,const ObjectMaterial& material) {
     material.pipeline.resolve(state.pipeline);
-    for (auto k:material.raster) state.rs[k.key]=k.value;
-    for (auto k:material.samplers) state.ss[k.slot][k.key]=k.value;
     for (unsigned i=0;i<material.textures.size();++i) if (material.textures[i]) {
         auto* t=static_cast<TextureData*>(*material.textures[i]);
         state.textureSlot(i,t ? t->shared_from_this() : nullptr);
@@ -4515,16 +4512,15 @@ static void objectGeometry(State& state,const ObjectGeometry& geometry) {
     }
 }
 
-// Compatibility reads and diagnostics need the original owners and register
-// mirrors. Only the last cumulative description of a pass escapes the pass.
+// Only material fields and the few unmapped rows are needed for diagnostics.
+// Numeric query keys are committed once after the whole packet.
 static void publishObject(State& state,const GroupPacket& group,const SceneObject& item) {
     objectMaterial(state,group.materials[item.material]);
     objectGeometry(state,item.geometry);
     for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(state.properties);
-    for (auto i=item.firstSpan;i<item.endSpan;++i) {
-        const auto& span=group.parameters[i];
-        auto& bank=span.vertex ? state.vsF : state.psF;
-        std::memcpy(bank.data()+4*span.first,span.rows,16*span.count);
+    for (auto i=item.firstGap;i<item.endGap;++i) {
+        const auto& gap=group.gaps[i];
+        state.unmapped.store(gap.vertex,gap.offset,gap.rows,gap.count);
     }
 }
 
@@ -4563,8 +4559,11 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
             }
         }
     }
-    if (group.publishState && !group.objects.empty())
+    if (group.publishState && !group.objects.empty()) {
         publishObject(context.state,group,group.objects.back());
+        for (auto k:group.raster) context.state.rs[k.key]=k.value;
+        for (auto k:group.samplers) context.state.ss[k.slot][k.key]=k.value;
+    }
 }
 }
 

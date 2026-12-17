@@ -83,6 +83,19 @@ class InventoryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_dependencies('', [path])
 
+    def test_group_fifo_modes(self):
+        from check_native_races import check_group_fifo
+        single = dict(groups=0, groupPackets=0, groupSteps=0, groupDraws=0, groupUploads=0,
+                      groupMaterials=0, objects=0, singles=8, inheritedGeometry=0)
+        grouped = dict(single, groups=2, groupPackets=2, groupSteps=12, groupDraws=6, objects=6)
+        self.assertTrue(check_group_fifo(grouped, False, 'player'))
+        self.assertFalse(check_group_fifo(single, False, 'player'))
+        self.assertTrue(check_group_fifo(single, True, 'player'))
+        self.assertTrue(check_group_fifo(single, False, 'registers'))
+        self.assertFalse(check_group_fifo(grouped, False, 'registers'))
+        for bad in (dict(single, singles=0), dict(single, inheritedGeometry=1)):
+            self.assertFalse(check_group_fifo(bad, False, 'registers'))
+
     def test_stunt_register_comparison(self):
         from check_native_races import check_registers
         row = '[FO2 REGISTERS] transforms=2 vector=3 rejected=0 verified=6 mismatch=0 stunt=1'

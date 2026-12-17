@@ -21,7 +21,6 @@ template<class T> struct NativeBinding {
 struct Shadow {
     uint32_t rs[256];bool rsValid[256];
     uint32_t ss[16][16];bool ssValid[16][16];
-    uint32_t tss[8][33];bool tssValid[8][33];
     std::array<NativeBinding<BackendTexture>,16> textures;
     NativeBinding<BackendPipelineResource> vs,ps,decl;
     uint32_t fvf;
@@ -47,7 +46,7 @@ class SingleObjects {
             return owner.get();
         }
     };
-    GroupBuilder builder;
+    GroupBuilder builder{false};
     std::deque<Storage> storage;
     size_t used=0;
 
@@ -100,7 +99,7 @@ public:
         constants(F::VertexFloat,sh.vsc,sh.vscValid);
         constants(F::PixelFloat,sh.psc,sh.pscValid);
         builder.append(batch,sampling);
-        return builder.seal(false);
+        return builder.seal();
     }
     void reset() {
         builder.reset();

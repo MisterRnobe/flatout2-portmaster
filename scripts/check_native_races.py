@@ -43,6 +43,18 @@ def check_dispatches(frames, calls):
     return all(frames.get(phase, 0) > 0 for phase in ('frontend', 'race')) and not any(calls.values())
 
 
+def check_group_fifo(totals, fifo_baseline, audit_graphics):
+    # group_submission.inc requires effectEvalMode()==1. Register verification
+    # runs the lifted writers (mode 2), with material compaction still enabled.
+    if fifo_baseline or audit_graphics == 'registers':
+        return (totals.get('singles', 0) > 0 and totals.get('inheritedGeometry') == 0 and
+                not any(totals[k] for k in ('groups', 'groupPackets', 'groupSteps', 'groupDraws',
+                                             'groupUploads', 'groupMaterials', 'objects')))
+    steps = totals['groupSteps']
+    return (0 < totals['groups'] <= totals['groupPackets'] < steps and totals['groupDraws'] > 0 and
+            totals['groupDraws'] + totals['groupUploads'] + totals['groupMaterials'] <= steps)
+
+
 def check_registers(text, stunt, verify):
     rows = re.findall(r'\[FO2 REGISTERS\] transforms=(\d+) vector=(\d+) rejected=(\d+) '
                       r'verified=(\d+) mismatch=(\d+) stunt=(\d+)', text)
@@ -491,11 +503,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                         totals.get('objects') == totals.get('groupDraws'))
             if 'groupPackets' in totals:
                 packets, steps = totals['groupPackets'], totals['groupSteps']
-                checks['group FIFO'] = (
-                    not any(totals[k] for k in ('groups', 'groupPackets', 'groupSteps', 'groupDraws',
-                                                'groupUploads', 'groupMaterials')) if fifo_baseline else
-                    0 < totals['groups'] <= packets < steps and totals['groupDraws'] > 0 and
-                    totals['groupDraws'] + totals['groupUploads'] + totals['groupMaterials'] <= steps)
+                checks['group FIFO'] = check_group_fifo(totals, fifo_baseline, audit_graphics)
                 print(f"{name}: group FIFO packets={packets} steps={steps} draws={totals['groupDraws']}", flush=True)
             elif audit_loops:
                 checks['group FIFO'] = False

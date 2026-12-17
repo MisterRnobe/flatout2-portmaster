@@ -80,9 +80,6 @@ struct MaterialSampling {
 
 struct ObjectMaterial {
     ObjectPipeline pipeline;
-    // Original values only for compatibility queries and saved bindings.
-    struct Key { uint32_t slot,key,value; };
-    std::vector<Key> raster,samplers;
     std::array<std::optional<BackendTexture*>,16> textures{};
     std::optional<BackendPipelineResource*> vertex,pixel,layout;
 };
@@ -91,9 +88,9 @@ struct ObjectGeometry {
     std::optional<Stream> vertices;
     std::optional<BackendGeometry*> indices;
 };
-struct ParameterSpan {
+struct UnmappedSpan {
     bool vertex;
-    unsigned first,count;
+    unsigned offset,count;
     const float* rows;
 };
 // Byte ranges in the native material structure, including independent
@@ -108,12 +105,16 @@ struct MaterialSlice {
 struct SceneObject {
     fo2scene::MaterialBatch range;
     ObjectGeometry geometry;
-    unsigned material,firstSpan,endSpan,firstSlice,endSlice,endUpload;
+    unsigned material,firstGap,endGap,firstSlice,endSlice,endUpload;
     const MaterialSampling* sampling=nullptr;
 };
 struct GroupPacket {
     std::vector<ObjectMaterial> materials;
-    std::vector<ParameterSpan> parameters;
+    // Final exact values for compatibility queries only. Material objects
+    // use typed pipeline fields and never carry numeric raster/sampler keys.
+    struct Key { uint32_t slot,key,value; };
+    std::vector<Key> raster,samplers;
+    std::vector<UnmappedSpan> gaps;
     std::vector<MaterialSlice> slices;
     std::vector<GroupUpload> uploads;
     std::vector<SceneObject> objects;

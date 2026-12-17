@@ -8,8 +8,21 @@ namespace fo2guest::gfx {
 // Preserve the original numeric values for queries and state blocks.
 // The renderer consumes the decoded pipeline and material properties.
 struct GraphicsState : fo2render::RenderState {
+  UnmappedConstants unmapped;
+  bool readFloats(bool vertex,unsigned first,void* out,unsigned count) const {
+    return unmapped.read(properties,vertex,first,out,count);
+  }
+  template<unsigned Rows> std::array<float,Rows*4> floatRows(bool vertex) const {
+    static_assert(Rows<=256);
+    std::array<float,Rows*4> data;
+    readFloats(vertex,0,data.data(),Rows);
+    return data;
+  }
   void updateProperties(bool vertex,unsigned first,const float* rows,unsigned count) {
     fo2guest::updateMaterial(properties,vertex,first,rows,count);
+    unmappedRows(vertex,first,rows,count,[&](unsigned offset,const float* src,unsigned n) {
+        unmapped.store(vertex,offset,src,n);
+    });
   }
   static float asFloat(DWORD value) {
     float f;

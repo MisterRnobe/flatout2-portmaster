@@ -1,20 +1,44 @@
-#include "../runtime/render/shader_registers.h"
+#include "../runtime/guest/graphics_state.h"
 #include "../runtime/guest/material_parameters.h"
 #include <cassert>
 
 int main() {
     using namespace fo2render;
     using Kind=fo2scene::LitMaterial;
-    fo2render::ShaderRegisters state;
-    std::bitset<256> touched;
+    using State=fo2guest::gfx::GraphicsState;
+    StateRecorder<State> context;
+    assert(context.begin());
+    auto& state=context.target();
     const float values[]={1,2,3,4,5,6,7,8};
-    assert(fo2render::ShaderRegisters::write(state.vsF,254,values,2,&touched));
-    assert(!fo2render::ShaderRegisters::write(state.vsF,255,values,2,&touched));
-    assert(!fo2render::ShaderRegisters::write(state.vsF,0,values,UINT32_MAX,&touched));
-    assert(!fo2render::ShaderRegisters::write(state.vsF,UINT32_MAX,values,1,&touched));
-    assert(!fo2render::ShaderRegisters::write(state.vsF,0,static_cast<const float*>(nullptr),1,&touched));
+    auto write=[&](unsigned first,unsigned n,const float* data) {
+        return context.applyValue({StateField::VertexFloat,first,0,n,nullptr,data});
+    };
+    assert(write(254,2,values));
+    assert(!write(255,2,values) && !write(0,UINT32_MAX,values));
+    assert(!write(UINT32_MAX,1,values) && !write(0,1,nullptr));
+    auto& touched=context.recordMask.vf;
     assert(touched.count()==2 && touched[254] && touched[255]);
-    assert(state.vsF.back()==8 && state.vsF[1020]==5 && state.psF.back()==0);
+    assert(state.properties.bones.back()==8 && state.properties.bones[872]==5);
+    assert(state.unmapped.vs.empty() && state.unmapped.ps.empty());
+    assert(!state.readFloats(true,255,&state.fvf,2));
+    // Exercise every row, all overlapping interpretations and a high pixel
+    // register outside the range emitted by the packed game programs.
+    for (bool vertex:{true,false}) {
+        std::array<float,1024> input{};
+        for (unsigned i=0;i<input.size();++i) input[i]=float(i+1);
+        State data;
+        for (unsigned first=0;first<256;first+=11)
+            data.updateProperties(vertex,first,input.data()+first*4,std::min(11u,256-first));
+        assert(data.floatRows<256>(vertex)==input);
+        if (vertex) {
+            assert(data.unmapped.vs.size()==16);
+            assert(data.properties.waves[0]==input[64*4] && data.properties.bones[(64-37)*4]==input[64*4]);
+            assert(data.properties.tint[0]==input[32*4] && data.properties.taps[0]==input[32*4]);
+        } else assert(data.unmapped.ps.size()==252);
+        data.updateProperties(vertex,6,values,2);
+        std::copy_n(values,8,input.begin()+24);
+        assert(data.floatRows<256>(vertex)==input);
+    }
 
     // Supply only the rows actually present in each program.
     float clip[16]={};

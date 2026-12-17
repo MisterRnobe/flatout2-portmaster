@@ -59,7 +59,7 @@ void resetBindings() {
 void forgetShadow(){
     if(!shadow){shadow=new Shadow{};return;}
     Shadow& s=*shadow;
-    std::memset(s.rsValid,0,sizeof s.rsValid);std::memset(s.ssValid,0,sizeof s.ssValid);std::memset(s.tssValid,0,sizeof s.tssValid);
+    std::memset(s.rsValid,0,sizeof s.rsValid);std::memset(s.ssValid,0,sizeof s.ssValid);
     s.clearResources();s.buffers.invalidate();
     std::memset(s.vscValid,0,sizeof s.vscValid);std::memset(s.pscValid,0,sizeof s.pscValid);
 }
@@ -1027,13 +1027,6 @@ inline bool redundantBinding(const fo2render::StateUpdate& u) {
             sh.rsValid[u.key]=true;
         }
         return false;
-    case F::TextureStage:
-        if (u.slot<8 && u.key<33) {
-            if (sh.tssValid[u.slot][u.key] && sh.tss[u.slot][u.key]==u.value) return true;
-            sh.tss[u.slot][u.key]=u.value;
-            sh.tssValid[u.slot][u.key]=true;
-        }
-        return false;
     case F::Sampler:
         if (u.slot<16 && u.key<16) {
             auto& valid=sh.ssValid[u.slot][u.key];
@@ -1295,8 +1288,7 @@ bool readState(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* re
         break;
     case 66:case 68:
         read={method==66 ? F::TextureStage : F::Sampler,args[1],args[2]};out=args[3];*count=4;
-        if(method==66 && read.slot<8 && read.key<33 && sh.tssValid[read.slot][read.key])
-            cached=&sh.tss[read.slot][read.key];
+        // Fixed-function texture stages are queried on the compatibility device.
         if(method==68 && read.slot<16 && read.key<16 && sh.ssValid[read.slot][read.key])
             cached=&sh.ss[read.slot][read.key];
         if (method==68) {

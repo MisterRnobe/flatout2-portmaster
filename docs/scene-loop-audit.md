@@ -581,3 +581,34 @@ It recorded no glass draws. An additional Stunt run with grouping disabled
 passed over 1,080 camera frames. Its 960 complete-window presents included
 90,240 local selections and 1,462,080 draws inside them, again with zero
 captures, restores or raw draws inside selections.
+
+## Stage 16.8 — numeric cache removal
+
+See [float storage and measured structure sizes](renderer-dependencies.md#stage-168--float-constants-and-numeric-caches).
+Four silent production runs passed over 4,200 camera frames. There were
+zero declined ranges or program mismatches. Across 3,960 complete-window
+race presents there were no synchronous state reads, material captures,
+restores or draws inheriting geometry.
+
+| Run | Camera frames | Race presents | Grouped objects | Single objects |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket, pause | 1200 | 1080 | 209193 | 102080 |
+| Stunt, pause | 960 | 960 | 1414080 | 61005 |
+| Impact, small FIFO | 1080 | 960 | 28904 | 83099 |
+| Derby, small FIFO | 960 | 960 | 34000 | 88557 |
+
+The memory and Metal checks passed. Four C++ fixtures passed under ASan
+and UBSan, including both 256-row round trips, overlapping bone and water
+fields, a group upload spanning mapped and unmapped rows, and partial
+state-block capture, replay and recapture. The non-production Metal adapter
+also passed a syntax-only compile with the optional translator enabled.
+
+Garage selection passed over 1,687 frontend frames. No glass draws were
+reported there. The first additional Stunt register comparison had zero
+mismatches but failed the harness's group FIFO expectation. Register
+verification uses effectEvalMode 2 and group_submission.inc only enables
+grouping in mode 1. The audit now requires zero groups and explicitly bound
+single draws in verification mode while retaining the normal player check.
+The repeat passed over 960 camera frames. Across all complete log windows
+the comparison verified 838,139 vertex updates and 354,167 material updates
+against the lifted writers with zero mismatches.

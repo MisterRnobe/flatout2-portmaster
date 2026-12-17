@@ -1,7 +1,49 @@
 #include "../runtime/guest/graphics_state.h"
 #include <cassert>
 
+// Minimal owner slots for instantiating the actual state-block recorder.
+struct BlockState : fo2guest::gfx::GraphicsState {
+    std::array<int,16> textures{},streams{};
+    int vs=0,ps=0,declaration=0,indices=0;
+    void textureSlot(unsigned,int) {}
+    void streamSlot(unsigned,int,unsigned,unsigned) {}
+    void streamRate(unsigned,unsigned) {}
+    void vertexSlot(int) {}
+    void pixelSlot(int) {}
+    void indexSlot(int) {}
+};
+
+static void checkFloatBlock() {
+    using namespace fo2render;
+    BlockState original,other;
+    StateMask mask;
+    mask.vf.set(6).set(7).set(8).set(64);
+    mask.pf.set(2).set(3).set(255);
+    float input[12]={1,2,3,4,5,6,7,8,9,10,11,12};
+    original.updateProperties(true,6,input,3);
+    original.updateProperties(true,64,input,1);
+    original.updateProperties(false,2,input,2);
+    original.updateProperties(false,255,input+8,1);
+    StateEdits<BlockState> block;
+    block.initialize(original,mask);
+    other.updateProperties(true,9,input,1);
+    block.applyTo(other);
+    float result[16]{};
+    assert(other.readFloats(true,6,result,4) && !std::memcmp(input,result,sizeof input));
+    assert(result[12]==1 && other.properties.waves[0]==1);
+    assert(other.readFloats(false,255,result,1) && result[3]==12);
+    other.updateProperties(true,64,input+4,1);
+    other.updateProperties(false,2,input+4,2);
+    block.captureFrom(other);
+    other={};
+    block.applyTo(original);
+    assert(original.properties.waves[0]==5 && original.properties.bones[(64-37)*4]==5);
+    assert(original.readFloats(false,2,result,2) && !std::memcmp(input+4,result,32));
+    assert(original.readFloats(true,9,result,1) && result[0]==0);
+}
+
 int main() {
+    checkFloatBlock();
     using namespace fo2guest::gfx;
     using namespace fo2render;
     StateRecorder<GraphicsState> context;

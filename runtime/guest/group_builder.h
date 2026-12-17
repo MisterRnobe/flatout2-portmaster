@@ -30,7 +30,12 @@ inline void setSampling(fo2render::ObjectPipeline::Sampling& s,const fo2render::
 // final value per slot, independent of the order of unrelated setters.
 class GroupBuilder {
     using Material=fo2render::ObjectMaterial;
-    using Span=fo2render::ParameterSpan;
+    struct Span {
+        bool vertex;
+        unsigned first,count;
+        const float* rows;
+    };
+    bool publishState=true;
     using Packet=fo2render::GroupPacket;
     std::deque<Packet> packets;
     unsigned used=0;
@@ -39,7 +44,7 @@ class GroupBuilder {
     fo2render::ObjectGeometry geometry;
     std::vector<Span> spans,scratch;
     bool dirty=false,styleChanged=true,rowsChanged=true;
-    unsigned firstSpan=0,firstSlice=0;
+    unsigned firstGap=0,firstSlice=0;
 
     Packet& packet() {
         if (!current) {
@@ -48,7 +53,9 @@ class GroupBuilder {
             current->objects.clear();
             current->uploads.clear();
             current->materials.clear();
-            current->parameters.clear();
+            current->raster.clear();
+            current->samplers.clear();
+            current->gaps.clear();
             current->slices.clear();
             current->inputs=0;
         }
@@ -116,7 +123,8 @@ class GroupBuilder {
         case F::Declaration: material.layout=static_cast<BackendPipelineResource*>(u.resource); break;
         case F::Sampler: case F::Raster: {
             pipeline(u);
-            auto& keys=u.field==F::Raster ? material.raster : material.samplers;
+            if (!publishState) break;
+            auto& keys=u.field==F::Raster ? current->raster : current->samplers;
             for (auto& key:keys) if (key.slot==u.slot && key.key==u.key) {
                 key.value=u.value;
                 styleChanged=true;
@@ -139,11 +147,15 @@ class GroupBuilder {
                     [&](unsigned offset,const float* src,unsigned bytes) {
                         p.slices.push_back({offset,bytes,src});
                     });
-            firstSpan=unsigned(p.parameters.size());
-            p.parameters.insert(p.parameters.end(),spans.begin(),spans.end());
+            firstGap=unsigned(p.gaps.size());
+            for (const auto& span:spans)
+                unmappedRows(span.vertex,span.first,span.rows,span.count,
+                    [&](unsigned offset,const float* src,unsigned count) {
+                        p.gaps.push_back({span.vertex,offset,count,src});
+                    });
         }
-        p.objects.push_back({range,geometry,unsigned(p.materials.size()-1),firstSpan,
-                             unsigned(p.parameters.size()),firstSlice,unsigned(p.slices.size()),
+        p.objects.push_back({range,geometry,unsigned(p.materials.size()-1),firstGap,
+                             unsigned(p.gaps.size()),firstSlice,unsigned(p.slices.size()),
                              unsigned(p.uploads.size()),{}});
         dirty=styleChanged=rowsChanged=false;
     }
@@ -155,6 +167,8 @@ class GroupBuilder {
         dirty=false;
     }
 public:
+    GroupBuilder()=default;
+    explicit GroupBuilder(bool publish):publishState(publish) {}
     bool empty() const { return !current; }
     void append(const fo2render::StateUpdate& u) { ++packet().inputs; bind(u); }
     void append(fo2render::MaterialRun run) {
@@ -171,7 +185,7 @@ public:
         snapshot(batch);
         current->objects.back().sampling=sampling;
     }
-    const Packet* seal(bool publishState=true) {
+    const Packet* seal() {
         if (!current) return nullptr;
         if (dirty) snapshot();
         current->publishState=publishState;

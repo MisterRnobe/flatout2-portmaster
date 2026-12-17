@@ -107,10 +107,11 @@ struct StateRecorder {
       const bool vertex=u.field==F::VertexFloat;
       auto* data=static_cast<const float*>(u.data);
       auto& mask=vertex ? recordMask.vf : recordMask.pf;
-      bool result=ShaderRegisters::write(vertex ? dst.vsF : dst.psF,u.slot,data,u.value,
-                                         recording ? &mask : nullptr);
-      if (result) dst.updateProperties(vertex,u.slot,data,u.value);
-      return result;
+      if (!data || u.slot>mask.size() || u.value>mask.size()-u.slot) return false;
+      dst.updateProperties(vertex,u.slot,data,u.value);
+      if (recording)
+        for (unsigned i=0;i<u.value;++i) mask.set(u.slot+i);
+      return true;
     }
     case F::VertexInt: case F::PixelInt: {
       const bool vertex=u.field==F::VertexInt;
@@ -194,13 +195,26 @@ public:
             return;
           }
           std::copy(rows.begin(),rows.end(),start);
-          if constexpr (std::is_same_v<T,float>)
-            dst.updateProperties(&target==&dst.vsF,first,rows.data(),rows.size()/4);
         });
       }
     };
-    constants(m.vf,&State::vsF,4);
-    constants(m.pf,&State::psF,4);
+    // Only explicit state blocks need a raw copy of the selected rows.
+    auto floats=[&](bool vertex,const auto& selected) {
+      for (unsigned i=0;i<selected.size();) {
+        if (!selected[i]) { ++i; continue; }
+        const unsigned first=i;
+        while (i<selected.size() && selected[i]) ++i;
+        const unsigned count=i-first;
+        std::vector<float> rows(count*4);
+        s.readFloats(vertex,first,rows.data(),count);
+        add([vertex,first,count,rows=std::move(rows)](State& dst,bool capture) mutable {
+          if (capture) dst.readFloats(vertex,first,rows.data(),count);
+          else dst.updateProperties(vertex,first,rows.data(),count);
+        });
+      }
+    };
+    floats(true,m.vf);
+    floats(false,m.pf);
     constants(m.vi,&State::vsI,4);
     constants(m.pi,&State::psI,4);
     constants(m.vb,&State::vsB,1);

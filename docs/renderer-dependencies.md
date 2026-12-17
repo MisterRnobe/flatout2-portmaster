@@ -916,3 +916,35 @@ compatibility device without scene packets retains its capture/restore
 implementation. An ordinary OpDraw inside a selection can use a temporary
 view of the device. Player race checks require zero uses of both paths.
 Unrelated state blocks and render target lifetime are unchanged.
+
+## Stage 16.8 — float constants and numeric caches
+
+MaterialState is now the source for float queries. The guest adapter builds
+the inverse row mapping at compile time from the same materialSlices
+function that writes native fields. When one row feeds several properties,
+all receive identical bytes. A compact index covers unmapped rows. Vertex
+and pixel storage for those rows grows independently on demand, with zero
+for unwritten entries. Full 256-row banks are reconstructed only on request,
+including the optional bytecode translator. State blocks retain their
+selected ranges for capture and replay.
+
+ObjectMaterial now carries typed pipeline values only for raster and sampler
+settings. The final numeric query keys live once on the persistent group.
+Single draws omit those keys. Material slices go straight to native fields
+and only unmapped rows carry additional compatibility spans. The producer
+no longer mirrors fixed-function texture stages. Such a query may now
+require a synchronous read. Producer float rows still support redundant
+write filtering, capture and original guest queries.
+
+The table compares C++17 sizeof results in bytes on arm64 macOS against 53fdbae.
+
+| Type | Before | After |
+| --- | ---: | ---: |
+| GraphicsState | 18,128 | 9,984 |
+| Shadow | 9,776 | 8,456 |
+| ObjectMaterial | 656 | 608 |
+| GroupPacket | 128 | 176 |
+
+The two numeric key vectors moved from each material to the group header.
+These sizes exclude vector allocations, shared resources and the static
+inverse lookup tables. They do not measure total application memory.
