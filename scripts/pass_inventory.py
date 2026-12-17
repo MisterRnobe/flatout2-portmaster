@@ -2,7 +2,7 @@
 import argparse
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
@@ -15,6 +15,7 @@ class Pass:
     loads: set
     writes: set
     tags: list
+    buffers: set = field(default_factory=set)
 
 
 def frames(lines):
@@ -28,16 +29,34 @@ def frames(lines):
         frame, race, count, data = match.groups()
         events = []
         for record in data.split(';') if data else ():
-            name, samples, loads, writes, tags = record.split('|')
+            name, samples, loads, writes, tags, *extra = record.split('|')
+            if len(extra) > 1:
+                raise ValueError('Malformed pass buffer list')
+            buffers = set(map(int, filter(None, extra[0].split(',')))) if extra else set()
             resources = [set(map(int, filter(None, field.split(',')))) for field in (samples, loads, writes)]
-            events.append(Pass(name, *resources, list(filter(None, tags.split(',')))))
+            events.append(Pass(name, *resources, list(filter(None, tags.split(','))), buffers))
         if len(events) != int(count):
             raise ValueError(f'Incomplete pass inventory at frame {frame}')
+        # Buffers and images occupy the same ID space, but each ID has
+        # exactly one kind for the entire frame.
+        images, storage = set(), set()
+        for index, event in enumerate(events):
+            images.update(event.samples, event.loads)
+            storage.update(event.buffers)
+            if event.name == 'cpu-upload':
+                if (not event.writes or event.samples or event.loads or event.buffers or
+                        index + 1 == len(events) or not event.writes <= events[index + 1].buffers):
+                    raise ValueError(f'Unconsumed CPU upload at frame {frame}')
+                storage.update(event.writes)
+            else:
+                images.update(event.writes)
+        if images & storage:
+            raise ValueError(f'Conflicting buffer and image IDs at frame {frame}')
         yield int(frame), 'race' if race == '1' else 'frontend', events
 
 
 def dependencies(events):
-    """Emit (hazard, source pass, destination pass, texture) for one frame.
+    """Emit (hazard, source pass, destination pass, resource) for one frame.
 
     An attachment load reads the prior version before the same pass writes.
     Readers since the last write must finish before an overwrite. -1 denotes
@@ -46,7 +65,7 @@ def dependencies(events):
     writers = {}
     readers = defaultdict(set)
     for index, event in enumerate(events):
-        for key in sorted(event.samples | event.loads):
+        for key in sorted(event.samples | event.loads | event.buffers):
             yield 'RAW', writers.get(key, -1), index, key
             if key not in event.writes:
                 readers[key].add(index)
@@ -156,7 +175,7 @@ def verify_plans(lines, require_schedule=False):
 
 def summarize(lines):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
-                         imports=Counter(), edges=Counter(), orders=Counter())
+                         imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter())
               for name in ('frontend', 'race')}
     for _, phase, events in frames(lines):
         report = phases[phase]
@@ -165,7 +184,9 @@ def summarize(lines):
         for event in events:
             report['passes'][event.name] += 1
             report['tags'].update(event.tags)
-        for kind, src, dst, _ in dependencies(events):
+        for kind, src, dst, resource in dependencies(events):
+            if resource in events[dst].buffers or events[dst].name == 'cpu-upload':
+                report['buffer_hazards']['import' if src == -1 else kind] += 1
             if src == -1:
                 report['imports'][events[dst].name] += 1
                 continue
@@ -174,6 +195,19 @@ def summarize(lines):
     for report in phases.values():
         report['orders'] = report['orders'].most_common(5)
     return phases
+
+
+def check_buffers(report, mode, frontend=False):
+    tags = report['tags']
+    if not report['buffer_hazards'].get('RAW') or not report['edges'].get('cpu-upload -> draw (RAW)'):
+        return False
+    if frontend:
+        return True
+    if not all(tags.get(role) for role in ('vertex', 'index', 'constant', 'inline')):
+        return False
+    if not report['edges'].get('cpu-upload -> hdr (RAW)'):
+        return False
+    return mode != 'taa' or bool(tags.get('previous') and report['edges'].get('cpu-upload -> object-motion (RAW)'))
 
 
 def check_phase(report, mode, frontend=False):
@@ -212,10 +246,10 @@ def main():
                 continue
             for i, event in enumerate(events):
                 print(i, event.name, *event.tags, 'samples', sorted(event.samples),
-                      'loads', sorted(event.loads), 'writes', sorted(event.writes))
+                      'loads', sorted(event.loads), 'writes', sorted(event.writes), 'buffers', sorted(event.buffers))
             for kind, src, dst, key in dependencies(events):
                 if src != -1:
-                    print(f'{src} -> {dst} {kind} texture {key}')
+                    print(f'{src} -> {dst} {kind} resource {key}')
             for index, wave in enumerate(expected_waves(events)):
                 print('expected wave', index, ', '.join(f'{i} {events[i].name}' for i in wave))
             return

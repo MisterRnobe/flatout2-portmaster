@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pass_inventory import capture_lines, check_phase, dependencies, frames, summarize, verify_plans
+from pass_inventory import capture_lines, check_buffers, check_phase, dependencies, frames, summarize, verify_plans
 
 
 class PassInventoryTest(unittest.TestCase):
@@ -86,3 +86,17 @@ class PassInventoryTest(unittest.TestCase):
             verify_plans([inventory, old], require_schedule=True)
         with self.assertRaises(ValueError):
             verify_plans([inventory, plan, inventory, old])
+
+    def test_buffer_publication_and_reuse(self):
+        line = ('[FO2 PASS INVENTORY] frame=1 race=1 count=4 '
+                'cpu-upload|||3,|;draw||||constant,vertex,|3,4,;'
+                'cpu-upload|||3,|;hdr||||index,inline,|3,')
+        report = summarize([line])['race']
+        self.assertEqual(report['buffer_hazards'], {'import': 1, 'RAW': 2, 'WAW': 1, 'WAR': 1})
+        self.assertTrue(check_buffers(report, 'standard'))
+        self.assertFalse(check_buffers(report, 'taa'))
+        for bad in (line.replace('vertex,|3,4,', 'vertex,|4,'),
+                    line.replace('draw||||', 'draw|4,|||'),
+                    line.replace('cpu-upload|||3,|', 'cpu-upload||||')):
+            with self.assertRaises(ValueError):
+                summarize([bad])

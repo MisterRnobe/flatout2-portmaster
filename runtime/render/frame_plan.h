@@ -16,7 +16,7 @@ public:
     static constexpr Id external=std::numeric_limits<Id>::max();
     enum class Kind { Image, Buffer };
     enum class Lifetime { Imported, Transient, History };
-    enum class Operation { Render, Copy, Compute, Readback, Wait, Submit, Present };
+    enum class Operation { Render, Copy, Compute, Readback, Wait, Submit, Present, Upload };
     enum class Hazard { RAW, WAW, WAR, Order };
 
     struct Resource {

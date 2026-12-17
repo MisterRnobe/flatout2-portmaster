@@ -605,6 +605,7 @@ struct Renderer::Impl {
     const size_t bytes=size/SpriteQuad::inputBytes*sizeof(SpriteQuad);
     auto slice=allocateUniforms(bytes);
     SpriteQuad::pack(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,src,size);
+    inventory.copied(slice.buffer);
     lastQuad={source,source->version,start,end,slice};
     if (measureBuffers) {
         uploads.bytes+=bytes;
@@ -638,6 +639,7 @@ struct Renderer::Impl {
                                                options:MTLResourceStorageModeShared];
                 if (buffer) {
                     ++nativeCreates;
+                    inventory.copied(buffer);
                     nativeBytes+=length;
                     if (measureBuffers) {
                         ++uploads.creates;
@@ -668,6 +670,7 @@ struct Renderer::Impl {
   UniformSlice uniforms(const void *bytes, size_t size) {
     auto slice=allocateUniforms(size);
     std::memcpy(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,bytes,size);
+    inventory.copied(slice.buffer);
     return slice;
   }
   UniformSlice allocateUniforms(size_t size) {
@@ -874,6 +877,7 @@ struct Renderer::Impl {
       if (!p->value)
         throw error("Metal buffer allocation");
       if (measureBuffers) { ++uploads.creates;uploads.bytes+=b->bytes.size(); }
+      inventory.copied(p->value);
       p->version = b->version;
     }
     return p->value;
@@ -1264,6 +1268,7 @@ struct Renderer::Impl {
       uv[3] = float(sr[3]) / source.height;
     }
     auto uvSlice = uniforms(uv, sizeof(uv));
+    inventory.bind(uvSlice.buffer,"constant");
     [encoder setFragmentBuffer:uvSlice.buffer offset:uvSlice.offset atIndex:0];
     Sampler sm;
     sm.address[0] = sm.address[1] = AddressMode::ClampToEdge;
@@ -1604,6 +1609,7 @@ void Renderer::draw(const Draw &input) {
       if (bytes.empty())
         return;
       auto slice = impl->uniforms(bytes.data(), bytes.size());
+      impl->inventory.bind(slice.buffer,"constant");
       if (vertex) {
         [e setVertexBuffer:slice.buffer offset:slice.offset atIndex:0];
         if (body) [e setFragmentBuffer:slice.buffer offset:slice.offset atIndex:29];
@@ -1616,6 +1622,7 @@ void Renderer::draw(const Draw &input) {
     bindConstants(d.vsConstants, true);
     bindConstants(d.psConstants, false);
     auto effects = impl->uniforms(effectValues, sizeof(d.effects));
+    impl->inventory.bind(effects.buffer,"constant");
     [e setVertexBuffer:effects.buffer offset:effects.offset atIndex:30];
     [e setFragmentBuffer:effects.buffer offset:effects.offset atIndex:30];
     uint32_t streams = 0;
@@ -1627,6 +1634,7 @@ void Renderer::draw(const Draw &input) {
       if (streams & (1u << i)) {
         const auto& source=d.streams[i];
         if (quad.buffer) {
+          impl->inventory.bind(quad.buffer,"vertex");
           [e setVertexBuffer:quad.buffer offset:quad.offset atIndex:1];
           baseVertex=0;
         } else if (source->transient || (impl->streamGeometry && source->streamed)) {
@@ -1643,11 +1651,13 @@ void Renderer::draw(const Draw &input) {
             else vertexStart=0;
           }
           auto slice=impl->stream(source,source->version,source->bytes,start,end-start,false,d.streamKind);
+          impl->inventory.bind(slice.buffer,"vertex");
           [e setVertexBuffer:slice.buffer offset:slice.offset+binding atIndex:i+1];
-        } else
-          [e setVertexBuffer:impl->buffer(d.streams[i])
-                      offset:d.offsets[i]
-                     atIndex:i + 1];
+        } else {
+          auto buffer=impl->buffer(d.streams[i]);
+          impl->inventory.bind(buffer,"vertex");
+          [e setVertexBuffer:buffer offset:d.offsets[i] atIndex:i + 1];
+        }
       }
       if (pixelShader->samplerMask & (1u << i)) {
         auto texture =
@@ -1665,6 +1675,7 @@ void Renderer::draw(const Draw &input) {
     if (body) {
         auto maps=d.vehicleMaps.get();
         uint32_t mask=(maps && maps->normal ? 1u : 0u)|(maps && maps->parameters ? 2u : 0u);
+        impl->inventory.constants();
         [e setFragmentBytes:&mask length:sizeof(mask) atIndex:28];
         impl->setTexture(4,impl->image(mask&1 ? maps->normal : d.textures[0]));
         impl->setTexture(5,impl->image(mask&2 ? maps->parameters : d.textures[0]));
@@ -1681,6 +1692,7 @@ void Renderer::draw(const Draw &input) {
       auto slice=impl->streamGeometry && (source->streamed || source->transient)
           ? impl->stream(source,source->version,source->bytes,offset,size_t(d.count)*d.indexSize,false,d.streamKind,true)
           : Impl::UniformSlice{impl->buffer(source),offset};
+      impl->inventory.bind(slice.buffer,"index");
       [e drawIndexedPrimitives:primitive
                     indexCount:d.count
                      indexType:d.indexSize == 4 ? MTLIndexTypeUInt32

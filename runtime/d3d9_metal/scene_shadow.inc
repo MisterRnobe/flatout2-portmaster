@@ -79,6 +79,7 @@ if (useShadow && (impl->sunView.lock()!=packet.shadow ||
         for (unsigned tile=0;tile<2;++tile) {
             [shadowEncoder setViewport:MTLViewport{double(tile*size),0,size,size,0,1}];
             [shadowEncoder setScissorRect:MTLScissorRect{tile*size,0,size,size}];
+            impl->inventory.constants();
             [shadowEncoder setVertexBytes:packet.shadow->projections[tile].data() length:64 atIndex:2];
             int current=-1;
             // Depth-only less-equal writes commute. Keep each alpha map

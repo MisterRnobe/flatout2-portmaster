@@ -43,6 +43,7 @@ void postDraw(NSString* label,id<MTLRenderPipelineState> state,id<MTLTexture> ds
     [e setFragmentTexture:src atIndex:0];
     if (second) [e setFragmentTexture:second atIndex:1];
     const float params[]={x,y};
+    inventory.constants();
     [e setFragmentBytes:params length:sizeof(params) atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];

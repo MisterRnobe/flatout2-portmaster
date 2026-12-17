@@ -25,13 +25,7 @@ def copy_asset(source: Path, target: Path):
     shutil.copy2(source, target)
 
 
-def prepare(source: Path, session: Path, seed: Path) -> Path:
-    source, session, seed = source.resolve(), session.resolve(), seed.resolve()
-    for name in (*ASSETS, 'filesystem'):
-        if not (source / name).is_file():
-            raise ValueError(f'Missing game asset: {source / name}')
-    if not (source / 'Savegame').is_dir():
-        raise ValueError('The automatic race needs an existing game profile')
+def prepare_seed(source: Path, seed: Path):
     if not seed.exists():
         seed.parent.mkdir(parents=True, exist_ok=True)
         temporary = seed.with_name(seed.name + '.preparing')
@@ -39,6 +33,16 @@ def prepare(source: Path, session: Path, seed: Path) -> Path:
             raise ValueError(f'Incomplete scenario seed exists: {temporary}')
         shutil.copytree(source / 'Savegame', temporary)
         temporary.rename(seed)
+
+
+def prepare(source: Path, session: Path, seed: Path) -> Path:
+    source, session, seed = source.resolve(), session.resolve(), seed.resolve()
+    for name in (*ASSETS, 'filesystem'):
+        if not (source / name).is_file():
+            raise ValueError(f'Missing game asset: {source / name}')
+    if not (source / 'Savegame').is_dir():
+        raise ValueError('The automatic race needs an existing game profile')
+    prepare_seed(source, seed)
     target = session / 'gamedata'
     if target.exists():
         raise ValueError(f'Scenario directory already exists: {target}')

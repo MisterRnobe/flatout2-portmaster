@@ -9,8 +9,18 @@ This audit observes that order. It does not change submission or scheduling.
 
 ## Reproduce
 
-After a production build, run these separately. The harness mutes audio
-and prints a directory containing each case's session.log and passes.json.
+After a production build, run the four correctness checks together.
+The harness mutes audio and prints a directory containing each mode and
+case with its own session.log and passes.json. The harness prepares the shared seed
+before starting workers. Each process receives a private copy of the
+profile, game directory, screenshots and status files. Profiling always
+requires one worker.
+
+```sh
+python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory matrix --jobs 4
+```
+
+For individual runs, select a single mode and its cases.
 
 ```sh
 python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory standard --case rocket --case stunt
@@ -250,3 +260,49 @@ repeat. In the first run at frame 879, all 38 HDR encoders occupied
 separate waves. Scheduling alone leaves their attachment dependencies
 intact. CPU memory and GPU checks passed, as did ASan and UBSan on the
 graph fixture. Of 152 tests, 151 passed and one lacked a real capture pair.
+
+
+## Stage 17.5 — buffer producers and consumers
+
+Buffer and image IDs share the frame-local namespace. A sixth optional
+field in a trace event lists buffer reads. The Metal hooks cover streamed
+and resident geometry, packed sprites, merged indices, shadow and scene
+batches, replay of previous geometry, uniform pages and inline constants.
+The buffer roles appear as tags on the consumer. Repeated bindings of the
+same storage in a pass count as a single read. Imported buffers begin at
+version zero.
+
+A cpu-upload node publishes dirty storage immediately before the first
+pass using it. This logical dependency groups CPU copies and creates no
+Metal encoder. The actual copies can happen earlier or during recording.
+The fixed texture sets are still declared before opening each encoder.
+The graph now waits for the pass's buffer inputs before appending the
+render node. Inline setBytes snapshots form one private constant block per
+consumer. Copies that are never consumed in the frame are omitted.
+
+The unit of tracking is an entire MTLBuffer. Writing disjoint ranges of
+one shared page can therefore cause extra dependencies. The trace cannot
+detect an invalid overlapping write inside a pass, validate actual shader
+fetches, or prove that a page is safe to reuse across frames. Bindings
+and their buffer declarations share instrumentation. The Python check
+validates resource kinds, upload consumption, versioned edges and scheduling
+against that trace. The renderer still executes the original order.
+
+Four concurrent muted macOS runs produced complete logs with no dropped
+tail. Counts include frontend frames and logical CPU upload groups.
+
+| Case | Frames | Race frames | Upload groups | All edges |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,812 | 1,211 | 30,598 | 656,313 |
+| Stunt standard | 1,431 | 1,062 | 19,160 | 415,412 |
+| Stunt SSR | 1,451 | 1,082 | 60,622 | 872,246 |
+| Derby TAA | 1,443 | 1,067 | 26,406 | 488,528 |
+| Total | 6,137 | 4,422 | 136,786 | 2,432,499 |
+
+Buffer dependencies comprised 162,506 reads after writes, 89,697 writes
+after reads and 88,703 writes after writes, plus 1,146,191 imported reads.
+Derby recorded 1,066 passes binding previous geometry. These counters
+measure logical accesses, independent of byte size and GPU time.
+
+The memory and Metal checks passed. The C++ graph fixture passed ASan
+and UBSan. Of 155 tests, 154 passed and one lacked a real capture pair.

@@ -116,6 +116,7 @@ void transferFX(bool seed,id<MTLTexture> source,id<MTLTexture> target) {
         [e setFragmentTexture:fxVehicle atIndex:3];
     }
     float params[]={1.f/target.width,1.f/target.height,jitterX/fxDepth.width,jitterY/fxDepth.height};
+    inventory.constants();
     [e setFragmentBytes:params length:sizeof(params) atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];

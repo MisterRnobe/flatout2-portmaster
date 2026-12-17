@@ -11,6 +11,7 @@ struct PassInventory {
         std::string name;
         std::set<unsigned> samples,loads,writes;
         std::set<std::string> tags;
+        std::set<unsigned> bufferReads;
     };
     std::vector<Event> events;
     PassDeclarations declarations;
@@ -27,15 +28,56 @@ struct PassInventory {
         if (inserted) it->second=declarations.image(life);
         return it->second;
     }
+    // Whole-buffer versions conservatively join disjoint slices of an
+    // upload page. Newly copied storage is published on first consumption.
+    struct BufferState { unsigned resource=0; bool dirty=false; };
+    std::unordered_map<const void*,BufferState> buffers;
+    std::set<unsigned> uploads;
+    unsigned inlineBlock=0;
+    void copied(id<MTLBuffer> buffer) {
+        if (enabled && buffer) buffers[(__bridge const void*)buffer].dirty=true;
+    }
+    void consume(unsigned resource,const char* role) {
+        declarations.input(resource);
+        events.back().bufferReads.insert(resource);
+        tag(role);
+    }
+    void bind(id<MTLBuffer> buffer,const char* role) {
+        if (!enabled || !buffer) return;
+        auto& state=buffers[(__bridge const void*)buffer];
+        if (!state.resource) state.resource=declarations.buffer(state.dirty ? Life::Transient : Life::Imported);
+        if (state.dirty) {
+            uploads.insert(state.resource);
+            state.dirty=false;
+        }
+        consume(state.resource,role);
+    }
+    void constants() {
+        // setBytes snapshots are immutable and private to this encoder.
+        if (!enabled || inlineBlock) return;
+        inlineBlock=declarations.buffer(Life::Transient);
+        uploads.insert(inlineBlock);
+        consume(inlineBlock,"inline");
+    }
+    void publish() {
+        if (uploads.empty()) return;
+        declarations.upload(uploads);
+        Event upload{Operation::Upload,"cpu-upload",{},{},{},{},{}};
+        upload.writes.swap(uploads);
+        events.insert(events.end()-1,std::move(upload));
+        inlineBlock=0;
+    }
     void declare(const char* name,Images samples,Images writes,Images loads={},
                  Operation operation=Operation::Render,bool streaming=false) {
+        publish();
         FramePlan::Description pass;
         pass.name=name;
         pass.operation=operation;
         for (auto t:samples) if (t) pass.samples.push_back(key(t));
         for (auto t:writes) if (t) pass.writes.push_back(key(t));
         for (auto t:loads) if (t) pass.loads.push_back(key(t));
-        declarations.begin(std::move(pass),streaming);
+        // Even fixed texture sets can receive inline constants at draw time.
+        declarations.begin(std::move(pass),streaming || operation==Operation::Render);
     }
     void input(Texture t) {
         if (enabled && t) declarations.input(key(t));
@@ -81,8 +123,9 @@ struct PassInventory {
         write(dst);
     }
     void finish(uint64_t frame,bool race) {
+        publish();
         std::string row;
-        for (const auto& event:events) {
+        for (auto& event:events) {
             if (!row.empty()) row+=';';
             row+=event.name;
             for (auto* values:{&event.samples,&event.loads,&event.writes}) {
@@ -91,6 +134,11 @@ struct PassInventory {
             }
             row+='|';
             for (const auto& tag:event.tags) { row+=tag; row+=','; }
+            if (!event.bufferReads.empty()) {
+                row+='|';
+                for (auto id:event.bufferReads) { row+=std::to_string(id); row+=','; }
+                event.samples.insert(event.bufferReads.begin(),event.bufferReads.end());
+            }
         }
         const auto& graph=declarations.seal();
         if (graph.passes().size()!=events.size()) throw std::logic_error("Frame pass count mismatch");
@@ -126,6 +174,7 @@ struct PassInventory {
                      (unsigned long long)frame,graph.passes().size(),order.c_str(),edges.c_str());
         declarations={};
         events.clear();
+        buffers.clear();
         ids.clear();
     }
 };

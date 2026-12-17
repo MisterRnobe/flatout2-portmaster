@@ -145,4 +145,29 @@ int main() {
     Plan wide;
     for (int i=0;i<80;++i) wide.append({"independent"});
     assert(Schedule::build(wide).waves.front().size()==80);
+
+    Declarations uploads;
+    auto page=uploads.buffer(Life::Transient);
+    auto resident=uploads.buffer(Life::Imported);
+    try { uploads.upload({page}); assert(false); }
+    catch (const std::logic_error&) {}
+    uploads.begin({"mesh"},true);
+    uploads.input(page);
+    uploads.input(resident);
+    uploads.upload({page});
+    uploads.begin({"motion"},true);
+    uploads.input(page);
+    uploads.begin({"overlay"},true);
+    uploads.input(page);
+    uploads.upload({page});
+    const auto& streamed=uploads.seal();
+    assert(streamed.resources()[page-1].kind==Kind::Buffer);
+    assert(streamed.passes()[0].operation==Op::Upload);
+    assert(streamed.passes()[1].reads[0].version.number==1);
+    assert(streamed.passes()[1].reads[1].version.number==0);
+    assert(streamed.passes()[4].reads[0].version.number==2);
+    auto uploadSchedule=Schedule::build(streamed);
+    uploadSchedule.verify(streamed);
+    Schedule uploadOrder{{{0},{1,2},{3},{4}}};
+    assert(uploadSchedule.waves==uploadOrder.waves);
 }

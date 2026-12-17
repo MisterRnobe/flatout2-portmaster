@@ -16,6 +16,19 @@ public:
     Id image(FramePlan::Lifetime lifetime) {
         return graph.resource(FramePlan::Kind::Image,lifetime);
     }
+    Id buffer(FramePlan::Lifetime life) {
+        return graph.resource(FramePlan::Kind::Buffer,life);
+    }
+    // CPU copies made while recording are prerequisites of the pending
+    // consumer. Group them into one logical producer, never a GPU encoder.
+    void upload(const Set& writes) {
+        if (!pending) throw std::logic_error("Upload without a consumer");
+        FramePlan::Description copy;
+        copy.operation=FramePlan::Operation::Upload;
+        copy.name="cpu-upload";
+        copy.writes.assign(writes.begin(),writes.end());
+        graph.append(copy);
+    }
     void begin(FramePlan::Description pass,bool streaming=false) {
         seal();
         if (streaming) pending=std::move(pass);

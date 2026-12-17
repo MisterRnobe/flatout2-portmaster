@@ -53,6 +53,7 @@ void finishAtmosphere(id<MTLTexture> color) {
     [e setRenderPipelineState:atmospherePipeline];
     [e setFragmentTexture:atmosphereScratch atIndex:0];
     [e setFragmentTexture:depth atIndex:1];
+    inventory.constants();
     [e setFragmentBytes:&atmosphereView length:sizeof(atmosphereView) atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     atmosphereDone=true;

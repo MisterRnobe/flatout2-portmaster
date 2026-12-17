@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the native macOS player in isolated game directories."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import tempfile
 import time
 
 from prepare_scene import prepare_scene
-from prepare_test_scenario import ROOT, prepare
+from prepare_test_scenario import ROOT, prepare, prepare_seed
 
 CASES = {
     'rocket': ('timberlands', dict(FO2_TEST_ROCKET='1', FO2_SCENE_DRIVE='1', FO2_SCENE_RESET_CAPTURE='1')),
@@ -684,7 +685,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
         checks.update(pool=re.search(r'\[FO2 GROUPS\].*texture=[1-9].*water=[1-9]', text))
     if pass_inventory:
-        from pass_inventory import capture_lines, check_phase, summarize, verify_plans
+        from pass_inventory import capture_lines, check_buffers, check_phase, summarize, verify_plans
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
@@ -694,6 +695,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
         (session / 'passes.json').write_text(json.dumps(inventory, indent=2) + '\n')
         phase = inventory['frontend' if name == 'garage' else 'race']
+        checks['buffer inventory'] = check_buffers(phase, pass_inventory, name == 'garage')
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')
         print(f"{name}: {phase['frames']} traced frames, {len(phase['passes'])} pass types", flush=True)
     failed = [label for label, ok in checks.items() if not ok]
@@ -703,8 +705,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa'),
-                        help='Record Metal pass order and texture dependencies in passes.json')
+    parser.add_argument('--jobs', type=int, default=1, help='Concurrent isolated correctness runs')
+    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa', 'matrix'),
+                        help='Record pass order, texture and buffer dependencies in passes.json')
     parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after race warmup')
     parser.add_argument('--profile-cap', type=int, choices=(60, 120, 240), default=60,
                         help='Caps above 60 also disable Metal display sync for profiling')
@@ -734,6 +737,10 @@ def main():
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
+    if args.jobs < 1 or (args.jobs > 1 and args.profile):
+        parser.error('--jobs must be positive and profiling requires --jobs 1')
+    if args.pass_inventory == 'matrix' and args.case:
+        parser.error('The inventory matrix already selects its four scenarios')
     if not args.profile and (args.profile_cap != 60 or args.profile_size != '960x540'):
         parser.error('profile options require --profile')
     if args.profile and ('garage' in (args.case or []) or args.verify_content or args.audit_graphics in ('verified', 'registers')):
@@ -770,8 +777,16 @@ def main():
         check_player(player)
     output = Path(tempfile.mkdtemp(prefix='races-', dir=player.parent))
     print(output, flush=True)
-    results = [run_case(case, player, output, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
-                        pass_inventory=args.pass_inventory, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
+    matrix = args.pass_inventory == 'matrix'
+    cases = [('standard', 'rocket'), ('standard', 'stunt'), ('ssr', 'stunt'), ('taa', 'derby')] if matrix else [
+        (args.pass_inventory, case) for case in dict.fromkeys(args.case or CASES)]
+
+    def run(job):
+        mode, case = job
+        folder = output / mode if matrix else output
+        folder.mkdir(exist_ok=True)
+        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
+                        pass_inventory=mode, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,
@@ -781,7 +796,16 @@ def main():
                         small_fifo=args.small_fifo,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
                         content_pack=args.content_pack, require_astc=args.require_astc)
-               for case in dict.fromkeys(args.case or CASES)]
+
+    if args.jobs == 1:
+        results = list(map(run, cases))
+    else:
+        prepare_seed(ROOT / 'gamedata', ROOT / 'work/metal/scenarios/auto-race/seed')
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(run, cases))
+    if matrix:
+        for (mode, case), ok in zip(cases, results):
+            print(f"{mode}/{case} {'passed' if ok else 'failed'}")
     return 0 if all(results) else 1
 
 

@@ -118,10 +118,12 @@ void resolveLayer() {
         [e setFragmentTexture:passDepth atIndex:1];
         [e setFragmentTexture:(metered ? exposureHistory : hdrLayer) atIndex:2];
         [e setFragmentTexture:(glow ? highlights : hdrLayer) atIndex:3];
+        inventory.constants();
         [e setFragmentBytes:&atmosphereView length:sizeof(atmosphereView) atIndex:1];
         auto& m=hdrProjection;
         const float params[]={m[10],m[11],m[14],m[5],exposure,float(ao),m[0],m[8],m[9],float(bounce),
                               float(grade),float(metered),float(glow)};
+        inventory.constants();
         [e setFragmentBytes:params length:sizeof(params) atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [e endEncoding];

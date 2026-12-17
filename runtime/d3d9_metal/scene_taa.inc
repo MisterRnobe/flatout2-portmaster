@@ -82,6 +82,7 @@ void applyTemporal(id<MTLTexture> output) {
     [e setFragmentTexture:passDepth atIndex:3];
     auto& m=history.current.projection;
     const float params[]={m[10]/m[11],m[14],float(temporalValid && history.valid),0};
+    inventory.constants();
     [e setFragmentBytes:params length:sizeof(params) atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];

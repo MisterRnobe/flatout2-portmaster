@@ -90,6 +90,7 @@ void finishMotion() {
     inventory.sample(passDepth);
     [e setRenderPipelineState:cameraMotion];
     [e setFragmentTexture:passDepth atIndex:0];
+    inventory.constants();
     [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
@@ -106,13 +107,20 @@ void finishMotion() {
         [e setViewport:MTLViewport{jitterX,jitterY,double(width),double(height),0,1}];
         [e setDepthStencilState:equalDepth];
         [e setRenderPipelineState:objectMotion];
+        inventory.constants();
         [e setVertexBytes:&frame length:sizeof(frame) atIndex:4];
+        inventory.constants();
         [e setFragmentBytes:&frame length:sizeof(frame) atIndex:0];
         for (auto& draw:moving) {
             if (draw.params.attributes && history.now.at(draw.key).ambiguous) draw.params.attributes=0;
+            inventory.bind(draw.vb.buffer,"vertex");
+            inventory.bind(draw.ib.buffer,"index");
             [e setVertexBuffer:draw.vb.buffer offset:draw.vb.offset atIndex:0];
+            inventory.constants();
             [e setVertexBytes:&draw.params length:sizeof(draw.params) atIndex:1];
+            inventory.bind(draw.old.buffer,"previous");
             [e setVertexBuffer:draw.old.buffer offset:draw.old.offset atIndex:2];
+            inventory.constants();
             [e setVertexBytes:draw.previous.data() length:64 atIndex:3];
             [e drawIndexedPrimitives:draw.strip?MTLPrimitiveTypeTriangleStrip:MTLPrimitiveTypeTriangle
                 indexCount:draw.count indexType:MTLIndexTypeUInt16 indexBuffer:draw.ib.buffer indexBufferOffset:draw.ib.offset];
