@@ -330,7 +330,7 @@ def verify_geometry_windows(lines):
 def verify_live_graph(lines):
     """Match issued graph summaries with the independent encoder trace."""
     pattern = re.compile(r'\[FO2 LIVE GRAPH\] frame=(\d+) race=([01]) nodes=(\d+) edges=(\d+) '
-                         r'scene=(\d+) overlay=(\d+) shadows=(\d+)')
+                         r'scene=(\d+) overlay=(\d+) shadows=(\d+)(?: transfers=(\d+))?')
     expected = {}
     totals = Counter()
     for line in lines:
@@ -348,14 +348,15 @@ def verify_live_graph(lines):
         match = pattern.search(line)
         if not match:
             raise ValueError('Malformed live frame graph')
-        frame, race, nodes, edges, scene, overlay, shadows = map(int, match.groups())
+        frame, race, nodes, edges, scene, overlay, shadows, transfers = map(int, match.groups("0"))
         required = expected.pop(frame, None)
         if not required or race != required[0] or nodes < 2 or not edges:
             raise ValueError(f'Unexpected live graph at frame {frame}')
         if (required[1] and not scene) or (required[2] and not shadows) or (required[3] and not overlay):
             raise ValueError(f'Missing scene dependencies at frame {frame}')
         totals.update(frames=1, nodes=nodes, edges=edges, scene_frames=bool(scene),
-                      overlay_frames=bool(overlay), shadow_frames=bool(shadows))
+                      overlay_frames=bool(overlay), shadow_frames=bool(shadows),
+                      storage_transfers=transfers, shared_frames=bool(transfers))
     if expected:
         raise ValueError('Missing live frame graph')
     return dict(totals)

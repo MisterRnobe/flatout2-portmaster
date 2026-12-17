@@ -27,7 +27,12 @@ bool prepareAA(id<MTLTexture> output) {
     auto w=output.width,h=output.height;
     if (!aaInput || aaInput.width!=w || aaInput.height!=h) {
         aaInput=postImage(w,h,output.pixelFormat);
-        aaWeights=postImage(w,h,MTLPixelFormatRGBA8Unorm);
+        aaWeights=nil;
+    }
+    if (!aaWeights) {
+        auto desc=postDescriptor(w,h,MTLPixelFormatRGBA8Unorm);
+        if (sharedFrameImage(hdrLayer)) aaWeights=frameTexture(desc,"weights");
+        if (!aaWeights) aaWeights=[device newTextureWithDescriptor:desc];
         if (!aaInput || !aaWeights) {
             aaInput=aaWeights=nil;
             aaFailed=true;

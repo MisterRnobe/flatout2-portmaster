@@ -163,6 +163,9 @@ class PassInventoryTest(unittest.TestCase):
         actual = '[FO2 PASS INVENTORY] frame=3 race=1 count=3 sun|||1,|;hdr|1,||2,|;resolve|2,||3,|'
         live = '[FO2 LIVE GRAPH] frame=3 race=1 nodes=5 edges=8 scene=1 overlay=1 shadows=1'
         self.assertEqual(verify_live_graph([actual, live])['scene_frames'], 1)
+        self.assertEqual(verify_live_graph([actual, live])['storage_transfers'], 0)
+        storage = verify_live_graph([actual, live + ' transfers=2'])
+        self.assertEqual((storage['shared_frames'], storage['storage_transfers']), (1, 2))
         menu = '[FO2 PASS INVENTORY] frame=3 race=0 count=2 clear|||1,|;draw||1,|1,|graph-overlay,'
         with self.assertRaises(ValueError):
             verify_live_graph([menu, live.replace('race=1', 'race=0').replace('overlay=1', 'overlay=0')])

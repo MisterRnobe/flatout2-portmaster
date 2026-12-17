@@ -772,3 +772,51 @@ The small fixtures also exercised the independent allocation path.
 The separate-storage Stunt control passed. Direct Rocket with a 1,024-entry
 FIFO passed on retry. Its first run registered reset input but no faded
 paint or driver. Neither direct run allocated a shared post heap.
+
+## 17.16 Shared frame storage across encoder scopes
+
+The graph receives the scene, resolve, late lighting and presentation
+segments incrementally. A shared image starts without contents. Its first
+write takes ownership of a tracked Metal heap. Reads and attachment loads
+require the same owner. Another image may take the block only with a full
+overwrite in a later wave. LiveFrameGraph checks scheduled waves before
+encoding and checks already recorded geometry scopes as they seal. Each
+display starts a new ownership record. Metal orders GPU accesses to the
+tracked heap across command buffers on the renderer queue.
+
+The full-size RGBA16Float HDR layer sizes the block. The background seed
+or attachment clear initializes it. After resolve the block can hold
+SMAA weights, the separate atmosphere copy, or the reflection trace up
+to composite. Inspection regenerates SMAA weights from retained color in
+independent textures. The display output, persistent sun atlas, temporal
+history, MetalFX-specific images and standalone reflection diagnostics
+remain separate. The bloom and edge heap from 17.15 remains independent.
+Unsupported devices and allocation failures use independent textures.
+Use `FO2_FRAME_HEAP_BASELINE=1` or `--frame-heap-baseline` for comparison.
+
+At 960×540 on M3 Pro the HDR heap required 4,210,688 bytes. Weights and
+the separate atmosphere copy each required 2,244,608 bytes. The 480×270
+reflection trace required 663,552 bytes. Sharing avoids 2.14 MiB of
+separate placement requirements in standard SMAA and 2.77 MiB in SSR.
+The differences describe texture storage only. Process memory, FPS and
+iOS were not measured.
+
+| Case | Race frames | Ownership changes |
+| --- | ---: | ---: |
+| Rocket standard | 1,217 | 1,217 |
+| Stunt standard | 1,084 | 1,084 |
+| Stunt SSR | 1,063 | 2,126 |
+| Derby TAA | 1,065 | 0 |
+| Stunt SSR with independent storage | 1,076 | 0 |
+
+All five passed. The normal and SSR Metal fixtures compared bloom and
+SMAA readbacks across HDR, weights and a subsequent lighting copy.
+The race captures came from different frames. The portable tests exercise
+stale reads, attachment loads, same-wave conflicts and reacquisition.
+
+Two additional direct Stunt runs forced `FO2_SCENE_UNIFIED=0` to exercise
+the separate atmosphere path. The graph recorded 1,079 transfers in
+1,079 race frames and zero in 1,082 control frames. Both failed only the
+strict draw check with the same eight original post signatures and 13
+drops per steady-state frame. No check was relaxed. This forced route
+does not reproduce the intermittent handoff itself (renderer defect R6).

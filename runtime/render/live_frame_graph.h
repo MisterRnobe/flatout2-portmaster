@@ -9,15 +9,53 @@ class LiveFrameGraph {
     using Id=FramePlan::Id;
     FramePlan plan;
     FrameSchedule issued;
+    // A block can change owner only on a full overwrite in a later wave.
+    // Check reads against the current owner even across sealed segments.
+    struct Block { uintptr_t key; Id owner=0,wave=FramePlan::external; };
+    std::vector<Block> blocks;
+    std::vector<size_t> binding;
+    size_t transfers=0;
+    void acquire(const std::vector<Id>& wave) {
+        if (blocks.empty()) return;
+        auto access=[&](Id id,bool write) {
+            if (id>=binding.size() || !binding[id]) return;
+            auto& block=blocks[binding[id]-1];
+            if (block.owner!=id) {
+                if (!write || block.wave==issued.waves.size())
+                    throw std::logic_error("Overlapping frame image lifetimes");
+                if (block.owner) ++transfers;
+                block.owner=id;
+            }
+            block.wave=Id(issued.waves.size());
+        };
+        for (auto index:wave) {
+            const auto& pass=plan.passes()[index];
+            for (auto read:pass.reads) access(read.version.resource,false);
+            for (auto write:pass.writes) access(write.resource,true);
+        }
+    }
 public:
     Id image(FramePlan::Lifetime life=FramePlan::Lifetime::Imported) {
         return plan.resource(FramePlan::Kind::Image,life);
     }
+    Id sharedImage(uintptr_t key) {
+        if (!key) throw std::invalid_argument("Missing frame storage");
+        size_t index=0;
+        while (index<blocks.size() && blocks[index].key!=key) ++index;
+        if (index==blocks.size()) blocks.push_back({key});
+        auto id=image(FramePlan::Lifetime::Transient);
+        binding.resize(id+1);
+        binding[id]=index+1;
+        return id;
+    }
+    size_t storageTransfers() const { return transfers; }
     const FramePlan& description() const { return plan; }
     void verify() const { issued.verify(plan); }
 
     void seal(const FramePlan::Description& pass) {
-        issued.waves.push_back({plan.append(pass)});
+        std::vector<Id> wave{plan.append(pass)};
+        acquire(wave);
+        issued.waves.push_back(std::move(wave));
     }
 
     template<class Segment,class Bind,class Encode>
@@ -58,6 +96,7 @@ public:
         }
         auto schedule=FrameSchedule::build(plan,first);
         for (auto& wave:schedule.waves) {
+            acquire(wave);
             for (auto id:wave) encode(segment.step(id-first),local.passes()[id-first]);
             issued.waves.push_back(std::move(wave));
         }

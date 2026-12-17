@@ -115,6 +115,51 @@ static void checkLiveFrame() {
     assert(rejected);
 }
 
+static void checkFrameStorage() {
+    using namespace fo2render;
+    using Op=FramePlan::Operation;
+    using P=PostGraph;
+    using D=PresentationGraph;
+    LiveFrameGraph frame;
+    auto hdr=frame.sharedImage(1),weights=frame.sharedImage(1),scratch=frame.sharedImage(1);
+    auto reflection=frame.sharedImage(1),color=frame.image(),depth=frame.image();
+    frame.seal({"seed",Op::Render,false,{color},{},{hdr}});
+    frame.seal({"hdr",Op::Render,false,{},{hdr},{hdr}});
+    frame.execute(P(false,true,P::Route::Spatial,false),[&](auto slot,auto) {
+        return slot==P::Scene ? hdr : slot==P::Depth ? depth : slot==P::Output ? color :
+               slot==P::WeightMap ? weights : 0u;
+    },[](auto,auto&){});
+    assert(frame.storageTransfers()==1);
+    frame.seal({"copy",Op::Copy,false,{color},{},{scratch}});
+    frame.seal({"lighting",Op::Render,false,{scratch,depth},{},{color}});
+    frame.execute(D::get(D::Route::Reflections,true),[&](auto slot,auto) {
+        return slot==D::Reflected ? reflection : slot==D::Depth ? depth : slot==D::View ? 0u : color;
+    },[](auto,auto&){});
+    assert(frame.storageTransfers()==3);
+    frame.verify();
+    // A previous owner may start again with a complete overwrite only.
+    for (bool load:{false,true}) {
+        auto stale=frame;
+        try {
+            if (load) stale.seal({"load",Op::Render,false,{},{hdr},{hdr}});
+            else stale.seal({"sample",Op::Render,false,{weights}});
+            assert(false);
+        } catch (const std::logic_error&) {}
+    }
+    frame.seal({"clear",Op::Render,false,{},{},{hdr}});
+    assert(frame.storageTransfers()==4);
+    frame.verify();
+    // Two independent writes in a single ready wave cannot share storage.
+    LiveFrameGraph bad;
+    auto a=bad.sharedImage(2),b=bad.sharedImage(2);
+    try {
+        bad.execute(P(false,true,P::Route::Spatial,false,P::Velocity::Camera),[&](auto slot,auto) {
+            return slot==P::Motion ? a : slot==P::Highlights ? b : bad.image();
+        },[](auto,auto&){assert(false);});
+        assert(false);
+    } catch (const std::logic_error&) {}
+}
+
 static void checkPlacement() {
     using namespace fo2render;
     using G=PostGraph;
@@ -155,6 +200,7 @@ static void checkPlacement() {
 }
 
 int main() {
+    checkFrameStorage();
     checkPlacement();
     checkLiveFrame();
     checkGeometry();

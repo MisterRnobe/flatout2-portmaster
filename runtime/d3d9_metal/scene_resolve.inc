@@ -29,7 +29,9 @@ bool prepareLayer(id<MTLTexture> output,id<MTLTexture> depth,const fo2scene::Mat
         desc.storageMode=MTLStorageModePrivate;
         desc.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
         meterTime={};
-        hdrLayer=[device newTextureWithDescriptor:desc];
+        discardFrameStorage();
+        hdrLayer=output.width==width && output.height==height ? frameTexture(desc,"hdr",true) : nil;
+        if (!hdrLayer) hdrLayer=[device newTextureWithDescriptor:desc];
         hdrLayer.label=@"Native linear scene";
     }
     hdrProjection=projection;

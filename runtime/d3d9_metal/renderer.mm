@@ -779,6 +779,7 @@ struct Renderer::Impl {
       command.label = @"FlatOut 2 frame";
     }
   }
+#include "frame_storage.inc"
 #include "live_frame.inc"
 #include "scene_batches.inc"
 #include "scene_post.inc"
@@ -1583,7 +1584,8 @@ void Renderer::draw(const Draw &input) {
     auto quad=body ? Impl::UniformSlice{} : impl->compactQuad(d,streamEnd);
     auto pipeline = impl->pipeline(d,pixelShader,materialTarget,body,bool(linear),quad.buffer!=nil);
     auto e = impl->pass(linear ? impl->hdrLayer : impl->formatImage(d.color, d.colorSrgb),
-                        linear ? impl->sceneDepth(impl->image(d.depth)) : impl->image(d.depth), d.depth && d.depth->stencil,impl->image(materialTarget));
+                        linear ? impl->sceneDepth(impl->image(d.depth)) : impl->image(d.depth), d.depth && d.depth->stencil,impl->image(materialTarget),
+                        d.color==impl->ssrHalf && impl->sharedFrameImage(impl->image(d.color)));
     if (impl->inventory.enabled) {
       auto& trace=impl->inventory;
       trace.tag(d.origin==Draw::Origin::Renderer ? "renderer" : "material");
@@ -2054,8 +2056,24 @@ void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_
         impl->preparePostImages(graph,input,output,reuse);
         auto first=impl->highlights,second=impl->blurTemp;
         if (!first || !second || !impl->aaEdges) throw error("Post test textures");
+        // Exercise the same physical range as HDR, SMAA weights and a
+        // subsequent lighting copy. Compare with independent allocations.
+        auto w=input.width,h=input.height;
+        bool full=w==960 && h==540 && !impl->frameHeap;
+        auto original=impl->aaWeights;
+        id<MTLTexture> hdr=nil,scratch=nil;
+        if (full) {
+            if (reuse) hdr=impl->frameTexture(impl->postDescriptor(w,h,MTLPixelFormatRGBA16Float),"hdr",true);
+            if (hdr) {
+                auto desc=impl->postDescriptor(w,h,MTLPixelFormatRGBA8Unorm);
+                impl->aaWeights=impl->frameTexture(desc,"weights");
+                scratch=impl->frameTexture(desc,"atmosphere");
+                if (!impl->aaWeights || !scratch) throw error("Frame heap fixture");
+            } else hdr=impl->postImage(w,h,MTLPixelFormatRGBA16Float);
+        }
         impl->begin();
-        impl->postDraw(@"HDR highlights",impl->extractState,first,input,first.width,first.height);
+        if (hdr) impl->postDraw(@"Test linear scene",impl->extractState,hdr,input,w,h);
+        impl->postDraw(@"HDR highlights",impl->extractState,first,hdr ? hdr : input,first.width,first.height);
         impl->postDraw(@"HDR bloom X",impl->blurState,second,first,1,0);
         impl->postDraw(@"HDR bloom Y",impl->blurState,first,second,0,1);
         // Stand in for the final resolve read before the edge pass reuses storage.
@@ -2070,7 +2088,21 @@ void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_
         impl->detectEdges(input);
         impl->computeWeights();
         impl->blendAA(input,output);
+        if (scratch) {
+            auto transfer=[impl->command blitCommandEncoder];
+            auto origin=MTLOriginMake(0,0,0);
+            auto size=MTLSizeMake(w,h,1);
+            [transfer copyFromTexture:output sourceSlice:0 sourceLevel:0 sourceOrigin:origin sourceSize:size
+                toTexture:scratch destinationSlice:0 destinationLevel:0 destinationOrigin:origin];
+            [transfer copyFromTexture:scratch sourceSlice:0 sourceLevel:0 sourceOrigin:origin sourceSize:size
+                toTexture:output destinationSlice:0 destinationLevel:0 destinationOrigin:origin];
+            [transfer endEncoding];
+        }
         impl->submit(true);
+        if (scratch) {
+            impl->discardFrameStorage();
+            impl->aaWeights=original;
+        }
         auto pixels=read(dst);
         auto data=static_cast<const uint8_t*>(copy.contents);
         if (!reuse) {
@@ -2080,6 +2112,7 @@ void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_
             if (reference!=pixels) throw error("Transient SMAA mismatch");
             for (size_t y=0;y<first.height;++y)
                 if (std::memcmp(data+y*row,glow.data()+y*row,bytes)) throw error("Transient bloom mismatch");
+            if (scratch) std::puts("[Metal check] Shared HDR, SMAA weights and lighting copy identical");
             if (impl->postHeap)
                 std::printf("[Metal check] Post heap %zu of %zu bytes, bloom and SMAA identical\n",
                             size_t(impl->postHeap.size),impl->postSeparateBytes);
@@ -2182,6 +2215,7 @@ void Renderer::traceReflections(const std::shared_ptr<Image>& base,bool mask,Dra
   auto water=impl->selectedWater();
   auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
   const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
+  if(!impl->presenting && impl->ssrHalf && impl->sharedFrameImage(impl->image(impl->ssrHalf))) impl->ssrHalf.reset();
   if(!impl->ssrHalf||impl->ssrHalf->width!=w||impl->ssrHalf->height!=h)impl->ssrHalf=makeImage(w,h);
   if(!impl->debugOutput||impl->debugOutput->width!=impl->width||impl->debugOutput->height!=impl->height)impl->debugOutput=makeImage(impl->width,impl->height);
   if(!impl->ssrPS){
@@ -2403,8 +2437,8 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
     }
 
     if(impl->lateSceneReady)save("pre-hud-scene.ppm",read(impl->lateScene),impl->width,impl->height);
-    // Capture a matched pair without the HUD or any later effects. Replay
-    // only the blend using this frame's weights, exclusively for inspection.
+    // The weights can already hold reflection data. Rebuild them in
+    // independent scratch storage without disturbing the live composite.
     if (impl->aaDone && impl->aaInput.width==impl->width && impl->aaInput.height==impl->height) {
       auto before=makeImage(impl->width,impl->height),after=makeImage(impl->width,impl->height);
       auto input=impl->image(before),output=impl->image(after);
@@ -2417,7 +2451,15 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
             sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:input
             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
       [blit endEncoding];
-      impl->postDraw(@"Inspect SMAA blend",impl->aaBlendState,output,impl->aaInput,0,0,impl->aaWeights);
+      auto weights=impl->aaWeights;
+      if (!weights || impl->sharedFrameImage(weights)) {
+          auto edges=impl->postImage(impl->width,impl->height,MTLPixelFormatRG8Unorm);
+          weights=impl->postImage(impl->width,impl->height,MTLPixelFormatRGBA8Unorm);
+          if (!edges || !weights) throw error("SMAA inspection scratch");
+          impl->postDraw(@"Inspect SMAA edges",impl->aaEdgeState,edges,impl->aaInput,0,0);
+          impl->postDraw(@"Inspect SMAA weights",impl->aaWeightState,weights,edges,0,0);
+      }
+      impl->postDraw(@"Inspect SMAA blend",impl->aaBlendState,output,impl->aaInput,0,0,weights);
       save("smaa-input.ppm",read(before),impl->width,impl->height);
       save("smaa-output.ppm",read(after),impl->width,impl->height);
     }
@@ -2634,6 +2676,7 @@ void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool re
     case PresentationGraph::Scene:
       return impl->frameImage(impl->image(impl->lateSceneReady ? impl->lateScene : impl->debugScene));
     case PresentationGraph::Depth: return impl->frameImage(impl->image(impl->debugDepth));
+    case PresentationGraph::Reflected: return impl->bindFrameReflection();
     case PresentationGraph::CubeHistory: return impl->frameImage(impl->trackCube,resource.lifetime);
     case PresentationGraph::CubeDepth: return impl->frameImage(impl->cubeDepth);
     default: return 0; // Graph-local reflection and view intermediates.

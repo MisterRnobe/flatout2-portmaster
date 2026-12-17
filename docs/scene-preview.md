@@ -259,7 +259,9 @@ per 120 visits to the guest pass. In the native renderer summary,
 `linear_draws` counts translated draws sharing the target, and
 `replaced_post` counts skipped draws over the reporting interval.
 
-Set `FO2_SCENE_UNIFIED=0` for separate native layers and original filters.
+Set `FO2_SCENE_UNIFIED=0` to diagnose separate native layers. In Stunt
+this exposes 13 original fullscreen draws per frame that strict rendering
+rejects with either shared or independent frame storage.
 RT uses separate layers too. Shadow debug views, unlit and normal previews
 bypass HDR.
 

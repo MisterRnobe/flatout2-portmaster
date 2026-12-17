@@ -11,7 +11,8 @@ FramePlan::Id frameImage(id<MTLTexture> texture,FramePlan::Lifetime life=FramePl
     while (texture.parentTexture) texture=texture.parentTexture;
     for (const auto& entry:frameImages)
         if (entry.texture==texture) return entry.slot;
-    auto slot=liveFrame.image(life);
+    auto slot=sharedFrameImage(texture) ?
+        liveFrame.sharedImage(uintptr_t((__bridge void*)frameHeap)) : liveFrame.image(life);
     frameImages.push_back({texture,slot});
     return slot;
 }
@@ -56,8 +57,8 @@ void finishLiveFrame() {
             if (dst=="overlay") ++display;
             if (src=="sun" && (dst=="hdr" || dst=="water-depth")) ++shadow;
         }
-        std::fprintf(stderr,"[FO2 LIVE GRAPH] frame=%llu race=%d nodes=%zu edges=%zu scene=%u overlay=%u shadows=%u\n",
-            (unsigned long long)frames,int(fo2MetalRaceActive()),plan.passes().size(),plan.edges().size(),scene,display,shadow);
+        std::fprintf(stderr,"[FO2 LIVE GRAPH] frame=%llu race=%d nodes=%zu edges=%zu scene=%u overlay=%u shadows=%u transfers=%zu\n",
+            (unsigned long long)frames,int(fo2MetalRaceActive()),plan.passes().size(),plan.edges().size(),scene,display,shadow,liveFrame.storageTransfers());
     }
     liveFrame={};
     frameImages.clear();

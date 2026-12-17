@@ -221,7 +221,7 @@ def geometry_windows(text, label="GEOMETRY"):
 
 
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
-             pass_inventory=None, post_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
+             pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
@@ -246,6 +246,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if frame_heap_baseline:
+            env['FO2_FRAME_HEAP_BASELINE'] = '1'
         if post_heap_baseline:
             env['FO2_POST_HEAP_BASELINE'] = '1'
         if pass_inventory:
@@ -709,7 +711,16 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             0 < h['heap'] < h['separate'] and h['saved'] == h['separate'] - h['heap'] for h in heaps)))
         print(f'{name}: post heaps={len(heaps)} last={heaps[-1:]}', flush=True)
         inventory['plan'] = verify_plans(trace, require_schedule=True)
-        inventory['live'] = verify_live_graph(trace)
+        live = inventory['live'] = verify_live_graph(trace)
+        allocations = inventory['frame_heap_images'] = [
+            dict(image=kind, width=int(w), height=int(h), bytes=int(size), heap=int(heap))
+            for kind, w, h, size, heap in re.findall(
+                r'\[FO2 FRAME HEAP\] image=(\w+) width=(\d+) height=(\d+) bytes=(\d+) heap=(\d+)', text)]
+        transfers = live.get('storage_transfers', 0)
+        checks['frame storage'] = (all(0 < a['bytes'] <= a['heap'] for a in allocations)
+                                   and (not transfers or len(allocations) >= 2)
+                                   and (not frame_heap_baseline or not allocations))
+        print(f'{name}: frame images={[a["image"] for a in allocations[:8]]} transfers={transfers}', flush=True)
         geometry = inventory['geometry'] = verify_geometry_windows(trace)
         order = inventory['order'] = verify_opaque_order(trace, sort_opaque and pass_inventory != 'cube')
         checks['opaque order'] = order.get('frames') == geometry.get('frames') and order['eligible'] <= geometry['packets']
@@ -778,6 +789,7 @@ def main():
     parser.add_argument('--stream-baseline', action='store_true', help='Disable cross-frame scene stream reuse')
     parser.add_argument('--index-baseline', action='store_true', help='Rebuild joined indices every frame')
     parser.add_argument('--static-baseline', action='store_true', help='Disable static index joining only')
+    parser.add_argument('--frame-heap-baseline', action='store_true', help='Keep HDR storage separate from later frame passes')
     parser.add_argument('--post-heap-baseline', action='store_true', help='Use separate bloom and SMAA textures')
     parser.add_argument('--sort-opaque', action='store_true', help='Group independent opaque track materials')
     parser.add_argument('--batch-baseline', action='store_true', help='Disable instancing and binding cache')
@@ -836,7 +848,8 @@ def main():
         folder = output / mode if matrix else output
         folder.mkdir(exist_ok=True)
         return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
-                        pass_inventory=mode, post_heap_baseline=args.post_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
+                        pass_inventory=mode, post_heap_baseline=args.post_heap_baseline,
+                        frame_heap_baseline=args.frame_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, sort_opaque=args.sort_opaque, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,

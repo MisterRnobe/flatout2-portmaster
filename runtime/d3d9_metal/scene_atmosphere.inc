@@ -28,7 +28,8 @@ void finishAtmosphere(id<MTLTexture> color) {
                       width:color.width height:color.height mipmapped:NO];
         desc.storageMode=MTLStorageModePrivate;
         desc.usage=MTLTextureUsageShaderRead;
-        atmosphereScratch=[device newTextureWithDescriptor:desc];
+        atmosphereScratch=frameTexture(desc,"atmosphere");
+        if (!atmosphereScratch) atmosphereScratch=[device newTextureWithDescriptor:desc];
         if (!atmosphereScratch) return;
     }
     endPass();
@@ -37,6 +38,8 @@ void finishAtmosphere(id<MTLTexture> color) {
         inventory.key(atmosphereScratch,PassInventory::Life::Transient);
         inventory.declare("atmosphere-copy",{color},{atmosphereScratch},{},FramePlan::Operation::Copy);
     }
+    liveFrame.seal({"atmosphere-copy",FramePlan::Operation::Copy,false,
+                    {frameImage(color)},{},{frameImage(atmosphereScratch,FramePlan::Lifetime::Transient)}});
     auto copy=[command blitCommandEncoder];
     inventory.transfer("atmosphere-copy",color,atmosphereScratch);
     [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
@@ -44,6 +47,8 @@ void finishAtmosphere(id<MTLTexture> color) {
           destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
     [copy endEncoding];
     auto e=pass(color,nil,false,nil,true);
+    pendingGeometry.samples.push_back(frameImage(atmosphereScratch));
+    pendingGeometry.samples.push_back(frameImage(depth));
     inventory.tag("atmosphere");
     inventory.input(atmosphereScratch);
     inventory.input(depth);
