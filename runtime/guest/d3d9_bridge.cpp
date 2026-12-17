@@ -19,7 +19,7 @@
 
 #include "backend_compat.h"
 #include "../render/command_queue.h"
-#include "group_builder.h"
+#include "object_snapshot.h"
 #include "../render/resource_bindings.h"
 #include "../render/row_upload.h"
 #include "../render/command_payload.h"
@@ -2039,9 +2039,13 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
     }
     rt::Cmd cmd{};
     cmd.op=rt::OpScene;
-    cmd.detail=rt::BoundScene;
+    cmd.detail=rt::ObjectScene;
     cmd.context=rt::commandContext;
-    cmd.store(batch);
+    const auto* packet=rt::singlePages[rt::arenaIndex].capture(*rt::shadow,batch);
+    cmd.p0=packet;
+    ++rt::groupStats.singles;
+    const auto& geometry=packet->objects.front().geometry;
+    if (!geometry.vertices || (batch.indexed && !geometry.indices)) ++rt::groupStats.inheritedGeometry;
     rt::push(cmd);
     return rt::deviceDescriptor;
 }

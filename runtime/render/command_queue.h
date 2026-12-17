@@ -17,7 +17,7 @@ enum Op:uint16_t {
 #endif
     OpMaterialPass,OpBlockChain,OpMaterialBindings,OpCount
 };
-enum SceneKind : uint16_t { MeshScene, ObjectScene, BoundScene };
+enum SceneKind : uint16_t { MeshScene, ObjectScene };
 struct SyncSlot {
     std::exception_ptr error;
     std::function<void()> fn;

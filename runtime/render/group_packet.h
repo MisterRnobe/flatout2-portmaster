@@ -102,11 +102,12 @@ struct GroupPacket {
     std::vector<GroupUpload> uploads;
     std::vector<SceneObject> objects;
     unsigned inputs=0;
+    bool publishState=true; // Captured single draws have no state side effects.
 };
 
 // Both mesh submissions and material objects reach the same scene endpoint.
 // Frame storage owns the payloads until the Present fence.
-using ScenePacket=std::variant<const fo2scene::Submission*,const GroupPacket*,fo2scene::MaterialBatch>;
+using ScenePacket=std::variant<const fo2scene::Submission*,const GroupPacket*>;
 }
 
 bool fo2DrawScene(fo2render::CommandContext*,const fo2render::ScenePacket&);

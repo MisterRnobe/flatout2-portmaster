@@ -1,6 +1,6 @@
 #include "../runtime/render/resolved_object.h"
 #include "../runtime/render/command_queue.h"
-#include "../runtime/guest/group_builder.h"
+#include "../runtime/guest/object_snapshot.h"
 #include <cassert>
 #include <vector>
 
@@ -136,7 +136,54 @@ static void checkIndependentObjects() {
     }
 }
 
+static void checkSingleSnapshots() {
+    using namespace fo2guest::gfx;
+    fo2guest::Shadow sh{};
+    fo2guest::SingleObjects pages;
+    auto& stream=sh.buffers.streams[0];
+    stream={std::make_shared<BackendGeometry>(512,0,true),16,24,true};
+    std::weak_ptr<BackendGeometry> vertex=stream.storage;
+    sh.buffers.indices=std::make_shared<BackendGeometry>(6,2,false);
+    sh.buffers.indexValid=true;
+    sh.textures[0].known=true; // Explicit unbind, unlike slot 1.
+    sh.rsValid[D3DRS_ZWRITEENABLE]=true;
+    sh.ssValid[0][D3DSAMP_ADDRESSU]=true;
+    sh.ss[0][D3DSAMP_ADDRESSU]=D3DTADDRESS_CLAMP;
+    sh.vscValid[0]=sh.vscValid[2]=sh.pscValid[0]=true;
+    sh.vsc[0][0]=42;
+    sh.vsc[2][1]=7;
+    sh.psc[0][2]=3;
+    fo2scene::MaterialBatch batch{};
+    batch.indexed=batch.triangles=1;
+    const auto* first=pages.capture(sh,batch);
+    assert(!first->publishState && first->objects.size()==1);
+    sh={};
+    assert(!vertex.expired());
+    for (unsigned i=0;i<512;++i) {
+        const auto* next=pages.capture(sh,batch);
+        assert(!next->objects[0].geometry.vertices && !next->objects[0].geometry.indices);
+        assert(next->parameters.empty() && next->slices.empty());
+    }
+    const auto& item=first->objects.front();
+    assert(item.geometry.vertices->buffer==vertex.lock().get() && item.geometry.vertices->offset==16);
+    assert(item.geometry.indices && (*item.geometry.indices)->indexBytes==2);
+    const auto& m=first->materials.at(item.material);
+    assert(m.textures[0] && !*m.textures[0] && !m.textures[1]);
+    assert(m.pipeline.depthWrite && !*m.pipeline.depthWrite);
+    assert(m.pipeline.sampling[0].address[0]==D3DTADDRESS_CLAMP);
+    MaterialState values{};
+    values.projectionMatrix[4]=13;
+    for (auto& slice:first->slices) slice.apply(values);
+    assert(values.clip()[0]==42 && values.clip()[4]==13 && values.clip()[9]==7);
+    assert(values.visibility[2]==3);
+    pages.reset();
+    assert(vertex.expired());
+    const auto* reused=pages.capture(sh,batch);
+    assert(reused==first && !reused->publishState && reused->slices.empty());
+}
+
 int main() {
+    checkSingleSnapshots();
     checkIndependentObjects();
     checkGroupPackets();
     CommandContext device,other;

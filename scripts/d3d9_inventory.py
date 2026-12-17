@@ -71,7 +71,8 @@ def race_windows(text, *, audit=False):
         fields.extend(('GROUP FIFO', key) for key in ('groups', 'groupPackets', 'groupSteps',
                                                      'groupDraws', 'groupUploads', 'groupMaterials'))
     if '[FO2 SCENE FIFO]' in text:
-        fields.extend(('SCENE FIFO', key) for key in ('meshes', 'objects', 'bound'))
+        extra = ('singles', 'inheritedGeometry') if re.search(r'\[FO2 SCENE FIFO\].*?\bsingles=', text) else ('bound',)
+        fields.extend(('SCENE FIFO', key) for key in ('meshes', 'objects', *extra))
         compiled = re.findall(r'\[FO2 SCENE FIFO\].*?\bobjects=(\d+)', text)
         submitted = re.findall(r'\[FO2 GROUP FIFO\].*?\bgroupDraws=(\d+)', text)
         if compiled != submitted:

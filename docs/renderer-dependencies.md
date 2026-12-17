@@ -868,3 +868,29 @@ description available for grouped objects.
 The material FIFO fixture resolves two objects in reverse order, reuses the
 packet arena and modifies the original constants. It checks explicit unbind,
 inherited targets, partial matrix writes, raster state and geometry.
+
+## Stage 16.6 — single material draws
+
+The FIFO now has two scene payloads, mesh submissions and object packets.
+The producer no longer submits a bare MaterialBatch for later interpretation
+by drawBound. SingleObjects in runtime/guest/object_snapshot.h takes the
+known stream, index binding, textures, programs, declaration, object pipeline
+fields and valid constant rows at the draw site. An unknown binding inherits
+the pass and a known null binding clears the slot. Sparse row copies preserve
+holes. Frame storage pins the referenced resources and owns the copies until
+the corresponding Present fence or a complete drain.
+
+Single draws use the same GroupBuilder, resolver and material draw function
+as sorted objects. They only read the pass. Their captured fields must not
+be published back as setters. Ordered prefixes still update the pass for
+subsequent commands. Targets, viewport, raster fields outside ObjectPipeline
+and values invalidated by synchronous calls still come from that pass.
+Mutable vertex/index contents still obey upload order. OpDraw remains
+available for ordinary geometry outside the material submission API.
+
+The FIFO fixture covers a producer cache reset, explicit texture unbinding,
+sparse vertex and pixel constants, arena growth and resource release on
+reset. The player audit counts singles separately from sorted objects.
+inheritedGeometry counts single draws lacking an explicit stream or a
+required index binding. This counter measures binding presence, independently
+of geometry range and program validation on the consumer.

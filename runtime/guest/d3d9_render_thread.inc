@@ -46,38 +46,8 @@ std::vector<std::shared_ptr<BackendTexture>> texturePins[2];
 fo2scene::PostGate postGates[2];
 bool postFailed=false;
 
-// Redundant-call filter on the game thread. The game re-sets the same render/sampler/stage states,
-// shaders and textures constantly (~18k state calls per race frame); a shadow of what was last queued
-// drops repeats before they cost a queue slot and render-thread work. The shadow is forgotten at every
-// synchronous call (state blocks, Reset, ...) and every state-block Apply, which change device state
-// behind it. Retaining storage prevents address reuse while a binding is known.
-template<class T> struct NativeBinding {
-    std::shared_ptr<T> storage;
-    bool known=false;
-    bool redundant(T* next) {
-        if (known && storage.get()==next) return true;
-        storage=backendRetain(next);
-        known=true;
-        return false;
-    }
-};
-struct Shadow {
-    uint32_t rs[256];bool rsValid[256];
-    uint32_t ss[16][16];bool ssValid[16][16];
-    uint32_t tss[8][33];bool tssValid[8][33];
-    std::array<NativeBinding<BackendTexture>,16> textures;
-    NativeBinding<BackendPipelineResource> vs,ps,decl;
-    uint32_t fvf;
-    bool fvfValid;
-    void clearResources() {
-        textures={};
-        vs=ps=decl={};
-        fvfValid=false;
-    }
-    fo2guest::BufferBindings buffers;
-    float vsc[256][4];bool vscValid[256];
-    float psc[32][4];bool pscValid[32];
-};
+using fo2guest::NativeBinding;
+using fo2guest::Shadow;
 Shadow* shadow=nullptr;
 NativeBinding<BackendSurface> colorBinding,depthBinding;
 void resetBindings() {
@@ -226,11 +196,12 @@ fo2render::MaterialRun sealMaterialWrites(bool barrier) {
 // operation is a barrier: the consumer must observe the group's prefix
 // before synchronous reads, retirement, or recycling the frame arena.
 fo2guest::GroupBuilder groupPages[2];
+fo2guest::SingleObjects singlePages[2];
 fo2render::CommandContext* groupContext=nullptr;
 uint8_t groupRayOnly=0;
 struct GroupStats {
     unsigned groups=0,packets=0,steps=0,draws=0,uploads=0,materials=0;
-    unsigned objects=0,meshes=0,bound=0;
+    unsigned objects=0,meshes=0,singles=0,inheritedGeometry=0;
 } groupStats;
 void sealGroup() {
     auto packet=groupPages[arenaIndex].seal();
@@ -302,10 +273,7 @@ void prepareMaterialWrites(fo2render::CommandContext* context) {
 }
 void push(const Cmd& c,bool urgent=false) {
     if (groupContext) groupBarrier();
-    if (c.op==OpScene) {
-        if (c.detail==MeshScene) ++groupStats.meshes;
-        if (c.detail==BoundScene) ++groupStats.bound;
-    }
+    if (c.op==OpScene && c.detail==MeshScene) ++groupStats.meshes;
     const auto rayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
     if (pendingPass.pass) {
         if (compactMaterials && !urgent && !recordingBlock &&
@@ -348,6 +316,7 @@ void drain(){
     // Long loading sequences can drain the arena without presenting.
     materialPages[arenaIndex].reset();
     groupPages[arenaIndex].reset();
+    singlePages[arenaIndex].reset();
 }
 // ---- DXT decoding on worker threads ----
 // The GPU samples no DXT format here, so every DXT level is decoded to RGBA on the CPU before it is uploaded. That
@@ -465,8 +434,7 @@ void exec(const Cmd& c){
         const SceneGroup* mesh=c.detail==MeshScene ? static_cast<const SceneGroup*>(c.p0) : nullptr;
         fo2render::ScenePacket scene;
         if (mesh) scene=&mesh->submission;
-        else if (c.detail==ObjectScene) scene=static_cast<const fo2render::GroupPacket*>(c.p0);
-        else scene=c.load<fo2scene::MaterialBatch>();
+        else scene=static_cast<const fo2render::GroupPacket*>(c.p0);
         fo2scene::seededPost=false;
         if (fo2DrawScene(c.context,scene)) {
             if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
@@ -588,6 +556,7 @@ void stop(){
     for(auto& groups:sceneGroups)groups.clear();
     for(auto& pages:materialPages)pages={};
     for(auto& pages:groupPages)pages={};
+    for(auto& pages:singlePages)pages={};
     for(auto& pins:uploadPins)pins.clear();
     for(auto& pins:texturePins)pins.clear();
     resetBindings();
@@ -1552,8 +1521,8 @@ void queuePresent(bool direct) {
         std::fprintf(stderr,"[FO2 GROUP FIFO] groups=%u groupPackets=%u groupSteps=%u groupDraws=%u groupUploads=%u groupMaterials=%u\n",
                      groupStats.groups,groupStats.packets,groupStats.steps,groupStats.draws,groupStats.uploads,groupStats.materials);
         const auto fused=passStats.draw+passStats.scene+passStats.state+groupStats.materials;
-        std::fprintf(stderr,"[FO2 SCENE FIFO] meshes=%u objects=%u bound=%u\n",
-                     groupStats.meshes,groupStats.objects,groupStats.bound);
+        std::fprintf(stderr,"[FO2 SCENE FIFO] meshes=%u objects=%u singles=%u inheritedGeometry=%u\n",
+                     groupStats.meshes,groupStats.objects,groupStats.singles,groupStats.inheritedGeometry);
         groupStats={};
         std::fprintf(stderr,"[FO2 FIFO] compact=%u slots=%u standalone=%u drawPrefix=%u scenePrefix=%u statePrefix=%u materialBytes=%zu fixedBytes=%zu\n",
                      unsigned(compactMaterials),published-lastHead,passStats.packets-fused,passStats.draw,passStats.scene,passStats.state,
@@ -1592,6 +1561,7 @@ void queuePresent(bool direct) {
     arenaIndex^=1;arenas[arenaIndex].used=0;
     materialPages[arenaIndex].reset();
     groupPages[arenaIndex].reset();
+    singlePages[arenaIndex].reset();
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();

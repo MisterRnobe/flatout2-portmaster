@@ -4526,7 +4526,11 @@ static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatc
 
 static void drawObjects(RenderContext& context,const GroupPacket& group) {
     static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
-    State pass=context.state;
+    // A snapshot only reads the pass. State-changing groups stage their
+    // writes until the last object, including binding-only boundaries.
+    std::optional<State> stagedPass;
+    if (group.publishState) stagedPass.emplace(context.state);
+    const auto& pass=stagedPass ? *stagedPass : context.state;
     unsigned upload=0;
     for (const auto& item:group.objects) {
         while (upload<item.endUpload) group.uploads[upload++].apply();
@@ -4548,17 +4552,13 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
                 std::swap(context.state,staged);
             }
         }
-        if (item.boundary.bindings || &item==&group.objects.back()) publishObject(pass,group,item);
-        if (item.boundary.bindings)
-            materialBoundary(pass,item.boundary.bindings,item.boundary.restore);
+        if (stagedPass && (item.boundary.bindings || &item==&group.objects.back())) {
+            publishObject(*stagedPass,group,item);
+            if (item.boundary.bindings)
+                materialBoundary(*stagedPass,item.boundary.bindings,item.boundary.restore);
+        }
     }
-    context.state=std::move(pass);
-}
-
-static void drawBound(RenderContext& context,const fo2scene::MaterialBatch& batch) {
-    const auto& state=context.state;
-    const ResolvedObject object{state,state.properties,batch};
-    if (!drawMaterialBatch(*context.renderer,object,&state)) unclassifiedDraw(context,batch);
+    if (stagedPass) context.state=std::move(*stagedPass);
 }
 }
 
@@ -4566,7 +4566,6 @@ bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& p
     if (!raw) return false;
     auto& context=*static_cast<fo2metal::RenderContext*>(raw);
     if (auto* mesh=std::get_if<const fo2scene::Submission*>(&packet)) return drawMeshes(raw,**mesh);
-    if (auto* group=std::get_if<const fo2render::GroupPacket*>(&packet)) fo2metal::drawObjects(context,**group);
-    else fo2metal::drawBound(context,std::get<fo2scene::MaterialBatch>(packet));
+    fo2metal::drawObjects(context,*std::get<const fo2render::GroupPacket*>(packet));
     return true;
 }

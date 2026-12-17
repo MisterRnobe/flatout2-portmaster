@@ -164,9 +164,10 @@ public:
         ++packet().inputs;
         snapshot(batch);
     }
-    const Packet* seal() {
+    const Packet* seal(bool publishState=true) {
         if (!current) return nullptr;
         if (dirty) snapshot();
+        current->publishState=publishState;
         auto* result=current;
         current=nullptr;
         nextPass();

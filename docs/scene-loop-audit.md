@@ -524,3 +524,27 @@ from complete race windows. These counts do not measure GPU draw calls.
 Both Impact projection programs matched all 8,640 inputs each. R7 remains
 open. CPU memory checks, the Metal check and the ASan/UBSan material FIFO
 fixture passed. Performance and iOS behavior remain unmeasured.
+
+## Stage 16.6 — single material draws
+
+[Single-object capture](renderer-dependencies.md#stage-166--single-material-draws)
+replaces the bound material route. The production macOS audit covered 4,200
+camera frames. All four scenarios passed with no declines or reported
+program mismatches. Across 3,960 presents in complete race windows, all
+321,494 single draws supplied their stream and any required index binding.
+
+| Run | Camera frames | Race presents | Grouped objects | Single objects | Inherited geometry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket, pause | 1200 | 1200 | 249216 | 114481 | 0 |
+| Stunt, pause | 960 | 840 | 1237320 | 54399 | 0 |
+| Impact, small FIFO | 960 | 960 | 30766 | 74837 | 0 |
+| Derby, small FIFO | 1080 | 960 | 28800 | 77777 | 0 |
+
+CPU memory, Metal and the ASan/UBSan material FIFO checks passed.
+These measurements cover submission and binding completeness. They do
+not quantify the cost of copying constant rows or retaining resources.
+
+An additional Stunt run with --fifo-baseline disabled grouping and material
+compaction. It passed over 1,080 camera frames. Across 960 complete-window
+presents, 1,478,400 single objects carried explicit geometry, with zero
+grouped objects, declined ranges or program mismatches.

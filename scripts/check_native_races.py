@@ -486,7 +486,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             fused = sum(totals[key] for key in ('drawPrefix', 'scenePrefix', 'statePrefix'))
             fused += totals.get('groupMaterials', 0)
             if audit_loops and audit_graphics == 'player':
-                checks['scene FIFO'] = (totals.get('meshes', 0) > 0 and totals.get('bound', 0) > 0 and
+                checks['scene FIFO'] = (totals.get('meshes', 0) > 0 and totals.get('singles', 0) > 0 and
+                                        totals['inheritedGeometry'] == 0 and
                                         totals.get('objects') == totals.get('groupDraws'))
             if 'groupPackets' in totals:
                 packets, steps = totals['groupPackets'], totals['groupSteps']

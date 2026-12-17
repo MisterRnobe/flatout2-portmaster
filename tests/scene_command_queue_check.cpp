@@ -1,5 +1,6 @@
 // Compiles with only the C++ standard library and the native render headers.
 #include "../runtime/render/command_queue.h"
+#include "../runtime/render/group_packet.h"
 #include <cassert>
 
 int main() {
@@ -32,9 +33,12 @@ int main() {
 
     fo2scene::MaterialBatch batch{1,1,7,9,-2,3,14,fo2scene::GroupProgram::Glass};
     command.op=OpScene;
-    command.detail=BoundScene;
-    command.store(batch);
-    auto material=command.load<fo2scene::MaterialBatch>();
+    command.detail=ObjectScene;
+    GroupPacket group;
+    group.objects.emplace_back();
+    group.objects.back().range=batch;
+    command.p0=&group;
+    auto material=static_cast<const GroupPacket*>(command.p0)->objects.front().range;
     assert(material.program==batch.program && material.minimum==3 && material.vertices==14);
     auto range=materialRange(material);
     command.op=OpDraw;

@@ -56,6 +56,11 @@ class InventoryTest(unittest.TestCase):
         combined = grouped.replace('[FO2 FIFO]', scene + '\n[FO2 FIFO]')
         _, counters = race_windows(combined, audit=True)
         self.assertEqual((counters['meshes'], counters['objects'], counters['bound']), (30, 20, 12))
+        snapshots = combined.replace('bound=12', 'singles=12 inheritedGeometry=0')
+        _, counters = race_windows(snapshots, audit=True)
+        self.assertEqual((counters['singles'], counters['inheritedGeometry']), (12, 0))
+        with self.assertRaisesRegex(ValueError, 'SCENE FIFO'):
+            race_windows(snapshots.replace(' inheritedGeometry=0', '', 1), audit=True)
         with self.assertRaisesRegex(ValueError, 'SCENE FIFO'):
             race_windows(combined.replace('objects=20', 'objects=19', 1), audit=True)
         with self.assertRaisesRegex(ValueError, 'GROUP FIFO'):
