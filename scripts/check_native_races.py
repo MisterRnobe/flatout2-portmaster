@@ -693,7 +693,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
-        inventory = summarize(trace, require_post=True)
+        inventory = summarize(trace, require_post=True, require_presentation=True)
         inventory['plan'] = verify_plans(trace, require_schedule=True)
         inventory['plan']['partial_tail'] = partial
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
@@ -702,6 +702,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['upload ranges'] = bool(phase['page_ranges'].get('RAW') and
                                        not any(phase['page_ranges'].get(k) for k in ('import', 'WAR', 'WAW')))
         checks['buffer inventory'] = check_buffers(phase, pass_inventory, name == 'garage')
+        if pass_inventory == 'ssr' and name != 'garage':
+            checks['reflection graph'] = bool(phase['tags'].get('graph-trace') and phase['tags'].get('graph-composite'))
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')
         print(f"{name}: {phase['frames']} traced frames, {len(phase['passes'])} pass types", flush=True)
     failed = [label for label, ok in checks.items() if not ok]

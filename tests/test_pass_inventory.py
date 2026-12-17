@@ -136,3 +136,24 @@ class PassInventoryTest(unittest.TestCase):
         self.assertTrue(check_phase(scaled, 'fx'))
         self.assertFalse(check_phase(scaled, 'direct'))
         self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))
+
+    def test_presentation_sources_and_curtain(self):
+        def audit(*events):
+            line = f'[FO2 PASS INVENTORY] frame=1 race=1 count={len(events)} ' + ';'.join(events)
+            return summarize([line], require_presentation=True)
+        trace = 'draw|1,2,||3,|ssr,graph-trace,'
+        composite = 'draw|1,2,3,||4,|composite,graph-composite,overlay,graph-overlay,'
+        capture = 'readback|4,|||graph-capture,'
+        blit = 'draw|4,||5,|blit,graph-display,'
+        present = 'present|5,|||'
+        audit(trace, composite, capture, blit, present)
+        audit('draw|1,||4,|graph-debug,', capture, 'draw|9,||5,|blit,graph-curtain,', present)
+        audit(blit, present)
+        for events in [(trace, blit, present), (composite, blit, present),
+                       (trace, composite.replace('3,', '8,'), blit, present),
+                       (trace, composite, capture.replace('4,', '8,'), blit, present),
+                       (capture, blit.replace('4,', '8,'), present),
+                       (blit, capture, present), (blit, present, present),
+                       (blit, present.replace('5,', '9,')), (blit,)]:
+            with self.assertRaises(ValueError):
+                audit(*events)

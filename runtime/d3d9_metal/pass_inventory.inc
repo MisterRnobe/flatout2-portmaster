@@ -165,6 +165,17 @@ struct PassInventory {
         sample(src);
         write(dst);
     }
+    // Composition can share an encoder with the overlay or HUD. Check
+    // required accesses without rejecting other draws in that encoder.
+    void composition(const char* role,Images inputs,Texture output=nil) {
+        const auto& e=events.back();
+        for (auto texture:inputs)
+            if (!texture || !e.samples.count(key(texture)))
+                throw std::logic_error(std::string("Missing composition input for ")+role);
+        if (output && !e.writes.count(key(output)))
+            throw std::logic_error(std::string("Missing composition output for ")+role);
+        tag(role);
+    }
     using PostImages=std::array<Texture,PostGraph::Count>;
     void verifyPost(const FramePlan::Pass& pass,const PostImages& slots) {
         // Compare the executable segment with the recorded Metal images

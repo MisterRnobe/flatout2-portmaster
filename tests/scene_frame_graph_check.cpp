@@ -1,13 +1,10 @@
 #include "../runtime/render/post_graph.h"
-#include "../runtime/render/frame_graph.h"
+#include "../runtime/render/presentation_graph.h"
 #include <cassert>
 #include <vector>
 
 int main() {
     using namespace fo2render;
-    using P=FrameGraph::Pass;
-    std::vector<P> order;
-    auto visit=[&](P p){order.push_back(p);};
     using G=PostGraph;
     using R=G::Route;
     using S=G::Step;
@@ -53,26 +50,39 @@ int main() {
             assert(&graph==&cache.get(meter,bloom,route,masks));
         }
     }
-    for (int flags=0;flags<8;++flags) {
-        order.clear();
-        presentationGraph(flags&1,flags&2,flags&4,visit);
-        std::vector<P> expected;
-        if (flags&1) expected.push_back(flags&2 ? P::Reflections : P::Debug);
-        expected.push_back(P::Overlay);
-        if (flags&4) expected.push_back(P::Capture);
-        expected.push_back(P::Present);
-        assert(order==expected);
+    using Display=PresentationGraph;
+    using Route=Display::Route;
+    using Step=Display::Step;
+    for (auto route:{Route::Base,Route::Debug,Route::Reflections}) {
+        for (bool capture:{false,true}) {
+            const auto& graph=Display::get(route,capture);
+            assert(&graph==&Display::get(route,capture));
+            std::vector<Step> order,expected;
+            if (route==Route::Debug) expected.push_back(Step::Debug);
+            if (route==Route::Reflections) expected.insert(expected.end(),{Step::Trace,Step::Composite});
+            expected.push_back(Step::Overlay);
+            if (capture) expected.push_back(Step::Capture);
+            expected.push_back(Step::Present);
+            const auto selected=route==Route::Base ? Display::Base : Display::View;
+            const auto version=route==Route::Base ? 1u : 2u;
+            graph.run([&](Step step,const FramePlan::Pass& pass) {
+                order.push_back(step);
+                if (step==Step::Composite) {
+                    assert(pass.reads.size()==4 && pass.reads.back().version.resource==Display::Reflected);
+                    assert(pass.reads.back().version.number==1);
+                    assert(pass.writes.front().resource==Display::View);
+                }
+                if (step==Step::Overlay) {
+                    assert(pass.reads.front().loaded && pass.reads.front().version.resource==selected);
+                    assert(pass.writes.front().resource==selected && pass.writes.front().number==version);
+                }
+                if (step==Step::Capture || step==Step::Present) {
+                    assert(pass.sideEffect && pass.reads.size()==1 && pass.writes.empty());
+                    assert(pass.reads.front().version.resource==selected && pass.reads.front().version.number==version);
+                    assert(pass.operation==(step==Step::Capture ? FramePlan::Operation::Readback : FramePlan::Operation::Present));
+                }
+            });
+            assert(order==expected);
+        }
     }
-    FrameGraph graph;
-    graph.depends(P::Present,P::Overlay);
-    graph.depends(P::Present,P::Capture);
-    graph.depends(P::Capture,P::Overlay);
-    graph.depends(P::Debug,P::Reflections);
-    order.clear();
-    graph.run(P::Present,visit);
-    assert((order==std::vector<P>{P::Overlay,P::Capture,P::Present}));
-    graph.depends(P::Overlay,P::Present);
-    order.clear();
-    try { graph.run(P::Present,visit); assert(false); }
-    catch (const std::logic_error&) { assert(order.empty()); }
 }

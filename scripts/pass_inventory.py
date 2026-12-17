@@ -214,13 +214,56 @@ POST_PASSES = {'HDR exposure', 'HDR highlights', 'HDR bloom X', 'HDR bloom Y', '
                'taa', 'fx-scale', 'fx-restore'}
 
 
-def summarize(lines, require_post=False):
+def verify_presentation(events):
+    """Match logical presentation steps against recorded encoder accesses."""
+    selected = None
+    reflection = None
+    drawable = None
+    captured = presented = False
+    for event in events:
+        tags = event.tags
+        if 'graph-trace' in tags:
+            if 'ssr' not in tags or reflection or selected or captured or drawable:
+                raise ValueError('Unexpected reflection trace')
+            reflection = event.writes
+        if 'graph-composite' in tags:
+            if 'composite' not in tags or not reflection or not reflection & event.samples:
+                raise ValueError('Composite did not consume the reflection trace')
+            selected = event.writes
+        if 'graph-debug' in tags:
+            if reflection or selected or captured or drawable:
+                raise ValueError('Unexpected debug view')
+            selected = event.writes
+        if 'graph-overlay' in tags:
+            if 'overlay' not in tags or captured or drawable or (selected and not selected & event.writes):
+                raise ValueError('Overlay target or order mismatch')
+            selected = event.writes
+        if 'graph-capture' in tags:
+            if event.name != 'readback' or captured or drawable or (selected and not selected & event.samples):
+                raise ValueError('Screenshot target or order mismatch')
+            captured = True
+            selected = event.samples
+        if 'graph-display' in tags or 'graph-curtain' in tags:
+            if 'blit' not in tags or drawable or ('graph-display' in tags and selected and not selected & event.samples):
+                raise ValueError('Display source or order mismatch')
+            drawable = event.writes
+        if event.name == 'present':
+            if presented or not drawable or not drawable & event.samples:
+                raise ValueError('Unexpected presentation target')
+            presented = True
+    if bool(drawable) != presented or (reflection and not any('graph-composite' in e.tags for e in events)):
+        raise ValueError('Incomplete presentation')
+
+
+def summarize(lines, require_post=False, require_presentation=False):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
                          imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter(),
                          whole_pages=Counter(), page_ranges=Counter())
               for name in ('frontend', 'race')}
     for _, phase, events in frames(lines):
         report = phases[phase]
+        if require_presentation:
+            verify_presentation(events)
         report['frames'] += 1
         baseline, ranges = page_comparison(events)
         report['whole_pages'].update(baseline)

@@ -5,6 +5,7 @@
 #include "debug_view.h"
 #include "material.h"
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -189,6 +190,10 @@ struct Draw {
 class Renderer {
   struct Impl;
   std::unique_ptr<Impl> impl;
+  bool prepareReflections(bool enabled);
+  void traceReflections(const std::shared_ptr<Image>&,bool mask,Draw& composite);
+  std::shared_ptr<Image> compositeReflections(const Draw&,bool mask);
+  void display(const std::shared_ptr<Image>&);
 
 public:
   // Called on the render thread after the host has prepared the window.
@@ -218,7 +223,10 @@ public:
   std::shared_ptr<Image> screenReflections(const std::shared_ptr<Image>&, bool mask=false, bool enabled=true);
   std::shared_ptr<Image> debugView(DebugView, float range=200);
   bool captureReflectionDiagnostics(const std::string& directory,const std::shared_ptr<Image>& base={});
-  void present(const std::shared_ptr<Image> &);
+  using OverlayCallback=std::function<void(const std::shared_ptr<Image>&,bool)>;
+  using CaptureCallback=std::function<void(const std::shared_ptr<Image>&,const Bytes&)>;
+  void present(const std::shared_ptr<Image>&,DebugView mode=DebugView::Off,bool reflections=false,
+               const OverlayCallback& overlay={},const CaptureCallback& capture={});
   void wait();
   std::string deviceName() const;
   uint64_t frames() const;

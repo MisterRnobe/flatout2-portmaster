@@ -1225,11 +1225,10 @@ Scene groups keep their richer mesh packet. The consumer resolves bindings
 against its context in FIFO order. Production draws do not call Device
 draw methods. The development build can still exercise the translator.
 
-**Pass dependencies (8.7 and 17.7).** `post_graph.h` uses the versioned
+**Pass dependencies (17.7 and 17.8).** `post_graph.h` uses the versioned
 frame scheduler for live HDR postprocessing. It imports scene attachments
-after motion completion. Exposure
-and bloom can feed HDR resolve. At most one of MetalFX, temporal AA and
-spatial AA runs afterwards. `frame_graph.h` selects reflections or a
+after motion completion. Exposure and bloom can feed HDR resolve. At most one of MetalFX, temporal AA and
+spatial AA runs afterwards. `presentation_graph.h` selects reflections or a
 debug view, then overlay, optional capture and presentation. Each segment
 checks for cycles before encoding. Scene geometry, shadow maps, motion
 and transfers still run in producer order outside these two graphs.

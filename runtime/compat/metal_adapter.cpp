@@ -15,7 +15,6 @@
 #include "../guest/backend_compat.h"
 #include "../guest/draw_range.h"
 #include "../render/draw_state.h"
-#include "../render/frame_graph.h"
 #include "../guest/material_parameters.h"
 #include "../guest/graphics_state.h"
 #include <functional>
@@ -1537,23 +1536,9 @@ static bool saveDiagnosticMark(const DiagnosticMark& mark,Renderer& renderer,con
 
 HRESULT Device::presentFrame() {
   const bool frameSSR=fo2MetalSSREnabled();
-  auto image = back->view;
-  bool debugReady=false;
   const bool captureScreenshot=screenshot.exchange(false);
-  const bool debug=debugMode()!=DebugView::Off && fo2MetalRaceActive();
-  const bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
-  using P=FrameGraph::Pass;
-  presentationGraph(debug,ssr,captureScreenshot,[&](P pass) {
-    switch (pass) {
-    case P::Reflections:
-    case P::Debug: {
-      auto view=pass==P::Reflections
-        ? renderer->screenReflections(image,debugMode()==DebugView::SSRMask,debugMode()==DebugView::SSRMask||frameSSR)
-        : renderer->debugView(debugMode());
-      if (view) { image=view; debugReady=true; }
-      break;
-    }
-    case P::Overlay: {
+  const auto mode=fo2MetalRaceActive() ? debugMode() : DebugView::Off;
+  auto overlayFrame=[&](const std::shared_ptr<Image>& image,bool debugReady) {
       fo2MetalSetDebugReady(debugReady);
       if(debugReady && presentCount.load()%60==0){
         if(const char* path=std::getenv("FO2_DEBUG_STATUS")){
@@ -1599,10 +1584,9 @@ HRESULT Device::presentFrame() {
 #ifndef FO2_PRODUCTION
       if(derbyBenchmarkActive.load())sampleDerbyFrame(bool(mark)||captureScreenshot);
 #endif
-      break;
-    }
-    case P::Capture: {
-        auto pixels = renderer->read(image);
+  };
+  Renderer::CaptureCallback capture;
+  if (captureScreenshot) capture=[&](const std::shared_ptr<Image>& image,const Bytes& pixels) {
         const char* captureDir=std::getenv("FO2_SCREENSHOT_DIR");
         const std::string folder=captureDir&&*captureDir?captureDir:"work/metal/captures";
         std::filesystem::create_directories(folder);
@@ -1612,12 +1596,8 @@ HRESULT Device::presentFrame() {
         fo2render::writeDiagnosticPPM(file,pixels,image->width,image->height);
         if(debugMode()==DebugView::SSR||debugMode()==DebugView::SSRMask)
           renderer->captureReflectionDiagnostics(folder+"/ssr-inspect",back->view);
-      break;
-    }
-    case P::Present: renderer->present(image); break;
-    default: throw std::logic_error("Unexpected presentation pass");
-    }
-  });
+  };
+  renderer->present(back->view,mode,frameSSR,overlayFrame,capture);
   const auto frame = ++presentCount;
   if (fo2scene::coverage::inventory() && (frame%120==0 || fo2MetalRaceActive())) {
     auto& f=frontendStats;

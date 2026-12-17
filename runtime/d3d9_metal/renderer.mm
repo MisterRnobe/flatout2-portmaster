@@ -10,6 +10,7 @@
 #include "../scene/exposure.h"
 #include "../render/scene_post.h"
 #include "../render/post_graph.h"
+#include "../render/presentation_graph.h"
 #include "../render/pass_declarations.h"
 #include "../render/frame_schedule.h"
 #include "../render/upload_page_ranges.h"
@@ -436,6 +437,12 @@ struct Renderer::Impl {
     draw.effects[58]=1;return true;
   }
   std::array<WaterLayer,4> waterLayers;
+  WaterLayer* selectedWater() {
+    for (auto& layer:waterLayers)
+      if (layer.active && layer.sourceColor==selectedColorSource && layer.sourceDepth==selectedDepthSource)
+        return &layer;
+    return nullptr;
+  }
   std::unordered_map<std::string,std::shared_ptr<Shader>> legacyWaterShaders;
   std::shared_ptr<Shader> legacyWaterShader(const std::shared_ptr<Shader>& original,bool replacement,bool poolDepthPriority=false){
     auto key=pipelineShaderIdentity(*original)+(poolDepthPriority?":pool-depth-priority":replacement?":replace-water":":zero-water");
@@ -2003,6 +2010,7 @@ struct O{float4 p [[position]];float2 uv;float4 c;};fragment float4 overlayPS(O 
   d.textures[0] = impl->font;
   d.samplers[0].address[0] = d.samplers[0].address[1] = AddressMode::ClampToEdge;
   draw(d);
+  if (impl->inventory.enabled) impl->inventory.composition("graph-overlay",{},impl->image(target));
 }
 
 void Renderer::copy(const std::shared_ptr<Image> &from,
@@ -2086,26 +2094,41 @@ std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
   c[4]=std::isfinite(range)&&range>0?range:200;c[5]=mode==DebugView::Normals?1:0;
   c[6]=impl->selectedShift[0];c[7]=impl->selectedShift[1];
   d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);draw(d);
+  if (impl->inventory.enabled) impl->inventory.composition("graph-debug",{impl->image(d.textures[0])},impl->image(d.color));
   if(impl->frames%300==0)std::printf("[FO2 DEBUG VIEW] %s %ux%u vertices=%llu projection=%.6g %.6g %.6g %.6g\n",
       mode==DebugView::Depth?"depth":"normals",impl->width,impl->height,(unsigned long long)impl->bestWeight,c[0],c[1],c[2],c[3]);
   return impl->debugOutput;
 }
 std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>& base,bool mask,bool enabled){
   FO2_GPU_ACTIVITY;
+  if (!prepareReflections(enabled)) return {};
+  if (!enabled) return base;
+  Draw composite;
+  traceReflections(base,mask,composite);
+  return compositeReflections(composite,mask);
+}
+bool Renderer::prepareReflections(bool enabled) {
+  impl->activeProbeConstants={};
+  waterViewReady=false;
+  if(impl->rtWaterOn)waterTraceState=1;
+  if (impl->debugEnabled && impl->debugCaptureColor) impl->saveDebugDepth();
+  const bool ready=impl->debugEnabled && impl->debugCaptureColor && impl->debugValid && impl->debugScene;
+#ifdef FO2_IOS
+  if (!ready || !enabled) pendingProbeCamera={};
+#else
+  (void)enabled;
+#endif
+  if (!ready) return false;
+  if(impl->lateSceneReady&&(impl->lateSceneColorSource!=impl->selectedColorSource||impl->lateSceneDepthSource!=impl->selectedDepthSource))impl->lateSceneReady=false;
+  waterViewReady=impl->selectedWater()!=nullptr;
+  return true;
+}
+void Renderer::traceReflections(const std::shared_ptr<Image>& base,bool mask,Draw& d) {
 #ifdef FO2_IOS
   const auto camera=pendingProbeCamera;
   pendingProbeCamera={};
 #endif
-  impl->activeProbeConstants={};
-  waterViewReady=false;
-  if(impl->rtWaterOn)waterTraceState=1;
-  if(!impl->debugEnabled||!impl->debugCaptureColor)return {};
-  impl->saveDebugDepth();if(!impl->debugValid||!impl->debugScene)return {};
-  if(impl->lateSceneReady&&(impl->lateSceneColorSource!=impl->selectedColorSource||impl->lateSceneDepthSource!=impl->selectedDepthSource))impl->lateSceneReady=false;
-  Impl::WaterLayer* water=nullptr;
-  for(auto& layer:impl->waterLayers)if(layer.active&&layer.sourceColor==impl->selectedColorSource&&layer.sourceDepth==impl->selectedDepthSource){water=&layer;break;}
-  waterViewReady=water!=nullptr;
-  if(!enabled)return base;
+  auto water=impl->selectedWater();
   auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
   const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
   if(!impl->ssrHalf||impl->ssrHalf->width!=w||impl->ssrHalf->height!=h)impl->ssrHalf=makeImage(w,h);
@@ -2140,11 +2163,15 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
     std::fprintf(stderr,"[FO2 CAR REFLECTION] %s; retaining the original reflection\n",error.what());
   }
 #endif
-  Draw d;d.origin=Draw::Origin::Renderer;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
+  d.origin=Draw::Origin::Renderer;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
   d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=w;d.raster.viewport[3]=h;
   d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;d.textures[6]=impl->vehicleSelected?impl->vehicleSaved:nullptr;
   d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);
-  if(reflectionSSRPassEnabled()||mask){draw(d);++impl->liveSSRDraws;}
+  if(reflectionSSRPassEnabled()||mask){
+    draw(d);++impl->liveSSRDraws;
+    if (impl->inventory.enabled) impl->inventory.composition("graph-trace",
+        {impl->image(d.textures[0]),impl->image(d.textures[1])},impl->image(d.color));
+  }
   else {float zero[4]{};clear(impl->ssrHalf,{},1,zero,1,0);}
   std::shared_ptr<Image> rtWater;
   if(impl->rtWaterOn&&impl->frames%300==0)std::printf("[FO2 RT WATER GATE] frame=%llu requested=%d water=%d scene=%d parts=%zu shift=(%.9g,%.9g) raster-compatible=%d\n",
@@ -2183,7 +2210,16 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
   constants[4]=rtWater?(sceneMode?3:0)+(Impl::cleanRTWater()?(water&&water->pool?3:2):1):0;std::memcpy(d.psConstants.data(),constants,sizeof constants);d.textures[8]=rtWater;d.textures[9]=(waterReplacementEnabled()||Impl::cleanRTWater())&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;
   if(impl->rtWaterOn&&!mask)Impl::enablePoolRefraction(d,water);
   d.color=impl->debugOutput;d.ps=impl->ssrCompositePS;d.raster.viewport[2]=impl->width;d.raster.viewport[3]=impl->height;
-  d.textures[0]=base;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->ssrHalf;d.textures[3]=impl->materialSaved;d.textures[4]=water?water->normals:nullptr;d.textures[5]=impl->lateSceneReady?impl->lateScene:(water?water->color:impl->debugScene);d.textures[6]=impl->debugDepth;d.textures[7]=water?water->depth:impl->debugDepth;draw(d);
+  d.textures[0]=base;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->ssrHalf;d.textures[3]=impl->materialSaved;d.textures[4]=water?water->normals:nullptr;d.textures[5]=impl->lateSceneReady?impl->lateScene:(water?water->color:impl->debugScene);d.textures[6]=impl->debugDepth;d.textures[7]=water?water->depth:impl->debugDepth;
+}
+std::shared_ptr<Image> Renderer::compositeReflections(const Draw& d,bool mask) {
+  const auto& base=d.textures[0];
+  const auto& rtWater=d.textures[8];
+  const auto w=impl->ssrHalf->width,h=impl->ssrHalf->height;
+  const auto water=impl->selectedWater();
+  draw(d);
+  if (impl->inventory.enabled) impl->inventory.composition("graph-composite",
+      {impl->image(base),impl->image(d.textures[1]),impl->image(d.textures[2]),impl->image(d.textures[6])},impl->image(d.color));
   if(impl->frames%300==0){
     std::printf("[FO2 SSR] %s %ux%u 48 steps, %s receiver mask; confidence-weighted surface resolve\n",!reflectionSSRPassEnabled()?"disabled (RT-only)":mask?"mask":"on",w,h,impl->debugCaptureMaterials?"material":"geometric");
     if(impl->debugCaptureMaterials){
@@ -2517,8 +2553,56 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
     return true;
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 SSR INSPECT] Diagnostic failed: %s\n",error.what());return false;}
 }
-void Renderer::present(const std::shared_ptr<Image> &image) {
+void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool reflections,
+                       const OverlayCallback& overlayFrame,const CaptureCallback& capture) {
   FO2_GPU_ACTIVITY;
+  using Route=PresentationGraph::Route;
+  using Step=PresentationGraph::Step;
+  const bool mask=mode==DebugView::SSRMask;
+  bool ready=false;
+  auto route=Route::Base;
+  if (mask || mode==DebugView::SSR) {
+    ready=prepareReflections(mask || reflections);
+    if (ready && (mask || reflections)) route=Route::Reflections;
+  } else if (mode!=DebugView::Off && impl->debugEnabled) {
+    impl->saveDebugDepth();
+    if (impl->debugValid) route=Route::Debug;
+  }
+  std::shared_ptr<Image> view;
+  std::optional<Draw> composite;
+  PresentationGraph::get(route,bool(capture)).run([&](Step step,const FramePlan::Pass& pass) {
+    auto selected=[&]() -> const std::shared_ptr<Image>& {
+      return pass.reads.front().version.resource==PresentationGraph::View ? view : base;
+    };
+    switch (step) {
+    case Step::Trace:
+      traceReflections(base,mask,composite.emplace());
+      break;
+    case Step::Composite:
+      view=compositeReflections(*composite,mask);
+      break;
+    case Step::Debug:
+      view=debugView(mode);
+      ready=bool(view);
+      if (!ready) view=base;
+      break;
+    case Step::Overlay:
+      if (overlayFrame) overlayFrame(selected(),ready);
+      break;
+    case Step::Capture: {
+      const auto& image=selected();
+      auto pixels=read(image);
+      if (impl->inventory.enabled) impl->inventory.composition("graph-capture",{impl->image(image)});
+      capture(image,pixels);
+      break;
+    }
+    case Step::Present:
+      display(selected());
+      break;
+    }
+  });
+}
+void Renderer::display(const std::shared_ptr<Image> &image) {
   if (impl->unifiedActive) impl->endPass();
   impl->scenePost.reset();
   impl->updateCube();
@@ -2559,6 +2643,8 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
 #else
         impl->blit(impl->image(shown), drawable.texture);
 #endif
+        if (impl->inventory.enabled) impl->inventory.composition(shown==image ? "graph-display" : "graph-curtain",
+            {impl->image(shown)},drawable.texture);
         if (impl->inventory.enabled) impl->inventory.declare("present",{drawable.texture},{},{},FramePlan::Operation::Present);
         [impl->command presentDrawable:drawable];
         if (impl->inventory.enabled) impl->inventory.transfer("present",drawable.texture,nil,FramePlan::Operation::Present);

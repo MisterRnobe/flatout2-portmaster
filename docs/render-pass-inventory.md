@@ -1,8 +1,8 @@
 # Stage 17.1 — frame passes and texture dependencies
 
 At stage 17.1 the macOS player scheduled two small segments in
-[frame_graph.h](../runtime/render/frame_graph.h). Resolve orders exposure,
-bloom and the selected AA path. Presentation orders debug or reflections,
+the former `frame_graph.h`. Resolve ordered exposure,
+bloom and the selected AA path. Presentation ordered debug or reflections,
 overlay, optional capture and present. The renderer still chooses the
 boundaries between these segments while consuming ordered commands.
 This audit observes that order. It does not change submission or scheduling.
@@ -108,9 +108,8 @@ removal, transient aliasing or parallel execution.
 ## Stage 17.2 — versioned frame description
 
 [FramePlan](../runtime/render/frame_plan.h) is a C++17 description of one
-frame. It has no graphics API or guest dependencies. The existing
-FrameGraph still executes the two postprocessing and presentation
-segments. With the inventory switch enabled, Metal builds a plan from
+frame. It has no graphics API or guest dependencies. At this stage the original
+FrameGraph still executed the postprocessing and presentation segments. With the inventory switch enabled, Metal builds a plan from
 the already recorded events at presentation. The plan owns its data and
 does not retain the underlying textures or run any commands.
 
@@ -412,3 +411,49 @@ missed the stationary camera program counts. Repeats passed the original
 checks without changing the readiness or program thresholds. Only those
 repeats are included above. The timeout cause remains unresolved.
 Of 158 tests, 157 passed and one lacked a real capture pair.
+
+
+## Stage 17.8 — live presentation
+
+[PresentationGraph](../runtime/render/presentation_graph.h) replaces the
+remaining bit-mask graph. Six immutable plans cover the original image,
+depth or normals visualization, and reflections, each with optional
+screenshot capture. The Metal renderer resolves snapshot availability
+before choosing a route. Missing inputs preserve the backbuffer. Disabling
+reflections preserves the snapshot readiness signal. The adapter supplies
+overlay content and screenshot file handling.
+
+The reflection trace and composite are separate scheduled steps. The
+composite consumes the reduced reflection image, original color, saved
+scene and depth. Optional mask, water, probe and RT details stay inside
+the backend. The overlay step loads and updates the selected image or
+forwards it unchanged when hidden. The capture step reads the same version
+before display. Drawable acquisition, the optional loading curtain, blit,
+presentation and command submission remain together inside display.
+The game HUD can already be present in the input color. The overlay here
+covers host notices, statistics and the virtual keyboard.
+
+With FO2_PASS_INVENTORY=1, Metal checks required accesses even when
+several steps share an encoder. The Python audit follows the trace output
+through composition and checks the overlay, screenshot and drawable
+relationships. A curtain may replace the display source after capture.
+
+Four concurrent muted macOS runs produced complete trace pairs.
+
+| Case | Frames | Race frames | Screenshots | Curtain frames |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket standard | 1,832 | 1,232 | 11 | 0 |
+| Stunt standard | 1,434 | 1,063 | 1 | 0 |
+| Stunt SSR | 1,444 | 1,072 | 1 | 0 |
+| Derby TAA | 1,451 | 1,073 | 2 | 411 |
+| Total | 6,161 | 4,440 | 15 | 411 |
+
+The full-frame audit verified 2,796,021 edges. All 1,072 SSR race frames
+had paired trace and composite operations. All 15 PPM files contained
+complete 960×540 RGB payloads. The developer Metal checks exercised
+depth, normals, capture after overlay, SSR HUD preservation and missing
+snapshot fallback. Production memory and GPU checks passed. The portable
+graph fixture passed ASan and UBSan. No iOS or performance measurements
+were made.
+
+Of 159 tests, 158 passed and one lacked a real capture pair.

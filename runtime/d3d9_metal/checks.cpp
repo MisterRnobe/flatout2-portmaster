@@ -935,10 +935,20 @@ static void checkSSR(Renderer& renderer,const Draw& fixture,bool materials=false
   // A later UI overlay differs from the captured scene and must stay intact.
   float hud[4]={1,0,1,1};renderer.clear(d.color,d.depth,1,hud,1,0);
   nearPixel(renderer.read(renderer.screenReflections(d.color)),8,12,{255,0,255,255},"SSR HUD preservation");
+  bool captured=false;
+  renderer.present(d.color,DebugView::SSR,true,{},[&](const auto& shown,const Bytes& bytes){
+    require(shown==reflected,"SSR graph selected the wrong target");
+    nearPixel(bytes,8,12,{255,0,255,255},"SSR graph HUD preservation");
+    captured=true;
+  });
+  require(captured,"SSR graph omitted screenshot");
   renderer.setDebugCapture(false);renderer.setDebugCapture(true,true,materials);
   renderer.clear(d.color,d.depth,3,black,1,0);
   auto noScene=renderer.screenReflections(d.color);
   require(!noScene,"SSR accepted a cleared frame without scene geometry");
+  renderer.present(d.color,DebugView::SSR,true,[&](const auto& shown,bool ready){
+    require(!ready && shown==d.color,"Missing SSR inputs must preserve the backbuffer");
+  });
   renderer.setDebugCapture(false);
   std::printf("[Metal check] SSR: %u floor hits, receiver mask, HUD preservation and missing-scene rejection passed%s\n",hits,lateScene?" (late pre-HUD lighting reference)":"");
 }
@@ -1588,6 +1598,17 @@ int checkMetalRenderer() {
     auto normal=renderer.debugView(DebugView::Normals);
     require(bool(normal),"Normal debug capture unavailable");
     nearPixel(renderer.read(normal),8,8,{128,128,255,255},"Depth reconstructed normal");
+    unsigned stage=0;
+    renderer.present(d.color,stencil ? DebugView::Normals : DebugView::Depth,false,
+      [&](const auto& shown,bool ready){
+        require(ready && shown==normal && stage++==0,"Debug graph target or overlay order");
+        float overlay[4]={1,0,1,1};
+        renderer.clear(shown,{},1,overlay,1,0);
+      },[&](const auto& shown,const Bytes& pixels){
+        require(shown==normal && stage++==1,"Capture must follow the debug overlay");
+        nearPixel(pixels,8,8,{255,0,255,255},"Graph capture after overlay");
+      });
+    require(stage==2,"Debug graph omitted overlay or capture");
   }
   renderer.setDebugCapture(false);
   const auto mode=parseDebugView(std::getenv("FO2_DEBUG_VIEW"));
