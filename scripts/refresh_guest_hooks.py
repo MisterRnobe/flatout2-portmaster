@@ -398,6 +398,43 @@ SURFACE_SITES = {
 }
 
 
+def direct_target_pair(source: str) -> str:
+    """Bypass only the temporary handles, preserving viewport and Z-enable logic."""
+    if 'L_005AAD40:' not in source and 'L_005AADB0:' not in source:
+        return source
+    # Match the four boundaries as a unit. The original code remains usable
+    # before the producer knows both attachments and for synchronous builds.
+    hooks = (
+        ('L_005AAD40:', """
+#ifdef FO2_STATE_HOOKS
+    { extern int fo2_save_targets(uint32_t);
+      if (fo2_save_targets(MEM32(0x8DA788))) goto fo2_saved_viewport; }
+#endif"""),
+        ('    eax = MEM32(0x8DA2CC); /* 0x005AAD68:', 'fo2_saved_viewport:'),
+        ('L_005AADB0:', """
+#ifdef FO2_STATE_HOOKS
+    { extern int fo2_restore_targets(void);
+      const int attachments = fo2_restore_targets();
+      if (attachments) {
+          PUSH32(esp, esi);
+          esi = ecx;
+          if (attachments == 1) goto L_005AAE1B;
+          goto fo2_enable_depth;
+      } }
+#endif"""),
+        ('    eax = MEM32(0x8DA78C); /* 0x005AADFD:', 'fo2_enable_depth:'),
+    )
+    if source.count('L_005AAE1B:') != 1:
+        raise ValueError('Missing depth-disabled branch')
+    for anchor, code in hooks:
+        if source.count(anchor) != 1:
+            raise ValueError(f'Changed target save/restore boundary {anchor}')
+        replacement = anchor + code if anchor.startswith('L_') else code + '\n' + anchor
+        if replacement not in source:
+            source = source.replace(anchor, replacement)
+    return source
+
+
 def direct_surfaces(source: str) -> str:
     # Preserve the original x87 window convention when declining a call.
     def replace(m):
@@ -991,6 +1028,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
+        updated = direct_target_pair(updated)
         updated = model_objects(model_materials(model_streams(model_surfaces(updated))))
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:

@@ -971,3 +971,23 @@ and, with the Apple SDK and SDL2, for `renderer.mm`. It excludes the game,
 compatibility, SDK shim and MojoShader headers from both paths. This check
 covers included headers. It does not prove that the entire game can link
 without the adapter.
+
+## Stage 16.10 — preserve attachments across temporary passes
+
+The lifted functions at `005AAD40` and `005AADB0` share two private scratch
+slots at `008DA7CC` and `008DA7D0`. The first function queries the current
+color and depth surfaces. The second binds them again and drops both handles.
+No other direct access to either slot appeared in the generated game units.
+
+When the producer knows both bindings, it saves the two storage references
+in one slot and restores them through ordered ColorTarget and DepthTarget
+updates. A known null depth binding explicitly disables depth. The lifted
+code still sets Z-enable and restores the viewport. The frame arena keeps
+the views alive through consumption, even if the next pass rebinds them.
+Device reset clears the saved slot. Unknown bindings, synchronous rendering
+and disabled async target queries retain the original pair of calls.
+
+The SURFACES counters distinguish explicit target queries (`targets`),
+native restores (`targetPairs`) and texture subresource queries (`levels`).
+They describe CPU operations. A surface handle does not imply a new GPU
+texture allocation.

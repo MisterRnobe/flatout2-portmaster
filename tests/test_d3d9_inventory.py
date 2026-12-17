@@ -41,6 +41,10 @@ class InventoryTest(unittest.TestCase):
         frames, totals = race_windows(log, audit=True)
         self.assertEqual(frames, 120)
         self.assertEqual((totals['reads'], totals['oldPresent'], totals['oldClear']), (240, 240, 2))
+        self.assertNotIn('targetPairs', totals)
+        pairs = log.replace('targets=4', 'targets=0 levels=1200 targetPairs=120')
+        _, counts = race_windows(pairs, audit=True)
+        self.assertEqual((counts['targets'], counts['targetPairs'], counts['levels']), (0, 120, 1200))
         fifo = ('[FO2 FIFO] compact=1 slots=230 standalone=2 drawPrefix=10 scenePrefix=3 '
                 'statePrefix=4 materialBytes=768 fixedBytes=9880')
         measured = log.replace('[FO2 SURFACES]', fifo + '\n[FO2 SURFACES]')

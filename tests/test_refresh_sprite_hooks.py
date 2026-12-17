@@ -17,6 +17,26 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_target_pair(self):
+        from refresh_guest_hooks import direct_target_pair
+        source = """L_005AAD40:
+    save_original();
+    eax = MEM32(0x8DA2CC); /* 0x005AAD68: mov */
+L_005AADB0:
+    restore_original();
+    eax = MEM32(0x8DA78C); /* 0x005AADFD: mov */
+L_005AAE1B:
+    disable_depth();
+"""
+        patched = direct_target_pair(source)
+        self.assertEqual(direct_target_pair(patched), patched)
+        self.assertLess(patched.index('fo2_save_targets'), patched.index('save_original'))
+        self.assertLess(patched.index('restore_original'), patched.index('fo2_enable_depth:'))
+        self.assertIn('if (attachments == 1) goto L_005AAE1B;', patched)
+        for marker in ('005AAD40', '005AADB0', '005AAD68', '005AADFD', '005AAE1B'):
+            with self.assertRaises(ValueError):
+                direct_target_pair(source.replace(marker, 'changed'))
+
     def test_model_window_hooks(self):
         from refresh_guest_hooks import model_windows
         source = """    SET_LO8(eax, MEM8(edi + 0x4070)); /* 0x00560720: mov al, byte ptr [edi + 0x4070] */

@@ -633,3 +633,28 @@ rejection reports. Garage selection recorded 1,693 frontend frames with
 zero graphics dispatches. Its eight car windows contained no glass draws.
 These counters cover the observed intervals. Compatibility code remains
 in the process and serves resource and state operations.
+
+## Stage 16.10 — native target save and restore
+
+Full 120-present race windows on macOS, with a pause for Rocket and Stunt
+and a 1,024-slot FIFO for Impact and Derby. Stage 16.9 had two target
+queries per race frame in each case. The runs have different lengths.
+
+| Scene | Sampled frames | Target queries | Native pairs | Texture level queries per frame |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1,080 | 0 | 1,080 | 10 |
+| Stunt | 960 | 0 | 960 | 3 |
+| Impact | 960 | 0 | 960 | 10 |
+| Derby | 960 | 0 | 960 | 8 |
+
+All four passed the loop audit with zero indirect graphics dispatches.
+Garage passed over 1,619 frontend frames. CPU and Metal checks passed,
+including restoration of a cube mip after release and an absent depth view.
+The 137-test suite had one skip for a missing raw/prepared capture pair.
+
+Two earlier Rocket runs timed out in menu navigation before any native
+target restores. The automatic route now waits for at least 120 presented
+frames between the second, third and fourth confirmations. A scenario
+test reproduces a stalled profile transition. The subsequent full run
+passed with ordinary menu timing, so the slow path was exercised only
+in the scenario test.

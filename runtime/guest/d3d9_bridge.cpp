@@ -1039,6 +1039,20 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
             rt::retireQueued(h);
         }
         consume();
+        const auto published=nextObjectSerial;
+        if (!rt::saveTargets()) throw std::runtime_error("Missing native attachments");
+        call(2,39,handle,0);
+        if (rt::restoreTargets()!=2 || rt::restoreTargets()!=0)
+            throw std::runtime_error("Native attachments were not consumed once");
+        call(2,39,handle,0);
+        if (!rt::saveTargets() || rt::restoreTargets()!=1 || rt::depthBinding.storage ||
+            nextObjectSerial!=published)
+            throw std::runtime_error("Null depth was lost or a target handle was published");
+        consume();
+        // Both views are still pinned by the first pair.
+        rt::depthBinding={backendRetain(depthStorage),true};
+        backendApplyState(rt::commandContext,{fo2render::StateField::DepthTarget,0,0,0,depthStorage});
+        rt::targetPins[rt::arenaIndex].clear();
         if (rt::asyncTargetsOn()) {
             for (const bool isDepth:{false,true}) {
                 const auto status=isDepth ? call(2,40,handle,out) : call(2,38,handle,0,out);
@@ -1445,6 +1459,14 @@ static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
     if (rt::deviceHandleEpoch==handlesRetiredEpoch.load(std::memory_order_acquire)) return true;
     auto device=rt::cachedObject(handle);
     return device && device->kind==Kind::Device && device->native==rt::deviceNative && device->serial==rt::deviceSerial;
+}
+
+// Only the two lifted functions owning 0x8da7cc and 0x8da7d0 use this slot.
+extern "C" int fo2_save_targets(uint32_t device) {
+    return rt::asyncTargetsOn() && sceneDeviceCurrent(device) && rt::saveTargets();
+}
+extern "C" int fo2_restore_targets() {
+    return rt::restoreTargets();
 }
 
 // PackedGroup already knows the field and has validated the source range.

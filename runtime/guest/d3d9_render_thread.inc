@@ -50,7 +50,15 @@ using fo2guest::NativeBinding;
 using fo2guest::Shadow;
 Shadow* shadow=nullptr;
 NativeBinding<BackendSurface> colorBinding,depthBinding;
+// The lifted save/restore pair has one slot. Keep both views alive until
+// the consumer finishes the frame, even when either is rebound immediately.
+struct SavedTargets {
+    std::shared_ptr<BackendSurface> color,depth;
+};
+SavedTargets savedTargets;
+std::vector<SavedTargets> targetPins[2];
 void resetBindings() {
+    savedTargets={};
     colorBinding={};
     depthBinding={};
     if (shadow) { shadow->buffers={}; shadow->clearResources(); }
@@ -382,7 +390,7 @@ struct ReferenceStats { unsigned added=0,released=0,shortcut=0,finalRelease=0; }
 ReferenceStats referenceStats;
 struct ResourceStats { unsigned buffers=0,textures=0,locks=0,unlocks=0,rects=0,uploads=0,slow=0,groupWrites=0; };
 ResourceStats resourceStats;
-struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0; };
+struct SurfaceStats { unsigned queries=0,levels=0,locks=0,copies=0,targets=0,transfers=0,slow=0,targetPairs=0; };
 SurfaceStats surfaceStats;
 void dropSurfaceShadows(uint32_t parent);
 void submitFunction(std::function<void()> fn,bool invalidate){
@@ -563,6 +571,7 @@ void stop(){
     materialScope={};
     for(auto& pins:uploadPins)pins.clear();
     for(auto& pins:texturePins)pins.clear();
+    for(auto& pins:targetPins)pins.clear();
     resetBindings();
 }
 
@@ -971,6 +980,34 @@ inline bool publishState(const fo2render::StateUpdate& u,fo2render::CommandConte
     return true;
 }
 
+inline void rememberColorTarget(std::shared_ptr<BackendSurface> storage) {
+    auto* surface=storage.get();
+    colorBinding={std::move(storage),true};
+    viewportKnown=surface!=nullptr;
+    if (surface)
+        viewportShadow={0,0,surface->view->width,surface->view->height,0.f,1.f};
+}
+
+bool saveTargets() {
+    if (!colorBinding.known || !colorBinding.storage || !depthBinding.known) return false;
+    savedTargets={colorBinding.storage,depthBinding.storage};
+    return true;
+}
+
+// 0 selects the original path, 1 restores color only, 2 also enables depth.
+int restoreTargets() {
+    if (!savedTargets.color) return 0;
+    using F=fo2render::StateField;
+    targetPins[arenaIndex].push_back(std::move(savedTargets));
+    const auto& pair=targetPins[arenaIndex].back();
+    rememberColorTarget(pair.color);
+    depthBinding={pair.depth,true};
+    publishState({F::ColorTarget,0,0,0,pair.color.get()},commandContext);
+    publishState({F::DepthTarget,0,0,0,pair.depth.get()},commandContext);
+    ++surfaceStats.targetPairs;
+    return pair.depth ? 2 : 1;
+}
+
 // Native producers already own a contiguous set of float4 rows. Keep
 // their shadow, ordering and queue storage identical to guest setters.
 inline bool queueParameters(bool vertex,uint32_t first,uint32_t rows,const void* source,
@@ -1140,10 +1177,7 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
     case F::ColorTarget:
         u.slot=args[1];u.resource=surface;
         if (!u.slot) {
-            colorBinding={backendRetain(surface),true};
-            viewportKnown=surface!=nullptr;
-            if (surface)
-                viewportShadow={0,0,surface->view->width,surface->view->height,0.f,1.f};
+            rememberColorTarget(backendRetain(surface));
         }
         break;
     case F::DepthTarget:
@@ -1552,9 +1586,9 @@ void queuePresent(bool direct) {
                      resourceStats.buffers,resourceStats.textures,resourceStats.locks,resourceStats.unlocks,
                      resourceStats.rects,resourceStats.uploads,resourceStats.slow,texLocks.size(),resourceStats.groupWrites);
         resourceStats={};
-        std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u\n",
+        std::fprintf(stderr,"[FO2 SURFACES] queries=%u levels=%u locks=%u copies=%u targets=%u transfers=%u slow=%u targetPairs=%u\n",
                      surfaceStats.queries,surfaceStats.levels,surfaceStats.locks,surfaceStats.copies,
-                     surfaceStats.targets,surfaceStats.transfers,surfaceStats.slow);
+                     surfaceStats.targets,surfaceStats.transfers,surfaceStats.slow,surfaceStats.targetPairs);
         surfaceStats={};
     }
     if(frame%240==0){static uint64_t f0=0,s0=0;
@@ -1574,6 +1608,7 @@ void queuePresent(bool direct) {
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();
+    targetPins[arenaIndex].clear();
     const bool retainPost=postGates[arenaIndex].needsGuestPost(postFailed);
     if (retainPost!=postFailed) {
         postFailed=retainPost;
