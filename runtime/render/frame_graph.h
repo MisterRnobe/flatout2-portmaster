@@ -10,7 +10,6 @@ namespace fo2render {
 class FrameGraph {
 public:
     enum class Pass : uint8_t {
-        Exposure, Bloom, Resolve, MetalFX, Temporal, Spatial,
         Reflections, Debug, Overlay, Capture, Present, Count
     };
 private:
@@ -42,17 +41,6 @@ public:
         for (unsigned i=0;i<count;++i) execute(order[i]);
     }
 };
-
-template<class Execute>
-void resolveGraph(bool meter,bool bloom,bool fx,bool temporal,bool spatial,Execute execute) {
-    using P=FrameGraph::Pass;
-    FrameGraph graph;
-    if (meter) graph.depends(P::Resolve,P::Exposure);
-    if (bloom) graph.depends(P::Resolve,P::Bloom);
-    auto output=fx ? P::MetalFX : temporal ? P::Temporal : spatial ? P::Spatial : P::Resolve;
-    if (output!=P::Resolve) graph.depends(output,P::Resolve);
-    graph.run(output,execute);
-}
 
 template<class Execute>
 void presentationGraph(bool debug,bool reflections,bool capture,Execute execute) {

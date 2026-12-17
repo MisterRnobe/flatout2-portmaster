@@ -114,3 +114,25 @@ class PassInventoryTest(unittest.TestCase):
                     line.replace('cpu-upload|||4,|;', '').replace('count=5', 'count=4')):
             with self.assertRaises(ValueError):
                 summarize([bad])
+
+    def test_post_execution_is_required_only_for_the_live_audit(self):
+        old = '[FO2 PASS INVENTORY] frame=1 race=1 count=1 resolve|2,||3,|'
+        self.assertEqual(summarize([old])['race']['frames'], 1)
+        marked = old + 'post-graph,'
+        self.assertEqual(summarize([marked], require_post=True)['race']['tags']['post-graph'], 1)
+        for bad in [old, marked.replace('resolve', 'draw')]:
+            with self.assertRaises(ValueError):
+                summarize([bad], require_post=True)
+
+    def test_post_output_route(self):
+        def route(extra):
+            events = ['hdr|||1,|', 'resolve|1,||2,|'] + extra + ['draw|2,||4,|hud,', 'present|4,|||']
+            return summarize([f'[FO2 PASS INVENTORY] frame=1 race=1 count={len(events)} ' +
+                              ';'.join(events)])['race']
+        direct = route([])
+        scaled = route(['fx-scale|2,||3,|', 'fx-restore|3,||2,|'])
+        self.assertTrue(check_phase(direct, 'direct'))
+        self.assertFalse(check_phase(direct, 'fx'))
+        self.assertTrue(check_phase(scaled, 'fx'))
+        self.assertFalse(check_phase(scaled, 'direct'))
+        self.assertFalse(check_phase(route(['fx-restore|2,||3,|']), 'fx'))

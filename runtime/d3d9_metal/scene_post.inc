@@ -49,13 +49,16 @@ void postDraw(NSString* label,id<MTLRenderPipelineState> state,id<MTLTexture> ds
     [e endEncoding];
     ++passes;
 }
-bool meterScene() {
+bool prepareMeter() {
     if (postFailed) return false;
     if (!meterState) meterState=postState(@"meterFS",MTLPixelFormatR16Float);
     if (!meterState) return false;
     if (!exposureHistory) exposureHistory=postImage(1,1,MTLPixelFormatR16Float);
     if (!exposureNext) exposureNext=postImage(1,1,MTLPixelFormatR16Float);
     if (!exposureHistory || !exposureNext) return false;
+    return true;
+}
+void meterScene() {
     auto now=std::chrono::steady_clock::now();
     auto step=fo2scene::exposureStep(frames,meterFrame,std::chrono::duration<double>(now-meterTime).count(),
                                      meterTime!=std::chrono::steady_clock::time_point{});
@@ -68,9 +71,8 @@ bool meterScene() {
     meterTime=now;
     meterFrame=frames;
     ++meterPasses;
-    return true;
 }
-bool bloomScene() {
+bool prepareBloom() {
     if (postFailed) return false;
     auto format=MTLPixelFormatRGBA16Float;
     if (!extractState) extractState=postState(@"highlightsFS",format);
@@ -82,9 +84,5 @@ bool bloomScene() {
         blurTemp=postImage(w,h,format);
         if (!highlights || !blurTemp) return false;
     }
-    postDraw(@"HDR highlights",extractState,highlights,hdrLayer,float(w),float(h));
-    postDraw(@"HDR bloom X",blurState,blurTemp,highlights,1,0);
-    postDraw(@"HDR bloom Y",blurState,highlights,blurTemp,0,1);
-    ++bloomPasses;
     return true;
 }

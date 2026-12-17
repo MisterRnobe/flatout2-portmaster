@@ -36,6 +36,7 @@ bool prepareLayer(id<MTLTexture> output,id<MTLTexture> depth,const fo2scene::Mat
     return hdrLayer!=nil;
 }
 
+PostGraphCache postGraphs;
 void resolveLayer() {
     const bool show=motionActive && motionMode()==2;
     const bool temporal=temporalActive && motionActive;
@@ -79,29 +80,50 @@ void resolveLayer() {
         return !flag || std::strcmp(flag,"0");
     }();
     const bool aa=!fxActive && !taa && enabled && unifiedActive && !aaDone && prepareAA(hdrOutput);
-    bool metered=false,glow=false;
-    using P=FrameGraph::Pass;
-    resolveGraph(grade && adapt && !overrideExposure,grade && bloom,fxActive,taa,aa,[&](P pass) {
-        switch (pass) {
-        case P::Exposure: metered=meterScene(); return;
-        case P::Bloom: glow=bloomScene(); return;
-        case P::MetalFX: resolveFX(); return;
-        case P::Temporal: applyTemporal(hdrOutput); return;
-        case P::Spatial: applyAA(aaInput,hdrOutput); return;
-        case P::Resolve: break;
-        default: throw std::logic_error("Unexpected HDR pass");
-        }
+    const bool metered=grade && adapt && !overrideExposure && prepareMeter();
+    const bool glow=grade && bloom && prepareBloom();
+    using R=PostGraph::Route;
+    using P=PostGraph::Step;
+    const auto route=fxActive ? (motionDone ? R::Scale : R::Restore) :
+                     taa ? R::Temporal : aa ? R::Spatial : R::Direct;
+    const auto& graph=postGraphs.get(metered,glow,route,fxActive && fxFullMaterial && fxFullVehicle);
+    auto target=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
+
+    // Freeze the slot mapping before exposure and temporal history rotate.
+    std::optional<PassInventory::PostImages> images;
+    if (inventory.enabled) {
+        auto& slots=images.emplace();
+        slots[PostGraph::Scene]=hdrLayer;
+        slots[PostGraph::Depth]=passDepth;
+        slots[PostGraph::Output]=hdrOutput;
+        slots[PostGraph::Motion]=velocity;
+        slots[PostGraph::ExposureIn]=exposureHistory;
+        slots[PostGraph::ExposureOut]=exposureNext;
+        slots[PostGraph::Highlights]=highlights;
+        slots[PostGraph::Scratch]=blurTemp;
+        slots[PostGraph::Resolved]=target;
+        slots[PostGraph::EdgeMap]=aaEdges;
+        slots[PostGraph::WeightMap]=aaWeights;
+        slots[PostGraph::HistoryIn]=temporalRead;
+        slots[PostGraph::HistoryOut]=temporalWrite;
+        slots[PostGraph::Scaled]=fxOutput;
+        slots[PostGraph::FullDepth]=fxFullDepth;
+        slots[PostGraph::Material]=fxMaterial;
+        slots[PostGraph::Vehicle]=fxVehicle;
+        slots[PostGraph::FullMaterial]=fxFullMaterial;
+        slots[PostGraph::FullVehicle]=fxFullVehicle;
+    }
+    auto encodeResolve=[&] {
         if (grade) {
             atmosphereDone=true;
             atmosphereDepth=nil;
             ++atmospherePasses;
         }
         auto p=[MTLRenderPassDescriptor renderPassDescriptor];
-        p.colorAttachments[0].texture=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
+        p.colorAttachments[0].texture=target;
         p.colorAttachments[0].loadAction=(fxActive || aa || taa) ? MTLLoadActionDontCare : MTLLoadActionLoad;
         p.colorAttachments[0].storeAction=MTLStoreActionStore;
         if (inventory.enabled) {
-            auto target=fxActive ? fxInput : taa ? temporalInput : aa ? aaInput : hdrOutput;
             if (fxActive || taa || aa) inventory.key(target,PassInventory::Life::Transient);
             inventory.declare("resolve",{hdrLayer,passDepth,metered ? exposureHistory : nil,glow ? highlights : nil},
                               {target},{(fxActive || taa || aa) ? nil : hdrOutput});
@@ -129,6 +151,27 @@ void resolveLayer() {
         [e endEncoding];
         ++passes;
         ++hdrResolves;
+    };
+    graph.run([&](P step,const FramePlan::Pass& pass) {
+        switch (step) {
+        case P::Meter: meterScene(); break;
+        case P::Extract:
+            postDraw(@"HDR highlights",extractState,highlights,hdrLayer,float(highlights.width),float(highlights.height));
+            break;
+        case P::BlurX: postDraw(@"HDR bloom X",blurState,blurTemp,highlights,1,0); break;
+        case P::BlurY:
+            postDraw(@"HDR bloom Y",blurState,highlights,blurTemp,0,1);
+            ++bloomPasses;
+            break;
+        case P::Resolve: encodeResolve(); break;
+        case P::Edges: detectEdges(aaInput); break;
+        case P::Weights: computeWeights(); break;
+        case P::Blend: blendAA(aaInput,hdrOutput); break;
+        case P::Temporal: applyTemporal(hdrOutput); break;
+        case P::Scale: scaleFX(); break;
+        case P::Restore: restoreFX(); break;
+        }
+        if (inventory.enabled) inventory.verifyPost(pass,*images);
     });
     jitterX=jitterY=0;
     hdrOutput=nil;

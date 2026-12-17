@@ -209,7 +209,12 @@ def page_comparison(events):
     return baseline, ranges
 
 
-def summarize(lines):
+POST_PASSES = {'HDR exposure', 'HDR highlights', 'HDR bloom X', 'HDR bloom Y', 'resolve',
+               'SMAA edge detection', 'SMAA area weights', 'SMAA neighbourhood blend',
+               'taa', 'fx-scale', 'fx-restore'}
+
+
+def summarize(lines, require_post=False):
     phases = {name: dict(frames=0, passes=Counter(), tags=Counter(), hazards=Counter(),
                          imports=Counter(), edges=Counter(), orders=Counter(), buffer_hazards=Counter(),
                          whole_pages=Counter(), page_ranges=Counter())
@@ -222,6 +227,8 @@ def summarize(lines):
         report['page_ranges'].update(ranges)
         report['orders'][' > '.join(p.name for p in events)] += 1
         for event in events:
+            if require_post and (event.name in POST_PASSES) != ('post-graph' in event.tags):
+                raise ValueError(f'Unexpected post graph coverage for {event.name}')
             report['passes'][event.name] += 1
             report['tags'].update(event.tags)
         for kind, src, dst, resource in dependencies(events):
@@ -259,6 +266,10 @@ def check_phase(report, mode, frontend=False):
         return True
     if not edges.get('hdr -> resolve (RAW)') or not report['tags'].get('hud'):
         return False
+    if mode == 'direct':
+        return not any(passes.get(name) for name in POST_PASSES - {'resolve'})
+    if mode == 'fx':
+        return bool(edges.get('resolve -> fx-scale (RAW)') and edges.get('fx-scale -> fx-restore (RAW)'))
     if mode == 'taa':
         return bool(edges.get('resolve -> taa (RAW)') and passes.get('camera-motion'))
     if mode == 'ssr':

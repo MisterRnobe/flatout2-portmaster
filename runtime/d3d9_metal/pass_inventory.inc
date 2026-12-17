@@ -165,6 +165,26 @@ struct PassInventory {
         sample(src);
         write(dst);
     }
+    using PostImages=std::array<Texture,PostGraph::Count>;
+    void verifyPost(const FramePlan::Pass& pass,const PostImages& slots) {
+        // Compare the executable segment with the recorded Metal images
+        // before the full-frame audit folds in per-encoder constant blocks.
+        std::set<unsigned> samples,loads,writes;
+        auto slot=[&](unsigned index) {
+            if (!slots[index]) throw std::logic_error("Unbound post graph image in "+pass.name);
+            return key(slots[index]);
+        };
+        for (auto read:pass.reads) {
+            if (read.sampled) samples.insert(slot(read.version.resource));
+            if (read.loaded) loads.insert(slot(read.version.resource));
+        }
+        for (auto write:pass.writes) writes.insert(slot(write.resource));
+        const auto& e=events.back();
+        if (e.name!=pass.name || e.operation!=pass.operation || e.samples!=samples ||
+            e.loads!=loads || e.writes!=writes)
+            throw std::logic_error("Post graph encoding mismatch in "+pass.name);
+        tag("post-graph");
+    }
     void finish(uint64_t frame,bool race) {
         publish();
         std::string row;

@@ -9,7 +9,7 @@
 #include "../scene/sky.h"
 #include "../scene/exposure.h"
 #include "../render/scene_post.h"
-#include "../render/frame_graph.h"
+#include "../render/post_graph.h"
 #include "../render/pass_declarations.h"
 #include "../render/frame_schedule.h"
 #include "../render/upload_page_ranges.h"
@@ -2023,7 +2023,9 @@ void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_
         throw error("Invalid SMAA fixture or pipeline");
     impl->endPass();
     impl->begin();
-    impl->applyAA(input,output);
+    impl->detectEdges(input);
+    impl->computeWeights();
+    impl->blendAA(input,output);
   }
 }
 Bytes Renderer::read(const std::shared_ptr<Image> &image) {

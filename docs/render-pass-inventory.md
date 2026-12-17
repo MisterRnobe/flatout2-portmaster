@@ -1,6 +1,6 @@
 # Stage 17.1 — frame passes and texture dependencies
 
-The macOS player already schedules two small segments in
+At stage 17.1 the macOS player scheduled two small segments in
 [frame_graph.h](../runtime/render/frame_graph.h). Resolve orders exposure,
 bloom and the selected AA path. Presentation orders debug or reflections,
 overlay, optional capture and present. The renderer still chooses the
@@ -352,3 +352,63 @@ race frames. Live execution order is unchanged.
 
 Memory and Metal checks passed. The standalone graph fixture passed ASan
 and UBSan. Of 156 tests, 155 passed and one lacked a real capture pair.
+
+
+## Stage 17.7 — live HDR postprocessing
+
+[PostGraph](../runtime/render/post_graph.h) executes the postprocessing
+segment in normal builds. It replaces the resolve part of the small
+presentation graph. Once motion completes, the renderer prepares optional
+resources and selects a cached plan by metering, bloom, output route and
+mask availability. The cache holds logical slots and a verified schedule.
+Metal textures, sizes, exposure timing and history bindings stay local to
+the renderer. A failed optional setup excludes the affected passes before
+the schedule is selected.
+
+FramePlan versions both uses of the highlights target around the horizontal
+blur. FrameSchedule orders the individual exposure, extraction, blur,
+resolve, SMAA, TAA and MetalFX commands. The direct route loads the
+existing output. Other routes write an intermediate image. MetalFX can
+restore color and depth directly when motion vectors are unavailable.
+The motion preview bypass and the presentation segment remain separate.
+The whole-frame schedule is still diagnostic.
+
+The inventory freezes the slot bindings before exposure and temporal
+history rotate. After each scheduled operation it compares the operation,
+label, sampled textures, attachment loads and writes with the Metal record.
+The race harness checks post-graph tags and retains the whole-frame checks
+from earlier stages. Two additional modes exercise direct resolve with
+metering, bloom and AA disabled, and temporal scaling on supported Macs.
+
+```sh
+python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory direct --case stunt
+python3 scripts/check_native_races.py --audit-graphics player --audit-loops --pass-inventory fx --case rocket
+```
+
+The seven completed macOS runs below had no partial trace tails. Each
+scheduled operation matched its Metal record. Totals include frontend
+frames and any additional HDR resolves within a frame.
+
+| Case | Frames | Race frames | Scheduled post passes |
+| --- | ---: | ---: | ---: |
+| Rocket standard | 1,619 | 1,017 | 8,145 |
+| Stunt standard | 1,422 | 1,034 | 8,272 |
+| Stunt SSR repeat | 1,415 | 1,030 | 8,240 |
+| Derby TAA | 1,471 | 1,068 | 6,408 |
+| Stunt direct | 1,148 | 751 | 751 |
+| Rocket MetalFX | 1,678 | 1,083 | 7,581 |
+| Stunt MetalFX repeat | 1,425 | 1,044 | 7,308 |
+| Total | 10,178 | 7,027 | 46,705 |
+
+The full-frame check verified 3,702,788 edges. The standalone graph fixture
+tested 40 flag combinations with ASan and UBSan, including the MetalFX
+restore-only route and optional masks. The GPU checks covered SMAA, motion,
+TAA and MetalFX. Binding checks do not establish pixel equivalence or
+provide a performance measurement.
+
+The initial Stunt SSR and MetalFX attempts timed out waiting for active
+play. Both passed schedule verification. The first MetalFX attempt also
+missed the stationary camera program counts. Repeats passed the original
+checks without changing the readiness or program thresholds. Only those
+repeats are included above. The timeout cause remains unresolved.
+Of 158 tests, 157 passed and one lacked a real capture pair.

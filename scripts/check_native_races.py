@@ -252,6 +252,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env['FO2_REFLECTION_MODE'] = 'ssr'
             if pass_inventory == 'taa':
                 env['FO2_SCENE_TAA'] = '1'
+            if pass_inventory == 'fx':
+                env['FO2_SCENE_METALFX'] = '1'
+            if pass_inventory == 'direct':
+                env.update(FO2_SCENE_SMAA='0', FO2_SCENE_AUTO_EXPOSURE='0', FO2_SCENE_BLOOM='0')
         if profile:
             env.update(FO2_FRAME_PROFILE='1', FO2_FRAME_LOG='1', FO2_RENDER=profile_size)
             if profile_cap > 60:
@@ -689,7 +693,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         trace, partial = capture_lines(text, stopped=checks['scenario'])
         if partial:
             print(f"{name}: omitted one incomplete final trace at scenario stop", flush=True)
-        inventory = summarize(trace)
+        inventory = summarize(trace, require_post=True)
         inventory['plan'] = verify_plans(trace, require_schedule=True)
         inventory['plan']['partial_tail'] = partial
         print(f"{name}: verified frame plans={inventory['plan']}", flush=True)
@@ -708,7 +712,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jobs', type=int, default=1, help='Concurrent isolated correctness runs')
-    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa', 'matrix'),
+    parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa', 'fx', 'direct', 'matrix'),
                         help='Record pass order, texture and buffer dependencies in passes.json')
     parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after race warmup')
     parser.add_argument('--profile-cap', type=int, choices=(60, 120, 240), default=60,

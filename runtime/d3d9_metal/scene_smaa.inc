@@ -38,9 +38,13 @@ bool prepareAA(id<MTLTexture> output) {
     }
     return true;
 }
-void applyAA(id<MTLTexture> src,id<MTLTexture> dst) {
+void detectEdges(id<MTLTexture> src) {
     postDraw(@"SMAA edge detection",aaEdgeState,aaEdges,src,0,0);
+}
+void computeWeights() {
     postDraw(@"SMAA area weights",aaWeightState,aaWeights,aaEdges,0,0);
+}
+void blendAA(id<MTLTexture> src,id<MTLTexture> dst) {
     postDraw(@"SMAA neighbourhood blend",aaBlendState,dst,src,0,0,aaWeights);
     aaDone=true;
     ++aaFrames;

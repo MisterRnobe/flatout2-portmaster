@@ -125,7 +125,8 @@ void Renderer::checkSceneMotion() {
                 }
                 impl->history.valid=false;
                 impl->fxActive=impl->motionDone=true;
-                impl->resolveFX();
+                impl->scaleFX();
+                impl->restoreFX();
                 impl->hdrOutput=nil;
                 auto result=read(dst);
                 auto i=4*(128*w+w/2);

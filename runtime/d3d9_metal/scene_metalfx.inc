@@ -15,7 +15,8 @@ id<MTLDepthStencilState> fxDepthWrite=nil;
 #if TARGET_OS_SIMULATOR
 static double fxScale() { return 0.; }
 bool seedFX(id<MTLTexture>,id<MTLTexture>) { return false; }
-void resolveFX() {}
+void scaleFX() {}
+void restoreFX() {}
 #else
 id<MTLFXTemporalScaler> fxScaler=nil;
 static double fxScale() {
@@ -151,26 +152,26 @@ bool seedFX(id<MTLTexture> output,id<MTLTexture> z) {
     ++seeds;
     return true;
 }
-void resolveFX() {
-    if (motionDone) {
-        fxScaler.colorTexture=fxInput;
-        fxScaler.outputTexture=fxOutput;
-        fxScaler.depthTexture=fxDepth;
-        fxScaler.motionTexture=velocity;
-        fxScaler.motionVectorScaleX=fxInput.width;
-        fxScaler.motionVectorScaleY=fxInput.height;
-        fxScaler.depthReversed=NO;
-        fxScaler.jitterOffsetX=-jitterX;
-        fxScaler.jitterOffsetY=-jitterY;
-        fxScaler.reset=!fxValid || !history.valid;
-        if (inventory.enabled) inventory.declare("fx-scale",{fxInput,fxDepth,velocity},{fxOutput},{},FramePlan::Operation::Compute);
-        [fxScaler encodeToCommandBuffer:command];
-        inventory.transfer("fx-scale",fxInput,fxOutput,FramePlan::Operation::Compute);
-        inventory.sample(fxDepth);
-        inventory.sample(velocity);
-        ++fxFrames;
-        fxDone=fxValid=true;
-    }
+void scaleFX() {
+    fxScaler.colorTexture=fxInput;
+    fxScaler.outputTexture=fxOutput;
+    fxScaler.depthTexture=fxDepth;
+    fxScaler.motionTexture=velocity;
+    fxScaler.motionVectorScaleX=fxInput.width;
+    fxScaler.motionVectorScaleY=fxInput.height;
+    fxScaler.depthReversed=NO;
+    fxScaler.jitterOffsetX=-jitterX;
+    fxScaler.jitterOffsetY=-jitterY;
+    fxScaler.reset=!fxValid || !history.valid;
+    if (inventory.enabled) inventory.declare("fx-scale",{fxInput,fxDepth,velocity},{fxOutput},{},FramePlan::Operation::Compute);
+    [fxScaler encodeToCommandBuffer:command];
+    inventory.transfer("fx-scale",fxInput,fxOutput,FramePlan::Operation::Compute);
+    inventory.sample(fxDepth);
+    inventory.sample(velocity);
+    ++fxFrames;
+    fxDone=fxValid=true;
+}
+void restoreFX() {
     transferFX(false,motionDone ? fxOutput : fxInput,hdrOutput);
     fxFullMaterial=fxFullVehicle=fxFullDepth=nil;
     std::swap(hdrLayer,fxLayer);
