@@ -69,6 +69,23 @@ class ProducerAuditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             selection_samples(log.replace('slot=6', 'slot=1'))
 
+    def test_foliage_reconciles_near_and_distant_passes(self):
+        log = """[FO2 SELECTION] views=120 invalid=0 skipped=3 mismatches=0 wrongKeys=0
+[FO2 TREE LOD] views=120 invalid=0 near=1 blended=1 far=2 rejected=3
+"""
+        for i, count in enumerate([2, 1, 1, 2, 0, 1, 2], 10):
+            log += f'[FO2 TREE SLOT] slot={i} predicted={count} actual={count} matched={count}\n'
+        log += """[FO2 TRACK VIEW] kind=track surfaces=10 visible=6 queued=5 shared=4 duplicates=0
+[FO2 TRACK VIEW] kind=trees surfaces=9 visible=3 queued=4 shared=2 duplicates=0
+[FO2 NODES]"""
+        nodes = dict(views=120, unmatched=14)
+        self.assertTrue(check_selection(selection_samples(log)[0], nodes))
+        for bad in (log.replace('matched=2', 'matched=1'), log.replace('far=2', 'far=3'),
+                    log.replace('queued=4', 'queued=3'), log.replace('actual=1', 'actual=2')):
+            self.assertFalse(check_selection(selection_samples(bad)[0], nodes))
+        with self.assertRaises(ValueError):
+            selection_samples(log.replace('slot=16', 'slot=15'))
+
     def test_independent_ticks_and_fallback(self):
         log = """[FO2 VIEWS] primary=240 secondary=1 multi=0 invalid=0 views=1
 [FO2 SORT] mode=native queues=2 records=11 declined=0 direct=3 fallback=0

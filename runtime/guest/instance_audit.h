@@ -14,17 +14,8 @@ struct InstanceAudit {
     template<class Read>
     bool gather(Read read,uint32_t context,NodeMirror& mirror) {
         auto& view=mirror.view;
-        uint32_t range[2];
-        float scale;
-        if (!context || context>UINT32_MAX-0x1af || !read(context+0x1a8,range,8) ||
-            !range[1] || range[0]<range[1] || (range[0]-range[1])%8 || (range[0]-range[1])/8>16384 ||
-            !mirror.camera || mirror.camera>UINT32_MAX-0x11f || !read(mirror.camera+0x11c,&scale,4) ||
-            !std::isfinite(scale) || (!view.nodes.empty() && scale!=view.scale)) return false;
-        view.scale=scale;
-        for (auto p=range[1];p<range[0];p+=8) {
-            uint32_t node,type;
-            if (!read(p,&node,4) || !node || !read(node,&type,4)) return false;
-            if (type!=0x67d550) continue;
+        if (!mirror.visible(read,context)) return false;
+        for (auto node:mirror.instanceNodes) {
             uint32_t world,model;
             fo2scene::CandidateNode candidate;
             if (node>UINT32_MAX-31 || !read(node+0x14,&world,4) || !world || world>UINT32_MAX-63 ||

@@ -526,6 +526,14 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['track selection'] = bool(track) and len(track) == len(rows) and all(
             check_selection(sample, nodes) for sample, nodes in zip(track, rows))
         checks['instance coverage'] = bool(track) and all(check_instances(sample, name) for sample in track)
+        checks['tree coverage'] = bool(track) and all(
+            'foliage' in sample and not any(sample['other'].get(i) for i in range(10, 17)) for sample in track)
+        if checks['tree coverage']:
+            foliage = track[-1]['foliage']
+            checks['tree coverage'] = foliage['far'] + foliage['blended'] > 0
+            if name == 'rocket':
+                checks['tree transitions'] = foliage['blended'] > 0 and all(
+                    foliage['slots'].get(i, {}).get('matched', 0) > 0 for i in range(10, 17))
         if track:
             print(f'{name}: track selection {track[-1]}', flush=True)
         checks['node mirror'] = bool(rows) and all(

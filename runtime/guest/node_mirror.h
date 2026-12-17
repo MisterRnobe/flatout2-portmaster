@@ -24,11 +24,16 @@ struct NodeMirror {
     struct Append { uint32_t address,node; Record record; };
     std::array<std::vector<Append>,20> matched;
     bool counted=false;
+    uint32_t visibleContext=0;
+    std::vector<uint32_t> instanceNodes,treeNodes;
     std::unordered_map<uint32_t,uint32_t> handles;
     std::vector<uint32_t> addresses;
 
     void reset(uint32_t q=0,uint32_t cam=0) {
         counted=false;
+        visibleContext=0;
+        instanceNodes.clear();
+        treeNodes.clear();
         for (auto& list:matched) list.clear();
         queues=q;
         camera=cam;
@@ -37,6 +42,30 @@ struct NodeMirror {
         handles.clear();
         addresses.clear();
     }
+    // 004CA1F3 traverses the same list for all primary view producers.
+    // Keep addresses inside this adapter and preserve repeated entries.
+    template<class Read>
+    bool visible(Read read,uint32_t context) {
+        if (visibleContext) return visibleContext==context;
+        uint32_t range[2];
+        float scale;
+        if (!context || context>UINT32_MAX-0x1af || !read(context+0x1a8,range,8) ||
+            !range[1] || range[0]<range[1] || (range[0]-range[1])%8 || (range[0]-range[1])/8>16384 ||
+            !camera || camera>UINT32_MAX-0x11f || !read(camera+0x11c,&scale,4) ||
+            !std::isfinite(scale) || (!view.nodes.empty() && scale!=view.scale)) return false;
+        instanceNodes.clear();
+        treeNodes.clear();
+        for (auto p=range[1];p<range[0];p+=8) {
+            uint32_t node,type;
+            if (!read(p,&node,4) || !node || !read(node,&type,4)) return false;
+            if (type==0x67d550) instanceNodes.push_back(node);
+            if (type==0x67b190) treeNodes.push_back(node);
+        }
+        view.scale=scale;
+        visibleContext=context;
+        return true;
+    }
+
     uint32_t handle(uint32_t address) {
         if (!address) return 0;
         auto pair=handles.emplace(address,uint32_t(addresses.size()+1));
@@ -165,6 +194,12 @@ struct NodeMirror {
             for (float v:out) if (!std::isfinite(v)) return false;
             return true;
         };
+        // 00553A59 stores the tree node itself. Its matrix starts at +0x10.
+        if (slot==13 || slot==14) {
+            uint32_t type;
+            return words[1] && words[1]<=UINT32_MAX-79 && read(words[1],&type,4) &&
+                   type==0x67b190 && matrix(words[1]+16,draw.world);
+        }
         if (slot!=17) return !words[1] || matrix(words[1],draw.world);
         uint32_t descriptor[2];
         if (!words[1] || !read(words[1],descriptor,8) || !descriptor[0] || descriptor[0]>54 ||

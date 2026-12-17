@@ -1,5 +1,6 @@
 #pragma once
 #include "track_selection.h"
+#include "tree_lod.h"
 #include <cmath>
 
 namespace fo2scene {
@@ -25,7 +26,7 @@ struct CandidateNode {
 // alternatives. Skinned draws index the view's palette instead of a matrix.
 struct CandidateDraw {
     uint32_t node=UINT32_MAX, mesh=0, material=0, depthKey=0, flags=0;
-    uint32_t surface=UINT32_MAX, transform=0;
+    uint32_t surface=UINT32_MAX, tree=UINT32_MAX, transform=0;
     Matrix world=identity;
     uint32_t firstBone=0, boneCount=0;
 };
@@ -38,12 +39,14 @@ struct CandidateView {
     std::array<std::vector<CandidateDraw>,20> buckets;
     std::vector<Matrix> bones;
     std::vector<TrackSurface> surfaces;
+    TreeLod foliage;
     bool complete=false;
     void reset() {
         complete=false;
         for (auto& bucket:buckets) bucket.clear();
         bones.clear();
         surfaces.clear();
+        foliage.trees.clear();
         ++generation;
         camera=identity;
         scale=1;

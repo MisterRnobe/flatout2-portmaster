@@ -291,3 +291,47 @@ production run passed all four races and garage with Impact run separately.
 An earlier parallel Impact run reproduced [R7](renderer-defects.md)
 with 8,564 and 8,597 projection inputs over 1,080 frames. Both outputs
 matched their inputs. The largest remaining group in Rocket is slot 15.
+
+## Stage 18.5 — vegetation detail and distance transitions
+
+The primary [visible list reader](../runtime/guest/node_mirror.h) now
+partitions instance and tree nodes in a single traversal. Vtable 0067B190
+selects 005538E0. The [tree adapter](../runtime/guest/tree_audit.h) copies
+the two categories' live settings at 0069BA70, the rounding mode and each
+tree's transform, part handles and materials. The matrix begins at +0x10,
+as loaded at 00598E7F. Slots 13 and 14 carry the address of the node itself.
+The diagnostic snapshot follows that offset before copying the matrix.
+
+The [portable planner](../runtime/scene/tree_lod.h) computes signed depth
+along the camera's forward axis, multiplied by the camera scale. Beyond
+the category limit it emits nothing. Inside that limit a tree with a
+distant mesh fades between the two representations according to the
+category's start, end and rate. The near and distant alpha bytes sum to
+255. A missing distant mesh keeps the near parts up to the limit.
+
+| Slots | Mesh source | Key and flags |
+| --- | --- | --- |
+| 10 | Trunk at +0x5c | Zero key and flags |
+| 11–12 | Leaves at +0x60 | Depth and near alpha over white |
+| 13–14 | Additional near mesh at +0x64 | Depth and near alpha, tree transform |
+| 15–16 | Distant mesh at +0x0c | Depth and distant alpha |
+
+The 18.2 command verifies all seven ordered sequences, including repeated
+draws. It checks mesh, material, transform, depth bits, alpha and flags.
+Slots 10–12 still count toward the resident tree surface totals. Only
+13–16 add to the reconciliation with the 18.2 unmatched count. The planner
+can rebuild these passes from the snapshot with the observed queues removed.
+The comparison is diagnostic. The game still supplies the primary visible
+list and executes the original queue writer. Capacity exhaustion would
+appear as a mismatch. The live distant foliage extension runs later.
+
+| Scenario | Primary views | Near only | Blended | Far only | Rejected | Draws 10–12 | Draws 13–16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stunt | 960 | 0 | 0 | 2,880 | 3,840 | 0 | 2,880 |
+| Derby | 960 | 16,232 | 31,589 | 2,782 | 0 | 95,642 | 82,192 |
+| Impact | 1,080 | 925 | 58,586 | 12,106 | 0 | 119,022 | 130,203 |
+| Rocket | 1,200 | 91,986 | 91,661 | 360,793 | 199 | 305,769 | 526,000 |
+
+Across 4,200 primary views all 1,261,708 predicted draws matched, including
+741,275 in slots 13–16. Only slots 4 and 17 still had unclassified records
+in these runs. Garage passed with the mirror disabled.

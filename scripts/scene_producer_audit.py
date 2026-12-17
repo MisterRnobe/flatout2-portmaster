@@ -75,6 +75,20 @@ def selection_samples(text):
                 pending['instances'] = {key: int(v) for key, v in fields.items()}
                 pending['instances']['lod'] = tuple(map(int, lod.groups()))
                 pending['instances']['slots'] = {}
+            elif '[FO2 TREE LOD]' in line:
+                data = {key: int(v) for key, v in re.findall(r'(\w+)=(\d+)', line)}
+                if 'foliage' in pending or not {'views', 'invalid', 'near', 'blended', 'far', 'rejected'} <= data.keys():
+                    raise ValueError('Invalid tree LOD report')
+                pending['foliage'] = dict(data, slots={})
+            elif '[FO2 TREE SLOT]' in line:
+                match = re.search(r'slot=(\d+) predicted=(\d+) actual=(\d+) matched=(\d+)', line)
+                if not match or 'foliage' not in pending:
+                    raise ValueError('Incomplete tree slot report')
+                slot, predicted, actual, matched = map(int, match.groups())
+                slots = pending['foliage']['slots']
+                if not 10 <= slot <= 16 or slot in slots:
+                    raise ValueError('Invalid tree slot')
+                slots[slot] = dict(predicted=predicted, actual=actual, matched=matched)
             elif '[FO2 TRACK VIEW]' in line:
                 kind = re.search(r'kind=(track|trees)\b', line)
                 if not kind or kind[1] in pending:
@@ -118,6 +132,21 @@ def check_selection(sample, nodes):
                 data['predicted'] != data['matched'] or data['matched'] != sum(data['slots'].values())):
             return False
         total += data['matched']
+    if 'foliage' in sample:
+        data = sample['foliage']
+        slots = data['slots']
+        if (data['views'] != sample['views'] or data['invalid'] or set(slots) != set(range(10, 17)) or
+                any(not row['predicted'] == row['actual'] == row['matched'] for row in slots.values())):
+            return False
+        if data['far'] + data['blended'] != slots[15]['matched'] + slots[16]['matched']:
+            return False
+        # The resident surface audit already owns trunks and leaves.
+        if not {'queued', 'duplicates'} <= sample.get('trees', {}).keys():
+            return False
+        if (sum(slots[i]['matched'] for i in range(10, 13)) !=
+                sample['trees']['queued'] + sample['trees']['duplicates']):
+            return False
+        total += sum(slots[i]['matched'] for i in range(13, 17))
     for name in ('track', 'trees'):
         group = sample.get(name)
         if not group or not {'surfaces', 'queued', 'visible', 'shared', 'duplicates'} <= group.keys():
