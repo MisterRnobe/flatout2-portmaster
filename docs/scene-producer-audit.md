@@ -501,8 +501,8 @@ for the four lifted tree slots, including the empty-bucket case.
 
 ## Stage 18.10 — native primary queue production
 
-Use `--native-queues` for the production player, or set
-`FO2_NATIVE_QUEUES=1` for a manual run. Keep `--primary-queues` for
+Stage 18.12.5 made this the production default. The explicit switches
+`--native-queues` and `FO2_NATIVE_QUEUES=1` still work. Use `--primary-queues` for
 a separate comparison run. It still executes the game writers and
 checks the 20 sequences against their output. The new mode has no
 reference records and reports production and consumption separately.
@@ -763,3 +763,40 @@ The control run matched 2,160 mixed and 4,080 partition views, including
 published 7,320 lists with 103,193 pairs and 68,571 depths. Impact ran
 the mixed view only in the native run. Neither run exercised a world
 without a partition.
+
+## Stage 18.12.5 — native race queues by default
+
+The macOS and iOS Metal players built with `FO2_NATIVE_ONLY` now select
+native race queues at startup. The existing per-view checks still apply,
+including track ownership, body and tree support, and the RT exclusion.
+Reference builds keep their original default. Queue selection is cached
+before the first frame. Set diagnostic overrides before launching.
+
+| Mode | Environment | Race runner |
+| --- | --- | --- |
+| Native | No override | No queue flag |
+| Original writers and verified native consumption | `FO2_PRIMARY_QUEUES=1` | `--primary-queues` |
+| Observe original queues | `FO2_MIRROR_NODES=1` | `--mirror-nodes` |
+| Original queues without observation | `FO2_NATIVE_QUEUES=0` | Manual run |
+
+Sort verification disables native consumption. Comparison and mirror
+requests take precedence over native production. Normal native play
+does not print the 120-view queue reports unless statistics or loop
+auditing are enabled.
+
+The following run checks native production and visibility without
+setting any of the queue environment variables.
+
+```sh
+python3 scripts/check_native_races.py --jobs 4 --audit-loops --audit-graphics player \
+  --case rocket --case stunt --case impact --case derby
+```
+
+On macOS this covered 4,200 main and 7,440 auxiliary views. All 4,634,611
+records were accounted for, including 3,402,521 sorted records and
+1,232,090 tree records. No queue binding was declined. Garage passed
+separately.
+
+Stunt with SSR used native production in all 960 sampled views. Explicit
+comparison on Rocket (1,200 views) and mirror-only on Stunt (960 views)
+both used the original writers with zero visibility mismatches.

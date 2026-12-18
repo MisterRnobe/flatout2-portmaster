@@ -31,6 +31,7 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
     std::memcpy(dst,data,n);
     return true;
 }
+#include "scene_queue_mode.h"
 #include "scene_sort.inc"
 #include "auxiliary_view.h"
 static thread_local fo2guest::NodeMirror nodeMirror;
@@ -38,10 +39,8 @@ static thread_local fo2guest::TrackAudit trackAudit;
 static thread_local fo2guest::SceneVisibility visibility;
 static thread_local fo2guest::AuxiliaryView auxiliaryView{visibility};
 extern "C" {
-int fo2_mirror_nodes=[] {
-    const char* value=std::getenv("FO2_MIRROR_NODES");
-    return int(SceneQueues::ownPrimary() || (value && !std::strcmp(value,"1")));
-}();
+// Lifted sites use this gate for both native production and comparison.
+int fo2_mirror_nodes=fo2guest::sceneQueueMode()!=fo2guest::SceneQueueMode::Original;
 static int invalidVisibility() {
     auto& v=visibility;
     v.active=false;
@@ -462,7 +461,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
             if (c.queues) ++c.number;
-            if (fo2_mirror_nodes && c.queues && c.number%120==0) {
+            if (fo2_mirror_nodes && c.queues && c.number%120==0 &&
+                (audit || std::getenv("FO2_SCENE_STATS") || !SceneQueues::ownPrimary())) {
                 visibility.report();
                 const auto& aux=auxiliaryView;
                 std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u checks=%u writes=%u pairs=%llu depths=%llu\n",

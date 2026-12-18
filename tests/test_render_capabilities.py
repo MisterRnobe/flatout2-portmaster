@@ -35,6 +35,17 @@ class CapabilitiesTest(unittest.TestCase):
                     subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
                     subprocess.run([exe], check=True)
 
+    def test_scene_queue_defaults(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / 'scene_queue_mode_check'
+            source = Path(__file__).with_name('scene_queue_mode_check.cpp')
+            production = ['-DFO2_NATIVE_ONLY', '-DEXPECT_NATIVE_QUEUES']
+            for flags in ([], production, production + ['-DFO2_IOS']):
+                with self.subTest(flags=flags):
+                    subprocess.run(['c++', '-std=c++17', '-DFO2_METAL', '-DNFS_R36S', *flags,
+                                    source, '-o', exe], check=True)
+                    subprocess.run([exe], check=True)
+
     def test_scene_visibility(self):
         with tempfile.TemporaryDirectory() as work:
             for name in ('scene_auxiliary_check', 'scene_sector_check', 'scene_moving_index_check', 'scene_view_camera_check', 'scene_ground_query_check', 'scene_view_traversal_check', 'scene_visibility_check', 'scene_shadow_check', 'scene_track_check', 'scene_track_selection_check', 'scene_tree_lod_check',

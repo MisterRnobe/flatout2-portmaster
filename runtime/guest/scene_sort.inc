@@ -17,18 +17,10 @@ struct SceneQueues {
     uint64_t batches=0,records=0,declined=0,directGroups=0,guestGroups=0;
     const bool verify=std::getenv("FO2_VERIFY_SORT")!=nullptr;
     static bool ownPrimary() {
-        static const bool enabled=[] {
-            auto value=std::getenv("FO2_NATIVE_QUEUES");
-            return value && !std::strcmp(value,"1") && !std::getenv("FO2_VERIFY_SORT");
-        }();
-        return enabled;
+        return fo2guest::sceneQueueMode()==fo2guest::SceneQueueMode::Native;
     }
     static bool usePrimary() {
-        static const bool enabled=[] {
-            auto value=std::getenv("FO2_PRIMARY_QUEUES");
-            return ownPrimary() || (value && !std::strcmp(value,"1") && !std::getenv("FO2_VERIFY_SORT"));
-        }();
-        return enabled;
+        return ownPrimary() || fo2guest::sceneQueueMode()==fo2guest::SceneQueueMode::Compare;
     }
 
     void finish() {

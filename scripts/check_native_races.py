@@ -523,9 +523,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
-    if native_queues or mirror_nodes:
+    # Exercise the production default without injecting a queue override.
+    check_native = native_queues or (audit_loops and not mirror_nodes and 'FO2_VERIFY_SORT' not in env)
+    if check_native or mirror_nodes:
         from scene_producer_audit import check_visibility
-    if native_queues:
+    if check_native:
         from scene_producer_audit import producer_samples, check_producer
         samples = producer_samples(text)
         checks["native visibility"] = check_visibility(text, samples, True)
@@ -840,7 +842,7 @@ def main():
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
-    parser.add_argument('--native-queues', action='store_true', help='Bypass original primary queue writers')
+    parser.add_argument('--native-queues', action='store_true', help='Force native production explicitly (already the player default)')
     parser.add_argument('--primary-queues', action='store_true', help='Sort and consume verified native records (implies --mirror-nodes)')
     parser.add_argument('--mirror-nodes', action='store_true', help='Compare native LOD and queue predictions at 0054CD20')
     parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
