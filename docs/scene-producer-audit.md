@@ -646,3 +646,38 @@ Rocket, Stunt, Impact and Derby on macOS, 22,165 queries matched across
 4,080 primary views, including 557 misses. All six encodings appeared.
 A separate `--native-queues` run handled 26,803 queries with 26,243 hits
 in 4,080 views. Both runs passed all four races and the garage check.
+
+## Stage 18.12.1 — primary camera and frustum
+
+This continues the original stage 18.12 plan. The preceding ground query
+work was recorded under a provisional stage 18.13 label. Removal of
+comparison code is still scheduled for the original stage 18.13.
+
+[ViewCamera](../runtime/scene/view_camera.h) takes the gameplay pose,
+lens bounds, field of view and viewport dimension. It builds the inverse
+rigid view, projection, combined matrix, six normalized clipping planes,
+absolute coefficients and projected-size scale. Static and moving walks
+use this snapshot. Native primary queue assembly and scene packets also
+use its projection. The shared projection for other effects and cameras
+is still maintained by the game.
+
+In `--native-queues`, the hook at 004C9D3A skips the original projection,
+scale and visibility routine. It retains sector selection (0058AEA0)
+before the static walk and index maintenance (0059E240) before the moving
+walk. The primary planes stay on the host. Split views and secondary
+cameras retain their existing code.
+
+In `--primary-queues`, the hook compares the temporary view and projection
+before multiplication, then the combined matrix, both plane arrays and
+the scale. The checker requires exactly one comparison per primary view
+at each stage. It separately compares the draw projection at queue
+assembly and during packet construction. All comparisons use exact float
+equality. The macOS control run covered 4,080 primary views, 233,766
+packet projection reads and 3,483,274 ordered visible entries without
+differences across Rocket, Stunt, Impact and Derby.
+
+Native mode prepared 4,080 cameras and dispatched 3,768,541 entries.
+Both garage runs passed. Impact reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+in the parallel native run. Both projection programs emitted all 7,607
+and 7,661 inputs respectively. An isolated 960-view repeat passed the
+unchanged checks.

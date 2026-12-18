@@ -17,6 +17,29 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_camera_hooks(self):
+        from refresh_guest_hooks import camera_entry, camera_checks
+        tail = """    ecx = MEM32(0x8DA718); /* 0x004C9D3A: mov ecx, dword ptr [0x8da718] */
+L_004C9DB4:
+"""
+        patched = camera_entry(tail * 5)
+        self.assertEqual(patched, camera_entry(patched))
+        self.assertEqual(patched.count('goto L_004C9DB4'), 5)
+        self.assertLess(patched.index('sub_0058AEA0'), patched.index('fo2_camera_fixed();'))
+        self.assertLess(patched.index('fo2_camera_fixed();'), patched.index('sub_0059E240'))
+        self.assertLess(patched.index('sub_0059E240'), patched.index('fo2_camera_moving();'))
+        with self.assertRaises(ValueError):
+            camera_entry(tail.replace('004C9DB4', '004C9DB5'))
+        calls = """    RECOMP_CALL(sub_005519C0); /* 0x0058B024: call 0x5519c0 */
+    RECOMP_FLAGS_IN();
+    RECOMP_CALL(sub_005A47A0); /* 0x0058B039: call 0x5a47a0 */
+    RECOMP_FLAGS_IN();"""
+        checked = camera_checks(calls)
+        self.assertEqual(checked, camera_checks(checked))
+        self.assertEqual(checked.count('fo2_camera_check(esi'), 2)
+        with self.assertRaises(ValueError):
+            camera_checks(calls + calls)
+
     def test_visibility_hooks(self):
         from refresh_guest_hooks import visibility_hooks
         calls = """    RECOMP_CALL(sub_0058B060); /* 0x0058B047: call 0x58b060 */

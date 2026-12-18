@@ -47,27 +47,60 @@ static int invalidVisibility() {
     if (v.owned) throw GuestStop("Invalid native visibility traversal");
     return 0;
 }
+int fo2_camera_prepare(uint32_t context,uint32_t camera) {
+    auto& v=visibility;
+    if (!nodeMirror.queues || camera!=nodeMirror.camera || v.descriptor!=context+0x1a8) return 0;
+    v.owned=trackAudit.primary.owned;
+    if (!v.prepare(readSceneGuest,context,camera,nodeMirror.view.camera)) return invalidVisibility();
+    if (!v.owned) return 0;
+    // Leave the shared list empty for this view, as in native dispatch.
+    write32(v.descriptor,read32(v.descriptor+4));
+    return 1;
+}
+void fo2_camera_check(uint32_t camera,uint32_t world,uint32_t stack,uint32_t stage) {
+    auto& v=visibility;
+    if (!v.prepared || v.owned || camera!=nodeMirror.camera || world!=v.world) return;
+    if (!stage) {
+        v.check(stack,v.camera.view,"view");
+        v.check(stack+64,v.camera.projection,"projection");
+        ++v.matrices;
+    } else {
+        v.check(stack,v.camera.clip,"clip");
+        v.check(world+0x70,v.camera.planes,"planes");
+        v.check(world+0xd0,v.camera.absolute,"absolute");
+        ++v.frusta;
+    }
+}
+void fo2_camera_fixed() {
+    auto& v=visibility;
+    if (!v.start(readSceneGuest,v.world,v.descriptor,true)) invalidVisibility();
+}
+void fo2_camera_moving() {
+    auto& v=visibility;
+    if (!v.updated(v.world,v.camera.scale)) invalidVisibility();
+    auto peak=v.descriptor+16;
+    if (v.tree.visible.size()>read32(peak)) write32(peak,uint32_t(v.tree.visible.size()));
+    v.published=true;
+    ++v.native;
+}
 int fo2_visibility_fixed(uint32_t world,uint32_t camera) {
     auto& v=visibility;
     if (!nodeMirror.queues || camera!=nodeMirror.camera) return 0;
     auto output=read32(0x8d8180);
     if (output!=v.descriptor) return 0;
-    if (!v.start(readSceneGuest,world,output,trackAudit.primary.owned)) return invalidVisibility();
+    if (!v.prepared || v.owned || world!=v.world || !v.start(readSceneGuest,world,output,false)) return invalidVisibility();
     v.active=true;
-    return v.owned;
+    return 0;
 }
 int fo2_visibility_moving(uint32_t world,uint32_t scale) {
     auto& v=visibility;
     if (!v.active) return 0;
-    if (!v.updated(world,scale)) return invalidVisibility();
-    if (!v.owned) return 0;
-    // 004C9D91 tracks the maximum list length. Keep the statistic even
-    // though the primary guest span now stays empty.
-    auto peak=v.descriptor+16;
-    if (v.tree.visible.size()>read32(peak)) write32(peak,uint32_t(v.tree.visible.size()));
-    v.published=true;
-    ++v.native;
-    return 1;
+    float reference;
+    std::memcpy(&reference,&scale,4);
+    ++v.scales;
+    if (reference!=v.camera.scale) ++v.mismatches;
+    if (!v.updated(world,v.camera.scale)) return invalidVisibility();
+    return 0;
 }
 void fo2_visibility_finish() {
     auto& v=visibility;
@@ -271,6 +304,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         p.owned=p.ready=false;
         nodeMirror.reset();
         visibility.descriptor=0;
+        visibility.prepared=false;
         visibility.active=visibility.published=false;
     }
     if (c.disabled) return;
@@ -279,6 +313,19 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
     if (sort || va==0x004C9DC0u) sorter.finish();
     if (va==0x00557060u || va==0x00557320u || va==0x00557140u) sorter.check(va,material);
     auto read=readSceneGuest;
+    auto packetProjection=[&](fo2scene::Matrix& projection) {
+        if (trackAudit.primary.owned) {
+            if (!visibility.prepared) throw GuestStop("Missing native primary camera");
+            projection=visibility.camera.projection;
+            return true;
+        }
+        if (!fo2guest::transform(read,0x8e5f40,projection)) return false;
+        if (visibility.prepared && c.queues==nodeMirror.queues) {
+            ++visibility.packetChecks;
+            visibility.drawDiffs+=projection!=visibility.camera.projection;
+        }
+        return true;
+    };
     auto arg=[&](uint32_t offset) {
         uint32_t v=0;
         if (g_esp<=UINT32_MAX-offset) read(g_esp+offset,&v,4);
@@ -412,7 +459,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             packet.camera=c.frame.camera;
             packet.lighting=c.lighting;
             packet.shadow=c.shadow;
-            if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
+            if (!packetProjection(packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection)) return;
             visit.reason="driver";
 #if defined(__APPLE__)
@@ -449,7 +496,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             auto* native=fo2_mirror_nodes && nodeMirror.counted && nodeMirror.queues==q && SceneQueues::usePrimary()
                 ? trackAudit.primary.take(slot,range[0],range[1]) : nullptr;
             if (trackAudit.primary.owned && !native) throw GuestStop("Native leaf binding failed");
-            if (!fo2guest::transform(read,0x8e5f40,packet.projection) ||
+            if (!packetProjection(packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection) ||
                 !c.track.trees(read,range[0],range[1],slot,arg(4),packet,native)) return;
             size_t draws=packet.items.size();
@@ -482,9 +529,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             const bool two=va==0x00554380u,depth=va==0x00554670u;
             const auto q=(two || depth) ? g_esi : arg(4);
             if (trackAudit.primary.owned && q && q==c.queues && !nodeMirror.counted) {
-                fo2scene::Matrix projection{};
-                if (!fo2guest::transform(read,0x8e5f40,projection) ||
-                    !trackAudit.produce(read,c.context,g_fpu_cw,c.track,nodeMirror,projection))
+                if (!visibility.prepared ||
+                    !trackAudit.produce(read,c.context,g_fpu_cw,c.track,nodeMirror,visibility.camera.projection))
                     throw GuestStop("Native primary queue assembly failed");
             } else if (fo2_mirror_nodes && q && q==c.queues && !nodeMirror.counted) {
                 auto failures=[] {
@@ -497,8 +543,11 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 trackAudit.foliage.compare(read,c.context,g_fpu_cw,nodeMirror);
                 trackAudit.vehicles.compare(read,nodeMirror);
                 fo2scene::Matrix projection{};
-                if (fo2guest::transform(read,0x8e5f40,projection))
+                if (fo2guest::transform(read,0x8e5f40,projection)) {
+                    ++visibility.drawChecks;
+                    visibility.drawDiffs+=projection!=visibility.camera.projection;
                     trackAudit.compare(read,c.track,nodeMirror,projection);
+                }
                 else ++trackAudit.invalid;
                 trackAudit.primary.compare(nodeMirror,trackAudit.surfaceBase,trackAudit.surfaceCount,
                     trackAudit.foliage.plan,trackAudit.vehicles.plan,before==failures());
@@ -636,8 +685,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (direct) { ++c.attempted; visit.reason="projection"; }
                 packet.lighting=c.lighting;
                 packet.camera=c.frame.camera;
-                // 5A7130 builds the engine's perspective projection, including its off-axis terms.
-                const bool valid=fo2guest::transform(read,0x8e5f40,packet.projection);
+                const bool valid=packetProjection(packet.projection);
                 const auto& p=packet.projection;
                 if (!valid || !fo2guest::Track::validProjection(p)) {
                     if (direct) ++c.projectionFailed;

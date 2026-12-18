@@ -1255,8 +1255,52 @@ WRITER_SITES = (
 )
 
 
+def camera_entry(source):
+    # All lifted copies of 004C9B80 share the same primary-view tail.
+    # Preserve the sector and moving-index updates around the host walks.
+    anchor = '    ecx = MEM32(0x8DA718); /* 0x004C9D3A: mov ecx, dword ptr [0x8da718] */'
+    hook = """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_camera_prepare(uint32_t,uint32_t);
+    extern void fo2_camera_fixed(void);
+    extern void fo2_camera_moving(void);
+    if (fo2_mirror_nodes && fo2_camera_prepare(ebp,MEM32(esp + 0x28))) {
+        edi = MEM32(ebp + 0x1A4);
+        eax = MEM32(esp + 0x28);
+        PUSH32(esp, edi);
+        RECOMP_CALL(sub_0058AEA0);
+        RECOMP_FLAGS_IN();
+        fo2_camera_fixed();
+        eax = edi + 0x10;
+        PUSH32(esp, eax);
+        RECOMP_CALL(sub_0059E240);
+        RECOMP_FLAGS_IN();
+        fo2_camera_moving();
+        goto L_004C9DB4;
+    }
+#endif
+"""
+    source = source.replace(hook + anchor, anchor)
+    if not source.count(anchor) or source.count(anchor) != source.count('L_004C9DB4:'):
+        raise ValueError('Unexpected primary camera tail')
+    return source.replace(anchor, hook + anchor)
+
+
+def camera_checks(source):
+    for pc, target, stage in (('0058B024', '005519C0', 0), ('0058B039', '005A47A0', 1)):
+        call = f'    RECOMP_CALL(sub_{target}); /* 0x{pc}: call {hex(int(target, 16))} */\n    RECOMP_FLAGS_IN();'
+        checked = call + f"""
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern void fo2_camera_check(uint32_t,uint32_t,uint32_t,uint32_t);
+    if (fo2_mirror_nodes) fo2_camera_check(esi,edi,esp,{stage});
+#endif"""
+        if source.count(call) != 1:
+            raise ValueError(f'Unexpected camera site {pc}')
+        if checked not in source:
+            source = source.replace(call, checked)
+    return source
+
+
 def visibility_hooks(source):
-    # Keep plane construction, sector selection and the moving index refresh.
     fixed = """    RECOMP_CALL(sub_0058B060); /* 0x0058B047: call 0x58b060 */
     RECOMP_FLAGS_IN();"""
     moving = """    RECOMP_CALL(sub_0059E240); /* 0x0058B849: call 0x59e240 */
@@ -1401,7 +1445,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
     if path.name == 'recomp_0020.c':
         updated = tree_limits(tree_records(updated))
     if path.name == 'recomp_0022.c':
-        updated = visibility_hooks(updated)
+        updated = camera_checks(visibility_hooks(updated))
     if path.name == 'recomp_0021.c':
         updated = model_windows(updated)
     if path.name == 'recomp_0023.c':
@@ -1441,7 +1485,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
             updated = discard_device_results(updated)
         updated = descriptor_calls(updated)
         if path.name == 'recomp_0010.c':
-            updated = primary_dispatch(primary_writers(direct_stunt_registers(updated)))
+            updated = camera_entry(primary_dispatch(primary_writers(direct_stunt_registers(updated))))
         if path.name == "d3dx_recomp_0020.c":
             updated = remove_legacy_effect_hooks(updated)
         if path.name in ('recomp_0023.c', 'recomp_0024.c'):

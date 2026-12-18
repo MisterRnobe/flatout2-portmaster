@@ -19,7 +19,8 @@ def producer_samples(text):
 
 
 def check_visibility(text, samples, native):
-    fields = {'views', 'native', 'compared', 'invalid', 'mismatches', 'static', 'moving', 'visited', 'masked',
+    camera_checks = ('matrices', 'frusta', 'scales', 'drawChecks')
+    fields = {'cameras', *camera_checks, 'drawDiffs', 'packetChecks', 'views', 'native', 'compared', 'invalid', 'mismatches', 'static', 'moving', 'visited', 'masked',
               'dispatched', 'flagged', 'queries', 'completed', 'hits', 'checked', 'formats'}
     rows = [{k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             for line in text.splitlines() if '[FO2 VISIBILITY]' in line]
@@ -29,6 +30,9 @@ def check_visibility(text, samples, native):
     for row, queue in zip(rows, samples):
         if (not fields <= row.keys() or row['invalid'] or row['mismatches'] or
                 row['views'] != queue['views'] or row['views'] != previous.get('views', 0) + 120 or
+                row['cameras'] != row['views'] or row['drawDiffs'] or
+                any(row[k] != row['compared'] for k in camera_checks) or
+                (native and row['packetChecks']) or
                 row['completed'] != row['native'] or row['dispatched'] != row['static'] + row['moving'] or
                 row['checked'] != (0 if native else row['queries']) or
                 row['formats'] > 63 or previous.get('formats', 0) & ~row['formats'] or
@@ -40,7 +44,8 @@ def check_visibility(text, samples, native):
                 any(row[k] < previous.get(k, 0) for k in fields)):
             return False
         previous = row
-    return all(previous[k] for k in ('static', 'moving', 'visited', 'hits', 'formats'))
+    return (native or previous['packetChecks'] > 0) and all(
+        previous[k] for k in ('static', 'moving', 'visited', 'hits', 'formats'))
 
 
 def check_producer(samples, case):

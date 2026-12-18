@@ -19,8 +19,8 @@ int main() {
     put(descriptor+4,base);
     put(descriptor+8,base+32);
     for (unsigned i=0;i<6;++i) {
-        put(world+0x70+16*i,Tree::Plane{1,0,0,i?100.f:0.f});
-        put(world+0xd0+16*i,Tree::Plane{1,0,0,0});
+        v.camera.planes[i]={1,0,0,i?100.f:0.f};
+        v.camera.absolute[i]={1,0,0,0};
     }
     put(world+0x170,600u);
     put(world+0x174,64u);
@@ -60,7 +60,7 @@ int main() {
     put(1400,Tree::Sphere{1450,0,44,0,{1,0,0},1,1}); // exact size cutoff
     put(1450,Tree::Sphere{0,0,45,0,{1,0,0},1,2});
     put(1500,Tree::Sphere{0,0,46,0,{2,0,0},1,3});
-    assert(v.updated(world,0x3f800000));
+    assert(v.updated(world,1.f));
     put(base,Tree::Pair{41,1});
     put(base+8,Tree::Pair{43,0});
     put(base+16,Tree::Pair{45,1});
@@ -69,11 +69,11 @@ int main() {
     assert(v.compare() && v.mismatches==0 && v.compared==1);
     put(descriptor,base);
     put(descriptor+8,base+24);
-    assert(v.start(readGuest,world,descriptor,true) && !v.updated(world,0x3f800000));
+    assert(v.start(readGuest,world,descriptor,true) && !v.updated(world,1.f));
     put(world+0x174,63u);
     assert(!v.start(readGuest,world,descriptor,true));
     put(world+0x15c,0u);
     assert(v.start(readGuest,world,descriptor,true));
     put(1400,1400u);
-    assert(!v.updated(world,0x3f800000)); // cycle of size-culled spheres
+    assert(!v.updated(world,1.f)); // cycle of size-culled spheres
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/view_traversal.h"
+#include "../scene/view_camera.h"
 #include "ground_query.h"
 #include <cstdio>
 #include <cstring>
@@ -17,6 +18,34 @@ struct SceneVisibility {
     bool active=false,owned=false,published=false;
     unsigned views=0,native=0,compared=0,invalid=0,mismatches=0;
     unsigned long long fixedCount=0,movingCount=0,visited=0,masked=0;
+
+    fo2scene::ViewCamera camera;
+    bool prepared=false;
+    unsigned cameras=0,matrices=0,frusta=0,scales=0,drawChecks=0,drawDiffs=0,packetChecks=0;
+
+    bool prepare(Read reader,uint32_t context,uint32_t address,const fo2scene::Matrix& pose) {
+        read=reader;
+        uint32_t viewport;
+        int32_t pixels;
+        float fov;
+        fo2scene::ViewCamera::Lens lens;
+        static_assert(sizeof(lens)==28);
+        if (!address || address>UINT32_MAX-0x117 || !read(context+0x1a4,&world,4) ||
+            !world || world>UINT32_MAX-0x177 || !read(0x8da718,&viewport,4) ||
+            !viewport || viewport>UINT32_MAX-15 || !read(viewport+12,&pixels,4) ||
+            !read(address+0xf0,&lens,sizeof lens) || !read(address+0x114,&fov,4) ||
+            !camera.prepare(pose,lens,pixels,fov)) return false;
+        prepared=true;
+        ++cameras;
+        return true;
+    }
+    template<class T>
+    void check(uint32_t address,const T& expected,const char* name) {
+        T actual;
+        if (!read(address,&actual,sizeof actual)) { ++invalid; return; }
+        if (actual!=expected && ++mismatches<4)
+            std::fprintf(stderr,"[FO2 CAMERA DIFF] view=%u field=%s\n",cameras,name);
+    }
 
     size_t cursor=0;
     uint32_t completed=0,formats=0;
@@ -66,19 +95,17 @@ struct SceneVisibility {
         uint32_t range[3],root;
         if (!world || world>UINT32_MAX-0x177 || !read(descriptor,range,sizeof range) ||
             !range[1] || range[0]!=range[1] || range[2]<=range[1] || range[2]-range[1]>65536 ||
-            !read(world+0x70,&tree.planes,sizeof tree.planes) ||
-            !read(world+0xd0,&tree.absolute,sizeof tree.absolute) ||
             !read(world+0x15c,&root,4) || !read(world+0x170,&bits,4) ||
             !read(world+0x174,&bitCount,4)) return false;
+        tree.planes=camera.planes;
+        tree.absolute=camera.absolute;
         begin=range[1];
         tree.capacity=(range[2]-begin)/sizeof(Tree::Pair);
         if (!tree.fixed(*this,root)) return false;
         split=tree.visible.size();
         return true;
     }
-    bool updated(uint32_t scene,uint32_t scaleBits) {
-        float scale;
-        std::memcpy(&scale,&scaleBits,4);
+    bool updated(uint32_t scene,float scale) {
         uint32_t root;
         if (scene!=world || !read(world+0x28,&root,4) || !tree.moving(*this,root,scale)) return false;
         fixedCount+=split;
@@ -106,8 +133,9 @@ struct SceneVisibility {
         return true;
     }
     void report() const {
-        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u\n",
-            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,checked,formats);
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u cameras=%u matrices=%u frusta=%u scales=%u drawChecks=%u drawDiffs=%u packetChecks=%u\n",
+            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,checked,formats,
+            cameras,matrices,frusta,scales,drawChecks,drawDiffs,packetChecks);
     }
 };
 }
