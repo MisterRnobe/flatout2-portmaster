@@ -273,6 +273,39 @@ In the stationary Stunt scenario the resource lock counter fell from
 counter includes other producers. The parallel tests measure coverage,
 not frame time.
 
+## 19.8 — native overlay batching
+
+On owned views [OverlayBatch](../runtime/scene/overlay_batch.h) holds
+up to 256 quads in producer-local memory. 005AB4C0 supplies 96 bytes
+per quad. 005AB510 supplies nine 32-bit words for a rectangle, UVs and
+color. A temporary CPU comparison with the lifted stores at 005AB52E
+through 005AB5A8 matched all 96 output bytes for 100,000 random inputs.
+
+The next append after 256 quads submits the previous batch first.
+[Entry hooks](../scripts/refresh_guest_hooks.py) also drain before each
+material assignment (005AB780), scope exit (005AB480) and explicit flush
+(005AB5D0). A repeated material assignment still separates batches.
+The game selects materials and issues these boundaries. The native path
+keeps its own count and writes no guest quad array. If validation declines
+before upload, the adapter restores the array, count and cursor for the
+original consumer. Unowned and developer RT views retain guest batching.
+
+| Case | Frames | Raw quads | Rectangles | Batches |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1,200 | 28,498 | 73,710 | 28,557 |
+| Derby | 960 | 7,322 | 75,075 | 25,116 |
+| Impact | 1,080 | 12,597 | 72,838 | 22,801 |
+| Stunt | 960 | 36,731 | 276,637 | 31,801 |
+
+All 583,408 inputs matched the uploaded quad count. All 108,275 batches
+matched scope 22 ranges. The parallel Impact run reproduced
+[R7](renderer-defects.md#r7--impact-projection-input-count) with 8,563
+and 8,596 projection inputs and 17,159 outputs. The isolated repeat
+passed with 7,680 inputs per program and 15,360 outputs.
+
+Next, isolate material setup for the standalone meshes submitted through
+005ACF00, including effects and water.
+
 ## Other draw ranges before 19.6
 
 The scope 21 stacks captured 162,424 accepted ranges outside the tracked

@@ -21,57 +21,82 @@ class SpriteHooks(unittest.TestCase):
         from refresh_guest_hooks import standalone_draws
         source = """#include <stdint.h>
 #include <assert.h>
-static uint32_t eax,ecx,edx,esi=77,ebp=8,esp=10;
-static unsigned handled,original,reset,uploads;
-#define PUSH32(stack,value) (++uploads)
+static uint32_t eax,ecx,edx,esi=77,esp=10,_flag_a,_flag_b,_flag_k,_cf;
+static unsigned handled,original,flushes,appends;
 #define MEM32(x) (x)
 #define RECOMP_CALL(x) (++original)
-int fo2_scene_overlay(uint32_t renderer) {
-    assert(renderer==77);
-    return handled;
+#define RECOMP_ENTER(x)
+#define RECOMP_RETURN() return
+#define RECOMP_FLAGS_OUT()
+#define FK_INC 1
+void fo2_overlay_flush(void) { ++flushes; }
+uint32_t fo2_overlay_append(uint32_t renderer,uint32_t input,uint32_t rect) {
+    assert(renderer==77 && input==14);
+    assert(rect==appends%2);
+    ++appends;
+    return handled ? 2 : 0;
 }
 uint32_t fo2_scene_mesh(uint32_t object) {
     assert(object==77);
     return handled ? 123 : 0;
 }
-void sub_005AB5D0(void) {
-    PUSH32(esp, 0x18u); /* 0x005AB5E5: push 0x18 */
-    ecx = MEM32(0x8DA448); /* 0x005AB6A2: mov ecx, dword ptr [0x8da448] */
-    ++original;
-L_005AB6F3:
-    ++reset;
-}
 void sub_005ACF00(void) {
     RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */
 }
-int main(void) {
-    sub_005AB5D0();
+"""
+        for pc in ('005AB480','005AB780','005AB5D0','005AB4C0','005AB510'):
+            source += f"""void sub_{pc}(void) {{
+    RECOMP_ENTER(0x{pc}u);
+    eax = MEM32(0x8DA44C);
+    ++original;
+}}
+"""
+        source += """int main(void) {
+    ecx=77;
+    sub_005AB4C0();
+    sub_005AB510();
     sub_005ACF00();
-    assert(original==2 && reset==1);
+    assert(original==3);
     handled=1;
-    eax=42;
-    sub_005AB5D0();
+    sub_005AB4C0();
+#ifdef FO2_SPRITE_BATCHES
+    assert(eax==2 && ecx==0x8DA450+192 && esp==18 && _flag_k==FK_INC);
+#endif
+    ecx=77; esp=10;
+    sub_005AB510();
+#ifdef FO2_SPRITE_BATCHES
+    assert(eax==2 && ecx==42 && edx==30 && esp==18);
+#endif
     sub_005ACF00();
 #ifdef FO2_SPRITE_BATCHES
-    assert(original==2 && uploads==1 && !eax && edx==123);
+    assert(original==3 && !eax && edx==123);
 #else
-    assert(original==4 && uploads==2);
+    assert(original==6);
 #endif
-    assert(reset==2);
+    sub_005AB480();
+    sub_005AB780();
+    sub_005AB5D0();
+#ifdef FO2_SPRITE_BATCHES
+    assert(flushes==3 && original==6);
+#else
+    assert(!flushes && original==9);
+#endif
 }
 """
         result = standalone_draws(source)
         self.assertEqual(result, standalone_draws(result))
-        legacy = source.replace('    ecx = MEM32(0x8DA448);', """#ifdef FO2_SPRITE_BATCHES
-    extern int fo2_scene_overlay(uint32_t,uint32_t);
-    if (fo2_scene_overlay(ebp,MEM32(esp + 0x10))) {
+        legacy = """#ifdef FO2_SPRITE_BATCHES
+    extern int fo2_scene_overlay(uint32_t);
+    if (fo2_scene_overlay(esi)) {
         eax = 0;
         goto L_005AB6F3;
     }
 #endif
-    ecx = MEM32(0x8DA448);""")
-        self.assertEqual(standalone_draws(legacy), result)
-        for key in ('005AB5E5', '005ACF5F', 'L_005AB6F3:'):
+"""
+        self.assertEqual(standalone_draws(source + legacy), result)
+        older = legacy.replace('uint32_t);', 'uint32_t,uint32_t);').replace('overlay(esi)', 'overlay(ebp,MEM32(esp + 0x10))')
+        self.assertEqual(standalone_draws(source + older), result)
+        for key in ('005AB510u', '005ACF5F', 'MEM32(0x8DA44C)'):
             with self.assertRaises(ValueError):
                 standalone_draws(source.replace(key, 'changed'))
         with tempfile.TemporaryDirectory() as folder:

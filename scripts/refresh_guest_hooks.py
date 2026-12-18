@@ -1421,8 +1421,7 @@ def tree_passes(source):
 
 
 def standalone_draws(source):
-    # The original flush epilogue owns queue reset and stack restoration.
-    # Remove the earlier material-only hook on incremental builds.
+    # Migrate both earlier hooks on already lifted units.
     source = source.replace("""#ifdef FO2_SPRITE_BATCHES
     extern int fo2_scene_overlay(uint32_t,uint32_t);
     if (fo2_scene_overlay(ebp,MEM32(esp + 0x10))) {
@@ -1431,31 +1430,60 @@ def standalone_draws(source):
     }
 #endif
 """, "")
-    overlay = '    PUSH32(esp, 0x18u); /* 0x005AB5E5: push 0x18 */'
-    mesh = '    RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */'
-    for pc, anchor, hook in (
-        ('005AB5D0', overlay, """#ifdef FO2_SPRITE_BATCHES
+    source = source.replace("""#ifdef FO2_SPRITE_BATCHES
     extern int fo2_scene_overlay(uint32_t);
     if (fo2_scene_overlay(esi)) {
         eax = 0;
         goto L_005AB6F3;
     }
-#endif"""),
-        ('005ACF00', mesh, """#ifdef FO2_SPRITE_BATCHES
+#endif
+""", "")
+    for pc in ('005AB480', '005AB780', '005AB5D0', '005AB4C0', '005AB510'):
+        entry = f'void sub_{pc}(void) {{'
+        if entry not in source:
+            continue
+        anchor = f'    RECOMP_ENTER(0x{pc}u);'
+        block = source.partition(entry)[2].partition('\n}')[0]
+        if source.count(anchor) != 1 or anchor not in block or 'MEM32(0x8DA44C)' not in block:
+            raise ValueError(f'Unexpected overlay entry at {pc}')
+        if pc in ('005AB4C0', '005AB510'):
+            rect = int(pc == '005AB510')
+            # Preserve the return count, volatile cursor/UV registers and INC flags.
+            registers = ('edx = MEM32(input + 0x10); ecx = MEM32(input + 0x1C);'
+                         if rect else 'ecx = MEM32(0x8DA450) + count * 96;')
+            hook = f"""#ifdef FO2_SPRITE_BATCHES
+    {{
+        extern uint32_t fo2_overlay_append(uint32_t,uint32_t,uint32_t);
+        uint32_t input = MEM32(esp + 4);
+        uint32_t count = fo2_overlay_append(ecx,input,{rect});
+        if (count) {{
+            {registers}
+            eax = count;
+            _flag_a = count - 1; _flag_b = 1; _cf = 0; _flag_k = FK_INC;
+            RECOMP_FLAGS_OUT(); esp += 8; RECOMP_RETURN();
+        }}
+    }}
+#endif"""
+        else:
+            hook = """#ifdef FO2_SPRITE_BATCHES
+    extern void fo2_overlay_flush(void);
+    fo2_overlay_flush();
+#endif"""
+        patched = anchor + '\n' + hook
+        source = source.replace(patched, anchor).replace(anchor, patched)
+    if 'void sub_005ACF00(void) {' in source:
+        anchor = '    RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */'
+        hook = """#ifdef FO2_SPRITE_BATCHES
     extern uint32_t fo2_scene_mesh(uint32_t);
     uint32_t fo2_table = fo2_scene_mesh(esi);
     if (fo2_table) {
         edx = fo2_table;
         eax = 0;
     } else
-#endif""")):
-        entry = f'void sub_{pc}(void) {{'
-        if entry not in source:
-            continue
-        block = source.partition(entry)[2].partition('\n}')[0]
-        if source.count(anchor) != 1 or anchor not in block or (
-                pc == '005AB5D0' and 'L_005AB6F3:' not in block.partition(anchor)[2]):
-            raise ValueError(f'Unexpected standalone draw at {pc}')
+#endif"""
+        block = source.partition('void sub_005ACF00(void) {')[2].partition('\n}')[0]
+        if source.count(anchor) != 1 or anchor not in block:
+            raise ValueError('Unexpected standalone mesh draw at 005ACF00')
         patched = hook + '\n' + anchor
         source = source.replace(patched, anchor).replace(anchor, patched)
     return source
@@ -1488,7 +1516,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         tail = clean.partition(start + end)[2].partition('\n}')[0]
         if clean.count(start + end) != 1 or 'L_005AA71C:' not in tail:
             raise ValueError(f'Missing guest postprocess block in {path}')
-        updated = direct_adapter(direct_frame(clean.replace(start + end, start + hook + end)))
+        updated = standalone_draws(direct_adapter(direct_frame(clean.replace(start + end, start + hook + end))))
     if path.name == 'recomp_0024.c':
         updated = standalone_draws(direct_resources(direct_ranges(updated, path)))
         if descriptors:

@@ -21,7 +21,8 @@ DEPENDENCIES = re.compile(
     r'methods=(?P<methods>\d+) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?'
     r'(?: rtLists=(?P<rtLists>\d+) rtDraws=(?P<rtDraws>\d+))?'
     r'(?: overlayUploads=(?P<overlayUploads>\d+) overlayQuads=(?P<overlayQuads>\d+))?'
-    r'(?: overlayInputs=(?P<overlayInputs>\d+) flareInputs=(?P<flareInputs>\d+))?\s*$')
+    r'(?: overlayInputs=(?P<overlayInputs>\d+) flareInputs=(?P<flareInputs>\d+))?'
+    r'(?: overlayRaw=(?P<overlayRaw>\d+) overlayRects=(?P<overlayRects>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
@@ -163,6 +164,8 @@ def check_standalone(report, case):
     # Each accepted HUD flush uploads one complete batch of 1..256 quads.
     uploads = deps.get('overlayUploads', 0)
     if uploads != sum(overlays.values()) or not 0 < uploads <= deps.get('overlayQuads', 0) <= 256 * uploads:
+        return False
+    if deps.get('overlayRaw', 0) + deps.get('overlayRects', 0) != deps['overlayQuads']:
         return False
     # Flare visibility varies in Derby and Impact. Compare the effect selected
     # before upload with the actual queued program, including zero-input runs.

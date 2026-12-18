@@ -12,7 +12,7 @@ class CapabilitiesTest(unittest.TestCase):
     def test_common_render_state_and_materials(self):
         with tempfile.TemporaryDirectory() as work:
             for name in ('frame_plan_check', 'scene_frame_graph_check', 'render_common_check', 'guest_graphics_state_check',
-                         'scene_shader_bindings_check', 'scene_frontend_check'):
+                         'scene_shader_bindings_check', 'scene_frontend_check', 'scene_overlay_batch_check'):
                 with self.subTest(name=name):
                     exe = Path(work) / name
                     source = Path(__file__).with_name(name + '.cpp')

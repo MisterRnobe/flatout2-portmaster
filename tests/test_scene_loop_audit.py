@@ -15,9 +15,10 @@ class LoopAuditTest(unittest.TestCase):
         scopes = {21: {3: 300}, 22: {10: 400, 13: 120}, 23: {26: 120}}
         report = dict(frames=120, declined=0, programs_by_scope=scopes,
                       dependencies=dict(detailBatches=30, billboard=120, overlayUploads=520,
-                                        overlayQuads=600, overlayInputs=520, flareInputs=120))
+                                        overlayQuads=600, overlayRaw=100, overlayRects=500,
+                                        overlayInputs=520, flareInputs=120))
         self.assertTrue(check_standalone(report, 'stunt'))
-        for key, value in (('overlayInputs', 521), ('flareInputs', 119),
+        for key, value in (('overlayRaw', 99), ('overlayRects', 501), ('overlayInputs', 521), ('flareInputs', 119),
                            ('overlayUploads', 519), ('overlayQuads', 519), ('overlayQuads', 520 * 256 + 1)):
             broken = dict(report, dependencies={**report['dependencies'], key: value})
             self.assertFalse(check_standalone(broken, 'stunt'))
@@ -39,7 +40,7 @@ class LoopAuditTest(unittest.TestCase):
                 overlays[13] = count
             scopes = {21: {3: 240}, 22: overlays, 23: {12: 120}}
             deps = dict(billboard=120, overlayUploads=400+count, overlayQuads=600,
-                        overlayInputs=400+count, flareInputs=count)
+                        overlayRaw=100, overlayRects=500, overlayInputs=400+count, flareInputs=count)
             report = dict(frames=120, declined=0, programs_by_scope=scopes, dependencies=deps)
             self.assertTrue(check_standalone(report, 'impact'))
             self.assertEqual(check_standalone(report, 'rocket'), count == 120)
@@ -70,6 +71,9 @@ class LoopAuditTest(unittest.TestCase):
         measured = hud.replace('overlayQuads=32', 'overlayQuads=32 overlayInputs=10 flareInputs=4')
         self.assertEqual(summarize(measured)['dependencies']['flareInputs'], 8)
         self.assertEqual(summarize(measured)['dependencies']['overlayInputs'], 20)
+        batched = measured.replace('flareInputs=4', 'flareInputs=4 overlayRaw=7 overlayRects=25')
+        self.assertEqual(summarize(batched)['dependencies']['overlayRaw'], 14)
+        self.assertEqual(summarize(batched)['dependencies']['overlayRects'], 50)
         for bad in (stats + first, first + first, entry + end + second, first.replace('methods=', 'bad=')):
             with self.assertRaises(ValueError):
                 summarize(bad)

@@ -420,11 +420,15 @@ extern "C" uint32_t fo2_scene_mesh(uint32_t object) {
     return group.submitGeometry(mesh);
 }
 
-extern "C" int fo2_scene_overlay(uint32_t renderer) {
-    if (!standaloneSceneDraw() || !fo2scene::materialRoutes().overlays ||
-        !renderer || renderer!=read32(0x8da718) || renderer>UINT32_MAX-0x1ab ||
-        read32(renderer)!=0x67d560) return 0;
-    const auto material=read32(0x8da448);
+#include "../scene/overlay_batch.h"
+namespace {
+struct PendingOverlay {
+    fo2scene::OverlayBatch batch;
+    uint32_t renderer=0,material=0;
+};
+thread_local PendingOverlay pendingOverlay;
+
+bool submitOverlay(uint32_t renderer,uint32_t material,const void* source,uint32_t quads) {
     // Count requests before validation, including any that take the old path.
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
         ++audit->dependencies.overlayInputs;
@@ -438,20 +442,18 @@ extern "C" int fo2_scene_overlay(uint32_t renderer) {
 
     // 005AB5D0 flushes at most 256 XYZ/diffuse/UV quads (FVF 0x142).
     // Validate the entire batch before advancing the shared vertex ring.
-    const auto quads=read32(0x8da44c);
-    if (!quads || quads>256) return 0;
+    if (!quads || quads>fo2scene::OverlayBatch::capacity) return false;
     const auto vertices=quads*4, bytes=vertices*24;
-    const auto source=read32(renderer+0x1a8), indices=read32(0x8da780);
+    const auto indices=read32(0x8da780);
     fo2guest::GroupGeometry mesh;
     mesh.stride=24;
     uint32_t ring=0,base=0;
-    if (!source || source>UINT32_MAX-(bytes-1) || !memory->readable(source,bytes) ||
-        !readSceneGuest(read32(0x8e5e10),&ring,4) || !group.ringReady(ring,false,bytes) ||
+    if (!readSceneGuest(read32(0x8e5e10),&ring,4) || !group.ringReady(ring,false,bytes) ||
         !indices || indices>UINT32_MAX-31 || !readSceneGuest(indices+28,&mesh.indices,4) ||
         !mesh.indices) return 0;
 
     StandaloneAudit scope(22);
-    group.upload(ring,false,ptr(source,bytes),bytes,mesh.stride,0x142,mesh.stream,base);
+    group.upload(ring,false,source,bytes,mesh.stride,0x142,mesh.stream,base);
     group.bindGeometry(mesh);
     // Renderer slot 0x8c is 00546E20 (ret 4) for the table checked above.
     const auto passes=group.begin(material);
@@ -465,5 +467,58 @@ extern "C" int fo2_scene_overlay(uint32_t renderer) {
         audit->dependencies.overlayQuads+=quads;
     }
     group.end();
-    return 1;
+    return true;
+}
+
+bool sendOverlay(const fo2scene::OverlayBatch::Quad* source,uint32_t quads) {
+    auto& p=pendingOverlay;
+    return standaloneSceneDraw() && submitOverlay(p.renderer,p.material,source,quads);
+}
+
+// Only a declined batch needs the original storage. The next lifted
+// instruction checks the count and performs the usual flush or append.
+void handBackOverlay() {
+    auto& p=pendingOverlay;
+    const auto dest=read32(p.renderer+0x1a8);
+    const auto bytes=p.batch.count*sizeof(fo2scene::OverlayBatch::Quad);
+    if (!dest || dest>UINT32_MAX-bytes || !memory->writable(dest,bytes) ||
+        read32(0x8da44c) || read32(0x8da448)!=p.material)
+        throw GuestStop("Cannot restore pending overlay");
+    std::memcpy(ptr(dest,bytes),p.batch.data.data(),bytes);
+    write32(0x8da450,dest+bytes);
+    write32(0x8da44c,p.batch.count);
+    p.batch.count=0;
+}
+}
+
+extern "C" void fo2_overlay_flush() {
+    if (!pendingOverlay.batch.flush(sendOverlay)) handBackOverlay();
+}
+
+extern "C" uint32_t fo2_overlay_append(uint32_t renderer,uint32_t input,uint32_t rect) {
+    auto& p=pendingOverlay;
+    if (!standaloneSceneDraw() || !fo2scene::materialRoutes().overlays ||
+        !renderer || renderer!=read32(0x8da718) || renderer>UINT32_MAX-0x1ab ||
+        read32(renderer)!=0x67d560 || read32(0x8da44c)) {
+        if (p.batch.count) handBackOverlay();
+        return 0;
+    }
+    const auto material=read32(0x8da448);
+    if (p.batch.count && (p.renderer!=renderer || p.material!=material))
+        throw GuestStop("Missing overlay boundary");
+    p.renderer=renderer;
+    p.material=material;
+    fo2scene::OverlayBatch::Quad quad;
+    if (rect) {
+        fo2scene::OverlayBatch::Rect r;
+        if (!readSceneGuest(input,r.data(),sizeof r)) throw GuestStop("Invalid overlay rectangle");
+        quad=fo2scene::OverlayBatch::expand(r);
+    } else if (!readSceneGuest(input,quad.data(),sizeof quad)) throw GuestStop("Invalid overlay quad");
+    if (!p.batch.append(quad,sendOverlay)) {
+        handBackOverlay();
+        return 0;
+    }
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
+        ++(rect ? audit->dependencies.overlayRects : audit->dependencies.overlayRaw);
+    return p.batch.count;
 }
