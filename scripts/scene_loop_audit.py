@@ -19,7 +19,9 @@ DEPENDENCIES = re.compile(
     r'(?:treeWords=(?P<treeWords>\d+)|detailRecords=(?P<detailRecords>\d+) '
     r'detailQuads=(?P<detailQuads>\d+) detailBatches=(?P<detailBatches>\d+)) '
     r'methods=(?P<methods>\d+) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?'
-    r'(?: rtLists=(?P<rtLists>\d+) rtDraws=(?P<rtDraws>\d+))?\s*$')
+    r'(?: rtLists=(?P<rtLists>\d+) rtDraws=(?P<rtDraws>\d+))?'
+    r'(?: overlayUploads=(?P<overlayUploads>\d+) overlayQuads=(?P<overlayQuads>\d+))?'
+    r'(?: overlayInputs=(?P<overlayInputs>\d+) flareInputs=(?P<flareInputs>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
@@ -158,9 +160,19 @@ def check_standalone(report, case):
     foliage = 2 * (deps.get('detailBatches', 0) + deps.get('billboard', 0))
     scopes = report['programs_by_scope']
     overlays, meshes = scopes.get(22, {}), scopes.get(23, {})
-    # Each camera submits Flare and either Water (Stunt) or Masked.
+    # Each accepted HUD flush uploads one complete batch of 1..256 quads.
+    uploads = deps.get('overlayUploads', 0)
+    if uploads != sum(overlays.values()) or not 0 < uploads <= deps.get('overlayQuads', 0) <= 256 * uploads:
+        return False
+    # Flare visibility varies in Derby and Impact. Compare the effect selected
+    # before upload with the actual queued program, including zero-input runs.
+    flares = deps.get('flareInputs')
+    if uploads != deps.get('overlayInputs') or flares != overlays.get(13, 0):
+        return False
+    if case in ('rocket', 'stunt') and flares != report['frames']:
+        return False
     return (not report['declined'] and foliage > 0 and scopes.get(21) == {3: foliage}
-            and overlays.get(10, 0) > 0 and overlays.get(13) == report['frames']
+            and overlays.get(10, 0) > 0
             and meshes.get(26 if case == 'stunt' else 12) == report['frames'])
 
 

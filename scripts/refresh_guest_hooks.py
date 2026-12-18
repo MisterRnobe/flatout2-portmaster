@@ -1422,12 +1422,21 @@ def tree_passes(source):
 
 def standalone_draws(source):
     # The original flush epilogue owns queue reset and stack restoration.
-    overlay = '    ecx = MEM32(0x8DA448); /* 0x005AB6A2: mov ecx, dword ptr [0x8da448] */'
+    # Remove the earlier material-only hook on incremental builds.
+    source = source.replace("""#ifdef FO2_SPRITE_BATCHES
+    extern int fo2_scene_overlay(uint32_t,uint32_t);
+    if (fo2_scene_overlay(ebp,MEM32(esp + 0x10))) {
+        eax = 0;
+        goto L_005AB6F3;
+    }
+#endif
+""", "")
+    overlay = '    PUSH32(esp, 0x18u); /* 0x005AB5E5: push 0x18 */'
     mesh = '    RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */'
     for pc, anchor, hook in (
         ('005AB5D0', overlay, """#ifdef FO2_SPRITE_BATCHES
-    extern int fo2_scene_overlay(uint32_t,uint32_t);
-    if (fo2_scene_overlay(ebp,MEM32(esp + 0x10))) {
+    extern int fo2_scene_overlay(uint32_t);
+    if (fo2_scene_overlay(esi)) {
         eax = 0;
         goto L_005AB6F3;
     }

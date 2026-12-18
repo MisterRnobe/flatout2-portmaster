@@ -22,11 +22,12 @@ class SpriteHooks(unittest.TestCase):
         source = """#include <stdint.h>
 #include <assert.h>
 static uint32_t eax,ecx,edx,esi=77,ebp=8,esp=10;
-static unsigned handled,original,reset;
+static unsigned handled,original,reset,uploads;
+#define PUSH32(stack,value) (++uploads)
 #define MEM32(x) (x)
 #define RECOMP_CALL(x) (++original)
-int fo2_scene_overlay(uint32_t n,uint32_t base) {
-    assert(n==8 && base==26);
+int fo2_scene_overlay(uint32_t renderer) {
+    assert(renderer==77);
     return handled;
 }
 uint32_t fo2_scene_mesh(uint32_t object) {
@@ -34,6 +35,7 @@ uint32_t fo2_scene_mesh(uint32_t object) {
     return handled ? 123 : 0;
 }
 void sub_005AB5D0(void) {
+    PUSH32(esp, 0x18u); /* 0x005AB5E5: push 0x18 */
     ecx = MEM32(0x8DA448); /* 0x005AB6A2: mov ecx, dword ptr [0x8da448] */
     ++original;
 L_005AB6F3:
@@ -51,16 +53,25 @@ int main(void) {
     sub_005AB5D0();
     sub_005ACF00();
 #ifdef FO2_SPRITE_BATCHES
-    assert(original==2 && !eax && edx==123);
+    assert(original==2 && uploads==1 && !eax && edx==123);
 #else
-    assert(original==4);
+    assert(original==4 && uploads==2);
 #endif
     assert(reset==2);
 }
 """
         result = standalone_draws(source)
         self.assertEqual(result, standalone_draws(result))
-        for key in ('005AB6A2', '005ACF5F', 'L_005AB6F3:'):
+        legacy = source.replace('    ecx = MEM32(0x8DA448);', """#ifdef FO2_SPRITE_BATCHES
+    extern int fo2_scene_overlay(uint32_t,uint32_t);
+    if (fo2_scene_overlay(ebp,MEM32(esp + 0x10))) {
+        eax = 0;
+        goto L_005AB6F3;
+    }
+#endif
+    ecx = MEM32(0x8DA448);""")
+        self.assertEqual(standalone_draws(legacy), result)
+        for key in ('005AB5E5', '005ACF5F', 'L_005AB6F3:'):
             with self.assertRaises(ValueError):
                 standalone_draws(source.replace(key, 'changed'))
         with tempfile.TemporaryDirectory() as folder:

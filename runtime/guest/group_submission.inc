@@ -204,6 +204,17 @@ struct PackedGroup {
         cached(0x8e5680,23,read32(0x8e56b8));
         submitGeometry(g);
     }
+    void bindGeometry(const fo2guest::GroupGeometry& g) {
+        if (read32(0x8da7ac)!=g.stream || read32(0x8da7b0)!=g.stride) {
+            if (!fo2_bind_buffer(device,0,g.stream,g.stride)) throw GuestStop("Group stream rejected");
+            write32(0x8da7ac,g.stream);
+            write32(0x8da7b0,g.stride);
+        }
+        if (g.indices && read32(0x8da7c0)!=g.indices) {
+            if (!fo2_bind_buffer(device,1,g.indices,0)) throw GuestStop("Group indices rejected");
+            write32(0x8da7c0,g.indices);
+        }
+    }
     uint32_t submitGeometry(fo2guest::GroupGeometry& g) {
         auto r=g.range;
         if (g.update) updateVertices(g);
@@ -215,16 +226,7 @@ struct PackedGroup {
             else r.start=base;
         }
         if (g.indexData) upload(indexRing,true,ptr(g.indexData,g.indexBytes),g.indexBytes,2,0,g.indices,r.start);
-        if (read32(0x8da7ac)!=g.stream || read32(0x8da7b0)!=g.stride) {
-            if (!fo2_bind_buffer(device,0,g.stream,g.stride)) throw GuestStop("Group stream rejected");
-            write32(0x8da7ac,g.stream);
-            write32(0x8da7b0,g.stride);
-        }
-        if (g.indices && read32(0x8da7c0)!=g.indices) {
-            if (!fo2_bind_buffer(device,1,g.indices,0)) throw GuestStop("Group indices rejected");
-            write32(0x8da7c0,g.indices);
-        }
-
+        bindGeometry(g);
         const auto table=fo2_draw_range(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices);
         if (!table) throw GuestStop("Group range rejected");
         return table;
@@ -418,20 +420,49 @@ extern "C" uint32_t fo2_scene_mesh(uint32_t object) {
     return group.submitGeometry(mesh);
 }
 
-extern "C" int fo2_scene_overlay(uint32_t vertices,uint32_t base) {
-    if (!standaloneSceneDraw() || !vertices || vertices>1024 || vertices%4 ||
-        !fo2scene::materialRoutes().overlays) return 0;
+extern "C" int fo2_scene_overlay(uint32_t renderer) {
+    if (!standaloneSceneDraw() || !fo2scene::materialRoutes().overlays ||
+        !renderer || renderer!=read32(0x8da718) || renderer>UINT32_MAX-0x1ab ||
+        read32(renderer)!=0x67d560) return 0;
     const auto material=read32(0x8da448);
+    // Count requests before validation, including any that take the old path.
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
+        ++audit->dependencies.overlayInputs;
+        uint32_t effect=0,flare=0;
+        if (material && material<=UINT32_MAX-19 && readSceneGuest(material+16,&effect,4) && effect &&
+            renderer<=UINT32_MAX-0x28b && readSceneGuest(renderer+0x22c+23*4,&flare,4) && effect==flare)
+            ++audit->dependencies.flareInputs;
+    }
     PackedGroup group;
     if (group.prepareMaterial(material,false,1,true) || group.setup==0x5b1040) return 0;
-    // 005AB5D0 has bound the shared quad buffers and reset the renderer.
-    // Its flush uses the current bindings directly, without mesh transforms.
+
+    // 005AB5D0 flushes at most 256 XYZ/diffuse/UV quads (FVF 0x142).
+    // Validate the entire batch before advancing the shared vertex ring.
+    const auto quads=read32(0x8da44c);
+    if (!quads || quads>256) return 0;
+    const auto vertices=quads*4, bytes=vertices*24;
+    const auto source=read32(renderer+0x1a8), indices=read32(0x8da780);
+    fo2guest::GroupGeometry mesh;
+    mesh.stride=24;
+    uint32_t ring=0,base=0;
+    if (!source || source>UINT32_MAX-(bytes-1) || !memory->readable(source,bytes) ||
+        !readSceneGuest(read32(0x8e5e10),&ring,4) || !group.ringReady(ring,false,bytes) ||
+        !indices || indices>UINT32_MAX-31 || !readSceneGuest(indices+28,&mesh.indices,4) ||
+        !mesh.indices) return 0;
+
     StandaloneAudit scope(22);
+    group.upload(ring,false,ptr(source,bytes),bytes,mesh.stride,0x142,mesh.stream,base);
+    group.bindGeometry(mesh);
+    // Renderer slot 0x8c is 00546E20 (ret 4) for the table checked above.
     const auto passes=group.begin(material);
     for (uint32_t i=0;i<passes;++i) {
         group.pass(i);
         if (!fo2_draw_range(group.device,1,4,0,vertices/2,base,0,vertices))
             throw GuestStop("Overlay range rejected");
+    }
+    if (auto* audit=scope.audit; audit && audit->active) {
+        ++audit->dependencies.overlayUploads;
+        audit->dependencies.overlayQuads+=quads;
     }
     group.end();
     return 1;

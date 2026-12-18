@@ -234,9 +234,44 @@ two passes per detail batch or billboard list. It also checks one Flare
 and one Water (Stunt) or Masked (other races) range per camera frame.
 These counts cover completed 120-view windows and exclude menus.
 
-Next, separate quad buffer preparation and binding from 005AB5D0, then
-address the remaining material setup and original ordering of these calls.
-Retain compatibility entries until additional views and materials are covered.
+## 19.7 — native overlay buffer preparation and binding
+
+The [flush hook](../scripts/refresh_guest_hooks.py) now enters at 005AB5E5,
+after saving registers and before the original buffer request. On owned
+views the [adapter](../runtime/guest/group_submission.inc) reads the batch
+from renderer + 0x1A8. It checks the material, vertex source, ring and quad
+index handle before uploading up to 256 quads at 96 bytes each. It shares
+stride alignment, wrap handling and the binding cache with mesh submission.
+For renderer table 0067D560 the skipped method at +0x8C is 00546E20,
+which only pops its argument. Both paths use the original 005AB6F3
+cleanup. A decline before submission leaves the complete original path
+available. No partially uploaded batch can be replayed.
+
+The game still builds the CPU-side quads, chooses flush boundaries and
+owns the shared ring descriptor. The next step is to isolate that batching
+logic and the remaining mesh material setup from guest callbacks.
+
+The audit compares input batches, native uploads and accepted scope 22
+ranges. Derby and Impact can omit flares. Before this change, the 19.5
+captures had 0 Flare ranges in 1,080 Derby frames and 34 in 960 Impact
+frames. The audit now compares the requested effect (renderer slot 23)
+to the submitted Flare program. Rocket and Stunt also retain the
+one-per-frame coverage requirement.
+
+Four parallel macOS player runs had zero declined ranges. Each batch
+count below matched both the upload and accepted range counts.
+
+| Case | Camera frames | Batches | Quads | Flare inputs and draws |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1,200 | 31,202 | 126,088 | 1,200 |
+| Derby | 960 | 18,775 | 73,299 | 0 |
+| Impact | 1,080 | 27,358 | 116,495 | 1,080 |
+| Stunt | 960 | 31,800 | 313,368 | 960 |
+
+In the stationary Stunt scenario the resource lock counter fell from
+50.0 to 16.0 per frame across 960 race frames in both builds. This
+counter includes other producers. The parallel tests measure coverage,
+not frame time.
 
 ## Other draw ranges before 19.6
 

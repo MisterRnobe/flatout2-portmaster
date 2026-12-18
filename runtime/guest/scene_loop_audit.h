@@ -33,6 +33,7 @@ struct SceneLoopAudit {
     // lifted code and word reads from native records are different units.
     struct Dependencies {
         unsigned detail=0,billboard=0,detailRecords=0,detailQuads=0,detailBatches=0,methods=0,rtNodes=0,quads=0,rtLists=0,rtDraws=0;
+        unsigned overlayUploads=0,overlayQuads=0,overlayInputs=0,flareInputs=0;
     } dependencies;
 
     void boundary() {
@@ -64,10 +65,11 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
-        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u methods=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u\n",
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u methods=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u\n",
             window+1,dependencies.detail,dependencies.billboard,dependencies.detailRecords,
             dependencies.detailQuads,dependencies.detailBatches,
-            dependencies.methods,dependencies.rtNodes,dependencies.quads,dependencies.rtLists,dependencies.rtDraws);
+            dependencies.methods,dependencies.rtNodes,dependencies.quads,dependencies.rtLists,dependencies.rtDraws,
+            dependencies.overlayUploads,dependencies.overlayQuads,dependencies.overlayInputs,dependencies.flareInputs);
         dependencies={};
         std::fprintf(stderr,"[FO2 LOOP WINDOW] id=%u frames=%u calls=%u ranges=%u\n",++window,frames,calls,draws);
         frames=0;

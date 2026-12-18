@@ -14,8 +14,13 @@ class LoopAuditTest(unittest.TestCase):
         from scene_loop_audit import check_standalone
         scopes = {21: {3: 300}, 22: {10: 400, 13: 120}, 23: {26: 120}}
         report = dict(frames=120, declined=0, programs_by_scope=scopes,
-                      dependencies=dict(detailBatches=30, billboard=120))
+                      dependencies=dict(detailBatches=30, billboard=120, overlayUploads=520,
+                                        overlayQuads=600, overlayInputs=520, flareInputs=120))
         self.assertTrue(check_standalone(report, 'stunt'))
+        for key, value in (('overlayInputs', 521), ('flareInputs', 119),
+                           ('overlayUploads', 519), ('overlayQuads', 519), ('overlayQuads', 520 * 256 + 1)):
+            broken = dict(report, dependencies={**report['dependencies'], key: value})
+            self.assertFalse(check_standalone(broken, 'stunt'))
         self.assertFalse(check_standalone(report, 'derby'))
         scopes[23] = {12: 120}
         self.assertTrue(check_standalone(report, 'derby'))
@@ -25,6 +30,21 @@ class LoopAuditTest(unittest.TestCase):
             scopes[slot][program] += 1
         scopes[21][10] = 1
         self.assertFalse(check_standalone(report, 'derby'))
+
+    def test_visible_flares(self):
+        from scene_loop_audit import check_standalone
+        for count in (0, 34, 120):
+            overlays = {10: 400}
+            if count:
+                overlays[13] = count
+            scopes = {21: {3: 240}, 22: overlays, 23: {12: 120}}
+            deps = dict(billboard=120, overlayUploads=400+count, overlayQuads=600,
+                        overlayInputs=400+count, flareInputs=count)
+            report = dict(frames=120, declined=0, programs_by_scope=scopes, dependencies=deps)
+            self.assertTrue(check_standalone(report, 'impact'))
+            self.assertEqual(check_standalone(report, 'rocket'), count == 120)
+            deps['flareInputs'] += 1
+            self.assertFalse(check_standalone(report, 'impact'))
 
     def test_dependency_windows(self):
         entry = '[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1\n'
@@ -44,6 +64,12 @@ class LoopAuditTest(unittest.TestCase):
         rt = detail.replace('quads=13', 'quads=13 rtLists=120 rtDraws=300')
         self.assertEqual(summarize(rt)['dependencies']['rtLists'], 240)
         self.assertEqual(summarize(rt)['dependencies']['rtDraws'], 600)
+        hud = rt.replace('rtDraws=300', 'rtDraws=300 overlayUploads=10 overlayQuads=32')
+        self.assertEqual(summarize(hud)['dependencies']['overlayUploads'], 20)
+        self.assertEqual(summarize(hud)['dependencies']['overlayQuads'], 64)
+        measured = hud.replace('overlayQuads=32', 'overlayQuads=32 overlayInputs=10 flareInputs=4')
+        self.assertEqual(summarize(measured)['dependencies']['flareInputs'], 8)
+        self.assertEqual(summarize(measured)['dependencies']['overlayInputs'], 20)
         for bad in (stats + first, first + first, entry + end + second, first.replace('methods=', 'bad=')):
             with self.assertRaises(ValueError):
                 summarize(bad)
