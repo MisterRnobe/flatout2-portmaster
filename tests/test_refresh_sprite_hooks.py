@@ -127,25 +127,37 @@ L_004CA367:"""
             tree_limits(limits.replace('00554FB8', '00554FB9'))
 
     def test_tree_records_preserve_other_loads_and_repeat_builds(self):
-        from refresh_guest_hooks import TREE_READS, tree_records
+        from refresh_guest_hooks import TREE_READS, BILLBOARD_READS, tree_records
         lines = ['void sub_005548A0(void) {',
                  '    MEM32(ebp + 0x24) = ebx; /* 0x005548BF: bind */',
                  '    eax = MEM32(eax); /* 0x00554BC3: pointer list */',
                  '    MEM32(eax + 0x4) = ecx; /* 0x00554F82: done */',
                  '    MEM32(ebp + (-0x30)) = ebx; /* 0x00554FBD: bind */',
                  '    MEM32(eax + 0x4) = edx; /* 0x00555A47: done */']
-        lines.extend(f'    eax = MEM32({expr}); /* 0x{site}: load */' for site, expr in TREE_READS.items())
+        lines.extend(f'    eax = MEM32({expr}); /* 0x{site}: load */' for site, expr in {**TREE_READS, **BILLBOARD_READS}.items())
         source = '\n'.join(lines)
         result = tree_records(source)
         self.assertEqual(tree_records(result), result)
         self.assertIn(lines[2], result)
-        self.assertEqual(result.count(' = FO2_TREE_WORD('), 24)
+        self.assertEqual(result.count(' = FO2_TREE_WORD('), 9)
         self.assertEqual(result.count('    FO2_TREE_BIND(ebx);'), 2)
         self.assertEqual(result.count('    FO2_TREE_DONE();'), 2)
         with self.assertRaises(ValueError):
             tree_records(source.replace('00554C4F', '00554C50'))
         with self.assertRaises(ValueError):
             tree_records(source + '\n' + lines[-1])
+
+    def test_billboard_geometry(self):
+        from refresh_guest_hooks import billboard_geometry, BILLBOARD_HOOKS
+        lines = [anchor for anchor, _ in BILLBOARD_HOOKS] + ['L_00555932:', '    unlock();']
+        source = '\n'.join(lines)
+        result = billboard_geometry(source)
+        self.assertEqual(result, billboard_geometry(result))
+        self.assertLess(result.index('goto FO2_BILLBOARD_LOCK'), result.index(lines[0]))
+        self.assertLess(result.index('fo2_write_billboards(tree_input'), result.index(lines[2]))
+        for line in lines[:-1]:
+            with self.assertRaises(ValueError):
+                billboard_geometry(source.replace(line, ''))
 
     def test_mip_writes(self):
         from refresh_guest_hooks import direct_mip_writes

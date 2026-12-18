@@ -32,16 +32,45 @@ fallbacks. The separate method callback inside
 [scene capture](../runtime/guest/scene_capture.inc) ran zero times. Neither
 observation establishes that the fallback is dead for other materials.
 
+## Stage 19.2.1 — native billboard geometry
+
+For owned slots 15 and 16, [00554FA0](../scripts/refresh_guest_hooks.py)
+skips the original pointer arrays, depth sort and quad loops. The adapter
+reads each mesh once, supplies the normalized camera direction and writes
+the locked buffer. [BillboardBatch](../runtime/scene/billboard.h) sorts
+back to front with stable ties. Its 96-byte quads use the original atlas
+grid (coordinates 0 through 16), RGB and per-record alpha. Non-owned
+views still execute the original code with ordinary guest memory loads.
+
+A temporary comparison at 00555932 matched 489,468 quads byte for byte
+across Rocket, Derby, Impact and Stunt. Batches divisible by four branch
+directly to 00555938 and were outside this comparison. The production
+build removes the comparison. It checks all batch sizes against consumed
+records and reports quads per window, including those full batches.
+
+| Scenario | Primary views | Native quads | Remaining detail word reads |
+| --- | ---: | ---: | ---: |
+| Rocket | 1,200 | 508,119 | 315,875 |
+| Derby | 960 | 54,444 | 349,775 |
+| Impact | 960 | 66,825 | 327,925 |
+| Stunt | 960 | 2,880 | 0 |
+
+Rocket is the isolated repeat after [R9](renderer-defects.md#r9--rocket-native-group-refusal).
+Each row matches slots 15 + 16 exactly. All remaining word reads match
+five times slots 13 + 14. At the old three reads per billboard, these
+same records would have required 1,896,804 more bridge reads. This is
+a count of avoided calls, not a timing comparison between races.
+
 ## Work remaining in dependency order
 
 1. **19.2 — tree consumers.** 005548A0 (slots 13–14) bound 4,440 nonempty
    detail lists. 00554FA0 (15–16) bound 5,400 billboard lists. Their
-   pointer sorts fetch native records through [24 load sites](../scripts/refresh_guest_hooks.py)
-   and [TreeInput](../runtime/guest/primary_queue_audit.h). Slots 10–12
-   already submit natively. Start with billboards on Rocket, then detail.
-   Preserve equal-depth ordering, alpha transitions, transforms and
-   material grouping. Check that the corresponding slot records still
-   drain and that bridge reads disappear. A zero queue is not proof.
+   original baseline used 24 load sites. Nine detail sites still use
+   [TreeInput](../runtime/guest/primary_queue_audit.h). Slots 10–12
+   already submit natively. Next move the remaining 00554FA0 camera,
+   buffer and two-pass material setup, then the detail consumer. Preserve
+   alpha transitions, transforms and material grouping. Require nonempty
+   slot coverage when checking that bridge reads disappear.
 2. **19.3 — auxiliary consumers.** 00595000 calls the partition query at
    00595031, then reads the returned list and per-object far depths.
    00596110 calls the mixed query at 00596335 and consumes the ordered

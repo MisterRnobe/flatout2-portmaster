@@ -36,6 +36,9 @@ the native route count was 15,274. The audit requires at least 7,680
 inputs per program. An earlier small-FIFO run also fell short with 7,607
 and 7,661. The final small-FIFO run passed with 7,680 each.
 
+The second parallel 19.2.1 test matched all 7,622 and 7,680 inputs
+(15,302 outputs). The first run had 7,680 of each over 960 views.
+
 Keep both input coverage and exact output checks. Trace scope 4 by vehicle
 and frame before culling and at submission, including pause and respawn.
 Determine whether fewer vehicles legitimately contribute or the producer
@@ -67,3 +70,17 @@ the non-water counts were 2, 31,925 and 5,863. The trace proves execution
 only. Check a camera with confirmed visible water, compare the inspection
 mask with the actual receiver mask and inspect the composite before
 attributing this to a rendering bug. Retest when migrating the RT collector.
+
+## R9 — Rocket native group refusal
+
+The first parallel 19.2.1 production run with the four 19.1 cases stopped
+in Rocket after frame marker 1336 with "Native group declined". The last
+completed 720 views reported 311,058 native quads, zero invalid queues and
+zero sort fallbacks. The failed group belongs to the sorted scene dispatch.
+Its pass, slot, material and refusal reason were lost with the partial
+audit window. The relationship to billboard changes is unknown.
+
+Both isolated and parallel repeats passed 1,200 views including reset
+and fade with the same binary. Capture Visit::reason immediately on a refused owned group
+before SceneQueues::submit throws. Retain the strict failure and repeat
+parallel Rocket with Derby, Impact and Stunt.

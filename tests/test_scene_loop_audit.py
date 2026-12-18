@@ -19,6 +19,8 @@ class LoopAuditTest(unittest.TestCase):
         self.assertIsNone(summarize(entry + end)['dependencies'])
         self.assertEqual(summarize(first + second + stats.replace('window=1', 'window=3'))['dependencies'],
                          dict(detail=4, billboard=2, treeWords=80, methods=0, rtNodes=14))
+        native = (first + second).replace('rtNodes=7', 'rtNodes=7 quads=13')
+        self.assertEqual(summarize(native)['dependencies']['quads'], 26)
         for bad in (stats + first, first + first, entry + end + second, first.replace('methods=', 'bad=')):
             with self.assertRaises(ValueError):
                 summarize(bad)

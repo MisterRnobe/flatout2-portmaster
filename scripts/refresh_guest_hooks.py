@@ -1193,12 +1193,14 @@ def texture_paths(source):
     return before + start + body + end + after
 
 
-# The detail and billboard passes retain their pointer sort. Only the
-# record loads change. Mesh, matrix and vertex addresses stay in the guest.
+# Detail still reads native records through its pointer list. Restore plain
+# guest loads in the non-owned billboard path on incremental builds.
 TREE_READS = {
     '00554A33': 'eax + 0x8', '00554A3F': 'eax + 0x18', '00554A4D': 'eax + 0x28',
     '00554A58': 'eax + 0x38', '00554AA6': 'eax + 0x8',
     '00554BC5': 'eax', '00554C45': 'ecx + 0x4', '00554C48': 'ecx', '00554C4F': 'ecx + 0xC',
+}
+BILLBOARD_READS = {
     '00555133': 'eax + 0x8', '0055513F': 'eax + 0x18', '0055514D': 'eax + 0x28',
     '00555158': 'eax + 0x38', '005551A6': 'eax + 0x8',
     **dict.fromkeys(('005552CB', '00555405', '0055553E', '00555677', '005557EC'), 'esi'),
@@ -1226,9 +1228,10 @@ def tree_records(source):
     if source.count(start) != 1:
         raise ValueError('Missing tree detail pass')
     source = source.replace(start, TREE_BRIDGE + start)
-    for address, expr in TREE_READS.items():
+    for address, expr in {**TREE_READS, **BILLBOARD_READS}.items():
+        load = "FO2_TREE_WORD" if address in TREE_READS else "MEM32"
         pattern = rf'(?m)^(    \w+ = )(?:MEM32|FO2_TREE_WORD)\({re.escape(expr)}\)(; /\* 0x{address}: .*)$'
-        source, n = re.subn(pattern, rf'\g<1>FO2_TREE_WORD({expr})\g<2>', source)
+        source, n = re.subn(pattern, rf'\g<1>{load}({expr})\g<2>', source)
         if n != 1:
             raise ValueError(f'Unexpected tree load at {address}')
     for address, instruction, hook in (
@@ -1402,6 +1405,36 @@ extern uint32_t fo2_tree_limit(uint32_t,uint32_t);
     return source.replace(prefix, '').replace(start, prefix + start)
 
 
+# The native pass needs the count but neither temporary pointer array nor
+# the four arguments popped after 5513B0. Rejoin after that stack cleanup.
+BILLBOARD_HOOKS = (
+    ('    eax = edi * 4; /* 0x005550C8: lea eax, [edi*4] */',
+     '''    if (tree_input) {
+        MEM32(ebp + 0x3C) = edi;
+        eax = MEM32(esi);
+        goto FO2_BILLBOARD_LOCK;
+    }'''),
+    ('    ecx = esi; /* 0x005551CC: mov ecx, esi */', 'FO2_BILLBOARD_LOCK:'),
+    ('    edx = 0; /* 0x00555297: xor edx, edx */',
+     '''    if (tree_input) {
+        extern void fo2_write_billboards(void*,uint32_t,uint32_t);
+        fo2_write_billboards(tree_input,eax,edi);
+        goto L_00555932;
+    }'''),
+)
+
+
+def billboard_geometry(source):
+    if source.count('\nL_00555932:\n') != 1:
+        raise ValueError('Missing billboard unlock')
+    for anchor, code in BILLBOARD_HOOKS:
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected billboard instruction at {anchor}')
+        block = '#ifdef FO2_RT_SCENE_OBSERVER\n' + code + '\n#endif\n' + anchor
+        source = source.replace(block, anchor).replace(anchor, block)
+    return source
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -1415,7 +1448,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         unhooked = updated.replace(hook + instruction, instruction)
         updated = unhooked.replace(instruction, hook + instruction)
     if path.name == 'recomp_0020.c':
-        updated = tree_limits(tree_records(updated))
+        updated = billboard_geometry(tree_limits(tree_records(updated)))
     if path.name == 'recomp_0022.c':
         updated = strip_scene_checks(updated)
     if path.name == 'recomp_0021.c':

@@ -64,7 +64,7 @@ struct PrimaryQueueAudit {
     struct TreeInput {
         const std::vector<SceneRecord>* records=nullptr;
         uint32_t slot=0,base=0;
-        size_t depths=0,alphas=0;
+        size_t depths=0,alphas=0,quads=0;
         bool word(uint32_t address,uint32_t& value) {
             auto offset=address-base;
             if (!records || address<base || offset%4 || offset/16>=records->size()) return false;
@@ -84,7 +84,10 @@ struct PrimaryQueueAudit {
     void finishTree() {
         auto slot=treeInput.slot;
         auto count=records[slot].size();
-        if (treeInput.depths!=count || treeInput.alphas!=count) ++invalid;
+        const bool complete=slot>=15
+            ? treeInput.quads==count && !treeInput.depths && !treeInput.alphas
+            : treeInput.depths==count && treeInput.alphas==count;
+        if (!complete) ++invalid;
         else treeReads[slot-10]+=count;
         records[slot].clear();
         treeInput={};

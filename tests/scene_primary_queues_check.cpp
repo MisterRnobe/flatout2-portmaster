@@ -65,7 +65,12 @@ int main() {
     assert(!audit.assemble(mirror,600,1,trees,vehicles));
     audit.records[16]={{1,0,3,4}};
     audit.ranges[16]={2000,2016,2016,0};
+    audit.bindTree(16,2000,2016)->quads=1;
+    audit.finishTree();
+    assert(!audit.invalid && audit.treeReads[6]==1);
+    audit.records[16]={{1,0,3,4}};
+    audit.ranges[16]={2000,2016,2016,0};
     assert(audit.bindTree(16,2000,2016)->word(2008,word));
     audit.finishTree();
-    assert(audit.invalid==1 && !audit.treeReads[6]);
+    assert(audit.invalid==1 && audit.treeReads[6]==1);
 }

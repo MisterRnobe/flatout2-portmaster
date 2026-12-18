@@ -551,6 +551,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         dependencies = loops['dependencies']
         checks['native material and car methods'] = bool(dependencies and not dependencies['methods']
                                                          and not dependencies['rtNodes'])
+        checks['native billboards'] = bool(samples and dependencies and
+            dependencies.get('quads') == samples[-1].get('slot15', 0) + samples[-1].get('slot16', 0))
         print(f'{name}: dependencies={dependencies}', flush=True)
         two_pass = loops['loops'].get('two_pass', {})
         programs = two_pass_ranges(loops)
