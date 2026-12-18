@@ -331,11 +331,36 @@ and 7,665 inputs and 15,268 outputs. The final run passed with 7,680
 per program. Separate developer RT checks passed for Derby and Impact,
 each with 720 frames, three trace samples and no native material starts.
 
+## 19.6.5 — native standalone pass control
+
+The [caller hooks](../scripts/refresh_guest_hooks.py) replace four complete
+sequences, including water in 004CDA10. The [adapter](../runtime/guest/group_submission.inc)
+checks material, mesh, program and buffers before opening a single pass.
+At eight other sites the original producer still determines when geometry
+is ready and when a batch ends. It writes the vertices and transforms
+between native calls. The adapter selects the pass and handles submission
+and restore, including empty batches and the shared pass at 00597920.
+Unowned views, unsupported variants and developer RT retain compatibility
+calls. This change does not replace the auxiliary object callbacks.
+
+The player audit checks planned starts, draws and ends independently against
+the material totals and scope 23. Final complete windows on macOS:
+
+| Case | Views | Native starts and ends | Native draws | Water draws |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1,200 | 9,484 | 8,677 | 0 |
+| Derby | 1,080 | 5,050 | 3,197 | 0 |
+| Impact | 1,080 | 4,802 | 2,909 | 0 |
+| Stunt | 1,080 | 6,479 | 6,411 | 1,080 |
+| Stunt SSR | 960 | 5,759 | 5,706 | 960 |
+
+All five passed, with no scope 23 draws outside planned passes. The first
+Rocket run and isolated repeat missed the separate flare expectation in [R10](renderer-defects.md#r10--rocket-flare-count).
+Developer RT Derby and Impact passed with 840 views each, three and four
+trace samples respectively, and zero planned passes.
+
 ### Remaining work in the original stage 19 plan
 
-* 19.6.5 — move the remaining pass orchestration out of the original
-  callers. For example, 004CDA10 still chooses the water material and
-  orders begin, select, draw and restore.
 * Revisit 19.3 (auxiliary object callbacks) and 19.4 (RT raster path)
   before 19.7 (compatibility cleanup). The historical 19.7 and 19.8
   overlay commits correspond to 19.6.2 and 19.6.3 above.

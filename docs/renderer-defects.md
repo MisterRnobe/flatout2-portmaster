@@ -84,3 +84,18 @@ Both isolated and parallel repeats passed 1,200 views including reset
 and fade with the same binary. Capture Visit::reason immediately on a refused owned group
 before SceneQueues::submit throws. Retain the strict failure and repeat
 parallel Rocket with Derby, Impact and Stunt.
+
+## R10 — Rocket flare count
+
+In 19.6.5 the strict one-flare-per-view assertion failed in the first
+parallel run (1,074 requests in 1,200 views) and the isolated repeat
+(1,137 in 1,200). In both runs the queued flare count matched requests,
+and all native pass starts, draws and ends matched. The final parallel
+run had 1,200 requests and passed. The isolated run had 113 and 64
+requests in windows 6 and 7, with 120 in every other window. Captures
+show the car off track on a slope, then the reset blackout.
+
+Run the Rocket reset scenario and sample the flare visibility decision,
+camera direction and reset state per view before the overlay upload.
+Determine whether the missing requests are expected before changing
+the assertion. The present evidence does not establish a rendering loss.

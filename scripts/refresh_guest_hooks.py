@@ -1514,6 +1514,97 @@ def standalone_draws(source):
     return source
 
 
+# Only skip contiguous renderer calls. Producers that update vertices or
+# transforms inside a pass keep those writes in the lifted function.
+EFFECT_SITES = {
+    'recomp_0010.c': (
+        ('4CDA7A', '4CDA91', 'ebx'),
+        ('4CDDB1', '4CDDCA', 'MEM32(esp + 0x3C)'),
+        ('4C6FE1', '4C6FE7'), ('4C7119',), ('4C7121',)),
+    'recomp_0022.c': (
+        ('58C96F', '58C976'), ('58CA90',), ('58C927',)),
+    'recomp_0023.c': (
+        ('58D0CA', '58D0F5', '0x69D570u'),
+        ('5A29B5', '5A29E0', '0x69D80Cu'),
+        ('59526D', '595276'), ('595303',), ('5955CC',), ('5955D6',), ('5955ED',),
+        ('596504', '59650B'), ('596521',), ('596529',),
+        ('59794D',), ('597A0D',), ('59858C',),
+        ('59EDEC', '59EDF3'), ('59F2ED',), ('59F305',),
+        ('59F9D6', '59F9DD'), ('59FD8A',), ('59FDA4',),
+        ('5A091A', '5A0921'), ('5A0C63',), ('5A0C7C',)),
+}
+
+
+def effect_passes(source, sites):
+    guard = '#if defined(FO2_RT_SCENE_OBSERVER) && !defined(FO2_GRAPHICS_SITES) /* effect pass */'
+    source = re.sub(re.escape(guard) + r'\n[^#]*?#endif\n', '', source)
+    for site in sites:
+        pc = site[0]
+        anchor = '/* 0x00' + pc + ':'
+        if anchor not in source:
+            continue
+
+        def patch(match):
+            block = match[0]
+            args = 'ecx,MEM32(esp)'
+            success = 'esp += 4; eax = 0;'
+            slots = re.findall(r'FO2_SLOT\(\w+,0x(\w+)\)', block)
+            if len(site) > 1:
+                expected_slots = ['74', '7C']
+                if pc == '5A29B5':
+                    expected_slots.append('A4')
+                if len(site) == 3:
+                    expected_slots.extend(('C8', '78'))
+                if slots != expected_slots:
+                    raise ValueError(f'Unexpected renderer calls at {pc}')
+            if len(site) == 3:
+                decl = 'int fo2_effect_single(uint32_t,uint32_t,uint32_t,int)'
+                call = f'fo2_effect_single({args},{site[2]},{int(pc == "5A29B5")})'
+            elif len(site) == 2 or pc == '59794D':
+                decl = 'int fo2_effect_open(uint32_t,uint32_t)'
+                call = f'fo2_effect_open({args})'
+                if pc == '59794D':
+                    success = 'esp += 4; eax = 1;'
+            elif pc == '597A0D':
+                decl = 'uint32_t fo2_effect_draw(uint32_t)'
+                call = 'fo2_effect_draw(0x69D680u)'
+                success = 'eax = 1;'
+            elif ',0xC8)' in block:
+                decl = 'uint32_t fo2_effect_draw(uint32_t)'
+                call = 'fo2_effect_draw(MEM32(esp))'
+                success = 'esp += 8; edx = fo2_result; eax = 0;'
+            elif ',0x78)' in block:
+                decl = 'int fo2_effect_close(void)'
+                call = 'fo2_effect_close()'
+                success = 'eax = 0;'
+            else:
+                raise ValueError(f'Unexpected effect site {pc}')
+            target = 'L_00597A30' if pc == '597A0D' else f'fo2_done_{pc}'
+            prefix = f"""{guard}
+    {{
+        extern {decl};
+        uint32_t fo2_result = {call};
+        if (fo2_result) {{ {success} goto {target}; }}
+    }}
+#endif
+"""
+            if pc == '597A0D':
+                return prefix + block
+            return prefix + block + f'{guard}\n{target}:;\n#endif\n'
+
+        first = r'^    RECOMP_ICALL[^\n]*' + re.escape(anchor) + r' call [^\n]*\n    RECOMP_FLAGS_IN\(\);\n'
+        if len(site) >= 2:
+            first += (r'(?:[^\n]*\n){0,45}?    RECOMP_ICALL[^\n]*' +
+                      re.escape('/* 0x00' + site[1] + ': call ') + r'[^\n]*\n    RECOMP_FLAGS_IN\(\);\n')
+        if pc == '597A0D':
+            first = r'^    edi = MEM32\(ebp \+ 0x7C\); /\* 0x00597A0D:[^\n]*\n'
+        expected = source.count(anchor)
+        source, count = re.subn(first, patch, source, flags=re.M)
+        if count != expected:
+            raise ValueError(f'Missing effect sequence at {pc}')
+    return source
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -1581,6 +1672,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
     if path.name == "recomp_0023.c":
         updated = auxiliary_views(direct_mip_target(direct_target_pair(updated)))
         updated = model_objects(model_materials(model_streams(model_surfaces(updated))))
+    if descriptors and path.name in EFFECT_SITES:
+        updated = effect_passes(updated, EFFECT_SITES[path.name])
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)

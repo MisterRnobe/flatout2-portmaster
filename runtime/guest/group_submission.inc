@@ -414,28 +414,43 @@ static bool standaloneSceneDraw() {
            effectEvalMode()==1 && nfsD3dShortcutsEnabled();
 }
 
-// The caller still chooses the material and pass boundaries. Keep only the
-// validated binding across entry points, never a pointer into guest memory.
+// Store only the validated binding across producer calls. A planned pass
+// must not take ownership of a material opened by a compatibility callback.
 namespace {
 struct MeshMaterial : PackedBinding {
-    bool selected=false;
+    bool selected=false,planned=false;
 };
 thread_local MeshMaterial meshMaterial;
 }
 
-extern "C" uint32_t fo2_mesh_begin(uint32_t renderer,uint32_t material) {
+static bool prepareStandaloneMesh(PackedGroup& group,fo2guest::GroupGeometry& mesh,
+                                  uint32_t wrapper,uint32_t object) {
+    return group.device && mesh.prepare(object,readSceneGuest,true) &&
+           (mesh.stride!=16 || fo2guest::wrapperProgram(readSceneGuest,wrapper)==fo2scene::GroupProgram::Water) &&
+           !group.prepareBuffers(mesh);
+}
+
+static bool prepareStandaloneMaterial(PackedGroup& group,uint32_t renderer,uint32_t material) {
     if (!standaloneSceneDraw() || !renderer || renderer!=read32(0x8da718) ||
-        meshMaterial.wrapper || read32(0x8e5698)) return 0;
-    PackedGroup group;
-    auto* audit=fo2guest::sceneAudit();
-    if (audit && audit->active) ++audit->dependencies.meshInputs;
-    // Lit and skinned wrappers have different draw callbacks. Leave the
-    // complete original sequence available until setup has been validated.
-    if (group.prepareMaterial(material,false,1,true) || group.setup==0x5b1040) return 0;
+        meshMaterial.wrapper || read32(0x8e5698)) return false;
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.meshInputs;
+    // Lit and skinned wrappers have different draw callbacks.
+    return !group.prepareMaterial(material,false,1,true) && group.setup!=0x5b1040;
+}
+
+static uint32_t beginStandalone(PackedGroup& group,uint32_t material,bool planned) {
     const auto passes=group.begin(material);
-    meshMaterial={{group.wrapper,group.proxy},false};
-    if (audit && audit->active) ++audit->dependencies.meshBegins;
+    meshMaterial={{group.wrapper,group.proxy},false,planned};
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
+        ++audit->dependencies.meshBegins;
+        if (planned) ++audit->dependencies.plannedBegins;
+    }
     return passes;
+}
+
+extern "C" uint32_t fo2_mesh_begin(uint32_t renderer,uint32_t material) {
+    PackedGroup group;
+    return prepareStandaloneMaterial(group,renderer,material) ? beginStandalone(group,material,false) : 0;
 }
 
 extern "C" int fo2_mesh_pass(uint32_t index) {
@@ -456,22 +471,63 @@ extern "C" int fo2_mesh_end() {
     return 1;
 }
 
-extern "C" uint32_t fo2_scene_mesh(uint32_t wrapper,uint32_t object) {
+static uint32_t submitStandalone(PackedGroup& group,fo2guest::GroupGeometry& mesh,bool planned) {
+    StandaloneAudit scope(23);
+    group.applyMeshState();
+    const auto table=group.submitGeometry(mesh);
+    if (auto* audit=scope.audit; audit && audit->active && meshMaterial.selected) {
+        ++audit->dependencies.meshDraws;
+        if (planned) ++audit->dependencies.plannedDraws;
+    }
+    return table;
+}
+
+static uint32_t drawStandalone(uint32_t wrapper,uint32_t object,bool planned) {
     if (!standaloneSceneDraw() || !wrapper || wrapper!=read32(0x8e5698)) return 0;
     if (meshMaterial.wrapper && (!meshMaterial.selected || meshMaterial.wrapper!=wrapper))
         throw GuestStop("Standalone mesh outside selected pass");
     PackedGroup group;
     group.device=read32(0x8da788);
     fo2guest::GroupGeometry mesh;
-    if (!group.device || !mesh.prepare(object,readSceneGuest,true) ||
-        (mesh.stride==16 && fo2guest::activeProgram(readSceneGuest)!=fo2scene::GroupProgram::Water) ||
-        group.prepareBuffers(mesh)) return 0;
-    StandaloneAudit scope(23);
-    group.applyMeshState();
-    const auto table=group.submitGeometry(mesh);
-    if (auto* audit=scope.audit; audit && audit->active && meshMaterial.selected)
-        ++audit->dependencies.meshDraws;
-    return table;
+    return prepareStandaloneMesh(group,mesh,wrapper,object) ? submitStandalone(group,mesh,planned) : 0;
+}
+
+extern "C" uint32_t fo2_scene_mesh(uint32_t wrapper,uint32_t object) {
+    return drawStandalone(wrapper,object,false);
+}
+
+// Streaming effects keep the binding open across geometry writes. Supported
+// standalone wrappers have exactly one pass, including empty batches.
+extern "C" int fo2_effect_open(uint32_t renderer,uint32_t material) {
+    PackedGroup group;
+    if (!prepareStandaloneMaterial(group,renderer,material)) return 0;
+    beginStandalone(group,material,true);
+    return fo2_mesh_pass(0);
+}
+
+extern "C" uint32_t fo2_effect_draw(uint32_t object) {
+    return meshMaterial.planned ? drawStandalone(meshMaterial.wrapper,object,true) : 0;
+}
+
+extern "C" int fo2_effect_close() {
+    if (!meshMaterial.planned) return 0;
+    fo2_mesh_end();
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.plannedEnds;
+    return 1;
+}
+
+// Validate the entire contiguous pass before changing any renderer state.
+// A declined call can then safely execute the original sequence once.
+extern "C" int fo2_effect_single(uint32_t renderer,uint32_t material,uint32_t object,int resetWorld) {
+    PackedGroup group;
+    fo2guest::GroupGeometry mesh;
+    if (!prepareStandaloneMaterial(group,renderer,material) ||
+        !prepareStandaloneMesh(group,mesh,group.wrapper,object)) return 0;
+    beginStandalone(group,material,true);
+    fo2_mesh_pass(0);
+    if (resetWorld) setSceneWorld(0);
+    submitStandalone(group,mesh,true);
+    return fo2_effect_close();
 }
 
 #include "../scene/overlay_batch.h"

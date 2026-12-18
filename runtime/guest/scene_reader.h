@@ -12,13 +12,13 @@ namespace fo2guest {
 // the renderer's effect table. The material itself can outlive a switch
 // between car_lights and car_lights_unlit, so sample at submission.
 template<class Read>
-fo2scene::GroupProgram activeProgram(Read read) {
+fo2scene::GroupProgram wrapperProgram(Read read,uint32_t active) {
     using P=fo2scene::GroupProgram;
-    uint32_t active=0,renderer=0;
+    uint32_t renderer=0;
     constexpr unsigned first=0,last=47;
     uint32_t effects[last-first+1]{};
     constexpr unsigned offset=0x22c+4*first;
-    if (!read(0x8e5698,&active,4) || !active || !read(0x8da718,&renderer,4) ||
+    if (!active || !read(0x8da718,&renderer,4) ||
         !renderer || renderer>UINT32_MAX-offset-(sizeof effects-1) ||
         !read(renderer+offset,effects,sizeof effects)) return P::Unknown;
     P result=P::Unknown;
@@ -58,6 +58,12 @@ fo2scene::GroupProgram activeProgram(Read read) {
         if (previous!=P::Unknown && previous!=result) return P::Unknown;
     }
     return result;
+}
+
+template<class Read>
+fo2scene::GroupProgram activeProgram(Read read) {
+    uint32_t active=0;
+    return read(0x8e5698,&active,4) ? wrapperProgram(read,active) : fo2scene::GroupProgram::Unknown;
 }
 
 // Layout recovered from 553CA0 (sort/group) and 557060 (pass loop).

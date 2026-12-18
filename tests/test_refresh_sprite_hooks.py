@@ -17,6 +17,53 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_effect_passes(self):
+        from refresh_guest_hooks import EFFECT_SITES, effect_passes
+        sites = EFFECT_SITES['recomp_0010.c']
+        source = """#include <assert.h>
+#include <stdint.h>
+static int handled, calls, native;
+static uint32_t esp, eax, ecx=12, ebx=34, edx;
+#define MEM32(x) (x)
+#define RECOMP_ICALL(x) (++calls)
+#define RECOMP_FLAGS_IN()
+int fo2_effect_open(uint32_t r,uint32_t m) { assert(r==12 && m==10); return handled; }
+uint32_t fo2_effect_draw(uint32_t o) { assert(o==(handled ? 14 : 10)); return handled ? 99 : 0; }
+int fo2_effect_close(void) { return handled; }
+int fo2_effect_single(uint32_t r,uint32_t m,uint32_t o,int reset) {
+    assert(r==12 && m==10 && o==34 && !reset);
+    ++native;
+    return handled;
+}
+void render(void) {
+    esp = 10;
+"""
+        for pc, slot in [('4CDA7A','74'), ('4CDA81','7C'), ('4CDA89','C8'), ('4CDA91','78'),
+                         ('4C6FE1','74'), ('4C6FE7','7C'), ('4C7119','C8'), ('4C7121','78')]:
+            if pc == '4C6FE1':
+                source += '    if (!calls) assert(esp==14);\n    esp = 10;\n'
+            source += f'    RECOMP_ICALL(FO2_SLOT(edi,0x{slot})); /* 0x00{pc}: call renderer */\n    RECOMP_FLAGS_IN();\n'
+        source += """}
+int main(void) {
+    render();
+    assert(calls==8 && esp==10);
+    calls=0;
+    handled=1;
+    render();
+    if (native) assert(native==2 && !calls && esp==22 && edx==99);
+    else assert(calls==8 && esp==10);
+}
+"""
+        patched = effect_passes(source, sites)
+        self.assertEqual(patched, effect_passes(patched, sites))
+        with self.assertRaises(ValueError):
+            effect_passes(source.replace('0x7C', '0x70'), sites)
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / 'effects'
+            for flags in ([], ['-DFO2_RT_SCENE_OBSERVER'], ['-DFO2_RT_SCENE_OBSERVER','-DFO2_GRAPHICS_SITES']):
+                subprocess.run(['cc', *flags, '-x', 'c', '-', '-o', exe], input=patched, text=True, check=True)
+                subprocess.run([exe], check=True)
+
     def test_standalone_draws(self):
         from refresh_guest_hooks import standalone_draws
         source = """#include <stdint.h>
