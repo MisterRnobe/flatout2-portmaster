@@ -146,20 +146,46 @@ instead of writes. Empty results count as completed lists.
 | Impact | 1,920 | 0 | 6,072 |
 | Stunt | 1,920 | 14,400 | 19,200 |
 
+## Stage 19.4 — off-camera vehicles for experimental RT
+
+The [collector](../runtime/guest/offcamera_car_runtime.inc) reads the
+ordinary view before its first material sort. It excludes visible nodes
+and queued world transforms, including detached parts already present.
+[Draws](../runtime/guest/offcamera_draws.h) rebuilds a separate list
+using the current hierarchy, camera, LOD and hidden flags. It groups by
+material with a private transform cursor. Submission still uses the
+renderer material callbacks for live buffers, textures and deformations.
+The per-node 0054CD20 call remains only in the lifted regression fixture.
+The RT branch still uses the original raster producer.
+
+A temporary comparison matched 175,747 records against the old append
+path (88,000 in slot 1, 61,318 in slot 2 and 26,429 in slot 7). The
+production collector no longer appends these records. During the separate
+developer runs below, the audit compared all 20 ordinary queue descriptors
+before and after each submission. Each completed view produced one list.
+
+| Case | Lists | Native nodes | Submitted draws | Metal trace samples | Sampled ray-only hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Derby | 720 | 50,946 | 67,222 | 3 | 28 |
+| Impact | 840 | 98,509 | 102,367 | 3 | 12 |
+
+In new dependency logs rtNodes counts captured nodes. rtLists and rtDraws
+distinguish these logs from the old guest-call counter. Metal filters the
+submitted draws for tracing. Hit counts cover sampled frames only.
+No detached draws appeared in the six samples. The CPU fixture checks
+detached transforms, duplicate exclusion, hidden meshes and reattachment.
+[R8](renderer-defects.md#r8--rt-water-mask-in-derby) remains open.
+
 ## Work remaining in dependency order
 
-1. **19.4 — RT.** See the separate developer run below. Start by adding
-   off-camera nodes to a dedicated native list. Preserve pose, detached
-   parts and ray-only provenance without inserting duplicates into the
-   raster queues.
-2. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
+1. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
    still reads a 20-slot descriptor and uses guest addresses for capacity,
    mesh and transform handles. [The sorter](../runtime/guest/scene_sort.inc)
    updates guest list cursors, world and depth state. Replace synthetic
    record addresses with array indices after migrating the remaining
    consumers. Keep the gameplay pose, dynamic buffer and resource inputs
    separate from renderer-owned state.
-3. **Before 19.6 — account for other submissions.** Resolve the remaining
+2. **Before 19.6 — account for other submissions.** Resolve the remaining
    caller chains below, including overlays, effects and water. Retain
    compatibility entries for uncovered views and unsupported material
    cases. Model loading and the effects compiler are separate cold paths.
@@ -175,12 +201,12 @@ stacks show original call sites feeding native batches. They do not prove
 that each range requires a separate renderer rewrite. In particular,
 004B88D0 and 00552B90 can appear in the same stack. Count each stack once.
 
-## Experimental RT
+## Experimental RT baseline before 19.4
 
 The [production selector](../runtime/render/reflection_mode.h) accepts
 standard and SSR only. The macOS developer player has a distinct rendering
 path. The [collector](../runtime/guest/offcamera_car_runtime.inc) enters
-at 00553CA0 and calls 0054CD20 once per selected extra node. During Derby
+at 00553CA0 and previously called 0054CD20 once per selected extra node. During Derby
 it made 122,880 calls over 960 views (128 per view). The five monitored
 loops recorded 89,912 guest entries. Native tree bridge counts were zero
 because this path bypasses native queue ownership. Do not compare this
@@ -207,7 +233,7 @@ python3 scripts/check_native_races.py --audit-loops --audit-graphics player --ca
 python3 scripts/scene_producer_audit.py "$race_dir"/*/session.log
 python3 scripts/scene_loop_audit.py --binary work/production/fo2 "$race_dir"/*/session.log
 python3 scripts/build_macos.py --host-only
-python3 scripts/check_native_races.py --audit-rt --case derby
+python3 scripts/check_native_races.py --jobs 2 --audit-rt --case derby --case impact
 python3 scripts/scene_loop_audit.py --binary work/metal/fo2-metal "$rt_dir"/derby/session.log
 ```
 

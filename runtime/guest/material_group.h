@@ -58,9 +58,9 @@ bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,W
     return true;
 }
 
-// Compatibility path for unrecognized materials and register verification.
-template<bool TwoPass,class Read,class Write,class Invoke>
-bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Invoke invoke) {
+// Keep renderer method resolution independent of the raster queue layout.
+template<bool TwoPass,class Read,class Invoke,class Visit>
+bool withMaterialCallbacks(Read read,Invoke invoke,Visit visit) {
     uint32_t renderer=0,table=0;
     if (!read(0x8da718,&renderer,4) || !renderer || !read(renderer,&table,4) ||
         !table || table>UINT32_MAX-0xcb) return false;
@@ -83,6 +83,14 @@ bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Wri
     if (!method(0x74,callbacks.open) || !method(0x78,callbacks.close) || !method(0x7c,callbacks.select) ||
         !method(0xa4,callbacks.reset) || !method(0xa8,callbacks.set) || !method(0xc8,callbacks.submit) ||
         (TwoPass && !method(0x68,callbacks.mode))) return false;
-    return visitMaterialGroup<TwoPass>(frame,queues,read,write,callbacks);
+    return visit(callbacks);
+}
+
+// Compatibility path for unrecognized materials and register verification.
+template<bool TwoPass,class Read,class Write,class Invoke>
+bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Invoke invoke) {
+    return withMaterialCallbacks<TwoPass>(read,invoke,[&](auto& callbacks) {
+        return visitMaterialGroup<TwoPass>(frame,queues,read,write,callbacks);
+    });
 }
 }

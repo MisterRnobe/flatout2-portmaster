@@ -536,7 +536,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         loops = summarize(text)
         checks['RT population'] = ('[FO2 RT POPULATION] frame=' in text and
                                    'Further collection disabled' not in text)
-        checks['RT node calls'] = bool(loops['dependencies'] and loops['dependencies']['rtNodes'])
+        rt = loops['dependencies'] or {}
+        checks['RT native lists'] = bool(rt.get('rtLists') == loops['frames'] and
+                                         rt.get('rtNodes') and rt.get('rtDraws'))
+        checks['RT ray-only draws'] = bool(re.search(r'\[FO2 RT CAR\].*?ray-only-draws=[1-9]', text))
+        checks['RT submission'] = '[FO2 RT POPULATION] Extra draw rejected' not in text
         print(f"{name}: RT frames={loops['frames']} guest entries={sum(loops['guest'].values())} "
               f"dependencies={loops['dependencies']}", flush=True)
     if audit_loops:
@@ -550,7 +554,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         loops = summarize_loops(text)
         dependencies = loops['dependencies']
         checks['native material and car methods'] = bool(dependencies and not dependencies['methods']
-                                                         and not dependencies['rtNodes'])
+                                                         and not dependencies['rtNodes']
+                                                         and not dependencies.get('rtLists')
+                                                         and not dependencies.get('rtDraws'))
         checks['native billboards'] = bool(samples and dependencies and
             dependencies.get('quads') == samples[-1].get('slot15', 0) + samples[-1].get('slot16', 0))
         checks['native tree detail'] = bool(samples and dependencies and

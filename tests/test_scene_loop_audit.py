@@ -25,6 +25,9 @@ class LoopAuditTest(unittest.TestCase):
         self.assertEqual(summarize(detail)['dependencies'],
                          dict(detail=4, billboard=2, detailRecords=138, detailQuads=840,
                               detailBatches=6, methods=0, rtNodes=14, quads=26))
+        rt = detail.replace('quads=13', 'quads=13 rtLists=120 rtDraws=300')
+        self.assertEqual(summarize(rt)['dependencies']['rtLists'], 240)
+        self.assertEqual(summarize(rt)['dependencies']['rtDraws'], 600)
         for bad in (stats + first, first + first, entry + end + second, first.replace('methods=', 'bad=')):
             with self.assertRaises(ValueError):
                 summarize(bad)

@@ -1,3 +1,4 @@
+#include "../runtime/guest/offcamera_draws.h"
 #include "../runtime/guest/scene_shadows.h"
 #include "../runtime/render/ray_only_scope.h"
 #include <cassert>
@@ -59,6 +60,50 @@ static void shadowCheck(){
   f.put(0x6510c,2);
   assert(!fo2guest::shadowModel(read,0x65000,1,range));
 }
+static void rayListCheck(){
+  Fixture f;
+  f.part();
+  f.put(f.context+0x1b4,0x90000);
+  f.put(0x650f0,0x70000);
+  f.put(0xa20f0,0x70000);
+  f.put(0x70030,0x71000);
+  f.put(0x70034,0x71008);
+  f.put(0x71000,0x72000);
+  f.put(0x71004,0x72100);
+  f.put(0x72000,0x73000);
+  f.put(0x72008,2);
+  f.put(0x72100,0x73000);
+  f.put(0x72108,0x10002); // hidden mesh
+  f.put(0x6500c,0xabcdefff);
+  auto read=[&](uint32_t a,void* out,size_t n){return f.read(a,out,n);};
+  Draws list;
+  struct Sink {
+    std::vector<uint32_t> worlds,flags;
+    uint32_t groups=0;
+    uint32_t begin(uint32_t material){assert(material==0x73000);++groups;return 1;}
+    void pass(uint32_t p){assert(!p);}
+    void world(uint32_t w){worlds.push_back(w);}
+    void draw(uint32_t,const fo2scene::Instance& i){assert(i.object==0x72000);flags.push_back(i.flags);}
+    void end(){}
+  } sink;
+  auto before=f.bytes;
+  list.build(f.select(0x90000),f.camera,read);
+  assert(list.submit(sink)==2 && sink.groups==1 && f.bytes==before);
+  assert(sink.worlds==std::vector<uint32_t>({0x65080,0xa2080}));
+  assert(sink.flags==std::vector<uint32_t>({0xabcd0001,0}));
+  // An ordinary entry wins. The remaining detached part has a new pose.
+  f.put(0x90000,0x91000);f.put(0x90004,0x91010);f.put(0x90008,0x91020);
+  f.put(0x91004,0x65080);
+  f.matrix(0xa2080,17);
+  sink={};
+  list.build(f.select(0x90000),f.camera,read);
+  assert(list.submit(sink)==1 && sink.worlds.front()==0xa2080);
+  assert(list.mirror.view.nodes.front().world[12]==17);
+  f.put(0xa1010,0);
+  list.build(f.select(0x90000),f.camera,read);
+  assert(!list.submit(sink));
+}
+
 int main(){
   {
     Fixture f;
@@ -85,6 +130,7 @@ int main(){
     assert(owners.at(0x61080)==1 && owners.at(0xa2080)==1 && owners.at(0x68080)==2);
     assert(!owners.count(0x62080));
   }
+  rayListCheck();
   shadowCheck();
   Fixture f;auto s=f.select();assert(s.cars==1&&s.visited==6&&s.visible==1&&s.hidden==1&&s.distant==1&&s.unsupported==1);
   assert(s.nodes.size()==1&&s.nodes[0].address==0x65000&&s.nodes[0].world==0x65080&&s.nodes[0].car==f.car);

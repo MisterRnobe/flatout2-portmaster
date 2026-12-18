@@ -18,7 +18,8 @@ DEPENDENCIES = re.compile(
     r'\[FO2 DEPENDENCIES\] window=(\d+) detail=(?P<detail>\d+) billboard=(?P<billboard>\d+) '
     r'(?:treeWords=(?P<treeWords>\d+)|detailRecords=(?P<detailRecords>\d+) '
     r'detailQuads=(?P<detailQuads>\d+) detailBatches=(?P<detailBatches>\d+)) '
-    r'methods=(?P<methods>\d+) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?\s*$')
+    r'methods=(?P<methods>\d+) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?'
+    r'(?: rtLists=(?P<rtLists>\d+) rtDraws=(?P<rtDraws>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
