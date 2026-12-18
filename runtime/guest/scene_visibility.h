@@ -17,17 +17,16 @@ struct SceneVisibility {
     MovingIndex index;
     SectorQuery sectors;
     unsigned auxiliary=0;
-    bool checkAuxiliary=false;
     Read read=nullptr;
     uint32_t descriptor=0,world=0,begin=0;
     size_t split=0;
-    bool active=false,owned=false,published=false;
-    unsigned views=0,native=0,compared=0,invalid=0,mismatches=0;
+    bool published=false;
+    unsigned views=0,native=0;
     unsigned long long fixedCount=0,movingCount=0,visited=0,masked=0;
 
     fo2scene::ViewCamera camera;
     bool prepared=false;
-    unsigned cameras=0,matrices=0,frusta=0,scales=0,drawChecks=0,drawDiffs=0,packetChecks=0;
+    unsigned cameras=0;
 
     bool prepare(Read reader,uint32_t context,uint32_t address,const fo2scene::Matrix& pose) {
         read=reader;
@@ -45,17 +44,8 @@ struct SceneVisibility {
         ++cameras;
         return true;
     }
-    template<class T>
-    void check(uint32_t address,const T& expected,const char* name) {
-        T actual;
-        if (!read(address,&actual,sizeof actual)) { ++invalid; return; }
-        if (actual!=expected && ++mismatches<4)
-            std::fprintf(stderr,"[FO2 CAMERA DIFF] view=%u field=%s\n",cameras,name);
-    }
-
-    size_t cursor=0;
     uint32_t completed=0,formats=0;
-    unsigned long long hits=0,checked=0;
+    unsigned long long hits=0;
     bool ground(uint32_t source,uint32_t world,uint32_t map,uint16_t control,uint16_t& result) {
         ++queries;
         GroundQuery query;
@@ -91,11 +81,10 @@ struct SceneVisibility {
         return true;
     }
 
-    bool start(Read reader,uint32_t scene,uint32_t output,bool own) {
+    bool start(Read reader,uint32_t scene,uint32_t output) {
         read=reader;
         world=scene;
         descriptor=output;
-        owned=own;
         ++views;
         uint32_t range[3],root;
         if (!world || world>UINT32_MAX-0x177 || !read(descriptor,range,sizeof range) ||
@@ -118,30 +107,12 @@ struct SceneVisibility {
         masked+=tree.masked;
         return true;
     }
-    bool compare() {
-        uint32_t end;
-        if (!read(descriptor,&end,4) || end<begin || (end-begin)%8 || (end-begin)/8>tree.capacity) return false;
-        ++compared;
-        size_t count=(end-begin)/8;
-        for (size_t i=0;i<count || i<tree.visible.size();++i) {
-            Tree::Pair actual{};
-            if (i<count && !read(begin+8*i,&actual,8)) return false;
-            auto expected=i<tree.visible.size()?tree.visible[i]:Tree::Pair{};
-            if (i>=count || i>=tree.visible.size() || actual.object!=expected.object || actual.mask!=expected.mask) {
-                if (++mismatches==1)
-                    std::fprintf(stderr,"[FO2 VIEW DIFF] view=%u index=%zu split=%zu expected=%x/%x actual=%x/%x count=%zu/%zu\n",
-                        views,i,split,expected.object,expected.mask,actual.object,actual.mask,tree.visible.size(),count);
-                break;
-            }
-        }
-        return true;
-    }
     void report() const {
-        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u cameras=%u matrices=%u frusta=%u scales=%u drawChecks=%u drawDiffs=%u packetChecks=%u auxiliary=%u indexPlans=%u indexWrites=%u indexChecks=%u dirtyViews=%u refitted=%llu vacant=%llu spheres=%llu sectors=%u sectorNative=%u sectorChecks=%u missing=%u reused=%u changes=%u decoded=%u\n",
-            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,checked,formats,
-            cameras,matrices,frusta,scales,drawChecks,drawDiffs,packetChecks,
-            auxiliary,index.planned,index.published,index.compared,index.dirtyViews,index.refitted,index.empty,index.spheres,
-            sectors.visits,sectors.native,sectors.compared,sectors.missing,sectors.reused,sectors.changes,sectors.decoded);
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu formats=%u cameras=%u auxiliary=%u indexPlans=%u indexWrites=%u dirtyViews=%u refitted=%llu vacant=%llu spheres=%llu sectors=%u sectorNative=%u missing=%u reused=%u changes=%u decoded=%u\n",
+            views,native,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,formats,
+            cameras,
+            auxiliary,index.planned,index.published,index.dirtyViews,index.refitted,index.empty,index.spheres,
+            sectors.visits,sectors.native,sectors.missing,sectors.reused,sectors.changes,sectors.decoded);
     }
 };
 }

@@ -8,36 +8,16 @@ static void setSceneDepth(uint32_t mode) { write32(0x8e56b8,mode); }
 
 static thread_local uint32_t originalScenePass=0;
 
-// Producer only. In verification mode the original sorters publish each list
-// and the pass hooks compare it to the host plan before drawing.
+// Producer only. Dispatch the sorted host records in material groups.
 struct SceneQueues {
     fo2guest::SceneSort plan;
-    size_t cursor=0;
-    uint32_t expected=0,queue=0;
     uint64_t batches=0,records=0,declined=0,directGroups=0,guestGroups=0;
-    const bool verify=std::getenv("FO2_VERIFY_SORT")!=nullptr;
-    static bool ownPrimary() {
-        return fo2guest::sceneQueueMode()==fo2guest::SceneQueueMode::Native;
-    }
-    static bool usePrimary() {
-        return ownPrimary() || fo2guest::sceneQueueMode()==fo2guest::SceneQueueMode::Compare;
-    }
-
-    void finish() {
-        if (expected) throw GuestStop("Incomplete scene sort");
-    }
-    void check(uint32_t pass,uint32_t material) {
-        if (!expected) return;
-        auto list=read32(queue+0x140);
-        auto end=plan.groupEnd(cursor);
-        if (pass!=expected || material!=plan.entries[cursor].material ||
-            read32(queue+0x144)-list!=4*(end-cursor))
-            throw GuestStop("Scene sort group mismatch at "+hex(pass));
-        for (auto i=cursor;i<end;++i)
-            if (read32(list+4*(i-cursor))!=plan.entries[i].address)
-                throw GuestStop("Scene sort order mismatch at "+hex(pass));
-        cursor=end;
-        if (cursor==plan.entries.size()) expected=0;
+    static constexpr bool nativeRace() {
+#if defined(FO2_NATIVE_ONLY) && defined(FO2_METAL) && defined(NFS_R36S)
+        return true;
+#else
+        return false;
+#endif
     }
 
     // Only a declined group needs a guest list. Skip the observer once:
@@ -77,28 +57,21 @@ struct SceneQueues {
         uint32_t range[3],list[3];
         if (slot>=20 || q>UINT32_MAX-0x14f || !readSceneGuest(q+slot*16,range,12)) return false;
         if (primary) range[1]=primary->limit(slot,range[1]);
-        if (range[0]==range[1]) return !verify;
-        auto* native=primary && usePrimary() ? primary->take(slot,range[0],range[1]) : nullptr;
-        if (primary && primary->owned && !native) throw GuestStop("Native sort binding failed");
+        if (range[0]==range[1]) return true;
+        auto* native=primary ? primary->take(slot,range[0],range[1]) : nullptr;
+        if (primary && !native) throw GuestStop("Native sort binding failed");
         if (range[1]>range[2] || !memory->writable(q+slot*16+4,4) ||
             !readSceneGuest(q+0x140,list,12) || !memory->writable(q+0x140,16) ||
             list[2]<list[0] || (list[2]-list[0])%4 ||
             (list[2]!=list[0] && (!list[0] || !memory->writable(list[0],list[2]-list[0]))) ||
             !plan.prepare(readSceneGuest,range[0],range[1],order,native)) {
-            if (primary && primary->owned) throw GuestStop("Native sort failed");
+            if (primary) throw GuestStop("Native sort failed");
             ++declined;
             return false;
         }
         if (native) primary->sorted+=native->size();
         ++batches;
         records+=plan.entries.size();
-        if (verify) {
-            queue=q;
-            cursor=0;
-            expected=pass;
-            return false;
-        }
-
         started=true;
         write32(q+0x144,list[0]);
         if (two) setSceneWorld(0);
@@ -110,7 +83,7 @@ struct SceneQueues {
             if (dispatch(pass,group)) {
                 ++directGroups;
                 if (native) primary->consumed+=group.count;
-            } else if (primary && primary->owned) throw GuestStop("Native group declined");
+            } else if (primary) throw GuestStop("Native group declined");
             else fallback(pass,q,group);
         }
         if (two) setSceneDepth(4);

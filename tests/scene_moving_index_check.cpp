@@ -40,10 +40,9 @@ int main() {
     auto before=data;
     assert(index.plan(readGuest,world) && data==before);
     assert(index.leaves.size()==3 && index.spheres==3 && index.empty==1 && index.refitted==2);
-    assert(!index.compare(readGuest));
     assert(!index.publish([](uint32_t a,size_t){return a!=base+15*32+8;},address));
     assert(data==before);
-    assert(index.publish(writable,address) && index.compare(readGuest));
+    assert(index.publish(writable,address));
     Tree::Box merged{{-.5f,3,3},{4.5f,3,2}};
     Tree::Box single{{3,4,5},{1,1,1}};
     assert(!std::memcmp(data.data()+base+8,&merged,sizeof merged));

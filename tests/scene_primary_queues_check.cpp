@@ -26,7 +26,6 @@ int main() {
     PrimaryQueueAudit audit;
     TreePlan trees;
     VehicleDraws vehicles;
-    auto& actual=view.buckets[1];
     // No observed records are needed for assembly.
     assert(audit.assemble(mirror,600,1,trees,vehicles));
     auto& draws=audit.plan.buckets[1];
@@ -44,19 +43,8 @@ int main() {
     assert(host.limit(1,1000)==1080);
     host.records[1].clear();
     assert(host.limit(1,1000)==1000);
-    mirror.inventorySlots[1].end=1080;
     assert(draws.size()==5 && draws.front().key==7 && draws.back().key==7);
-    for (auto& d:draws) {
-        CandidateDraw a;
-        a.mesh=d.mesh;
-        a.material=d.material;
-        a.transform=d.transform;
-        a.flags=d.flags;
-        a.depthKey=d.key;
-        actual.push_back(a);
-    }
-    audit.compare(mirror,600,1,trees,vehicles,true);
-    assert(audit.ready && audit.matched==5 && audit.records[1][1]==(NodeMirror::Record{400,300,0,42}));
+    assert(audit.publish(mirror) && audit.records[1][1]==(NodeMirror::Record{400,300,0,42}));
     assert(!audit.take(1,2000,2080));
     assert(audit.take(1,1000,1080)==&audit.records[1]);
     assert(!audit.take(1,1000,1080) && audit.declined==2);
@@ -71,18 +59,13 @@ int main() {
     assert(input->word(2028,word) && word==80 && input->word(2012,word) && word==40);
     audit.finishTree();
     assert(!audit.invalid && audit.treeReads[3]==2 && audit.records[13].empty());
-    std::swap(actual[0],actual[1]);
-    audit.compare(mirror,600,1,trees,vehicles,true);
-    assert(!audit.ready && audit.invalid==1 && !audit.take(1,1000,1080));
     mirror.inventorySlots[1].limit=1064;
     assert(audit.assemble(mirror,600,1,trees,vehicles) && draws.size()==4 && audit.plan.dropped==1);
     mirror.traversal.clear();
-    audit.compare(mirror,600,1,trees,vehicles,true);
-    assert(!audit.ready && audit.invalid==2);
-    audit.ready=true;
+    assert(!audit.assemble(mirror,600,1,trees,vehicles));
     audit.records[16]={{1,0,3,4}};
     audit.ranges[16]={2000,2016,2016,0};
     assert(audit.bindTree(16,2000,2016)->word(2008,word));
     audit.finishTree();
-    assert(audit.invalid==3 && !audit.treeReads[6]);
+    assert(audit.invalid==1 && !audit.treeReads[6]);
 }

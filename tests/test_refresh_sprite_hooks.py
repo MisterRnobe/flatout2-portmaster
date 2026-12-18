@@ -18,7 +18,7 @@ def descriptor_helpers(header):
 
 class SpriteHooks(unittest.TestCase):
     def test_camera_hooks(self):
-        from refresh_guest_hooks import camera_entry, camera_checks
+        from refresh_guest_hooks import camera_entry
         tail = """    ecx = MEM32(0x8DA718); /* 0x004C9D3A: mov ecx, dword ptr [0x8da718] */
 L_004C9DB4:
 """
@@ -43,15 +43,6 @@ L_004C9DB4:
         self.assertEqual(camera_entry(legacy), patched)
         with self.assertRaises(ValueError):
             camera_entry(tail.replace('004C9DB4', '004C9DB5'))
-        calls = """    RECOMP_CALL(sub_005519C0); /* 0x0058B024: call 0x5519c0 */
-    RECOMP_FLAGS_IN();
-    RECOMP_CALL(sub_005A47A0); /* 0x0058B039: call 0x5a47a0 */
-    RECOMP_FLAGS_IN();"""
-        checked = camera_checks(calls)
-        self.assertEqual(checked, camera_checks(checked))
-        self.assertEqual(checked.count('fo2_camera_check(esi'), 2)
-        with self.assertRaises(ValueError):
-            camera_checks(calls + calls)
 
     AUX_CALLS = """    RECOMP_CALL(sub_0058B290); /* 0x00595031: call 0x58b290 */
     RECOMP_FLAGS_IN();
@@ -65,55 +56,53 @@ L_004C9DB4:
         self.assertEqual(patched, auxiliary_views(patched))
         self.assertIn('fo2_aux_begin(MEM32(esp),eax,esi,MEM32(esp + 8),1)', patched)
         self.assertIn('fo2_aux_begin(edi,esi,eax,MEM32(esp),0)', patched)
-        self.assertEqual(patched.count('fo2_aux_end();'), 2)
+        self.assertNotIn('fo2_aux_end', patched)
         self.assertEqual(patched.count('esp += 12;'), 1)
         self.assertEqual(patched.count('esp += 8;'), 1)
         for invalid in (calls + calls, calls.replace('00596335', '00596336')):
             with self.assertRaises(ValueError):
                 auxiliary_views(invalid)
 
-    def test_sector_hooks(self):
-        from refresh_guest_hooks import sector_hooks
-        calls = """    RECOMP_CALL(sub_0058AEA0); /* 0x0058B041: call 0x58aea0 */
+    def test_remove_old_checks(self):
+        from refresh_guest_hooks import strip_scene_checks
+        legacy = """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_sector_begin(uint32_t,uint32_t);
+    extern void fo2_sector_end(void);
+    if (fo2_mirror_nodes && fo2_sector_begin(MEM32(esp),eax)) {
+        esp += 4; /* callee pops world */
+    } else
+#endif
+    {
+    RECOMP_CALL(sub_0058AEA0); /* 0x0058B041: call 0x58aea0 */
     RECOMP_FLAGS_IN();
-    RECOMP_CALL(sub_0058AEA0); /* 0x0058B2B7: call 0x58aea0 */
-    RECOMP_FLAGS_IN();"""
-        patched = sector_hooks(calls)
-        self.assertEqual(sector_hooks(patched), patched)
-        self.assertEqual(patched.count('fo2_sector_begin(MEM32(esp),eax)'), 2)
-        self.assertEqual(patched.count('fo2_sector_end();'), 2)
-        self.assertEqual(patched.count('esp += 4;'), 2)
-        with self.assertRaises(ValueError):
-            sector_hooks(calls.replace('0058B041', '0058B042'))
-
-    def test_visibility_hooks(self):
-        from refresh_guest_hooks import visibility_hooks
-        calls = """    RECOMP_CALL(sub_0058B060); /* 0x0058B047: call 0x58b060 */
-    RECOMP_FLAGS_IN();
-    RECOMP_CALL(sub_0058B830); /* 0x0058B051: call 0x58b830 */
-    RECOMP_FLAGS_IN();
-    RECOMP_CALL(sub_0059E240); /* 0x0058B849: call 0x59e240 */
-    RECOMP_FLAGS_IN();"""
-        patched = visibility_hooks(calls)
-        self.assertEqual(patched, visibility_hooks(patched))
-        self.assertLess(patched.index('sub_0059E240'), patched.index('fo2_visibility_moving'))
-        self.assertLess(patched.index('fo2_index_before(esi)'), patched.index('sub_0059E240'))
-        self.assertIn('esp += 4; /* callee pops the index pointer */', patched)
-        self.assertNotIn('goto L_0058BACF', patched)
-        for invalid in (calls + calls, calls.replace('0058B047', '0058B048')):
-            with self.assertRaises(ValueError):
-                visibility_hooks(invalid)
-
+#ifdef FO2_RT_SCENE_OBSERVER
+        if (fo2_mirror_nodes) fo2_sector_end();
+#endif
+    }
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern void fo2_visibility_finish(void);
+    if (fo2_mirror_nodes) fo2_visibility_finish();
+#endif
+"""
+        clean = strip_scene_checks(legacy)
+        self.assertEqual(clean, strip_scene_checks(clean))
+        self.assertEqual(clean.count('RECOMP_CALL(sub_0058AEA0)'), 1)
+        self.assertNotIn('fo2_', clean)
 
     def test_primary_writer_dispatch_preserves_control_path(self):
         from refresh_guest_hooks import primary_writers, tree_limits, TREE_ENDS
         original = """    RECOMP_ICALL_LW(0, FO2_SLOT(eax,0x4)); /* 0x004CA26A: call dword ptr [eax + 4] */
     RECOMP_FLAGS_IN();
+L_004CA343:
+    esi = MEM32(0x8DC890); /* 0x004CA343: mov esi, dword ptr [0x8dc890] */
     RECOMP_ICALL_LW(0, FO2_SLOT(eax,0)); /* 0x004CA359: call dword ptr [eax] */
-    RECOMP_FLAGS_IN();"""
+    RECOMP_FLAGS_IN();
+L_004CA367:"""
         result = primary_writers(original)
         self.assertEqual(primary_writers(result), result)
-        self.assertEqual(result.count('esp += 12;'), 1)
+        self.assertLess(result.index('fo2_native_projectors(ebx,edi)'), result.index('0x004CA343:'))
+        self.assertIn('goto L_004CA367;', result)
+        self.assertNotIn('fo2_skip_writer', result)
         from refresh_guest_hooks import primary_dispatch
         sites = '''    edi = MEM32(ecx + 0x1AC); /* 0x004CA1F3: mov edi, dword ptr [ecx + 0x1ac] */
     RECOMP_CALL(sub_0058A870); /* 0x004CA242: call 0x58a870 */
@@ -124,9 +113,9 @@ L_004C9DB4:
         self.assertIn('goto L_004CA27B', hooked)
         self.assertEqual(hooked.count('RECOMP_CALL(sub_0058A870)'), 1)
         self.assertLess(hooked.index('fo2_dispatch_visible'), hooked.index('sub_0058A870'))
-        self.assertLess(hooked.index('sub_0058A870'), hooked.index('fo2_verify_ground'))
+        self.assertNotIn('fo2_verify_', hooked)
         with self.assertRaises(ValueError):
-            primary_dispatch(sites.replace('004CA242', '004CA243'))
+            primary_dispatch(sites.replace('004CA1F3', '004CA1F4'))
         with self.assertRaises(ValueError):
             primary_dispatch(sites + sites)
         self.assertEqual(result.count('RECOMP_ICALL_LW'), 2)

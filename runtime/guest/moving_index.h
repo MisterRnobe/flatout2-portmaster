@@ -14,7 +14,7 @@ struct MovingIndex {
     std::vector<uint8_t> mask;
     uint32_t flag=0,bits=0;
     bool pending=false;
-    unsigned planned=0,published=0,compared=0,dirtyViews=0;
+    unsigned planned=0,published=0,dirtyViews=0;
     unsigned long long refitted=0,empty=0,spheres=0;
 
     template<class Read>
@@ -71,20 +71,6 @@ struct MovingIndex {
             std::memset(address(flag,4),0,4);
         }
         ++published;
-        return true;
-    }
-    template<class Read>
-    bool compare(Read read) {
-        uint32_t dirty;
-        if (!read(flag,&dirty,4) || dirty) return false;
-        if (!mask.empty() && (!read(bits,mask.data(),mask.size()) ||
-            std::any_of(mask.begin(),mask.end(),[](uint8_t v){return v!=0;}))) return false;
-        for (const auto& leaf:leaves) {
-            Tree::Cell actual;
-            if (!read(leaf.address,&actual,sizeof actual) ||
-                std::memcmp(&actual,&leaf.cell,sizeof actual)) return false;
-        }
-        ++compared;
         return true;
     }
 };

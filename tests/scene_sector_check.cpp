@@ -34,9 +34,9 @@ int main() {
     put(t.offsets,7u);
     put(t.codes,std::array<uint16_t,3>{2,0x8001,0x8002});
     put(t.stream,std::array<uint8_t,2>{0,1});
-    auto select=[&](float x,bool own=true) {
+    auto select=[&](float x) {
         put(cam+0x70,Plan::Point{x,0,0});
-        return q.select(readGuest,world,cam,own);
+        return q.select(readGuest,world,cam);
     };
     auto publish=[&](bool allow=true) {
         return q.publish([&](uint32_t a,size_t n){
@@ -46,16 +46,15 @@ int main() {
     assert(select(0) && q.plan.sector==0 && q.changed);
     assert(q.plan.mask==std::vector<uint8_t>({0x11,3}));
     assert(!publish(false) && data[mask]==0);
-    assert(publish() && q.compare(readGuest));
+    assert(publish() && data[mask]==0x11 && data[mask+1]==3);
     assert(select(-1) && !q.changed && q.decoded==1);
-    data[mask]=0;
-    assert(select(0,false) && !q.compare(readGuest));
+    assert(q.plan.mask==std::vector<uint8_t>({0x11,3}));
     assert(select(1) && q.plan.sector==1 && publish());
     assert(!data[mask] && !data[mask+1]);
     assert(select(2) && q.plan.sector==Plan::outside && publish());
     assert(data[mask]==255 && data[mask+1]==255);
     put(world+0x168,0u);
-    assert(select(0) && !q.changed && q.missing==1 && q.compare(readGuest));
+    assert(select(0) && !q.changed && q.missing==1 && q.plan.mask[0]==255);
     put(world+0x168,table);
     put(t.mapping,int16_t(16));
     assert(!select(0));

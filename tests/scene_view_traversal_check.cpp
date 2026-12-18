@@ -25,7 +25,7 @@ int main() {
     put(world+0x170,600u);
     put(world+0x174,64u);
     put(604,1u<<31);
-    assert(v.sectors.select(readGuest,world,0,true));
+    assert(v.sectors.select(readGuest,world,0));
     put(world+0x15c,700u);
     Tree::Box box{{0,0,0},{10,1,1}};
     put(700,Tree::Branch{box,800,0});
@@ -35,7 +35,7 @@ int main() {
     put(932,Tree::Surface{{{-1,0,0},{1,0,0}},63,41});
     put(964,Tree::Surface{{{-2,0,0},{1,0,0}},63,42});
     put(996,Tree::Surface{{{2,0,0},{1,0,0}},63,43});
-    assert(v.start(readGuest,world,descriptor,false));
+    assert(v.start(readGuest,world,descriptor));
     using Flags=fo2guest::SceneVisibility::Flags;
     Flags flags;
     put(2004,1u);
@@ -62,19 +62,14 @@ int main() {
     put(1450,Tree::Sphere{0,0,45,0,{1,0,0},1,2});
     put(1500,Tree::Sphere{0,0,46,0,{2,0,0},1,3});
     assert(v.updated(world,1.f));
-    put(base,Tree::Pair{41,1});
-    put(base+8,Tree::Pair{43,0});
-    put(base+16,Tree::Pair{45,1});
-    put(base+24,Tree::Pair{46,0});
-    put(descriptor,base+32);
-    assert(v.compare() && v.mismatches==0 && v.compared==1);
-    put(descriptor,base);
+    const Tree::Pair expected[]={{41,1},{43,0},{45,1},{46,0}};
+    assert(v.tree.visible.size()==4 && !std::memcmp(v.tree.visible.data(),expected,sizeof expected));
     put(descriptor+8,base+24);
-    assert(v.start(readGuest,world,descriptor,true) && !v.updated(world,1.f));
+    assert(v.start(readGuest,world,descriptor) && !v.updated(world,1.f));
     v.sectors.plan.mask.resize(7);
-    assert(!v.start(readGuest,world,descriptor,true));
+    assert(!v.start(readGuest,world,descriptor));
     put(world+0x15c,0u);
-    assert(v.start(readGuest,world,descriptor,true));
+    assert(v.start(readGuest,world,descriptor));
     put(1400,1400u);
     assert(!v.updated(world,1.f)); // cycle of size-culled spheres
 }

@@ -1256,6 +1256,7 @@ WRITER_SITES = (
 
 
 def camera_entry(source):
+    source = source.replace('fo2_mirror_nodes && fo2_camera_prepare(', 'fo2_camera_prepare(')
     # All lifted copies of 004C9B80 share the same primary-view tail.
     # Keep sector selection before the host walks.
     anchor = '    ecx = MEM32(0x8DA718); /* 0x004C9D3A: mov ecx, dword ptr [0x8da718] */'
@@ -1263,7 +1264,7 @@ def camera_entry(source):
     extern int fo2_camera_prepare(uint32_t,uint32_t);
     extern void fo2_camera_fixed(void);
     extern void fo2_camera_moving(void);
-    if (fo2_mirror_nodes && fo2_camera_prepare(ebp,MEM32(esp + 0x28))) {
+    if (fo2_camera_prepare(ebp,MEM32(esp + 0x28))) {
         fo2_camera_fixed();
         fo2_camera_moving();
         goto L_004C9DB4;
@@ -1292,6 +1293,10 @@ def camera_entry(source):
 
 
 def auxiliary_views(source):
+    source = source.replace("fo2_mirror_nodes && fo2_aux_begin(", "fo2_aux_begin(")
+    source = source.replace('    extern void fo2_aux_end(void);\n', '').replace(
+        '#ifdef FO2_RT_SCENE_OBSERVER\n        if (fo2_mirror_nodes) fo2_aux_end();\n#endif\n', '')
+
     for pc, target, args, pop in (
         ('00595031', '0058B290', 'MEM32(esp),eax,esi,MEM32(esp + 8),1', 12),
         ('00596335', '0058AF10', 'edi,esi,eax,MEM32(esp),0', 8),
@@ -1299,16 +1304,12 @@ def auxiliary_views(source):
         call = f'    RECOMP_CALL(sub_{target}); /* 0x{pc}: call {hex(int(target, 16))} */\n    RECOMP_FLAGS_IN();'
         replacement = f"""#ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_aux_begin(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-    extern void fo2_aux_end(void);
-    if (fo2_mirror_nodes && fo2_aux_begin({args})) {{
+    if (fo2_aux_begin({args})) {{
         esp += {pop};
     }} else
 #endif
     {{
 {call}
-#ifdef FO2_RT_SCENE_OBSERVER
-        if (fo2_mirror_nodes) fo2_aux_end();
-#endif
     }}"""
         if source.count(call) != 1:
             raise ValueError(f'Unexpected auxiliary camera site {pc}')
@@ -1317,118 +1318,40 @@ def auxiliary_views(source):
     return source
 
 
-def sector_hooks(source):
-    for pc in ('0058B041', '0058B2B7'):
-        call = f'    RECOMP_CALL(sub_0058AEA0); /* 0x{pc}: call 0x58aea0 */\n    RECOMP_FLAGS_IN();'
-        replacement = """#ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_sector_begin(uint32_t,uint32_t);
-    extern void fo2_sector_end(void);
-    if (fo2_mirror_nodes && fo2_sector_begin(MEM32(esp),eax)) {
-        esp += 4; /* callee pops world */
-    } else
-#endif
-    {
-""" + call + """
-#ifdef FO2_RT_SCENE_OBSERVER
-        if (fo2_mirror_nodes) fo2_sector_end();
-#endif
-    }"""
-        if source.count(call) != 1:
-            raise ValueError(f'Unexpected sector site {pc}')
-        if replacement not in source:
-            source = source.replace(call, replacement)
-    return source
-
-
-def camera_checks(source):
-    for pc, target, stage in (('0058B024', '005519C0', 0), ('0058B039', '005A47A0', 1)):
-        call = f'    RECOMP_CALL(sub_{target}); /* 0x{pc}: call {hex(int(target, 16))} */\n    RECOMP_FLAGS_IN();'
-        checked = call + f"""
-#ifdef FO2_RT_SCENE_OBSERVER
-    extern void fo2_camera_check(uint32_t,uint32_t,uint32_t,uint32_t);
-    if (fo2_mirror_nodes) fo2_camera_check(esi,edi,esp,{stage});
-#endif"""
-        if source.count(call) != 1:
-            raise ValueError(f'Unexpected camera site {pc}')
-        if checked not in source:
-            source = source.replace(call, checked)
-    return source
-
-
-def visibility_hooks(source):
-    fixed = """    RECOMP_CALL(sub_0058B060); /* 0x0058B047: call 0x58b060 */
-    RECOMP_FLAGS_IN();"""
-    moving = """    RECOMP_CALL(sub_0059E240); /* 0x0058B849: call 0x59e240 */
-    RECOMP_FLAGS_IN();"""
-    finish = """    RECOMP_CALL(sub_0058B830); /* 0x0058B051: call 0x58b830 */
-    RECOMP_FLAGS_IN();"""
-    legacy = moving + """
-#ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_visibility_moving(uint32_t, uint32_t);
-    if (fo2_mirror_nodes && fo2_visibility_moving(esi, MEM32(esp + 0x3024))) goto L_0058BACF;
-#endif"""
-    source = source.replace(legacy, moving)
-    for anchor, replacement in (
-        (fixed, """#ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_visibility_fixed(uint32_t, uint32_t);
-    if (fo2_mirror_nodes && fo2_visibility_fixed(edi, esi)) {
-        esp += 4; /* callee pops world */
-    } else
-#endif
-    {
-""" + fixed + """
-    }"""),
-        (moving, """#ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_index_before(uint32_t);
-    if (fo2_mirror_nodes && fo2_index_before(esi)) {
-        esp += 4; /* callee pops the index pointer */
-    } else
-#endif
-    {
-""" + moving + """
-    }
-#ifdef FO2_RT_SCENE_OBSERVER
-    extern void fo2_visibility_moving(uint32_t, uint32_t);
-    if (fo2_mirror_nodes) fo2_visibility_moving(esi, MEM32(esp + 0x3024));
-#endif"""),
-        (finish, finish + """
-#ifdef FO2_RT_SCENE_OBSERVER
-    extern void fo2_visibility_finish(void);
-    if (fo2_mirror_nodes) fo2_visibility_finish();
-#endif"""),
-    ):
-        if source.count(anchor) != 1:
-            raise ValueError(f'Unexpected visibility site {anchor}')
-        if replacement not in source:
-            source = source.replace(anchor, replacement)
+def strip_scene_checks(source):
+    # Recover the unmodified calls from an incremental pre-18.13 lift.
+    guard = r'#ifdef FO2_RT_SCENE_OBSERVER\n'
+    wrapped = (guard + r'    extern int fo2_(?:sector_begin|visibility_fixed|index_before|skip_writer)\([^\n]*\n'
+               r'(?:    [^\n]*\n){3,4}#endif\n    \{\n'
+               r'(    RECOMP_(?:I?CALL[^\n]*)\n    RECOMP_FLAGS_IN\(\);)\n'
+               r'(?:#ifdef FO2_RT_SCENE_OBSERVER\n        if \(fo2_mirror_nodes\) fo2_sector_end\(\);\n#endif\n)?    \}')
+    source = re.sub(wrapped, r'\1', source)
+    source = re.sub(guard + r'    extern void fo2_(?:camera_check|visibility_finish|visibility_moving|verify_ground|verify_dispatch)\([^\n]*\n'
+                    r'    if \(fo2_mirror_nodes\) fo2_[^\n]*\n#endif\n', '', source)
     return source
 
 
 def primary_writers(source):
-    for pc, offset, operand, projection in WRITER_SITES:
-        call = f'    RECOMP_ICALL_LW(0, FO2_SLOT(eax,{offset})); /* 0x{pc}: call dword ptr [{operand}] */'
-        original = call + '\n    RECOMP_FLAGS_IN();'
-        replacement = f"""#ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_skip_writer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-    if (fo2_mirror_nodes && fo2_skip_writer(eax,ecx,MEM32(esp),MEM32(esp + 8),{projection})) {{
-        esp += 12;
-    }} else
+    source = strip_scene_checks(source)
+    entry = '    esi = MEM32(0x8DC890); /* 0x004CA343: mov esi, dword ptr [0x8dc890] */'
+    hook = """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_native_projectors(uint32_t,uint32_t);
+    if (fo2_native_projectors(ebx,edi)) goto L_004CA367;
 #endif
-    {{
-{original}
-    }}"""
-        source = source.replace(replacement, original)
-        if source.count(original) != 1:
+"""
+    if source.count(entry) != 1 or source.count('L_004CA367:') != 1:
+        raise ValueError('Unexpected projector loop')
+    for pc, offset, operand, _ in WRITER_SITES:
+        call = f'    RECOMP_ICALL_LW(0, FO2_SLOT(eax,{offset})); /* 0x{pc}: call dword ptr [{operand}] */'
+        if source.count(call) != 1:
             raise ValueError(f'Unexpected primary writer dispatch at {pc}')
-        # Strip the previous per-object bypass on incremental builds.
-        if projection == '1':
-            source = source.replace(original, replacement)
-    return source
+    return source.replace(hook + entry, entry).replace(entry, hook + entry)
 
 
 def primary_dispatch(source):
+    source = source.replace("fo2_mirror_nodes && fo2_dispatch_visible(", "fo2_dispatch_visible(")
     begin = '    edi = MEM32(ecx + 0x1AC); /* 0x004CA1F3: mov edi, dword ptr [ecx + 0x1ac] */'
-    flags = '    ecx = MEM32(esp + 0x38); /* 0x004CA258: mov ecx, dword ptr [esp + 0x38] */'
+    source = strip_scene_checks(source)
     # Remove the previous callback loop from an already refreshed lift.
     legacy = """#ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_dispatch_begin(uint32_t,uint32_t,uint32_t);
@@ -1440,35 +1363,15 @@ def primary_dispatch(source):
                 'goto L_004CA27B;' not in loop):
             raise ValueError('Unexpected legacy dispatch loop')
         source = before + after
-    query = """    RECOMP_CALL(sub_0058A870); /* 0x004CA242: call 0x58a870 */
-    RECOMP_FLAGS_IN();"""
-    for anchor, hook in (
-        (begin, """#ifdef FO2_RT_SCENE_OBSERVER
+    hook = """#ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_dispatch_visible(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint16_t);
-    if (fo2_mirror_nodes && fo2_dispatch_visible(ecx,MEM32(esp + 0x2C),MEM32(esp + 0x38),
+    if (fo2_dispatch_visible(ecx,MEM32(esp + 0x2C),MEM32(esp + 0x38),
             MEM32(esp + 0x28),MEM32(esp + 0x48),_fpu_cw)) goto L_004CA27B;
 #endif
-"""),
-        (flags, """#ifdef FO2_RT_SCENE_OBSERVER
-    extern void fo2_verify_dispatch(uint32_t,uint32_t);
-    if (fo2_mirror_nodes) fo2_verify_dispatch(esi,MEM32(edi + 4));
-#endif
-"""),
-    ):
-        if source.count(anchor) != 1:
-            raise ValueError(f'Unexpected visible dispatch site {anchor}')
-        if hook + anchor not in source:
-            source = source.replace(anchor, hook + anchor)
-    checked = query + """
-#ifdef FO2_RT_SCENE_OBSERVER
-    extern void fo2_verify_ground(uint32_t,uint32_t,uint32_t,uint16_t);
-    if (fo2_mirror_nodes) fo2_verify_ground(ebx,MEM32(esp + 0x28),MEM32(esp + 0x48),_fpu_cw);
-#endif"""
-    if source.count(query) != 1:
-        raise ValueError('Unexpected ground query site')
-    if checked not in source:
-        source = source.replace(query, checked)
-    return source
+"""
+    if source.count(begin) != 1:
+        raise ValueError('Unexpected visible dispatch site')
+    return source.replace(hook + begin, begin).replace(begin, hook + begin)
 
 
 # The lifted detail/billboard loops test end before binding and read it
@@ -1514,7 +1417,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
     if path.name == 'recomp_0020.c':
         updated = tree_limits(tree_records(updated))
     if path.name == 'recomp_0022.c':
-        updated = sector_hooks(camera_checks(visibility_hooks(updated)))
+        updated = strip_scene_checks(updated)
     if path.name == 'recomp_0021.c':
         updated = model_windows(updated)
     if path.name == 'recomp_0023.c':

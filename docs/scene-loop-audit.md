@@ -298,11 +298,8 @@ this replacement. Invalid ranges and unsupported keys keep the original
 sorter. Empty tree queues return immediately. Valid tree queues with no
 visible records are consumed without submitting an empty packet.
 
-For a same-frame comparison prefix the race command above with
-`FO2_VERIFY_SORT=1`. The host predicts the sorted groups and lets the
-original sorter run. Each pass checks the consumer, material, length
-and every record address. An unfinished prediction fails at the next
-sort or camera boundary. The cumulative `[FO2 SORT]` counters cover
+Stage 18.13 retired the same-frame comparison with the original sorter.
+The cumulative `[FO2 SORT]` counters cover
 nonempty queues and report every 120 primary camera frames. The player
 audit requires records, zero declined sorts and zero guest loop entries.
 

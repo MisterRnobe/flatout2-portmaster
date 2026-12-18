@@ -37,25 +37,23 @@ int main() {
     primary.sectors.plan.mask={3};
     auto prepare=[&]{return aux.prepare(world,cam,out,0x41200000,true);}; // far plane 10
     assert(prepare());
-    assert(!aux.finish(true,[](uint32_t a,size_t n){return a!=1504 && valid(a,n);},address));
+    assert(!aux.publish([](uint32_t a,size_t n){return a!=1504 && valid(a,n);},address));
     assert(current==0);
-    assert(prepare() && aux.finish(true,valid,address));
+    assert(prepare() && aux.publish(valid,address));
     assert(current==out && aux.pairs==2 && aux.depths==2);
     assert(aux.tree.visible[0].object==1500 && aux.tree.visible[1].object==1504);
     assert(aux.partition.depths[0]==5);
-    put(out,base);
-    assert(prepare());
-    put(out,base+16);
-    assert(aux.finish(false,valid,address));
+    assert(!std::memcmp(data+base,aux.tree.visible.data(),16));
+    assert(!std::memcmp(data+1500,aux.partition.depths.data(),8));
     put(out,base);
     put(out+8,base+8);
-    assert(prepare() && !aux.finish(true,valid,address));
+    assert(prepare() && !aux.publish(valid,address));
     primary.sectors.plan.mask={2};
-    assert(prepare() && aux.finish(true,valid,address));
+    assert(prepare() && aux.publish(valid,address));
     assert(aux.tree.visible.size()==1 && aux.tree.visible[0].object==1504);
     put(out,base);
     put(world+0x28,1600u);
     put(1600,Tree::Cell{2,0,box});
-    assert(aux.prepare(world,cam,out,0x43000000,false) && aux.finish(true,valid,address));
+    assert(aux.prepare(world,cam,out,0x43000000,false) && aux.publish(valid,address));
     assert(aux.tree.visible.empty() && aux.partition.depths.empty() && primary.tree.visible.empty());
 }

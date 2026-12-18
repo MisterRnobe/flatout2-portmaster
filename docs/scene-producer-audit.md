@@ -1,3 +1,41 @@
+# Stage 18.13 — native race scene production
+
+For a production player, run the race audit without any queue switches.
+
+```sh
+python3 scripts/check_native_races.py --jobs 4 --audit-loops --audit-graphics player \
+  --case rocket --case stunt --case impact --case derby
+python3 scripts/check_native_races.py --case garage --audit-graphics player
+```
+
+The native camera produces ordered visibility directly. The adapters
+consume that order for instances, trees, vehicles and static surfaces.
+The primary view skips the original per-object dispatch at 004CA1F3 and
+the entire projector loop at 004CA343. Vehicle gathering reads the
+registry once and validates each projector before queue publication.
+The two auxiliary camera queries still publish their lists to the
+remaining guest consumers.
+
+The race audit reconciles camera visits, sector selections, moving index
+writes, object dispatch, queue records, tree reads and sorted groups.
+Original queue snapshots and the per-frame reference comparisons have
+been removed. The generated code retains the original calls for views
+outside native ownership, including the off-camera RT collector.
+The detail and billboard consumers still read native records through
+the address adapter. This is a boundary of the scene producer.
+
+On macOS, Rocket, Stunt, Impact and Derby covered 3,840 primary and
+6,720 auxiliary views. The producer accounted for 4,029,169 records
+across 2,965,224 sorted records and 1,063,945 tree records. All four
+reported zero declined bindings and zero guest material loop entries.
+The garage and a separate Stunt run with SSR and pause/resume passed.
+The off-camera RT population check ran during the build. These results
+do not cover an RT race or an iOS device.
+
+The following sections are historical. The comparison flags and queue
+switches documented there were retired in 18.13. Use revision `5044142`
+to reproduce the old comparison runs.
+
 # Stage 18.1 — who selects the race scene?
 
 Baseline `f0b6c5c`, macOS production player. Stage 17.22 schedules the

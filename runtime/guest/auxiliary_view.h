@@ -11,8 +11,8 @@ struct AuxiliaryView {
     fo2scene::PartitionView partition;
     uint32_t world=0,output=0,base=0,nodes=0,surfaces=0;
     float scale=0;
-    bool split=false,checking=false;
-    unsigned mixed=0,partitions=0,empty=0,checks=0,writes=0;
+    bool split=false;
+    unsigned mixed=0,partitions=0,empty=0,writes=0;
     unsigned long long pairs=0,depths=0;
 
     bool node(uint32_t index,uint32_t& axis,float& value) {
@@ -69,17 +69,16 @@ struct AuxiliaryView {
 
     // Validate all destinations before publishing the list to its guest consumer.
     template<class Writable,class Address>
-    bool finish(bool own,Writable writable,Address ptr) {
+    bool publish(Writable writable,Address ptr) {
         if (!traverse()) return false;
         uint32_t end=base+uint32_t(tree.visible.size()*8);
         auto transfer=[&](uint32_t a,const void* bytes,size_t size,bool commit) {
             if (!size) return true;
-            if (!own) return writable(a,size) && !std::memcmp(ptr(a,size),bytes,size);
             if (!commit) return writable(a,size);
             std::memcpy(ptr(a,size),bytes,size);
             return true;
         };
-        for (int pass=0;pass<=(own?1:0);++pass) {
+        for (int pass=0;pass<2;++pass) {
             if (!transfer(world+0x70,&tree.planes,sizeof tree.planes,pass) ||
                 !transfer(world+0xd0,&tree.absolute,sizeof tree.absolute,pass) ||
                 !transfer(0x8d8180,&output,4,pass) ||
@@ -88,7 +87,7 @@ struct AuxiliaryView {
                 if (!transfer(tree.visible[i].object,&partition.depths[i],4,pass)) return false;
             if (!transfer(output,&end,4,pass)) return false;
         }
-        ++(own?writes:checks);
+        ++writes;
         pairs+=tree.visible.size();
         depths+=partition.depths.size();
         return true;

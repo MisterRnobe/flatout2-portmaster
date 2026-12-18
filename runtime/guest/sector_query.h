@@ -16,10 +16,9 @@ struct SectorQuery {
     static_assert(sizeof(Table)==0x6c && sizeof(Plan::Node)==12);
     Plan plan;
     std::vector<int16_t> mapping;
-    std::vector<uint8_t> actual;
     uint32_t world=0,address=0,previous=0;
-    bool changed=false,checking=false;
-    unsigned visits=0,native=0,compared=0,missing=0,reused=0,changes=0,decoded=0;
+    bool changed=false;
+    unsigned visits=0,native=0,missing=0,reused=0,changes=0,decoded=0;
 
     template<class T>
     static bool item(Read read,uint32_t base,uint32_t i,T& out) {
@@ -27,7 +26,7 @@ struct SectorQuery {
         return read(base+i*sizeof(T),&out,sizeof out);
     }
 
-    bool select(Read read,uint32_t scene,uint32_t camera,bool own) {
+    bool select(Read read,uint32_t scene,uint32_t camera) {
         ++visits;
         world=scene;
         uint32_t table,bits;
@@ -54,8 +53,7 @@ struct SectorQuery {
         if (changed) ++changes;
         else {
             ++reused;
-            // Verification decodes even a cache hit to check the stored mask.
-            if (own) return read(address,plan.mask.data(),plan.mask.size());
+            return read(address,plan.mask.data(),plan.mask.size());
         }
         if (plan.sector>=t.sectors) {
             std::fill(plan.mask.begin(),plan.mask.end(),0xff);
@@ -83,14 +81,6 @@ struct SectorQuery {
             std::memcpy(ptr(world+0x178,4),&plan.sector,4);
         }
         ++native;
-        return true;
-    }
-    bool compare(Read read) {
-        uint32_t sector;
-        actual.resize(plan.mask.size());
-        if (!read(world+0x178,&sector,4) || sector!=plan.sector ||
-            !read(address,actual.data(),actual.size()) || actual!=plan.mask) return false;
-        ++compared;
         return true;
     }
 };

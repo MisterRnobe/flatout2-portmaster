@@ -220,7 +220,7 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, mirror_nodes=False, primary_queues=False, native_queues=False, buffers=None,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
@@ -305,16 +305,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_CONTENT_PACK'] = str(content_pack.resolve())
         if disable_bc:
             env['FO2_DISABLE_BC'] = '1'
-        if native_queues:
-            env['FO2_NATIVE_QUEUES'] = '1'
-        elif mirror_nodes:
-            env['FO2_MIRROR_NODES'] = '1'
-            if primary_queues:
-                env['FO2_PRIMARY_QUEUES'] = '1'
         if audit_loops:
             env['FO2_AUDIT_LOOPS'] = '1'
-            if os.environ.get('FO2_VERIFY_SORT') == '1':
-                env['FO2_VERIFY_SORT'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
             if audit_graphics == 'registers':
@@ -523,52 +515,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
-    # Exercise the production default without injecting a queue override.
-    check_native = native_queues or (audit_loops and not mirror_nodes and 'FO2_VERIFY_SORT' not in env)
-    if check_native or mirror_nodes:
-        from scene_producer_audit import check_visibility
-    if check_native:
-        from scene_producer_audit import producer_samples, check_producer
+    if audit_loops:
+        from scene_producer_audit import check_producer, check_visibility, producer_samples
         samples = producer_samples(text)
-        checks["native visibility"] = check_visibility(text, samples, True)
+        checks["native visibility"] = check_visibility(text, samples)
         checks['native producer'] = check_producer(samples, name) and '[FO2 NODES]' not in text
         if samples:
             print(f'{name}: native producer {samples[-1]}', flush=True)
-    elif mirror_nodes:
-        from scene_producer_audit import check_instances, check_selection, node_samples, selection_samples
-        rows = node_samples(text)
-        checks["visibility comparison"] = check_visibility(text, rows, False)
-        track = selection_samples(text)
-        checks['track selection'] = bool(track) and len(track) == len(rows) and all(
-            check_selection(sample, nodes) for sample, nodes in zip(track, rows))
-        checks['primary queues'] = bool(track) and all(
-            'primary' in sample and 'consumed' in sample['primary'] and
-            (sample['primary']['sorted'] > 0) == primary_queues for sample in track)
-        if primary_queues:
-            checks['primary shadow inputs'] = bool(track) and track[-1].get('primary', {}).get('shadowViews', 0) > 0
-        checks['instance coverage'] = bool(track) and all(check_instances(sample, name) for sample in track)
-        checks['tree coverage'] = bool(track) and all(
-            'foliage' in sample and 'tree_inputs' in sample and not any(sample['other'].get(i) for i in range(10, 17)) for sample in track)
-        checks['vehicle coverage'] = bool(track) and all(
-            'vehicles' in sample and not sample['other'] for sample in track) and all(
-                track[-1]['vehicles'][key] > 0 for key in ('matched4', 'matched17'))
-        if checks['tree coverage']:
-            foliage = track[-1]['foliage']
-            checks['tree coverage'] = foliage['far'] + foliage['blended'] > 0
-            if name == 'rocket':
-                checks['tree transitions'] = foliage['blended'] > 0 and all(
-                    foliage['slots'].get(i, {}).get('matched', 0) > 0 for i in range(10, 17))
-        if track:
-            print(f'{name}: track selection {track[-1]}', flush=True)
-        checks['node mirror'] = bool(rows) and all(
-            row['visits'] == sum(row[key] for key in ('regular', 'hidden', 'local', 'other')) and
-            row['regular'] == sum(row['lod']) > 0 and row['predicted'] == row['actual'] > 0 and
-            row['draws'] == row['covered'] + row['unmatched'] and
-            row['views'] > 0 and 0 < row['covered'] <= row['actual'] and 0 < row['bounded'] <= row['meshes'] and
-            row['invalid'] == row['mismatches'] == 0 for row in rows)
-        if rows:
-            print(f'{name}: node mirror {rows[-1]}', flush=True)
-    if audit_loops:
         from scene_loop_audit import check_projections, native_storage, summarize as summarize_loops, two_pass_ranges
         loops = summarize_loops(text)
         two_pass = loops['loops'].get('two_pass', {})
@@ -577,16 +530,14 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
               f"guest={two_pass.get('guest', 0)} ranges={sum(programs.values())}", flush=True)
         if audit_graphics == 'player':
             sorts = re.findall(r'\[FO2 SORT\] mode=(\w+) queues=(\d+) records=(\d+) declined=(\d+)', text)
-            mode = 'verify' if env.get('FO2_VERIFY_SORT') else 'native'
             checks['scene sort'] = bool(sorts and int(sorts[-1][2]) and all(
-                actual == mode and declined == '0' for actual, _, _, declined in sorts))
+                actual == 'native' and declined == '0' for actual, _, _, declined in sorts))
             if sorts:
                 actual, queues, records, declined = sorts[-1]
                 print(f'{name}: sort={actual} queues={queues} records={records} declined={declined}', flush=True)
-            if mode == 'native':
-                groups = re.findall(r'\[FO2 SORT\].*? direct=(\d+) fallback=(\d+)', text)
-                checks['host groups'] = bool(groups and len(groups) == len(sorts) and
-                                             int(groups[-1][0]) and all(f == '0' for _, f in groups))
+            groups = re.findall(r'\[FO2 SORT\].*? direct=(\d+) fallback=(\d+)', text)
+            checks['host groups'] = bool(groups and len(groups) == len(sorts) and
+                                         int(groups[-1][0]) and all(f == '0' for _, f in groups))
             storage = native_storage(text)
             checks['native resource ownership'] = storage is not None
             checks['direct startup uploads'] = check_direct_uploads(text, storage)
@@ -842,9 +793,6 @@ def main():
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
-    parser.add_argument('--native-queues', action='store_true', help='Force native production explicitly (already the player default)')
-    parser.add_argument('--primary-queues', action='store_true', help='Sort and consume verified native records (implies --mirror-nodes)')
-    parser.add_argument('--mirror-nodes', action='store_true', help='Compare native LOD and queue predictions at 0054CD20')
     parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
@@ -902,13 +850,7 @@ def main():
         parser.error('Content pack does not exist')
     if args.require_astc and not args.verify_content:
         parser.error('--require-astc needs --verify-content')
-    if args.native_queues:
-        if args.mirror_nodes or args.primary_queues or os.environ.get('FO2_VERIFY_SORT') == '1':
-            parser.error('Native queue production and original queue verification require separate runs')
-        args.primary_queues = True
-    if args.primary_queues:
-        args.mirror_nodes = True
-    if 'garage' in (args.case or []) and (args.mirror_nodes or args.audit_loops or args.buffers or args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
+    if 'garage' in (args.case or []) and (args.audit_loops or args.buffers or args.pause or args.verify_content or args.audit_graphics not in (None, 'player')):
         parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
@@ -926,7 +868,7 @@ def main():
         mode, case = job
         folder = output / mode if matrix else output
         folder.mkdir(exist_ok=True)
-        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops, mirror_nodes=args.mirror_nodes, primary_queues=args.primary_queues, native_queues=args.native_queues,
+        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
                         pass_inventory=mode, post_heap_baseline=args.post_heap_baseline,
                         frame_heap_baseline=args.frame_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
