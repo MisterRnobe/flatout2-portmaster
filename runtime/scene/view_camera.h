@@ -13,11 +13,14 @@ struct ViewCamera {
     float scale=0;
 
     bool prepare(const Matrix& pose,const Lens& lens,int32_t pixels,float fov) {
-        const double l=lens.left,r=lens.right,b=lens.bottom,t=lens.top,n=lens.nearZ,f=lens.farZ;
         if (pixels<=0 || !std::isfinite(fov) || !(fov>0 && fov<3.141592653589793) ||
-            !(r>l && t>b && f>n) || (!lens.orthographic && n<=0)) return false;
+            !frustum(pose,lens)) return false;
         scale=float((pixels*.5)/std::tan(fov*.5));
-        if (!std::isfinite(scale)) return false;
+        return std::isfinite(scale);
+    }
+    bool frustum(const Matrix& pose,const Lens& lens) {
+        const double l=lens.left,r=lens.right,b=lens.bottom,t=lens.top,n=lens.nearZ,f=lens.farZ;
+        if (!(r>l && t>b && f>n) || (!lens.orthographic && n<=0)) return false;
         view=identity;
         for (unsigned i=0;i<3;++i) {
             for (unsigned j=0;j<3;++j) view[4*j+i]=pose[4*i+j];

@@ -26,10 +26,24 @@ def check_visibility(text, samples, native):
               'dispatched', 'flagged', 'queries', 'completed', 'hits', 'checked', 'formats'}
     rows = [{k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             for line in text.splitlines() if '[FO2 VISIBILITY]' in line]
-    if not rows or len(rows) != len(samples):
+    aux = [{k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+           for line in text.splitlines() if '[FO2 AUX]' in line]
+    if not rows or len(rows) != len(samples) or len(aux) != len(rows):
         return False
     previous = {}
-    for row, queue in zip(rows, samples):
+    last_aux = {}
+    for row, queue, camera in zip(rows, samples, aux):
+        if not {'mixed', 'partitions', 'empty', 'checks', 'writes', 'pairs', 'depths'} <= camera.keys():
+            return False
+        visits = camera['mixed'] + camera['partitions']
+        if (camera['mixed'] != row.get('auxiliary') or
+                visits + row.get('views', 0) != row.get('sectors') or
+                camera['checks'] != (0 if native else visits) or
+                camera['writes'] != (visits if native else 0) or
+                camera['depths'] - last_aux.get('depths', 0) > camera['pairs'] - last_aux.get('pairs', 0) or
+                any(camera[k] < last_aux.get(k, 0) for k in camera)):
+            return False
+        last_aux = camera
         if (not fields <= row.keys() or row['invalid'] or row['mismatches'] or
                 row['views'] != queue['views'] or row['views'] != previous.get('views', 0) + 120 or
                 row['sectors'] - previous.get('sectors', 0) < row['indexPlans'] - previous.get('indexPlans', 0) or

@@ -1291,6 +1291,32 @@ def camera_entry(source):
     return source.replace(anchor, hook + anchor)
 
 
+def auxiliary_views(source):
+    for pc, target, args, pop in (
+        ('00595031', '0058B290', 'MEM32(esp),eax,esi,MEM32(esp + 8),1', 12),
+        ('00596335', '0058AF10', 'edi,esi,eax,MEM32(esp),0', 8),
+    ):
+        call = f'    RECOMP_CALL(sub_{target}); /* 0x{pc}: call {hex(int(target, 16))} */\n    RECOMP_FLAGS_IN();'
+        replacement = f"""#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_aux_begin(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+    extern void fo2_aux_end(void);
+    if (fo2_mirror_nodes && fo2_aux_begin({args})) {{
+        esp += {pop};
+    }} else
+#endif
+    {{
+{call}
+#ifdef FO2_RT_SCENE_OBSERVER
+        if (fo2_mirror_nodes) fo2_aux_end();
+#endif
+    }}"""
+        if source.count(call) != 1:
+            raise ValueError(f'Unexpected auxiliary camera site {pc}')
+        if replacement not in source:
+            source = source.replace(call, replacement)
+    return source
+
+
 def sector_hooks(source):
     for pc in ('0058B041', '0058B2B7'):
         call = f'    RECOMP_CALL(sub_0058AEA0); /* 0x{pc}: call 0x58aea0 */\n    RECOMP_FLAGS_IN();'
@@ -1538,7 +1564,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
-        updated = direct_mip_target(direct_target_pair(updated))
+        updated = auxiliary_views(direct_mip_target(direct_target_pair(updated)))
         updated = model_objects(model_materials(model_streams(model_surfaces(updated))))
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:

@@ -32,9 +32,11 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
     return true;
 }
 #include "scene_sort.inc"
+#include "auxiliary_view.h"
 static thread_local fo2guest::NodeMirror nodeMirror;
 static thread_local fo2guest::TrackAudit trackAudit;
 static thread_local fo2guest::SceneVisibility visibility;
+static thread_local fo2guest::AuxiliaryView auxiliaryView{visibility};
 extern "C" {
 int fo2_mirror_nodes=[] {
     const char* value=std::getenv("FO2_MIRROR_NODES");
@@ -111,6 +113,50 @@ void fo2_camera_fixed() {
 static void publishMovingIndex() {
     auto writable=[](uint32_t a,size_t n){return memory->writable(a,n);};
     if (!visibility.index.publish(writable,ptr)) throw GuestStop("Invalid moving index destination");
+}
+int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parameter,uint32_t partition) {
+#if defined(FO2_METAL) && defined(NFS_R36S)
+    auto& a=auxiliaryView;
+    auto& v=visibility;
+    a.checking=false;
+    if (fo2_rt_scene_enabled || !fo2RaceSceneVisible()) return 0;
+    bool own=SceneQueues::ownPrimary();
+    if (partition && world && world<=UINT32_MAX-0x17b && !read32(world+0x13c)) {
+        ++a.empty;
+        return own;
+    }
+    ++(partition?a.partitions:a.mixed);
+    v.read=readSceneGuest;
+    if (!a.prepare(world,camera,output,parameter,partition)) {
+        if (!v.invalid++) std::fprintf(stderr,"[FO2 AUX] invalid camera partition=%u world=%x output=%x\n",partition,world,output);
+        if (own) throw GuestStop("Invalid native auxiliary camera");
+        return 0;
+    }
+    if (!own) {
+        a.checking=true;
+        return 0;
+    }
+    publishSector(world,camera);
+    if (!partition) {
+        ++v.auxiliary;
+        if (!v.index.plan(readSceneGuest,world)) throw GuestStop("Invalid auxiliary index");
+        publishMovingIndex();
+    }
+    if (!a.finish(true,[](uint32_t p,size_t n){return memory->writable(p,n);},ptr))
+        throw GuestStop("Invalid auxiliary visibility");
+    return 1;
+#else
+    return 0;
+#endif
+}
+void fo2_aux_end() {
+    auto& a=auxiliaryView;
+    if (!a.checking) return;
+    a.checking=false;
+    if (!a.finish(false,[](uint32_t p,size_t n){return viewSceneGuest(p,n)!=nullptr;},ptr) &&
+        ++visibility.mismatches<=3)
+        std::fprintf(stderr,"[FO2 AUX DIFF] partition=%d count=%zu/%u nodes=%u\n",
+            a.split,a.tree.visible.size(),(read32(a.output)-a.base)/8,a.tree.nodes);
 }
 void fo2_camera_moving() {
     auto& v=visibility;
@@ -418,6 +464,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             if (c.queues) ++c.number;
             if (fo2_mirror_nodes && c.queues && c.number%120==0) {
                 visibility.report();
+                const auto& aux=auxiliaryView;
+                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u checks=%u writes=%u pairs=%llu depths=%llu\n",
+                    aux.mixed,aux.partitions,aux.empty,aux.checks,aux.writes,aux.pairs,aux.depths);
                 if (trackAudit.primary.produced) trackAudit.primary.reportOwned();
                 else reportNodes();
             }

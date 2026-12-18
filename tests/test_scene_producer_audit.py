@@ -10,19 +10,22 @@ class ProducerAuditTest(unittest.TestCase):
     def test_visibility_coverage(self):
         from scene_producer_audit import check_visibility
         base = ('[FO2 VISIBILITY] views=120 invalid=0 mismatches=0 static=10 moving=2 visited=30 masked=0 '
-                'sectors=180 missing=60 reused=100 changes=20 decoded=15 '
+                'sectors=300 missing=180 reused=100 changes=20 decoded=15 '
                 'auxiliary=60 indexPlans=180 dirtyViews=85 refitted=98 vacant=4 spheres=133 '
                 'dispatched=12 flagged=3 queries=2 hits=1 formats=3 cameras=120 drawDiffs=0 ')
         row = (base + 'native=0 compared=120 completed=0 checked=2 matrices=120 frusta=120 scales=120 '
-               'drawChecks=120 packetChecks=310 indexWrites=0 indexChecks=180 sectorChecks=180 sectorNative=0')
+               'drawChecks=120 packetChecks=310 indexWrites=0 indexChecks=180 sectorChecks=300 sectorNative=0\n'
+               '[FO2 AUX] mixed=60 partitions=120 empty=0 checks=180 writes=0 pairs=100 depths=20')
         samples = [dict(views=120, nodes=10, surfaces=2)]
         self.assertTrue(check_visibility(row, samples, False))
         self.assertFalse(check_visibility(row, samples, True))
         native = (base + 'native=120 compared=0 completed=120 checked=2 matrices=0 frusta=0 scales=0 '
-                  'drawChecks=0 packetChecks=0 indexWrites=180 indexChecks=0 sectorChecks=0 sectorNative=180')
+                  'drawChecks=0 packetChecks=0 indexWrites=180 indexChecks=0 sectorChecks=0 sectorNative=300\n'
+                  '[FO2 AUX] mixed=60 partitions=120 empty=0 checks=0 writes=180 pairs=100 depths=20')
         self.assertFalse(check_visibility(native, samples, True))
         self.assertTrue(check_visibility(native.replace('checked=2', 'checked=0'), samples, True))
-        for bad in ('', row.replace('sectorChecks=180', 'sectorChecks=179'), row.replace('decoded=15', 'decoded=121'),
+        for bad in ('', row.replace('sectorChecks=300', 'sectorChecks=299'), row.replace('checks=180', 'checks=179'),
+                    row.replace('partitions=120', 'partitions=119'), row.replace('depths=20', 'depths=101'), row.replace('decoded=15', 'decoded=121'),
                     row.replace('changes=20', 'changes=21'), row.replace('sectorNative=0', 'sectorNative=1'),
                     row.replace('indexChecks=180', 'indexChecks=119'), row.replace('spheres=133', 'spheres=97'),
                     row.replace('frusta=120', 'frusta=119'), row.replace('drawDiffs=0', 'drawDiffs=1'),

@@ -740,3 +740,26 @@ over 4,080 primary views, including 3,600 decoded masks on Rocket.
 The independent native run handled 12,600 requests over 4,200 primary
 views. It retained 9,000 masks on tracks without tables, reused 3,593
 cached masks on Rocket and decoded seven rows after sector changes.
+
+## Stage 18.12.4 — auxiliary race cameras
+
+The two callers in recomp_0023 now share the primary frustum math but
+keep their own traversal storage. At 00596335 the mixed view uses the
+caller's scale (128), refits the moving index and walks both trees.
+At 00595031 the partition view overrides the far plane, visits overlapping
+children in heap order and stores each visible surface's far depth.
+A world without a partition skips that query before touching the sector
+or planes. The original consumers still read the guest list and depths.
+
+In comparison mode the adapter checks the planes, output pointer, list
+end, ordered object/mask pairs and depth bytes. In native mode it checks
+all destinations before copying the results and advancing the list end.
+The audit reconciles mixed views with auxiliary index visits and both
+kinds of query with the sector count. Empty partitions are counted apart.
+
+Rocket, Stunt, Impact, Derby and the garage passed in both modes on macOS.
+The control run matched 2,160 mixed and 4,080 partition views, including
+98,067 object/mask pairs and 66,762 depths. The separate native run
+published 7,320 lists with 103,193 pairs and 68,571 depths. Impact ran
+the mixed view only in the native run. Neither run exercised a world
+without a partition.
