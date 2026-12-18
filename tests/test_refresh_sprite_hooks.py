@@ -148,16 +148,37 @@ L_004CA367:"""
             tree_records(source + '\n' + lines[-1])
 
     def test_billboard_geometry(self):
-        from refresh_guest_hooks import billboard_geometry, BILLBOARD_HOOKS
-        lines = [anchor for anchor, _ in BILLBOARD_HOOKS] + ['L_00555932:', '    unlock();']
-        source = '\n'.join(lines)
+        from refresh_guest_hooks import billboard_geometry
+        source = """L_00554FC6:
+#ifdef FO2_RT_SCENE_OBSERVER
+    if (tree_input) goto FO2_BILLBOARD_LOCK;
+#endif
+    original_sort();
+#ifdef FO2_RT_SCENE_OBSERVER
+FO2_BILLBOARD_LOCK:
+#endif
+    original_lock();
+#ifdef FO2_RT_SCENE_OBSERVER
+    fo2_write_billboards(tree_input,eax,edi);
+#endif
+    original_draw();
+L_00555A42:
+    FO2_TREE_DONE();
+"""
         result = billboard_geometry(source)
         self.assertEqual(result, billboard_geometry(result))
-        self.assertLess(result.index('goto FO2_BILLBOARD_LOCK'), result.index(lines[0]))
-        self.assertLess(result.index('fo2_write_billboards(tree_input'), result.index(lines[2]))
-        for line in lines[:-1]:
+        self.assertNotIn('FO2_BILLBOARD_LOCK', result)
+        self.assertNotIn('fo2_write_billboards', result)
+        self.assertIn('if (tree_input)', result)
+        self.assertLess(result.index('fo2_submit_billboards(tree_input'), result.index('goto L_00555A42'))
+        self.assertLess(result.index('goto L_00555A42'), result.index('original_sort'))
+        self.assertIn('original_lock();\n    original_draw();', result)
+        self.assertIn('L_00555A42:\n    FO2_TREE_DONE();', result)
+        for label in ('L_00554FC6:', 'L_00555A42:'):
             with self.assertRaises(ValueError):
-                billboard_geometry(source.replace(line, ''))
+                billboard_geometry(source.replace(label, ''))
+            with self.assertRaises(ValueError):
+                billboard_geometry(source + label)
 
     def test_mip_writes(self):
         from refresh_guest_hooks import direct_mip_writes

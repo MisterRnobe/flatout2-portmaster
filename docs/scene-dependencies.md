@@ -61,14 +61,39 @@ five times slots 13 + 14. At the old three reads per billboard, these
 same records would have required 1,896,804 more bridge reads. This is
 a count of avoided calls, not a timing comparison between races.
 
+## Stage 19.2.2 — billboard submission
+
+For owned queues the [entry hook](../scripts/refresh_guest_hooks.py) at
+00554FC6 now rejoins at 00555A42 for descriptor cleanup. The guest still
+initiates the pass. [The adapter](../runtime/guest/group_submission.inc)
+resolves camera, mesh, material and shared buffer handles. It uploads
+one sorted batch to the vertex ring and reuses the same indexed range for
+both [pass descriptions](../runtime/scene/billboard.h). The depth-writing
+pass uses threshold 192. The blended pass uses the material threshold
+and disables depth writes. Both leave the source material unchanged.
+The adapter resets the world key and restores depth mode 4 on completion.
+Non-owned views retain the lifted code.
+
+Parallel production macOS audit, same four cases and flags as 19.1.
+All four passed in one run. The quads counter advances after both draws.
+
+| Scenario | Primary views | Nonempty batches | Slot 15 | Slot 16 | Submitted quads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1,200 | 2,400 | 318,234 | 139,659 | 457,893 |
+| Derby | 960 | 934 | 38,378 | 0 | 38,378 |
+| Impact | 960 | 960 | 50,570 | 0 | 50,570 |
+| Stunt | 960 | 960 | 2,880 | 0 | 2,880 |
+
+This covers 5,254 uploads and 10,508 draws. The audit checks submission
+and queue coverage. It does not compare the framebuffer pixel by pixel.
+
 ## Work remaining in dependency order
 
 1. **19.2 — tree consumers.** 005548A0 (slots 13–14) bound 4,440 nonempty
    detail lists. 00554FA0 (15–16) bound 5,400 billboard lists. Their
    original baseline used 24 load sites. Nine detail sites still use
    [TreeInput](../runtime/guest/primary_queue_audit.h). Slots 10–12
-   already submit natively. Next move the remaining 00554FA0 camera,
-   buffer and two-pass material setup, then the detail consumer. Preserve
+   already submit natively. Next move the 005548A0 detail consumer. Preserve
    alpha transitions, transforms and material grouping. Require nonempty
    slot coverage when checking that bridge reads disappear.
 2. **19.3 — auxiliary consumers.** 00595000 calls the partition query at

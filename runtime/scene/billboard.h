@@ -1,10 +1,27 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
 namespace fo2scene {
+// Horizontal right vector from world up crossed with the view direction.
+// Match the original double-precision normalization before storing floats.
+struct BillboardRight { float x,z; };
+inline BillboardRight billboardRight(float forwardX,float forwardZ) {
+    const double length2=double(forwardX)*forwardX+double(forwardZ)*forwardZ;
+    if (!(length2>1.e-6f)) return {1,0};
+    const double scale=1.0/std::sqrt(length2);
+    return {float(forwardZ*scale),float(-forwardX*scale)};
+}
+
+struct BillboardPass { uint32_t blend,threshold,flags,depth; };
+inline std::array<BillboardPass,2> billboardPasses(uint32_t blend,uint32_t threshold,uint32_t flags) {
+    // First write depth for solid pixels, then blend the edges without depth writes.
+    return {{{0,192,(flags&~2u)|64u,4},{blend,threshold,flags|66u,2}}};
+}
+
 struct Billboard {
     float x,y,z,halfWidth,halfHeight;
     uint32_t uv,color;

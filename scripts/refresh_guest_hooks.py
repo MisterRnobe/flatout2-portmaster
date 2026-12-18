@@ -1405,34 +1405,31 @@ extern uint32_t fo2_tree_limit(uint32_t,uint32_t);
     return source.replace(prefix, '').replace(start, prefix + start)
 
 
-# The native pass needs the count but neither temporary pointer array nor
-# the four arguments popped after 5513B0. Rejoin after that stack cleanup.
-BILLBOARD_HOOKS = (
-    ('    eax = edi * 4; /* 0x005550C8: lea eax, [edi*4] */',
-     '''    if (tree_input) {
-        MEM32(ebp + 0x3C) = edi;
-        eax = MEM32(esi);
-        goto FO2_BILLBOARD_LOCK;
-    }'''),
-    ('    ecx = esi; /* 0x005551CC: mov ecx, esi */', 'FO2_BILLBOARD_LOCK:'),
-    ('    edx = 0; /* 0x00555297: xor edx, edx */',
-     '''    if (tree_input) {
-        extern void fo2_write_billboards(void*,uint32_t,uint32_t);
-        fo2_write_billboards(tree_input,eax,edi);
-        goto L_00555932;
-    }'''),
-)
-
-
+# Remove the earlier split hooks on incremental builds before installing
+# the single pass entry. Non-owned views retain the entire lifted function.
 def billboard_geometry(source):
-    if source.count('\nL_00555932:\n') != 1:
-        raise ValueError('Missing billboard unlock')
-    for anchor, code in BILLBOARD_HOOKS:
-        if source.count(anchor) != 1:
-            raise ValueError(f'Unexpected billboard instruction at {anchor}')
-        block = '#ifdef FO2_RT_SCENE_OBSERVER\n' + code + '\n#endif\n' + anchor
-        source = source.replace(block, anchor).replace(anchor, block)
-    return source
+    anchor = 'L_00554FC6:'
+    end = 'L_00555A42:'
+    block = """#ifdef FO2_RT_SCENE_OBSERVER
+    if (tree_input) {
+        extern void fo2_submit_billboards(void*,uint32_t,uint32_t);
+        fo2_submit_billboards(tree_input,MEM32(ebp + 0x78),MEM32(ebp + 0x7C));
+        goto L_00555A42;
+    }
+#endif
+"""
+    if source.count(anchor) != 1 or source.count(end) != 1 or source.index(anchor) >= source.index(end):
+        raise ValueError('Unexpected billboard boundaries')
+    start = source.index(anchor) + len(anchor)
+    stop = source.index(end)
+    body = source[start:stop].replace(block, '')
+    def remove_split_hook(match):
+        code = match.group()
+        return '' if 'FO2_BILLBOARD_LOCK' in code or 'fo2_write_billboards' in code else code
+
+    body = re.sub(r'^#ifdef FO2_RT_SCENE_OBSERVER\n(?:[^#\n]*\n)*#endif\n',
+                  remove_split_hook, body, flags=re.M)
+    return source[:start] + '\n' + block + body.lstrip('\n') + source[stop:]
 
 
 def refresh_unit(path: Path, descriptors=False) -> Path:

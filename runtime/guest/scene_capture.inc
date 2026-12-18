@@ -168,32 +168,6 @@ void* fo2_tree_begin(uint32_t descriptor) {
         ++(slot<=14 ? audit->dependencies.detail : audit->dependencies.billboard);
     return input;
 }
-void fo2_write_billboards(void* input,uint32_t dst,uint32_t count) {
-    auto& tree=*static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input);
-    const size_t bytes=size_t(count)*sizeof(fo2scene::BillboardQuad);
-    float right[3];
-    if (tree.slot<15 || !tree.records || tree.records->size()!=count ||
-        !memory->writable(dst,bytes) || !readSceneGuest(0x8dd454,right,sizeof right))
-        throw GuestStop("Invalid native billboard batch");
-    static thread_local fo2scene::BillboardBatch batch;
-    batch.entries.clear();
-    batch.entries.reserve(count);
-    for (const auto& record:*tree.records) {
-        fo2scene::Billboard mesh;
-        if (!readSceneGuest(record[0],&mesh,sizeof mesh))
-            throw GuestStop("Invalid billboard mesh");
-        batch.entries.push_back({fo2guest::SceneSort::depthKey(record[2]),record[3],mesh});
-    }
-    batch.sort();
-    auto out=reinterpret_cast<unsigned char*>(ptr(dst,bytes));
-    for (const auto& entry:batch.entries) {
-        auto quad=fo2scene::billboardQuad(entry.mesh,right[0],right[2],entry.alpha);
-        std::memcpy(out,&quad,sizeof quad);
-        out+=sizeof quad;
-    }
-    tree.quads=count;
-    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) audit->dependencies.quads+=count;
-}
 uint32_t fo2_tree_word(void* input,uint32_t address) {
     uint32_t value;
     if (!static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input)->word(address,value))

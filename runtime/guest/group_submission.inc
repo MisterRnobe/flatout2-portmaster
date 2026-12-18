@@ -32,7 +32,7 @@ struct PackedGroup {
                read32(ring+(index ? 28 : 36)) && bytes<=read32(ring+size-12) &&
                !read32(ring+size-16) && (read32(ring+size-24)&0x200);
     }
-    void upload(uint32_t ring,bool index,uint32_t data,uint32_t bytes,uint32_t stride,
+    void upload(uint32_t ring,bool index,const void* data,uint32_t bytes,uint32_t stride,
                 uint32_t format,uint32_t& handle,uint32_t& first) {
         const uint32_t tail=ring+(index ? 40 : 48);
         handle=read32(tail-12);
@@ -45,7 +45,7 @@ struct PackedGroup {
             write32(ring+28,stride);
             write32(tail+8,capacity/stride);
         }
-        if (!fo2UploadGroupGeometry(handle,cursor.offset,ptr(data,bytes),bytes,cursor.offset==0))
+        if (!fo2UploadGroupGeometry(handle,cursor.offset,data,bytes,cursor.offset==0))
             throw GuestStop("Group upload rejected");
         first=cursor.first;
         write32(tail,0);
@@ -56,9 +56,7 @@ struct PackedGroup {
         write32(ring+20,cursor.available-bytes/stride);
         *static_cast<uint8_t*>(ptr(tail-16,1))=0;
     }
-    const char* prepare(const fo2scene::Frame& frame) {
-        const auto batch=frame.batches.back();
-        const auto m=batch.material;
+    const char* prepareMaterial(uint32_t m,bool driver,uint32_t count) {
         device=read32(0x8da788);
         if (!device || !m || m>UINT32_MAX-147 || !memory->readable(m,148)) return "material";
         wrapper=read32(m+16);
@@ -71,10 +69,10 @@ struct PackedGroup {
             !(((setup==0x5ace80 || setup==0x5b18e0) && draw==0x5acf00) ||
               (setup==0x5b1040 && draw==0x5b10c0) ||
               (setup==0x5b1610 && draw==0x5b1690))) return "variant";
-        if ((batch.bucket==17)!=(setup==0x5b1610)) return "palette";
-        if (batch.bucket==17) {
-            if (read32(m+140)!=26 || read32(m+144)!=17 || batch.count>128) return "driver";
-            palettes.resize(batch.count);
+        if (driver!=(setup==0x5b1610)) return "palette";
+        if (driver) {
+            if (read32(m+140)!=26 || read32(m+144)!=17 || count>128) return "driver";
+            palettes.resize(count);
         }
         if ((read32(wrapper+0x50)&0x70) || (read32(m+0x68)&0x80) || read32(m+20)>15)
             return "parameters";
@@ -86,6 +84,12 @@ struct PackedGroup {
             if (tex && (tex>UINT32_MAX-83 || !memory->readable(tex+80,4))) return "texture";
             textures[i]=tex ? read32(tex+80) : 0;
         }
+        return nullptr;
+    }
+    const char* prepare(const fo2scene::Frame& frame) {
+        const auto batch=frame.batches.back();
+        const auto m=batch.material;
+        if (auto reason=prepareMaterial(m,batch.bucket==17,batch.count)) return reason;
         geometry.resize(batch.count);
         for (unsigned i=0;i<batch.count;++i) {
             auto& g=geometry[i];
@@ -124,15 +128,17 @@ struct PackedGroup {
         write32(address,value);
     }
     uint32_t begin(uint32_t m) {
+        return begin(m,read32(m+20),read32(m+24),read32(m+104));
+    }
+    uint32_t begin(uint32_t m,uint32_t blend,uint32_t threshold,uint32_t flags) {
         if (setup==0x5b1040) write32(0x8e5df4,1);
         // 5ACF70 mirrors the renderer's scalar and sampler state.
-        const auto blend=read32(m+20),flags=read32(m+104);
         if (blend) {
             cached(0x8e5670,19,read32(0x69be60+blend*8));
             cached(0x8e5674,20,read32(0x69be64+blend*8));
         }
         cached(0x8e5664,15,flags&64);
-        if (flags&64) cached(0x8e5668,24,read32(m+24));
+        if (flags&64) cached(0x8e5668,24,threshold);
         cached(0x8e566c,27,blend!=0);
         cached(0x8e5678,14,(flags&2) ? 0 : read32(0x8e56b0));
         cached(0x8e5680,23,read32(0x8e56b8));
@@ -190,12 +196,12 @@ struct PackedGroup {
         if (g.update) updateVertices(g);
         else if (g.vertexData) {
             uint32_t base;
-            upload(vertexRing,false,g.vertexData,g.vertexBytes,g.stride,g.format,g.stream,base);
+            upload(vertexRing,false,ptr(g.vertexData,g.vertexBytes),g.vertexBytes,g.stride,g.format,g.stream,base);
             write32(g.object+8,read32(g.object+8)&~0x4000u);
             if (r.indexed) r.base=base;
             else r.start=base;
         }
-        if (g.indexData) upload(indexRing,true,g.indexData,g.indexBytes,2,0,g.indices,r.start);
+        if (g.indexData) upload(indexRing,true,ptr(g.indexData,g.indexBytes),g.indexBytes,2,0,g.indices,r.start);
         if (read32(0x8da7ac)!=g.stream || read32(0x8da7b0)!=g.stride) {
             if (!fo2_bind_buffer(device,0,g.stream,g.stride)) throw GuestStop("Group stream rejected");
             write32(0x8da7ac,g.stream);
@@ -249,4 +255,64 @@ static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPa
     if (audit && audit->active) ++audit->submissions[{audit->slot,submitted ? "native" : "group"}];
     started=submitted;
     return submitted;
+}
+
+
+// The guest still owns the queue descriptor and material handles. Neither
+// the temporary mesh at 69D314 nor a guest buffer lock is needed here.
+extern "C" void fo2_submit_billboards(void* input,uint32_t queues,uint32_t material) {
+    auto& tree=*static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input);
+    if (tree.slot<15 || !tree.records || tree.records->empty() || tree.records->size()>UINT16_MAX/6 ||
+        queues!=nodeMirror.queues || !memory->writable(queues+0x14c,4))
+        throw GuestStop("Invalid native billboard batch");
+    const auto count=uint32_t(tree.records->size());
+    const uint32_t bytes=count*sizeof(fo2scene::BillboardQuad);
+    static thread_local PackedGroup group;
+    if (auto reason=group.prepareMaterial(material,false,1))
+        throw GuestStop(std::string("Billboard material rejected: ")+reason);
+    const auto list=read32(0x8e5e10),indices=read32(0x8da780);
+    uint32_t ring=0,indexHandle=0;
+    if (!readSceneGuest(list,&ring,4) || !group.ringReady(ring,false,bytes) ||
+        !indices || indices>UINT32_MAX-31 || !readSceneGuest(indices+28,&indexHandle,4) || !indexHandle)
+        throw GuestStop("Billboard buffers unavailable");
+
+    float forward[3];
+    if (!readSceneGuest(0x8e5ee0,forward,sizeof forward)) throw GuestStop("Missing billboard camera");
+    const auto right=fo2scene::billboardRight(forward[0],forward[2]);
+    static thread_local fo2scene::BillboardBatch batch;
+    static thread_local std::vector<fo2scene::BillboardQuad> quads;
+    batch.entries.clear();
+    batch.entries.reserve(count);
+    for (const auto& record:*tree.records) {
+        fo2scene::Billboard mesh;
+        if (!readSceneGuest(record[0],&mesh,sizeof mesh)) throw GuestStop("Invalid billboard mesh");
+        batch.entries.push_back({fo2guest::SceneSort::depthKey(record[2]),record[3],mesh});
+    }
+    batch.sort();
+    quads.clear();
+    quads.reserve(count);
+    for (const auto& entry:batch.entries)
+        quads.push_back(fo2scene::billboardQuad(entry.mesh,right.x,right.z,entry.alpha));
+
+    const auto passes=fo2scene::billboardPasses(read32(material+20),read32(material+24),read32(material+104));
+    group.geometry.resize(1);
+    auto& mesh=group.geometry.front();
+    mesh={};
+    mesh.stride=sizeof(fo2scene::BillboardVertex);
+    mesh.indices=indexHandle;
+    uint32_t base;
+    group.upload(ring,false,quads.data(),bytes,mesh.stride,0x142,mesh.stream,base);
+    mesh.range={1,0,0,count*2,int32_t(base),0,count*4};
+    setSceneWorld(0);
+    write32(queues+0x14c,0);
+    for (const auto& pass:passes) {
+        group.depth(pass.depth);
+        group.begin(material,pass.blend,pass.threshold,pass.flags);
+        group.pass(0);
+        group.draw(0,{});
+        group.end();
+    }
+    group.depth(4);
+    tree.quads=count;
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) audit->dependencies.quads+=count;
 }
