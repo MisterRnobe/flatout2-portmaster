@@ -1275,17 +1275,73 @@ def camera_entry(source):
     return source.replace(anchor, hook + anchor)
 
 
+# The partition reader formerly copied two arrays to its stack and sorted
+# them. The mixed reader consumes object/mask pairs in traversal order.
+# Keep the original readers for non-owned views.
+AUX_READS = (
+    ('00595100', '    _st[0] *= (double)*(float*)ADDR(0x67DC5C);', 'FO2_AUX_SORTED:'),
+    ('005952A0', '    edx = MEM32(esp + edx * 4 + 0x110);',
+     '''    if (aux_native) {
+        edx = ((const uint32_t*)aux_data)[edx];
+        ++aux_used;
+    } else'''),
+    ('00595332', '    eax = MEM32(esp + eax * 4 + 0x110);',
+     '    if (aux_native) eax = ((const uint32_t*)aux_data)[eax]; else'),
+    ('005955D9', '    edi = POP32_VAL(esp);', '    if (aux_native) fo2_aux_complete(aux_used);'),
+    ('005955F0', '    edi = POP32_VAL(esp);', '    if (aux_native) fo2_aux_complete(aux_used);'),
+    ('0059633F', '    edi = MEM32(0x8DA718);', 'FO2_AUX_MIXED:'),
+    ('005963CE', '    edx = MEM32(esp + 0x30);', '    if (aux_native) goto L_005963D8;'),
+    ('005963D8', '    ecx = MEM32(esi);',
+     '''    if (aux_native) {
+        memcpy(aux_pair,(const unsigned char*)aux_data + 8*aux_used,sizeof aux_pair);
+        ecx = aux_pair[0];
+    } else'''),
+    ('00596403', '    eax = MEM32(esi + 0x4);', '    if (aux_native) eax = aux_pair[1]; else'),
+    ('0059641D', '    eax = MEM32(esp + 0x30);',
+     '''    if (aux_native) {
+        ++aux_used;
+        RECOMP_BACKEDGE();
+        if (aux_used < aux_count) goto L_005963D8;
+        fo2_aux_complete(aux_used);
+        goto L_00596428;
+    }'''),
+)
+
+
 def auxiliary_views(source):
     source = source.replace("fo2_mirror_nodes && fo2_aux_begin(", "fo2_aux_begin(")
     source = source.replace('    extern void fo2_aux_end(void);\n', '').replace(
         '#ifdef FO2_RT_SCENE_OBSERVER\n        if (fo2_mirror_nodes) fo2_aux_end();\n#endif\n', '')
+    # Declare before the early exit at 59501E.
+    for entry in ('00595000', '00596110'):
+        start = f'void sub_{entry}(void) {{'
+        if source.count(start) != 1:
+            raise ValueError(f'Unexpected auxiliary reader {entry}')
+        pair = '    uint32_t aux_pair[2];\n' if entry == '00596110' else ''
+        declarations = start + """
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_aux_begin(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const void**,uint32_t*);
+    extern void fo2_aux_complete(uint32_t);
+    const void* aux_data = NULL;
+    uint32_t aux_count = 0, aux_used = 0;
+    int aux_native = 0;
+""" + pair + '#endif'
+        source = source.replace(declarations, start).replace(start, declarations)
 
-    for pc, target, args, pop in (
-        ('00595031', '0058B290', 'MEM32(esp),eax,esi,MEM32(esp + 8),1', 12),
-        ('00596335', '0058AF10', 'edi,esi,eax,MEM32(esp),0', 8),
+    for pc, target, args, pop, resume in (
+        ('00595031', '0058B290', 'MEM32(esp),eax,esi,MEM32(esp + 8),1', 12,
+         '''        if (!aux_count) goto L_005955F0;
+        MEM32(esp + 0x40) = aux_count;
+        esi = MEM32(ebp + 0x10);
+        fp_push(*(float*)&MEM32(esi + 0x24));
+        goto FO2_AUX_SORTED;'''),
+        ('00596335', '0058AF10', 'edi,esi,eax,MEM32(esp),0', 8,
+         '''        if (!aux_count) fo2_aux_complete(0);
+        _flag_a = aux_count; _flag_b = 0; _cf = 0; _flag_k = FK_CMP;
+        goto FO2_AUX_MIXED;'''),
     ):
         call = f'    RECOMP_CALL(sub_{target}); /* 0x{pc}: call {hex(int(target, 16))} */\n    RECOMP_FLAGS_IN();'
-        replacement = f"""#ifdef FO2_RT_SCENE_OBSERVER
+        legacy = f"""#ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_aux_begin(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
     if (fo2_aux_begin({args})) {{
         esp += {pop};
@@ -1294,10 +1350,23 @@ def auxiliary_views(source):
     {{
 {call}
     }}"""
+        replacement = f"""#ifdef FO2_RT_SCENE_OBSERVER
+    aux_native = fo2_aux_begin({args},&aux_data,&aux_count);
+    if (aux_native) {{
+        esp += {pop};
+{resume}
+    }}
+#endif
+{call}"""
         if source.count(call) != 1:
             raise ValueError(f'Unexpected auxiliary camera site {pc}')
-        if replacement not in source:
-            source = source.replace(call, replacement)
+        source = source.replace(legacy, call).replace(replacement, call).replace(call, replacement)
+    for pc, statement, hook in AUX_READS:
+        anchor = f'{statement} /* 0x{pc}:'
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected auxiliary load at {pc}')
+        replacement = '#ifdef FO2_RT_SCENE_OBSERVER\n' + hook + '\n#endif\n' + anchor
+        source = source.replace(replacement, anchor).replace(anchor, replacement)
     return source
 
 

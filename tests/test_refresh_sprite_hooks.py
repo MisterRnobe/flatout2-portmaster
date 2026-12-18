@@ -44,22 +44,30 @@ L_004C9DB4:
         with self.assertRaises(ValueError):
             camera_entry(tail.replace('004C9DB4', '004C9DB5'))
 
-    AUX_CALLS = """    RECOMP_CALL(sub_0058B290); /* 0x00595031: call 0x58b290 */
+    from refresh_guest_hooks import AUX_READS
+    AUX_CALLS = """void sub_00595000(void) {
+    RECOMP_CALL(sub_0058B290); /* 0x00595031: call 0x58b290 */
     RECOMP_FLAGS_IN();
+void sub_00596110(void) {
     RECOMP_CALL(sub_0058AF10); /* 0x00596335: call 0x58af10 */
-    RECOMP_FLAGS_IN();"""
+    RECOMP_FLAGS_IN();""" + ''.join(
+        f'\n{line} /* 0x{pc}: load */' for pc, line, _ in AUX_READS)
 
     def test_auxiliary_views(self):
         from refresh_guest_hooks import auxiliary_views
         calls = self.AUX_CALLS
         patched = auxiliary_views(calls)
         self.assertEqual(patched, auxiliary_views(patched))
-        self.assertIn('fo2_aux_begin(MEM32(esp),eax,esi,MEM32(esp + 8),1)', patched)
-        self.assertIn('fo2_aux_begin(edi,esi,eax,MEM32(esp),0)', patched)
+        self.assertIn('fo2_aux_begin(MEM32(esp),eax,esi,MEM32(esp + 8),1,&aux_data,&aux_count)', patched)
+        self.assertIn('fo2_aux_begin(edi,esi,eax,MEM32(esp),0,&aux_data,&aux_count)', patched)
         self.assertNotIn('fo2_aux_end', patched)
         self.assertEqual(patched.count('esp += 12;'), 1)
         self.assertEqual(patched.count('esp += 8;'), 1)
-        for invalid in (calls + calls, calls.replace('00596335', '00596336')):
+        self.assertIn('goto FO2_AUX_SORTED;', patched)
+        self.assertIn('aux_pair[1]', patched)
+        self.assertEqual(patched.count('fo2_aux_complete(aux_used);'), 3)
+        for invalid in (calls + calls, calls.replace('00596335', '00596336'),
+                        calls.replace('00595332', '00595333'), calls.replace('00596403', '00596404')):
             with self.assertRaises(ValueError):
                 auxiliary_views(invalid)
 
@@ -545,7 +553,7 @@ L_005AA71C:
             refresh_unit(path)
             refresh_unit(path)
             hook = '    if (FO2_SKIP_POST()) goto L_005AA71C;\n'
-            self.assertEqual(path.read_text(), auxiliary_views(source).replace('    esi =', hook + '    esi ='))
+            self.assertEqual(path.read_text(), auxiliary_views(source).replace('    esi = MEM32(ebx + 0x488)', hook + '    esi = MEM32(ebx + 0x488)'))
             for changed in (source.replace('005AA3B7', '005AA3B8'), source.replace('L_005AA71C:', '')):
                 path.write_text(changed)
                 with self.assertRaises(ValueError):

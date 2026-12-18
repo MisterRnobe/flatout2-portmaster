@@ -115,27 +115,51 @@ slots. Stunt exercises the empty path. Logs now report detailRecords,
 detailBatches and detailQuads in place of treeWords. The audit reader
 continues to accept older logs.
 
+## Stage 19.3 — auxiliary visibility readers
+
+On the owned race path [AuxiliaryView](../runtime/guest/auxiliary_view.h)
+lends synchronous read-only arrays to [both readers](../scripts/refresh_guest_hooks.py).
+00595000 consumes stable descending depth order without building the two
+guest stack arrays or calling 005513B0. Repeated references share the
+last depth of that object. 00596110 reads fixed and moving object/mask
+pairs in traversal order. The original drawing and object callbacks still
+run. The adapter rejects nested use and checks the consumed count before
+releasing each list.
+
+The original list descriptor still supplies capacity. The adapter no longer
+publishes the planes, output pointer, pairs, depth fields or end cursor.
+Sector and moving-index publication remain shared with other readers.
+Non-owned and experimental RT views retain the original path.
+
+A temporary comparison matched 70,002 sorted references and 32,401 mixed
+pairs against the old consumers, including partial reporting windows.
+Impact reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+during comparison (7,622 and 7,680 inputs, 15,302 outputs). All four
+parallel production runs passed after removing the comparison. The table
+uses completed windows only. The AUX log now reports completed reads
+instead of writes. Empty results count as completed lists.
+
+| Scenario | Completed lists | Sorted references | Mixed pairs |
+| --- | ---: | ---: | ---: |
+| Rocket | 2,400 | 51,484 | 12,162 |
+| Derby | 960 | 0 | 0 |
+| Impact | 1,920 | 0 | 6,072 |
+| Stunt | 1,920 | 14,400 | 19,200 |
+
 ## Work remaining in dependency order
 
-1. **19.3 — auxiliary consumers.** 00595000 calls the partition query at
-   00595031, then reads the returned list and per-object far depths.
-   00596110 calls the mixed query at 00596335 and consumes the ordered
-   list including moving objects. [AuxiliaryView](../runtime/guest/auxiliary_view.h)
-   publishes planes, list pointer, pairs, depths and end to guest memory.
-   Move each reader before dropping its writes. Keep sector and moving
-   index publication until shared readers have been checked.
-2. **19.4 — RT.** See the separate developer run below. Start by adding
+1. **19.4 — RT.** See the separate developer run below. Start by adding
    off-camera nodes to a dedicated native list. Preserve pose, detached
    parts and ray-only provenance without inserting duplicates into the
    raster queues.
-3. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
+2. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
    still reads a 20-slot descriptor and uses guest addresses for capacity,
    mesh and transform handles. [The sorter](../runtime/guest/scene_sort.inc)
    updates guest list cursors, world and depth state. Replace synthetic
    record addresses with array indices after migrating the remaining
    consumers. Keep the gameplay pose, dynamic buffer and resource inputs
    separate from renderer-owned state.
-5. **Before 19.6 — account for other submissions.** Resolve the remaining
+3. **Before 19.6 — account for other submissions.** Resolve the remaining
    caller chains below, including overlays, effects and water. Retain
    compatibility entries for uncovered views and unsupported material
    cases. Model loading and the effects compiler are separate cold paths.

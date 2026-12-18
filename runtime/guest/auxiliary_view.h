@@ -1,5 +1,6 @@
 #pragma once
 #include "scene_visibility.h"
+#include "scene_sort.h"
 #include "../scene/partition_view.h"
 
 namespace fo2guest {
@@ -9,10 +10,10 @@ struct AuxiliaryView {
     explicit AuxiliaryView(SceneVisibility& v):source(v) {}
     Tree tree;
     fo2scene::PartitionView partition;
-    uint32_t world=0,output=0,base=0,nodes=0,surfaces=0;
+    uint32_t world=0,nodes=0,surfaces=0;
     float scale=0;
-    bool split=false;
-    unsigned mixed=0,partitions=0,empty=0,writes=0;
+    bool split=false,active=false;
+    unsigned mixed=0,partitions=0,empty=0,completed=0;
     unsigned long long pairs=0,depths=0;
 
     bool node(uint32_t index,uint32_t& axis,float& value) {
@@ -29,23 +30,23 @@ struct AuxiliaryView {
         return surfaces && offset<=UINT32_MAX-surfaces && source.surface(surfaces+offset,s,enabled);
     }
     bool prepare(uint32_t scene,uint32_t address,uint32_t descriptor,uint32_t parameter,bool partitioned) {
+        if (active) return false;
         auto read=source.read;
         world=scene;
-        output=descriptor;
+
         split=partitioned;
         uint32_t range[3];
         fo2scene::ViewCamera camera;
         fo2scene::Matrix pose;
         fo2scene::ViewCamera::Lens lens;
         if (!world || world>UINT32_MAX-0x17b || !address || address>UINT32_MAX-0x10b ||
-            !output || !read(output,range,sizeof range) || range[0]!=range[1] ||
+            !descriptor || !read(descriptor,range,sizeof range) || range[0]!=range[1] ||
             !range[1] || range[2]<=range[1] || range[2]-range[1]>65536 ||
             !read(address+0x80,&pose,sizeof pose) || !read(address+0xf0,&lens,sizeof lens)) return false;
         std::memcpy(&scale,&parameter,4);
         if (split) lens.farZ=scale;
         if (!camera.frustum(pose,lens)) return false;
-        base=range[1];
-        tree.capacity=(range[2]-base)/8;
+        tree.capacity=(range[2]-range[1])/8;
         tree.planes=camera.planes;
         tree.absolute=camera.absolute;
         tree.visible.clear();
@@ -67,29 +68,42 @@ struct AuxiliaryView {
                read(world+0x28,&root,4) && tree.moving(source,root,scale);
     }
 
-    // Validate all destinations before publishing the list to its guest consumer.
-    template<class Writable,class Address>
-    bool publish(Writable writable,Address ptr) {
-        if (!traverse()) return false;
-        uint32_t end=base+uint32_t(tree.visible.size()*8);
-        auto transfer=[&](uint32_t a,const void* bytes,size_t size,bool commit) {
-            if (!size) return true;
-            if (!commit) return writable(a,size);
-            std::memcpy(ptr(a,size),bytes,size);
-            return true;
-        };
-        for (int pass=0;pass<2;++pass) {
-            if (!transfer(world+0x70,&tree.planes,sizeof tree.planes,pass) ||
-                !transfer(world+0xd0,&tree.absolute,sizeof tree.absolute,pass) ||
-                !transfer(0x8d8180,&output,4,pass) ||
-                !transfer(base,tree.visible.data(),end-base,pass)) return false;
-            for (size_t i=0;i<partition.depths.size();++i)
-                if (!transfer(tree.visible[i].object,&partition.depths[i],4,pass)) return false;
-            if (!transfer(output,&end,4,pass)) return false;
+    // 595000 sorted pointers after storing depth on each object. If a
+    // surface occurs twice, both entries observe the last depth written.
+    std::unordered_map<uint32_t,uint32_t> keys;
+    std::vector<uint32_t> ordered;
+    bool orderPartition() {
+        if (partition.depths.size()!=tree.visible.size()) return false;
+        keys.clear();
+        ordered.clear();
+        for (size_t i=0;i<tree.visible.size();++i) {
+            uint32_t bits;
+            std::memcpy(&bits,&partition.depths[i],4);
+            const auto object=tree.visible[i].object;
+            keys[object]=SceneSort::depthKey(bits);
+            ordered.push_back(object);
         }
-        ++writes;
-        pairs+=tree.visible.size();
-        depths+=partition.depths.size();
+        std::stable_sort(ordered.begin(),ordered.end(),[&](uint32_t a,uint32_t b){
+            return keys.at(a)>keys.at(b);
+        });
+        return true;
+    }
+
+    // The calling reader borrows these arrays synchronously. A nested
+    // query must never invalidate a pointer held across an object callback.
+    bool acquire(const void*& data,uint32_t& count) {
+        if (active || !traverse() || (split && !orderPartition())) return false;
+        count=uint32_t(tree.visible.size());
+        data=split ? static_cast<const void*>(ordered.data()) : tree.visible.data();
+        active=true;
+        return true;
+    }
+    bool complete(uint32_t used) {
+        if (!active || used!=tree.visible.size()) return false;
+        active=false;
+        ++completed;
+        pairs+=used;
+        if (split) depths+=used;
         return true;
     }
 };

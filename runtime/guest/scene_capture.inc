@@ -63,13 +63,20 @@ static void publishMovingIndex() {
     auto writable=[](uint32_t a,size_t n){return memory->writable(a,n);};
     if (!visibility.index.publish(writable,ptr)) throw GuestStop("Invalid moving index destination");
 }
-int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parameter,uint32_t partition) {
+int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parameter,
+                  uint32_t partition,const void** data,uint32_t* count) {
 #if defined(FO2_METAL) && defined(NFS_R36S)
     auto& a=auxiliaryView;
     auto& v=visibility;
     if (!SceneQueues::nativeRace() || fo2_rt_scene_enabled || !fo2RaceSceneVisible()) return 0;
     if (partition && world && world<=UINT32_MAX-0x17b && !read32(world+0x13c)) {
+        if (a.active) throw GuestStop("Nested auxiliary query");
         ++a.empty;
+        a.tree.visible.clear();
+        a.split=true;
+        a.active=true;
+        *count=0;
+        *data=nullptr;
         return 1;
     }
     ++(partition?a.partitions:a.mixed);
@@ -82,12 +89,15 @@ int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parame
         if (!v.index.plan(readSceneGuest,world)) throw GuestStop("Invalid auxiliary index");
         publishMovingIndex();
     }
-    if (!a.publish([](uint32_t p,size_t n){return memory->writable(p,n);},ptr))
+    if (!a.acquire(*data,*count))
         throw GuestStop("Invalid auxiliary visibility");
     return 1;
 #else
     return 0;
 #endif
+}
+void fo2_aux_complete(uint32_t used) {
+    if (!auxiliaryView.complete(used)) throw GuestStop("Incomplete auxiliary visibility read");
 }
 void fo2_camera_moving() {
     auto& v=visibility;
@@ -262,8 +272,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 (audit || std::getenv("FO2_SCENE_STATS"))) {
                 visibility.report();
                 const auto& aux=auxiliaryView;
-                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u writes=%u pairs=%llu depths=%llu\n",
-                    aux.mixed,aux.partitions,aux.empty,aux.writes,aux.pairs,aux.depths);
+                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u completed=%u pairs=%llu depths=%llu\n",
+                    aux.mixed,aux.partitions,aux.empty,aux.completed,aux.pairs,aux.depths);
                 trackAudit.primary.reportOwned();
             }
             if (audit && c.number && c.number%120==0)

@@ -36,24 +36,38 @@ int main() {
     primary.sectors.world=world;
     primary.sectors.plan.mask={3};
     auto prepare=[&]{return aux.prepare(world,cam,out,0x41200000,true);}; // far plane 10
-    assert(prepare());
-    assert(!aux.publish([](uint32_t a,size_t n){return a!=1504 && valid(a,n);},address));
-    assert(current==0);
-    assert(prepare() && aux.publish(valid,address));
-    assert(current==out && aux.pairs==2 && aux.depths==2);
-    assert(aux.tree.visible[0].object==1500 && aux.tree.visible[1].object==1504);
-    assert(aux.partition.depths[0]==5);
-    assert(!std::memcmp(data+base,aux.tree.visible.data(),16));
-    assert(!std::memcmp(data+1500,aux.partition.depths.data(),8));
-    put(out,base);
+    const void* items=nullptr;
+    uint32_t count=0;
+    unsigned char before[sizeof data];
+    std::memcpy(before,data,sizeof data);
+    assert(prepare() && aux.acquire(items,count));
+    assert(items==aux.ordered.data() && count==2 && !prepare());
+    assert(!aux.acquire(items,count) && !aux.complete(1));
+    assert(aux.ordered==std::vector<uint32_t>({1500,1504}));
+    assert(aux.partition.depths[0]==5 && aux.complete(2) && !aux.complete(2));
+    assert(current==0 && !std::memcmp(data,before,sizeof data));
+    assert(aux.completed==1 && aux.pairs==2 && aux.depths==2);
+
+    // Repeated objects use their last depth, ties keep traversal order.
+    aux.tree.visible={{1,0},{2,0},{3,0},{1,0}};
+    aux.partition.depths={9,4,4,2};
+    assert(aux.orderPartition() && aux.ordered==std::vector<uint32_t>({2,3,1,1}));
+    aux.partition.depths.pop_back();
+    assert(!aux.orderPartition());
+
     put(out+8,base+8);
-    assert(prepare() && !aux.publish(valid,address));
+    assert(prepare() && !aux.acquire(items,count));
     primary.sectors.plan.mask={2};
-    assert(prepare() && aux.publish(valid,address));
-    assert(aux.tree.visible.size()==1 && aux.tree.visible[0].object==1504);
-    put(out,base);
+    assert(prepare() && aux.acquire(items,count) && count==1);
+    assert(aux.ordered.front()==1504 && aux.complete(1));
     put(world+0x28,1600u);
     put(1600,Tree::Cell{2,0,box});
-    assert(aux.prepare(world,cam,out,0x43000000,false) && aux.publish(valid,address));
-    assert(aux.tree.visible.empty() && aux.partition.depths.empty() && primary.tree.visible.empty());
+    auto mixed=[&]{return aux.prepare(world,cam,out,0x43000000,false) && aux.acquire(items,count);};
+    assert(mixed() && !count && aux.complete(0));
+    put(1600,Tree::Cell{1700|2,0,{{0,0,1.5f},{1,1,1}}});
+    put(1700,Tree::Sphere{0,0,1900,0,{0,0,1.5f},0.25f,1});
+    assert(mixed() && count==1 && items==aux.tree.visible.data());
+    assert(aux.tree.visible[0].object==1900 && aux.complete(1));
+    assert(aux.partition.depths.empty() && primary.tree.visible.empty());
+    assert(aux.completed==4 && aux.pairs==4 && aux.depths==3);
 }
