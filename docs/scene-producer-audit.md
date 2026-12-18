@@ -716,3 +716,27 @@ in Impact. The two projection programs received and emitted 7,599 and
 7,633 records in 960 views.
 An isolated 960-view repeat passed the unchanged projection threshold
 and matched all 1,920 index visits.
+
+## Stage 18.12.3 — sector visibility
+
+The primary camera classifies its position in the track partition and
+expands the compressed visibility row into a bit per static surface.
+Static traversal reads that mask directly. The guest adapter publishes
+a changed mask and sector together for other consumers. The two race
+camera call sites at 0058B041 and 0058B2B7 share this selection logic.
+Their surrounding auxiliary camera setup and traversal remain separate.
+
+In `--primary-queues`, every query checks the sector and the entire mask
+after 0058AEA0, including cache hits. In `--native-queues`, the selector
+reuses the current mask for an unchanged sector. Tracks without a table
+retain the initial mask. Outside the partition all bits are set, while
+a missing row inside the partition clears all bits. The audit requires
+at least one selection per index visit and accounts for every request
+as a missing table, a cache hit or a sector change.
+
+On macOS, Rocket, Stunt, Impact and Derby passed in both modes, as did
+the garage smoke check. The control run matched all 10,512 selections
+over 4,080 primary views, including 3,600 decoded masks on Rocket.
+The independent native run handled 12,600 requests over 4,200 primary
+views. It retained 9,000 masks on tracks without tables, reused 3,593
+cached masks on Rocket and decoded seven rows after sector changes.

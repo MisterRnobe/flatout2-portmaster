@@ -71,8 +71,41 @@ void fo2_camera_check(uint32_t camera,uint32_t world,uint32_t stack,uint32_t sta
         ++v.frusta;
     }
 }
+static void publishSector(uint32_t world,uint32_t camera) {
+    auto& sectors=visibility.sectors;
+    auto writable=[](uint32_t a,size_t n){return memory->writable(a,n);};
+    if (!sectors.select(readSceneGuest,world,camera,true) || !sectors.publish(writable,ptr))
+        throw GuestStop("Invalid native sector selection");
+}
+int fo2_sector_begin(uint32_t world,uint32_t camera) {
+    auto& v=visibility;
+    auto& sectors=v.sectors;
+    sectors.checking=false;
+#if defined(FO2_METAL) && defined(NFS_R36S)
+    bool primary=v.prepared && camera==nodeMirror.camera && world==v.world;
+    if (!primary && (fo2_rt_scene_enabled || !fo2RaceSceneVisible())) return 0;
+    if (primary ? v.owned : SceneQueues::ownPrimary()) {
+        publishSector(world,camera);
+        return 1;
+    }
+    sectors.checking=sectors.select(readSceneGuest,world,camera,false);
+    if (!sectors.checking && !v.invalid++)
+        std::fprintf(stderr,"[FO2 SECTOR] invalid world=%x camera=%x sector=%u\n",world,camera,sectors.plan.sector);
+#endif
+    return 0;
+}
+void fo2_sector_end() {
+    auto& v=visibility;
+    auto& sectors=v.sectors;
+    if (!sectors.checking) return;
+    sectors.checking=false;
+    if (!sectors.compare(readSceneGuest) && ++v.mismatches<=3)
+        std::fprintf(stderr,"[FO2 SECTOR DIFF] view=%u sector=%u actual=%u previous=%u\n",
+            v.views,sectors.plan.sector,read32(sectors.world+0x178),sectors.previous);
+}
 void fo2_camera_fixed() {
     auto& v=visibility;
+    publishSector(v.world,nodeMirror.camera);
     if (!v.start(readSceneGuest,v.world,v.descriptor,true)) invalidVisibility();
 }
 static void publishMovingIndex() {

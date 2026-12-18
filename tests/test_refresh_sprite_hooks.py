@@ -25,10 +25,17 @@ L_004C9DB4:
         patched = camera_entry(tail * 5)
         self.assertEqual(patched, camera_entry(patched))
         self.assertEqual(patched.count('goto L_004C9DB4'), 5)
-        self.assertLess(patched.index('sub_0058AEA0'), patched.index('fo2_camera_fixed();'))
+        self.assertNotIn('sub_0058AEA0', patched)
         self.assertLess(patched.index('fo2_camera_fixed();'), patched.index('fo2_camera_moving();'))
         self.assertNotIn('sub_0059E240', patched)
-        legacy = patched.replace('        fo2_camera_moving();', '''        eax = edi + 0x10;
+        previous = patched.replace('        fo2_camera_fixed();', '''        edi = MEM32(ebp + 0x1A4);
+        eax = MEM32(esp + 0x28);
+        PUSH32(esp, edi);
+        RECOMP_CALL(sub_0058AEA0);
+        RECOMP_FLAGS_IN();
+        fo2_camera_fixed();''')
+        self.assertEqual(camera_entry(previous), patched)
+        legacy = previous.replace('        fo2_camera_moving();', '''        eax = edi + 0x10;
         PUSH32(esp, eax);
         RECOMP_CALL(sub_0059E240);
         RECOMP_FLAGS_IN();
@@ -45,6 +52,20 @@ L_004C9DB4:
         self.assertEqual(checked.count('fo2_camera_check(esi'), 2)
         with self.assertRaises(ValueError):
             camera_checks(calls + calls)
+
+    def test_sector_hooks(self):
+        from refresh_guest_hooks import sector_hooks
+        calls = """    RECOMP_CALL(sub_0058AEA0); /* 0x0058B041: call 0x58aea0 */
+    RECOMP_FLAGS_IN();
+    RECOMP_CALL(sub_0058AEA0); /* 0x0058B2B7: call 0x58aea0 */
+    RECOMP_FLAGS_IN();"""
+        patched = sector_hooks(calls)
+        self.assertEqual(sector_hooks(patched), patched)
+        self.assertEqual(patched.count('fo2_sector_begin(MEM32(esp),eax)'), 2)
+        self.assertEqual(patched.count('fo2_sector_end();'), 2)
+        self.assertEqual(patched.count('esp += 4;'), 2)
+        with self.assertRaises(ValueError):
+            sector_hooks(calls.replace('0058B041', '0058B042'))
 
     def test_visibility_hooks(self):
         from refresh_guest_hooks import visibility_hooks

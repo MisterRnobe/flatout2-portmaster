@@ -1264,11 +1264,6 @@ def camera_entry(source):
     extern void fo2_camera_fixed(void);
     extern void fo2_camera_moving(void);
     if (fo2_mirror_nodes && fo2_camera_prepare(ebp,MEM32(esp + 0x28))) {
-        edi = MEM32(ebp + 0x1A4);
-        eax = MEM32(esp + 0x28);
-        PUSH32(esp, edi);
-        RECOMP_CALL(sub_0058AEA0);
-        RECOMP_FLAGS_IN();
         fo2_camera_fixed();
         fo2_camera_moving();
         goto L_004C9DB4;
@@ -1281,11 +1276,42 @@ def camera_entry(source):
         RECOMP_CALL(sub_0059E240);
         RECOMP_FLAGS_IN();
 """
-    previous = hook.replace('        fo2_camera_moving();', refit + '        fo2_camera_moving();')
+    sectors = """        edi = MEM32(ebp + 0x1A4);
+        eax = MEM32(esp + 0x28);
+        PUSH32(esp, edi);
+        RECOMP_CALL(sub_0058AEA0);
+        RECOMP_FLAGS_IN();
+"""
+    previous = hook.replace('        fo2_camera_fixed();', sectors + '        fo2_camera_fixed();')
+    older = previous.replace('        fo2_camera_moving();', refit + '        fo2_camera_moving();')
+    source = source.replace(older + anchor, anchor)
     source = source.replace(previous + anchor, anchor).replace(hook + anchor, anchor)
     if not source.count(anchor) or source.count(anchor) != source.count('L_004C9DB4:'):
         raise ValueError('Unexpected primary camera tail')
     return source.replace(anchor, hook + anchor)
+
+
+def sector_hooks(source):
+    for pc in ('0058B041', '0058B2B7'):
+        call = f'    RECOMP_CALL(sub_0058AEA0); /* 0x{pc}: call 0x58aea0 */\n    RECOMP_FLAGS_IN();'
+        replacement = """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_sector_begin(uint32_t,uint32_t);
+    extern void fo2_sector_end(void);
+    if (fo2_mirror_nodes && fo2_sector_begin(MEM32(esp),eax)) {
+        esp += 4; /* callee pops world */
+    } else
+#endif
+    {
+""" + call + """
+#ifdef FO2_RT_SCENE_OBSERVER
+        if (fo2_mirror_nodes) fo2_sector_end();
+#endif
+    }"""
+        if source.count(call) != 1:
+            raise ValueError(f'Unexpected sector site {pc}')
+        if replacement not in source:
+            source = source.replace(call, replacement)
+    return source
 
 
 def camera_checks(source):
@@ -1462,7 +1488,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
     if path.name == 'recomp_0020.c':
         updated = tree_limits(tree_records(updated))
     if path.name == 'recomp_0022.c':
-        updated = camera_checks(visibility_hooks(updated))
+        updated = sector_hooks(camera_checks(visibility_hooks(updated)))
     if path.name == 'recomp_0021.c':
         updated = model_windows(updated)
     if path.name == 'recomp_0023.c':

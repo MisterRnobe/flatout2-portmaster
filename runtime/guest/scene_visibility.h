@@ -3,6 +3,7 @@
 #include "../scene/view_camera.h"
 #include "ground_query.h"
 #include "moving_index.h"
+#include "sector_query.h"
 #include <cstdio>
 #include <cstring>
 
@@ -14,10 +15,11 @@ struct SceneVisibility {
     using Read=bool (*)(uint32_t,void*,size_t);
     Tree tree;
     MovingIndex index;
+    SectorQuery sectors;
     unsigned auxiliary=0;
     bool checkAuxiliary=false;
     Read read=nullptr;
-    uint32_t descriptor=0,world=0,begin=0,bits=0,bitCount=0;
+    uint32_t descriptor=0,world=0,begin=0;
     size_t split=0;
     bool active=false,owned=false,published=false;
     unsigned views=0,native=0,compared=0,invalid=0,mismatches=0;
@@ -83,10 +85,9 @@ struct SceneVisibility {
     bool cell(uint32_t a,Tree::Cell& c) { return read(a,&c,sizeof c); }
     bool sphere(uint32_t a,Tree::Sphere& s) { return read(a,&s,sizeof s); }
     bool surface(uint32_t a,Tree::Surface& s,bool& enabled) {
-        uint8_t byte;
-        if (!read(a,&s,sizeof s) || !bits || s.bit>=bitCount || s.bit/8>UINT32_MAX-bits ||
-            !read(bits+s.bit/8,&byte,1)) return false;
-        enabled=(byte>>(s.bit%8))&1;
+        const auto& mask=sectors.plan.mask;
+        if (!read(a,&s,sizeof s) || s.bit/8>=mask.size()) return false;
+        enabled=(mask[s.bit/8]>>(s.bit%8))&1;
         return true;
     }
 
@@ -99,8 +100,7 @@ struct SceneVisibility {
         uint32_t range[3],root;
         if (!world || world>UINT32_MAX-0x177 || !read(descriptor,range,sizeof range) ||
             !range[1] || range[0]!=range[1] || range[2]<=range[1] || range[2]-range[1]>65536 ||
-            !read(world+0x15c,&root,4) || !read(world+0x170,&bits,4) ||
-            !read(world+0x174,&bitCount,4)) return false;
+            !read(world+0x15c,&root,4) || sectors.world!=world) return false;
         tree.planes=camera.planes;
         tree.absolute=camera.absolute;
         begin=range[1];
@@ -137,10 +137,11 @@ struct SceneVisibility {
         return true;
     }
     void report() const {
-        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u cameras=%u matrices=%u frusta=%u scales=%u drawChecks=%u drawDiffs=%u packetChecks=%u auxiliary=%u indexPlans=%u indexWrites=%u indexChecks=%u dirtyViews=%u refitted=%llu vacant=%llu spheres=%llu\n",
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u cameras=%u matrices=%u frusta=%u scales=%u drawChecks=%u drawDiffs=%u packetChecks=%u auxiliary=%u indexPlans=%u indexWrites=%u indexChecks=%u dirtyViews=%u refitted=%llu vacant=%llu spheres=%llu sectors=%u sectorNative=%u sectorChecks=%u missing=%u reused=%u changes=%u decoded=%u\n",
             views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,checked,formats,
             cameras,matrices,frusta,scales,drawChecks,drawDiffs,packetChecks,
-            auxiliary,index.planned,index.published,index.compared,index.dirtyViews,index.refitted,index.empty,index.spheres);
+            auxiliary,index.planned,index.published,index.compared,index.dirtyViews,index.refitted,index.empty,index.spheres,
+            sectors.visits,sectors.native,sectors.compared,sectors.missing,sectors.reused,sectors.changes,sectors.decoded);
     }
 };
 }

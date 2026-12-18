@@ -25,6 +25,7 @@ int main() {
     put(world+0x170,600u);
     put(world+0x174,64u);
     put(604,1u<<31);
+    assert(v.sectors.select(readGuest,world,0,true));
     put(world+0x15c,700u);
     Tree::Box box{{0,0,0},{10,1,1}};
     put(700,Tree::Branch{box,800,0});
@@ -70,7 +71,7 @@ int main() {
     put(descriptor,base);
     put(descriptor+8,base+24);
     assert(v.start(readGuest,world,descriptor,true) && !v.updated(world,1.f));
-    put(world+0x174,63u);
+    v.sectors.plan.mask.resize(7);
     assert(!v.start(readGuest,world,descriptor,true));
     put(world+0x15c,0u);
     assert(v.start(readGuest,world,descriptor,true));

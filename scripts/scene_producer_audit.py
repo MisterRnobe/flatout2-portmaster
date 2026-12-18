@@ -20,7 +20,8 @@ def producer_samples(text):
 
 def check_visibility(text, samples, native):
     camera_checks = ('matrices', 'frusta', 'scales', 'drawChecks')
-    fields = {'auxiliary', 'indexPlans', 'indexWrites', 'indexChecks', 'dirtyViews', 'refitted', 'vacant', 'spheres',
+    fields = {'sectors', 'sectorChecks', 'sectorNative', 'missing', 'reused', 'changes', 'decoded',
+              'auxiliary', 'indexPlans', 'indexWrites', 'indexChecks', 'dirtyViews', 'refitted', 'vacant', 'spheres',
               'cameras', *camera_checks, 'drawDiffs', 'packetChecks', 'views', 'native', 'compared', 'invalid', 'mismatches', 'static', 'moving', 'visited', 'masked',
               'dispatched', 'flagged', 'queries', 'completed', 'hits', 'checked', 'formats'}
     rows = [{k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
@@ -31,6 +32,12 @@ def check_visibility(text, samples, native):
     for row, queue in zip(rows, samples):
         if (not fields <= row.keys() or row['invalid'] or row['mismatches'] or
                 row['views'] != queue['views'] or row['views'] != previous.get('views', 0) + 120 or
+                row['sectors'] - previous.get('sectors', 0) < row['indexPlans'] - previous.get('indexPlans', 0) or
+                row['sectorNative'] != (row['sectors'] if native else 0) or
+                row['sectorChecks'] != (0 if native else row['sectors']) or
+                row['missing'] + row['reused'] + row['changes'] != row['sectors'] or
+                row['decoded'] - previous.get('decoded', 0) >
+                sum(row[k] - previous.get(k, 0) for k in (('changes',) if native else ('changes', 'reused'))) or
                 row['indexPlans'] != row['views'] + row['auxiliary'] or
                 row['indexWrites'] != (row['indexPlans'] if native else 0) or
                 row['indexChecks'] != (0 if native else row['indexPlans']) or
