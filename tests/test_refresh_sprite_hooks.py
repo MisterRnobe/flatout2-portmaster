@@ -26,8 +26,14 @@ L_004C9DB4:
         self.assertEqual(patched, camera_entry(patched))
         self.assertEqual(patched.count('goto L_004C9DB4'), 5)
         self.assertLess(patched.index('sub_0058AEA0'), patched.index('fo2_camera_fixed();'))
-        self.assertLess(patched.index('fo2_camera_fixed();'), patched.index('sub_0059E240'))
-        self.assertLess(patched.index('sub_0059E240'), patched.index('fo2_camera_moving();'))
+        self.assertLess(patched.index('fo2_camera_fixed();'), patched.index('fo2_camera_moving();'))
+        self.assertNotIn('sub_0059E240', patched)
+        legacy = patched.replace('        fo2_camera_moving();', '''        eax = edi + 0x10;
+        PUSH32(esp, eax);
+        RECOMP_CALL(sub_0059E240);
+        RECOMP_FLAGS_IN();
+        fo2_camera_moving();''')
+        self.assertEqual(camera_entry(legacy), patched)
         with self.assertRaises(ValueError):
             camera_entry(tail.replace('004C9DB4', '004C9DB5'))
         calls = """    RECOMP_CALL(sub_005519C0); /* 0x0058B024: call 0x5519c0 */
@@ -51,7 +57,9 @@ L_004C9DB4:
         patched = visibility_hooks(calls)
         self.assertEqual(patched, visibility_hooks(patched))
         self.assertLess(patched.index('sub_0059E240'), patched.index('fo2_visibility_moving'))
-        self.assertIn('goto L_0058BACF', patched)
+        self.assertLess(patched.index('fo2_index_before(esi)'), patched.index('sub_0059E240'))
+        self.assertIn('esp += 4; /* callee pops the index pointer */', patched)
+        self.assertNotIn('goto L_0058BACF', patched)
         for invalid in (calls + calls, calls.replace('0058B047', '0058B048')):
             with self.assertRaises(ValueError):
                 visibility_hooks(invalid)

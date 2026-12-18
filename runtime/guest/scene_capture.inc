@@ -75,8 +75,13 @@ void fo2_camera_fixed() {
     auto& v=visibility;
     if (!v.start(readSceneGuest,v.world,v.descriptor,true)) invalidVisibility();
 }
+static void publishMovingIndex() {
+    auto writable=[](uint32_t a,size_t n){return memory->writable(a,n);};
+    if (!visibility.index.publish(writable,ptr)) throw GuestStop("Invalid moving index destination");
+}
 void fo2_camera_moving() {
     auto& v=visibility;
+    publishMovingIndex();
     if (!v.updated(v.world,v.camera.scale)) invalidVisibility();
     auto peak=v.descriptor+16;
     if (v.tree.visible.size()>read32(peak)) write32(peak,uint32_t(v.tree.visible.size()));
@@ -92,15 +97,39 @@ int fo2_visibility_fixed(uint32_t world,uint32_t camera) {
     v.active=true;
     return 0;
 }
-int fo2_visibility_moving(uint32_t world,uint32_t scale) {
+// An earlier pass can consume the dirty mask before the primary camera.
+// Refit at that same point while leaving its traversal and camera intact.
+int fo2_index_before(uint32_t world) {
     auto& v=visibility;
-    if (!v.active) return 0;
+    v.checkAuxiliary=false;
+#if defined(FO2_METAL) && defined(NFS_R36S)
+    if (v.active || fo2_rt_scene_enabled || !fo2RaceSceneVisible()) return 0;
+    ++v.auxiliary;
+    if (!v.index.plan(readSceneGuest,world)) {
+        ++v.invalid;
+        if (SceneQueues::ownPrimary()) throw GuestStop("Invalid auxiliary moving index");
+        return 0;
+    }
+    if (SceneQueues::ownPrimary()) {
+        publishMovingIndex();
+        return 1;
+    }
+    v.checkAuxiliary=true;
+#endif
+    return 0;
+}
+void fo2_visibility_moving(uint32_t world,uint32_t scale) {
+    auto& v=visibility;
+    if (!v.active && !v.checkAuxiliary) return;
+    if (!v.index.compare(readSceneGuest) && ++v.mismatches==1)
+        std::fprintf(stderr,"[FO2 INDEX DIFF] view=%u leaves=%zu\n",v.views,v.index.leaves.size());
+    v.checkAuxiliary=false;
+    if (!v.active) return;
     float reference;
     std::memcpy(&reference,&scale,4);
     ++v.scales;
     if (reference!=v.camera.scale) ++v.mismatches;
-    if (!v.updated(world,v.camera.scale)) return invalidVisibility();
-    return 0;
+    if (!v.updated(world,v.camera.scale)) invalidVisibility();
 }
 void fo2_visibility_finish() {
     auto& v=visibility;

@@ -1257,7 +1257,7 @@ WRITER_SITES = (
 
 def camera_entry(source):
     # All lifted copies of 004C9B80 share the same primary-view tail.
-    # Preserve the sector and moving-index updates around the host walks.
+    # Keep sector selection before the host walks.
     anchor = '    ecx = MEM32(0x8DA718); /* 0x004C9D3A: mov ecx, dword ptr [0x8da718] */'
     hook = """#ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_camera_prepare(uint32_t,uint32_t);
@@ -1270,16 +1270,19 @@ def camera_entry(source):
         RECOMP_CALL(sub_0058AEA0);
         RECOMP_FLAGS_IN();
         fo2_camera_fixed();
-        eax = edi + 0x10;
-        PUSH32(esp, eax);
-        RECOMP_CALL(sub_0059E240);
-        RECOMP_FLAGS_IN();
         fo2_camera_moving();
         goto L_004C9DB4;
     }
 #endif
 """
-    source = source.replace(hook + anchor, anchor)
+    # Strip the previous guest refit when refreshing an existing lift.
+    refit = """        eax = edi + 0x10;
+        PUSH32(esp, eax);
+        RECOMP_CALL(sub_0059E240);
+        RECOMP_FLAGS_IN();
+"""
+    previous = hook.replace('        fo2_camera_moving();', refit + '        fo2_camera_moving();')
+    source = source.replace(previous + anchor, anchor).replace(hook + anchor, anchor)
     if not source.count(anchor) or source.count(anchor) != source.count('L_004C9DB4:'):
         raise ValueError('Unexpected primary camera tail')
     return source.replace(anchor, hook + anchor)
@@ -1307,6 +1310,12 @@ def visibility_hooks(source):
     RECOMP_FLAGS_IN();"""
     finish = """    RECOMP_CALL(sub_0058B830); /* 0x0058B051: call 0x58b830 */
     RECOMP_FLAGS_IN();"""
+    legacy = moving + """
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_visibility_moving(uint32_t, uint32_t);
+    if (fo2_mirror_nodes && fo2_visibility_moving(esi, MEM32(esp + 0x3024))) goto L_0058BACF;
+#endif"""
+    source = source.replace(legacy, moving)
     for anchor, replacement in (
         (fixed, """#ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_visibility_fixed(uint32_t, uint32_t);
@@ -1317,10 +1326,18 @@ def visibility_hooks(source):
     {
 """ + fixed + """
     }"""),
-        (moving, moving + """
+        (moving, """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_index_before(uint32_t);
+    if (fo2_mirror_nodes && fo2_index_before(esi)) {
+        esp += 4; /* callee pops the index pointer */
+    } else
+#endif
+    {
+""" + moving + """
+    }
 #ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_visibility_moving(uint32_t, uint32_t);
-    if (fo2_mirror_nodes && fo2_visibility_moving(esi, MEM32(esp + 0x3024))) goto L_0058BACF;
+    extern void fo2_visibility_moving(uint32_t, uint32_t);
+    if (fo2_mirror_nodes) fo2_visibility_moving(esi, MEM32(esp + 0x3024));
 #endif"""),
         (finish, finish + """
 #ifdef FO2_RT_SCENE_OBSERVER

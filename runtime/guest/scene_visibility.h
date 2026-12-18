@@ -2,6 +2,7 @@
 #include "../scene/view_traversal.h"
 #include "../scene/view_camera.h"
 #include "ground_query.h"
+#include "moving_index.h"
 #include <cstdio>
 #include <cstring>
 
@@ -12,6 +13,9 @@ struct SceneVisibility {
                   sizeof(Tree::Cell)==32 && sizeof(Tree::Sphere)==36);
     using Read=bool (*)(uint32_t,void*,size_t);
     Tree tree;
+    MovingIndex index;
+    unsigned auxiliary=0;
+    bool checkAuxiliary=false;
     Read read=nullptr;
     uint32_t descriptor=0,world=0,begin=0,bits=0,bitCount=0;
     size_t split=0;
@@ -103,7 +107,7 @@ struct SceneVisibility {
         tree.capacity=(range[2]-begin)/sizeof(Tree::Pair);
         if (!tree.fixed(*this,root)) return false;
         split=tree.visible.size();
-        return true;
+        return index.plan(read,world);
     }
     bool updated(uint32_t scene,float scale) {
         uint32_t root;
@@ -133,9 +137,10 @@ struct SceneVisibility {
         return true;
     }
     void report() const {
-        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u cameras=%u matrices=%u frusta=%u scales=%u drawChecks=%u drawDiffs=%u packetChecks=%u\n",
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u cameras=%u matrices=%u frusta=%u scales=%u drawChecks=%u drawDiffs=%u packetChecks=%u auxiliary=%u indexPlans=%u indexWrites=%u indexChecks=%u dirtyViews=%u refitted=%llu vacant=%llu spheres=%llu\n",
             views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,checked,formats,
-            cameras,matrices,frusta,scales,drawChecks,drawDiffs,packetChecks);
+            cameras,matrices,frusta,scales,drawChecks,drawDiffs,packetChecks,
+            auxiliary,index.planned,index.published,index.compared,index.dirtyViews,index.refitted,index.empty,index.spheres);
     }
 };
 }

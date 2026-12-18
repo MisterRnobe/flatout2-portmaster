@@ -10,17 +10,19 @@ class ProducerAuditTest(unittest.TestCase):
     def test_visibility_coverage(self):
         from scene_producer_audit import check_visibility
         base = ('[FO2 VISIBILITY] views=120 invalid=0 mismatches=0 static=10 moving=2 visited=30 masked=0 '
+                'auxiliary=60 indexPlans=180 dirtyViews=85 refitted=98 vacant=4 spheres=133 '
                 'dispatched=12 flagged=3 queries=2 hits=1 formats=3 cameras=120 drawDiffs=0 ')
         row = (base + 'native=0 compared=120 completed=0 checked=2 matrices=120 frusta=120 scales=120 '
-               'drawChecks=120 packetChecks=310')
+               'drawChecks=120 packetChecks=310 indexWrites=0 indexChecks=180')
         samples = [dict(views=120, nodes=10, surfaces=2)]
         self.assertTrue(check_visibility(row, samples, False))
         self.assertFalse(check_visibility(row, samples, True))
         native = (base + 'native=120 compared=0 completed=120 checked=2 matrices=0 frusta=0 scales=0 '
-                  'drawChecks=0 packetChecks=0')
+                  'drawChecks=0 packetChecks=0 indexWrites=180 indexChecks=0')
         self.assertFalse(check_visibility(native, samples, True))
         self.assertTrue(check_visibility(native.replace('checked=2', 'checked=0'), samples, True))
-        for bad in ('', row.replace('frusta=120', 'frusta=119'), row.replace('drawDiffs=0', 'drawDiffs=1'),
+        for bad in ('', row.replace('indexChecks=180', 'indexChecks=119'), row.replace('spheres=133', 'spheres=97'),
+                    row.replace('frusta=120', 'frusta=119'), row.replace('drawDiffs=0', 'drawDiffs=1'),
                     row.replace('packetChecks=310', 'packetChecks=0'), row.replace('checked=2', 'checked=1'), row.replace('hits=1', 'hits=3'),
                     row.replace('dispatched=12', 'dispatched=11'), row.replace('mismatches=0', 'mismatches=1'), row.replace('compared=120', 'compared=119')):
             self.assertFalse(check_visibility(bad, samples, False))

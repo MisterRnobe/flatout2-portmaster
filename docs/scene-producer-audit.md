@@ -681,3 +681,38 @@ Both garage runs passed. Impact reproduced [R7](renderer-defects.md#r7--impact-p
 in the parallel native run. Both projection programs emitted all 7,607
 and 7,661 inputs respectively. An isolated 960-view repeat passed the
 unchanged checks.
+
+## Stage 18.12.2 — moving index bounds
+
+The [moving index adapter](../runtime/guest/moving_index.h) reads the
+dirty bitset and leaf lists maintained by gameplay. For each marked,
+occupied leaf, [ViewTraversal::refit](../runtime/scene/view_traversal.h)
+unions the objects' bounding spheres and calculates the center and half
+extents. The first upper Z bound retains extra precision until replaced
+or subtracted, matching 0059E240. Empty leaves retain their old bounds.
+Object transforms, sphere membership and list links remain game-owned.
+
+In `--native-queues`, the adapter validates the write ranges before
+updating shared bounds, clearing the bitset and finally clearing the
+dirty flag. Other cameras then see the same updated tree. An auxiliary
+race pass may reach 0058B849 before the primary view, so that site also
+uses the adapter without replacing its camera or traversal.
+
+In `--primary-queues`, the adapter stages a prediction without writing
+to the index. After 0059E240 it compares every marked 32-byte cell,
+including links and empty leaves, and checks the cleared mask and flag.
+The index counters include clean visits. `dirtyViews` counts visits with
+the dirty flag set, `refitted` counts occupied leaves and `vacant` counts
+empty leaves. Both modes require one update check per primary view plus
+one per auxiliary visit.
+
+Across Rocket, Stunt, Impact and Derby on macOS, the comparison run
+checked 4,080 primary and 2,187 auxiliary visits. Of these, 3,211 had
+pending updates. All 12,786 occupied and 1,376 empty marked leaves matched
+byte for byte. The independent native run handled 7,200 visits, including
+3,212 with pending updates, and passed all four races and the garage.
+The parallel control run reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+in Impact. The two projection programs received and emitted 7,599 and
+7,633 records in 960 views.
+An isolated 960-view repeat passed the unchanged projection threshold
+and matched all 1,920 index visits.

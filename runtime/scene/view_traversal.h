@@ -23,6 +23,37 @@ struct ViewTraversal {
     size_t capacity=0;
     uint32_t nodes=0,objects=0,masked=0;
 
+    // Match the index builder's storage precision. Only the initial upper
+    // Z bound remains in a double register until replaced or subtracted.
+    template<class Read>
+    static bool refit(Read read,uint32_t first,Box& box,unsigned& visited) {
+        float low[3]{};
+        double high[3]{};
+        if (!first) return false;
+        bool initial=true;
+        for (uint32_t ref=first;ref;) {
+            Sphere s;
+            if (++visited>65536 || !read(ref,&s,sizeof s) ||
+                !std::isfinite(s.radius) || s.radius<0) return false;
+            for (unsigned k=0;k<3;++k) {
+                if (!std::isfinite(s.center[k])) return false;
+                double minValue=double(s.center[k])-s.radius;
+                double maxValue=double(s.center[k])+s.radius;
+                if (initial || minValue<low[k]) low[k]=float(minValue);
+                if (initial || maxValue>high[k])
+                    high[k]=(initial && k==2) ? maxValue : double(float(maxValue));
+            }
+            initial=false;
+            ref=s.next;
+        }
+        for (unsigned k=0;k<3;++k) {
+            box.extent[k]=float(high[k]-low[k])*.5f;
+            box.center[k]=low[k]+box.extent[k];
+            if (!std::isfinite(box.center[k]) || !std::isfinite(box.extent[k])) return false;
+        }
+        return true;
+    }
+
     double distance(unsigned i,const float* c) const {
         auto& p=planes[i];
         return ((double(p[2])*c[2]+double(p[1])*c[1])+double(p[0])*c[0])+p[3];
