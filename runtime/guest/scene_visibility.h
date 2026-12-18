@@ -17,6 +17,25 @@ struct SceneVisibility {
     unsigned views=0,native=0,compared=0,invalid=0,mismatches=0;
     unsigned long long fixedCount=0,movingCount=0,visited=0,masked=0;
 
+    size_t cursor=0;
+    uint32_t pending=0,completed=0;
+    unsigned long long dispatched=0,flagged=0,queries=0;
+    struct Flags { uint32_t source=0,value=0; bool dirty=false; };
+    // 004CA210 selects a per-node or per-instance flag source. A missing
+    // source leaves the destination untouched, including its low bits.
+    bool flags(uint32_t node,Flags& out) const {
+        uint32_t kind;
+        if (!node || node>UINT32_MAX-0x113 || !read(node+4,&kind,4)) return false;
+        if (kind!=1 && kind!=6) return true;
+        if (!read(node+(kind==1 ? 0x110 : 0x18),&out.source,4)) return false;
+        if (!out.source) return true;
+        uint8_t bytes[3];
+        if (!read(out.source,bytes,3)) return false;
+        out.dirty=bytes[0]!=0;
+        out.value=1u | uint32_t(bytes[1])<<16 | uint32_t(bytes[2])<<24;
+        return true;
+    }
+
     bool branch(uint32_t a,Tree::Branch& b) { return read(a,&b,sizeof b); }
     bool cell(uint32_t a,Tree::Cell& c) { return read(a,&c,sizeof c); }
     bool sphere(uint32_t a,Tree::Sphere& s) { return read(a,&s,sizeof s); }
@@ -77,8 +96,8 @@ struct SceneVisibility {
         return true;
     }
     void report() const {
-        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu\n",
-            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked);
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u\n",
+            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed);
     }
 };
 }

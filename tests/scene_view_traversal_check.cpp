@@ -35,6 +35,20 @@ int main() {
     put(964,Tree::Surface{{{-2,0,0},{1,0,0}},63,42});
     put(996,Tree::Surface{{{2,0,0},{1,0,0}},63,43});
     assert(v.start(readGuest,world,descriptor,false));
+    using Flags=fo2guest::SceneVisibility::Flags;
+    Flags flags;
+    put(2004,1u);
+    put(2000+0x110,2400u);
+    put(2400,0x0080ff01u);
+    assert(v.flags(2000,flags) && flags.dirty && flags.value==0x80ff0001u);
+    put(2004,6u);
+    put(2000+0x18,2410u);
+    put(2410,0x00123400u);
+    assert(v.flags(2000,flags) && !flags.dirty && flags.value==0x12340001u);
+    put(2000+0x18,4095u);
+    assert(!v.flags(2000,flags));
+    put(2000+0x18,0u);
+    assert(v.flags(2000,flags) && !flags.source);
     assert(v.split==2 && v.tree.masked==1);
     // Refresh the dynamic index between the two traversals.
     put(world+0x28,1100u);

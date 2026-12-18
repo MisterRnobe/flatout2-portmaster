@@ -1,5 +1,6 @@
 #pragma once
 #include "scene_records.h"
+#include "../scene/view_traversal.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -16,7 +17,7 @@ struct Selection {std::vector<Node> nodes;uint32_t cars=0,visited=0,visible=0,hi
 // hierarchy. Read-only discovery; the caller submits through the guest's own
 // mesh method only after all ordinary mesh queues have been populated.
 template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader read,uint32_t buckets=0,std::unordered_map<uint32_t,uint8_t>* owners=nullptr,
-    const fo2guest::SceneRecords* pending=nullptr){
+    const fo2guest::SceneRecords* pending=nullptr,const std::vector<fo2scene::ViewTraversal::Pair>* primary=nullptr){
   auto u32=[&](uint32_t base,uint32_t offset=0){uint32_t v=0;if(base>UINT32_MAX-offset||!read(base+offset,&v,4))throw std::runtime_error("Offcamera pointer bounds");return v;};
   auto matrix=[&](uint32_t base,uint32_t offset){std::array<float,16> m{};if(base>UINT32_MAX-offset||base+offset>UINT32_MAX-64||!read(base+offset,m.data(),64))throw std::runtime_error("Offcamera matrix bounds");
     for(float v:m)if(!std::isfinite(v)||std::abs(v)>1e6f)throw std::runtime_error("Offcamera invalid matrix");
@@ -24,10 +25,14 @@ template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader 
   Selection result;if(u32(context,0x1bc)!=1) return result; // Split views need separate provenance.
   if(u32(0x67ae30,4)!=0x54cd20)throw std::runtime_error("Offcamera mesh ABI mismatch");
   auto cam=matrix(camera,0x80);
-  uint32_t begin=u32(context,0x1ac),end=u32(context,0x1a8);
-  if(!begin||end<begin||(end-begin)%8||(end-begin)/8>16384)throw std::runtime_error("Offcamera visible list bounds");
   std::unordered_set<uint32_t> visible;
-  for(uint32_t p=begin;p<end;p+=8)visible.insert(u32(p));
+  if(primary){
+    for(auto entry:*primary)visible.insert(entry.object);
+  }else{
+    uint32_t begin=u32(context,0x1ac),end=u32(context,0x1a8);
+    if(!begin||end<begin||(end-begin)%8||(end-begin)/8>16384)throw std::runtime_error("Offcamera visible list bounds");
+    for(uint32_t p=begin;p<end;p+=8)visible.insert(u32(p));
+  }
   std::unordered_set<uint32_t> queuedWorlds;
   if(pending){
     size_t entries=0;
@@ -47,7 +52,7 @@ template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader 
   // The game switches to just the last active player in certain presentations.
   // Defer those and menu/garage lists rather than inventing a population.
   if(u32(race,0x208a0))return result;
-  begin=u32(race,0x14);end=u32(race,0x18);
+  uint32_t begin=u32(race,0x14),end=u32(race,0x18);
   if(!begin||end<begin||(end-begin)%4||(end-begin)/4>32)throw std::runtime_error("Offcamera player list bounds");
   std::unordered_set<uint32_t> visited;
   struct Pending {uint32_t node,car,depth;bool inheritedHidden,sibling,inheritedVisible;};

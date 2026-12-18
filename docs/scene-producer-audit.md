@@ -590,3 +590,34 @@ Timing differs between runs. Both garage checks passed. Impact reproduced
 native run. Its two programs received and emitted 7,609 and 7,642 records
 in 960 views. An isolated repeat passed all checks across 1,080 views
 with the same thresholds.
+
+## Stage 18.12 — direct primary visibility dispatch
+
+In `--native-queues` mode the main camera keeps the ordered object and
+clip mask pairs in [ViewTraversal](../runtime/scene/view_traversal.h).
+The guest list stays empty. The adapter updates the high-water count at
+context+0x1B8 and bypasses 004CA1F3 through 004CA279. The original buffer
+is still allocated for secondary views, which build their own lists.
+
+[Dispatch](../runtime/guest/scene_capture.inc) processes each entry in
+order, including repeated objects. Kinds 1 and 6 use different flag source
+offsets. A dirty source with a query available suspends the host loop for
+0058A870 on the original stack. The loop resumes on the same entry, packs
+the updated bytes into the object flags, then captures the node. Unknown
+object types stop this opt-in path. Projectors still use the separate
+004CA359 hook. Off-camera shadow selection receives the same native list
+even when it is empty.
+
+The control run uses `--primary-queues` and checks each original dispatch
+at 004CA258 for object, clip mask and any packed flag write. Both modes
+require the number of dispatched entries to equal static plus moving
+visibility. Native mode also checks the sum of all four object categories
+and one completed dispatch loop per primary view.
+
+The macOS native run processed 3,799,761 entries in 4,080 primary views,
+wrote 1,857,337 flag words and requested 40,633 spatial queries. It
+produced 4,789,123 queue records with zero declined bindings.
+Rocket, Stunt, Impact, Derby and the separate garage passed. The parallel
+control run matched 3,382,930 entries and 1,622,316 flag words in 4,200
+views. Rocket missed the reset group and fade checks in that control run.
+An isolated 1,200-view repeat passed both checks unchanged.

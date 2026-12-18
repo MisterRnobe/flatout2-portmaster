@@ -35,7 +35,8 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
         std::unordered_map<uint32_t,uint8_t>* owners=nullptr,
         fo2scene::Streams* streams=nullptr,const void* (*borrow)(uint32_t,size_t)=nullptr,
         fo2scene::ShadowChecks* checks=nullptr,fo2scene::GatherStats* measurements=nullptr,
-        const SceneRecords* pending=nullptr) {
+        const SceneRecords* pending=nullptr,
+        const std::vector<fo2scene::ViewTraversal::Pair>* primary=nullptr) {
     fo2scene::GatherStats scratch;
     auto& stats=measurements ? *measurements : scratch;
     if (!light.valid || (!pending && (!queues || queues>UINT32_MAX-319))) return {};
@@ -102,7 +103,7 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
     if (context && cameraAddress && cameraAddress<=UINT32_MAX-0x11f &&
         read(cameraAddress+0x11c,&scale,4) && std::isfinite(scale) && scale>=0) {
         try {
-            auto selection=fo2offcamera::select(context,cameraAddress,read,queues,owners,pending);
+            auto selection=fo2offcamera::select(context,cameraAddress,read,queues,owners,pending,primary);
             for (auto node:selection.nodes) {
                 fo2scene::Matrix world;
                 if (!transform(read,node.world,world)) continue;

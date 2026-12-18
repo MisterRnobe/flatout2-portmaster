@@ -42,7 +42,16 @@ class SpriteHooks(unittest.TestCase):
     RECOMP_FLAGS_IN();"""
         result = primary_writers(original)
         self.assertEqual(primary_writers(result), result)
-        self.assertEqual(result.count('esp += 12;'), 2)
+        self.assertEqual(result.count('esp += 12;'), 1)
+        from refresh_guest_hooks import primary_dispatch
+        sites = '''    edi = MEM32(ecx + 0x1AC); /* 0x004CA1F3: mov edi, dword ptr [ecx + 0x1ac] */
+    ecx = MEM32(esp + 0x38); /* 0x004CA258: mov ecx, dword ptr [esp + 0x38] */'''
+        hooked = primary_dispatch(sites)
+        self.assertEqual(primary_dispatch(hooked), hooked)
+        self.assertIn('goto L_004CA27B', hooked)
+        self.assertIn('RECOMP_CALL(sub_0058A870)', hooked)
+        with self.assertRaises(ValueError):
+            primary_dispatch(sites + sites)
         self.assertEqual(result.count('RECOMP_ICALL_LW'), 2)
         with self.assertRaises(ValueError):
             primary_writers(original.replace('004CA26A', '004CA26B'))

@@ -61,12 +61,10 @@ int fo2_visibility_moving(uint32_t world,uint32_t scale) {
     if (!v.active) return 0;
     if (!v.updated(world,scale)) return invalidVisibility();
     if (!v.owned) return 0;
-    // Publish only the complete list. The flag callbacks still consume this ABI.
-    uint32_t bytes=uint32_t(v.tree.visible.size()*sizeof(fo2scene::ViewTraversal::Pair));
-    if (!memory->writable(v.descriptor,4) || (bytes && !memory->writable(v.begin,bytes)))
-        return invalidVisibility();
-    if (bytes) std::memcpy(ptr(v.begin,bytes),v.tree.visible.data(),bytes);
-    write32(v.descriptor,v.begin+bytes);
+    // 004C9D91 tracks the maximum list length. Keep the statistic even
+    // though the primary guest span now stays empty.
+    auto peak=v.descriptor+16;
+    if (v.tree.visible.size()>read32(peak)) write32(peak,uint32_t(v.tree.visible.size()));
     v.published=true;
     ++v.native;
     return 1;
@@ -77,14 +75,38 @@ void fo2_visibility_finish() {
     v.active=false;
     if (!v.owned && !v.compare()) invalidVisibility();
 }
-int fo2_skip_writer(uint32_t type,uint32_t node,uint32_t camera,uint32_t queues,uint32_t projection) {
+int fo2_dispatch_begin(uint32_t context,uint32_t camera,uint32_t queues) {
+    auto& v=visibility;
+    if (!nodeMirror.queues || v.descriptor!=context+0x1a8 || camera!=nodeMirror.camera ||
+        queues!=nodeMirror.queues) return 0;
+    v.cursor=0;
+    v.pending=0;
+    if (!trackAudit.primary.owned) return 0;
+    if (!v.published || v.active || read32(v.descriptor)!=v.begin ||
+        !readSceneGuest(camera+0x11c,&nodeMirror.view.scale,4) || !std::isfinite(nodeMirror.view.scale))
+        throw GuestStop("Invalid native visibility handoff");
+    return 1;
+}
+uint32_t fo2_dispatch_next(uint32_t query) {
+    auto& v=visibility;
     auto& p=trackAudit.primary;
-    if (!p.owned || !queues || queues!=nodeMirror.queues || camera!=nodeMirror.camera) return 0;
-    unsigned index;
-    if (projection) {
-        if (type!=0x673ba4) return 0;
-        index=4;
-    } else {
+    while (v.cursor<v.tree.visible.size()) {
+        auto node=v.tree.visible[v.cursor].object;
+        fo2guest::SceneVisibility::Flags flags;
+        if (!v.flags(node,flags)) throw GuestStop("Invalid object flag source");
+        if (v.pending && flags.source!=v.pending) throw GuestStop("Changed object flag source");
+        if (!v.pending && query && flags.dirty) {
+            ++v.queries;
+            return v.pending=flags.source;
+        }
+        v.pending=0;
+        if (flags.source) {
+            if (!memory->writable(node+12,4)) throw GuestStop("Invalid object flag destination");
+            write32(node+12,flags.value);
+            ++v.flagged;
+        }
+        auto type=read32(node);
+        unsigned index;
         switch (type) {
         case 0x67ae30: {
             auto errors=nodeMirror.stats.invalid;
@@ -96,10 +118,38 @@ int fo2_skip_writer(uint32_t type,uint32_t node,uint32_t camera,uint32_t queues,
         case 0x67d558: index=1; break;
         case 0x67d550: index=2; break;
         case 0x67b190: index=3; break;
-        default: return 0;
+        default: throw GuestStop("Unsupported native visible object");
         }
+        nodeMirror.visit(node,type);
+        ++p.bypassed[index];
+        ++v.cursor;
+        ++v.dispatched;
     }
-    ++p.bypassed[index];
+    nodeMirror.visibleContext=v.descriptor-0x1a8;
+    ++v.completed;
+    return 0;
+}
+void fo2_verify_dispatch(uint32_t node,uint32_t mask) {
+    auto& v=visibility;
+    if (!nodeMirror.queues || !v.descriptor || v.owned || !v.read) return;
+    fo2guest::SceneVisibility::Flags flags;
+    if (v.cursor>=v.tree.visible.size() || v.tree.visible[v.cursor].object!=node ||
+        v.tree.visible[v.cursor].mask!=mask || !v.flags(node,flags)) {
+        ++v.mismatches;
+        return;
+    }
+    if (flags.source) {
+        if (read32(node+12)!=flags.value) ++v.mismatches;
+        ++v.flagged;
+    }
+    ++v.cursor;
+    ++v.dispatched;
+}
+int fo2_skip_writer(uint32_t type,uint32_t,uint32_t camera,uint32_t queues,uint32_t projection) {
+    auto& p=trackAudit.primary;
+    if (!p.owned || !queues || queues!=nodeMirror.queues || camera!=nodeMirror.camera ||
+        !projection || type!=0x673ba4) return 0;
+    ++p.bypassed[4];
     return 1;
 }
 uint32_t fo2_tree_limit(uint32_t descriptor,uint32_t end) {
@@ -200,7 +250,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
     if (fo2_mirror_nodes && (va==0x004C9DC0u || va==0x004C9B80u)) {
         auto& p=trackAudit.primary;
         if (p.owned) {
-            if (!visibility.published || visibility.active) throw GuestStop("Incomplete native visibility");
+            if (!visibility.published || visibility.active || !nodeMirror.visibleContext) throw GuestStop("Incomplete native visibility");
             if (!p.ready || p.treeInput.records) throw GuestStop("Incomplete native primary view");
             for (auto& bucket:p.records) if (!bucket.empty()) throw GuestStop("Undrained native queue");
         }
@@ -665,7 +715,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                             c.shadow=fo2guest::shadowView(read,c.queues,packet.camera,packet.lighting,
                                                            outside?c.context:0,c.camera,outside?&c.track:nullptr,&c.owners,
                                                            &c.streams,viewSceneGuest,early ? &c.shadowChecks : nullptr,&c.gather,
-                                                           pendingRecords);
+                                                           pendingRecords,trackAudit.primary.owned ? &visibility.tree.visible : nullptr);
                             if (pendingRecords) ++trackAudit.primary.shadowViews;
                             if (fo2render::geometryMetrics()) {
                                 c.gatherNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(

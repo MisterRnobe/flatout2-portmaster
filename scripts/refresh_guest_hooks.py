@@ -1307,7 +1307,46 @@ def primary_writers(source):
         source = source.replace(replacement, original)
         if source.count(original) != 1:
             raise ValueError(f'Unexpected primary writer dispatch at {pc}')
-        source = source.replace(original, replacement)
+        # Strip the previous per-object bypass on incremental builds.
+        if projection == '1':
+            source = source.replace(original, replacement)
+    return source
+
+
+def primary_dispatch(source):
+    begin = '    edi = MEM32(ecx + 0x1AC); /* 0x004CA1F3: mov edi, dword ptr [ecx + 0x1ac] */'
+    flags = '    ecx = MEM32(esp + 0x38); /* 0x004CA258: mov ecx, dword ptr [esp + 0x38] */'
+    # Keep the spatial query on its original guest stack. The host resumes
+    # at the same object only after the callback has updated its flag bytes.
+    for anchor, hook in (
+        (begin, """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_dispatch_begin(uint32_t,uint32_t,uint32_t);
+    extern uint32_t fo2_dispatch_next(uint32_t);
+    if (fo2_mirror_nodes && fo2_dispatch_begin(ecx,MEM32(esp + 0x2C),MEM32(esp + 0x38))) {
+        uint32_t dirty;
+        while ((dirty = fo2_dispatch_next(MEM32(esp + 0x48)))) {
+            eax = MEM32(esp + 0x48);
+            ecx = MEM32(esp + 0x28);
+            PUSH32(esp, eax);
+            PUSH32(esp, ecx);
+            PUSH32(esp, dirty);
+            RECOMP_CALL(sub_0058A870);
+            RECOMP_FLAGS_IN();
+        }
+        goto L_004CA27B;
+    }
+#endif
+"""),
+        (flags, """#ifdef FO2_RT_SCENE_OBSERVER
+    extern void fo2_verify_dispatch(uint32_t,uint32_t);
+    if (fo2_mirror_nodes) fo2_verify_dispatch(esi,MEM32(edi + 4));
+#endif
+"""),
+    ):
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected visible dispatch site {anchor}')
+        if hook + anchor not in source:
+            source = source.replace(anchor, hook + anchor)
     return source
 
 
@@ -1394,7 +1433,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
             updated = discard_device_results(updated)
         updated = descriptor_calls(updated)
         if path.name == 'recomp_0010.c':
-            updated = primary_writers(direct_stunt_registers(updated))
+            updated = primary_dispatch(primary_writers(direct_stunt_registers(updated)))
         if path.name == "d3dx_recomp_0020.c":
             updated = remove_legacy_effect_hooks(updated)
         if path.name in ('recomp_0023.c', 'recomp_0024.c'):

@@ -61,6 +61,17 @@ static void shadowCheck(){
 }
 int main(){
   {
+    Fixture f;
+    auto reference=f.select();
+    f.put(f.context+0x1ac,0);
+    std::vector<fo2scene::ViewTraversal::Pair> primary{{0x61000,63}};
+    auto native=fo2offcamera::select(f.context,f.camera,[&](uint32_t a,void* out,size_t n){
+      assert(a!=f.context+0x1ac && a!=f.context+0x1a8);
+      return f.read(a,out,n);
+    },0,nullptr,nullptr,&primary);
+    assert(native.visible==reference.visible && native.nodes.size()==reference.nodes.size());
+  }
+  {
     Fixture ownersFixture;
     ownersFixture.part();
     ownersFixture.put(0x10018,0x11008);

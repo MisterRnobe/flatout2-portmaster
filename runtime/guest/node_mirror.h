@@ -46,6 +46,12 @@ struct NodeMirror {
         handles.clear();
         addresses.clear();
     }
+    void visit(uint32_t node,uint32_t type) {
+        traversal.push_back({node,type});
+        if (type==0x67d550) instanceNodes.push_back(node);
+        if (type==0x67b190) treeNodes.push_back(node);
+    }
+
     // 004CA1F3 traverses the same list for all primary view producers.
     // Keep addresses inside this adapter and preserve repeated entries.
     template<class Read>
@@ -63,9 +69,7 @@ struct NodeMirror {
         for (auto p=range[1];p<range[0];p+=8) {
             uint32_t node,type;
             if (!read(p,&node,4) || !node || !read(node,&type,4)) return false;
-            traversal.push_back({node,type});
-            if (type==0x67d550) instanceNodes.push_back(node);
-            if (type==0x67b190) treeNodes.push_back(node);
+            visit(node,type);
         }
         view.scale=scale;
         visibleContext=context;
