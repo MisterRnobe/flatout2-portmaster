@@ -81,3 +81,14 @@ class CapabilitiesTest(unittest.TestCase):
         for log in ('', disabled, line.replace('allow_astc=1', 'allow_astc=0'), line.replace('bc123=1', 'bc123=0')):
             self.assertEqual(check_gpu(log, False), (False, False))
         self.assertEqual(check_gpu(line, True), (False, False))
+
+    def test_rt_audit_requires_real_trace_and_cpu_pixels(self):
+        from check_native_races import rt_frames
+        gpu = '[FO2 GPU] bc123=1 astc4x4=1 rt_api=1 unified=1 max_buffer=4096 use_bc=0 allow_astc=0'
+        self.assertEqual(check_gpu(gpu, False, rt=True), (True, False))
+        for flag in ('rt_api=1', 'use_bc=0', 'allow_astc=0'):
+            self.assertFalse(check_gpu(gpu.replace(flag, flag[:-1] + str(1-int(flag[-1]))), False, rt=True)[0])
+        trace = '[FO2 RT WATER] frame=690 same-frame, triangles=77, 240x135 rays: secondary=8 hit=4 offscreen=3'
+        self.assertEqual(rt_frames(trace), [690])
+        for token in ('hit=4', 'triangles=77', 'secondary=8'):
+            self.assertEqual(rt_frames(trace.replace(token, token.split('=')[0] + '=0')), [])

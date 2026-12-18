@@ -14,6 +14,7 @@ RANGE = re.compile(r'\[FO2 RANGE\] scope=(\d+) program=(\d+) accepted=([01]) cou
 WINDOW = re.compile(r'\[FO2 LOOP WINDOW\] id=(\d+) frames=(\d+) calls=(\d+) ranges=(\d+)')
 
 
+DEPENDENCIES = re.compile(r'\[FO2 DEPENDENCIES\] window=(\d+) detail=(\d+) billboard=(\d+) treeWords=(\d+) methods=(\d+) rtNodes=(\d+)')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
@@ -38,9 +39,19 @@ def summarize(text, resolve=None):
     loops, ranges = Counter(), Counter()
     pending, draws = Counter(), Counter()
     frames = windows = 0
+    dependencies = Counter()
+    pending_dependencies = None
+    measured = '[FO2 DEPENDENCIES]' in text
     callers, chains = Counter(), Counter()
     routes, pending_routes = Counter(), Counter()
     for line in text.splitlines():
+        if '[FO2 DEPENDENCIES]' in line:
+            row = DEPENDENCIES.search(line)
+            if not row or pending_dependencies is not None or int(row[1]) != windows + 1:
+                raise ValueError('Malformed or duplicate dependency window')
+            pending_dependencies = dict(zip(('detail', 'billboard', 'treeWords', 'methods', 'rtNodes'),
+                                            map(int, row.groups()[1:])))
+            continue
         if '[FO2 GROUP ROUTE]' in line:
             row = ROUTE.search(line)
             if not row:
@@ -74,6 +85,11 @@ def summarize(text, resolve=None):
                 raise ValueError(f'Incomplete scene loop window {index}')
             if chains and sum(chains.values()) != sum(n for (scope, _, _), n in draws.items() if scope == 21):
                 raise ValueError('Caller count mismatch')
+            if measured:
+                if pending_dependencies is None:
+                    raise ValueError(f'Missing dependency counters for window {index}')
+                dependencies.update(pending_dependencies)
+                pending_dependencies = None
             routes.update(pending_routes)
             pending_routes.clear()
             callers.update(chains)
@@ -104,7 +120,7 @@ def summarize(text, resolve=None):
             programs[program] += count
             scopes[scope] += count
             by_scope.setdefault(scope, Counter())[program] += count
-    return dict(projections=projections, group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
+    return dict(dependencies=dict(dependencies) if measured else None, projections=projections, group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)

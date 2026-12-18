@@ -23,13 +23,23 @@ CASES = {
 }
 
 
-def check_gpu(text, disable_bc):
-    rows = re.findall(r'\[FO2 GPU\] bc123=([01]) astc4x4=([01]) rt_api=[01] unified=[01] '
+def check_gpu(text, disable_bc, rt=False):
+    rows = re.findall(r'\[FO2 GPU\] bc123=([01]) astc4x4=([01]) rt_api=([01]) unified=[01] '
                       r'max_buffer=([1-9]\d*) use_bc=([01]) allow_astc=([01])', text)
-    # These scenarios use standard reflections, so no CPU material inspection.
-    valid = bool(rows) and all(int(use) == (int(bc) and not disable_bc) and astc == allow
-                               for bc, astc, _, use, allow in rows)
-    return valid, valid and rows[-1][3] == '1'
+    # RT inspects materials on the CPU and requires uncompressed textures.
+    valid = bool(rows) and all((not rt or api == '1') and
+                               int(use) == (int(bc) and not disable_bc and not rt) and
+                               int(allow) == (int(astc) and not rt)
+                               for bc, astc, api, _, use, allow in rows)
+    return valid, valid and rows[-1][4] == '1'
+
+
+def rt_frames(text):
+    # The developer player has no production STRICT windows. Require a
+    # completed same-frame trace with geometry, secondary rays and hits.
+    return [int(frame) for frame in re.findall(
+        r'\[FO2 RT WATER\] frame=(\d+) same-frame, triangles=[1-9]\d*, [1-9]\d*x[1-9]\d* rays: '
+        r'secondary=[1-9]\d* hit=[1-9]\d* ', text)]
 
 
 def check_submissions(text):
@@ -220,7 +230,7 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
-def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, buffers=None,
+def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, audit_rt=False, buffers=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
@@ -305,7 +315,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env['FO2_CONTENT_PACK'] = str(content_pack.resolve())
         if disable_bc:
             env['FO2_DISABLE_BC'] = '1'
-        if audit_loops:
+        if audit_rt:
+            env.update(FO2_NATIVE_SCENE='1', FO2_SCENE_HDR='1', FO2_REFLECTION_MODE='rt', FO2_RT_WATER='1', FO2_RT_CAR_SCENE='1',
+                       FO2_DEBUG_VIEW='ssr', FO2_WATER_LEGACY_CUBE='0', FO2_SSR_MATERIALS='1')
+            env.pop('FO2_VERIFY_MATERIALS', None)
+        if audit_loops or audit_rt:
             env['FO2_AUDIT_LOOPS'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
@@ -366,7 +380,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
     text = log.read_text(errors='replace')
     windows = re.findall(r'\[FO2 STRICT\] frame=(\d+) frames=120 dropped=(\d+)', text)
     reports = text.count('[FO2 STRICT DROP]')
-    gpu_valid, bc_enabled = check_gpu(text, disable_bc)
+    gpu_valid, bc_enabled = check_gpu(text, disable_bc, audit_rt)
     checks = {
         'GPU texture policy': gpu_valid,
         'silent audio': 'SDL audio driver: dummy' in text and 'SDL2 stereo float audio started:' in text,
@@ -389,7 +403,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                               for key in ('wall', 'game', 'render', 'gpu', 'pace', 'drawable', 'slot'))
             print(f"{name}: {report['samples']}/{report['eligible']} frames {report['fps']:.1f} FPS "
                   f"median/p95 ms {fields}", flush=True)
-    if name != 'garage':
+    if audit_rt:
+        checks['RT race rendering'] = completed and any(f >= result['frame'] + 120 for f in rt_frames(text))
+    elif name != 'garage':
         checks['race rendering'] = completed and any(int(frame) >= result['frame'] + 120 for frame, _ in windows)
     if pause:
         checks['pause menu'] = '[FO2 PAUSE] open frame=' in text and '[FO2 PAUSE] resumed frame=' in text
@@ -515,6 +531,14 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
+    if audit_rt and completed:
+        from scene_loop_audit import summarize
+        loops = summarize(text)
+        checks['RT population'] = ('[FO2 RT POPULATION] frame=' in text and
+                                   'Further collection disabled' not in text)
+        checks['RT node calls'] = bool(loops['dependencies'] and loops['dependencies']['rtNodes'])
+        print(f"{name}: RT frames={loops['frames']} guest entries={sum(loops['guest'].values())} "
+              f"dependencies={loops['dependencies']}", flush=True)
     if audit_loops:
         from scene_producer_audit import check_producer, check_visibility, producer_samples
         samples = producer_samples(text)
@@ -524,6 +548,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             print(f'{name}: native producer {samples[-1]}', flush=True)
         from scene_loop_audit import check_projections, native_storage, summarize as summarize_loops, two_pass_ranges
         loops = summarize_loops(text)
+        dependencies = loops['dependencies']
+        checks['native material and car methods'] = bool(dependencies and not dependencies['methods']
+                                                         and not dependencies['rtNodes'])
+        print(f'{name}: dependencies={dependencies}', flush=True)
         two_pass = loops['loops'].get('two_pass', {})
         programs = two_pass_ranges(loops)
         print(f"{name}: two-pass groups={two_pass.get('queued', 0)} "
@@ -779,7 +807,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['pass inventory'] = check_phase(phase, pass_inventory, name == 'garage')
         print(f"{name}: {phase['frames']} traced frames, {len(phase['passes'])} pass types", flush=True)
     failed = [label for label, ok in checks.items() if not ok]
-    print(f'{name}: windows={len(windows)} rejection reports={reports} failed={failed}', flush=True)
+    window_count = len(rt_frames(text)) if audit_rt else len(windows)
+    unit = 'RT trace samples' if audit_rt else 'windows'
+    print(f'{name}: {unit}={window_count} rejection reports={reports} failed={failed}', flush=True)
     return not failed
 
 
@@ -793,6 +823,7 @@ def main():
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
     parser.add_argument('--case', choices=(*CASES, 'garage'), action='append')
+    parser.add_argument('--audit-rt', action='store_true', help='Measure the separate RT water and car path in Derby or Impact')
     parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
                         help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
@@ -820,6 +851,9 @@ def main():
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
+    if args.audit_rt and (not args.case or set(args.case) - {'derby', 'impact'} or args.audit_loops
+                          or args.audit_graphics or args.pass_inventory or args.verify_content):
+        parser.error('--audit-rt requires a separate --case derby or --case impact run')
     if args.jobs < 1 or (args.jobs > 1 and args.profile):
         parser.error('--jobs must be positive and profiling requires --jobs 1')
     if args.pass_inventory == 'matrix' and args.case:
@@ -854,7 +888,9 @@ def main():
         parser.error('Garage is a frontend-only check. Run race-only checks separately.')
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
-    player = ROOT / 'work/production/fo2'
+    player = ROOT / ('work/metal/fo2-metal' if args.audit_rt else 'work/production/fo2')
+    if args.audit_rt and not player.is_file():
+        parser.error('Build the developer player with scripts/build_macos.py before --audit-rt')
     if args.audit_graphics:
         from check_renderer_dependencies import check_player
         check_player(player)
@@ -868,7 +904,7 @@ def main():
         mode, case = job
         folder = output / mode if matrix else output
         folder.mkdir(exist_ok=True)
-        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops,
+        return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops, audit_rt=args.audit_rt,
                         pass_inventory=mode, post_heap_baseline=args.post_heap_baseline,
                         frame_heap_baseline=args.frame_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,

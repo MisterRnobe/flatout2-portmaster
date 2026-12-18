@@ -1,3 +1,4 @@
+#include "scene_loop_audit.h"
 // Included after callGuest/State are defined. No guest memory patch or stale
 // mesh replay: new nodes enter the original batch builder with their current
 // transforms, model selection, deformed buffers and material constants.
@@ -42,6 +43,7 @@ extern "C" void fo2_rt_scene_enter(uint32_t va){
     try{
         auto selection=fo2offcamera::select(f.context,f.camera,read,f.buckets);
         for(auto node:selection.nodes){f.provenance.add(node.world,node.partState?2:1);g_ecx=node.address;
+            if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.rtNodes;
             callGuest(0x0054CD20u,{f.camera,0,f.buckets});}
         {
             static thread_local unsigned early=0;

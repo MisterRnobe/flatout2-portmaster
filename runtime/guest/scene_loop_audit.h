@@ -29,6 +29,12 @@ struct SceneLoopAudit {
     unsigned frames=0,window=0;
     bool active=false;
 
+    // Counts for the same complete windows as the loop totals. Calls to
+    // lifted code and word reads from native records are different units.
+    struct Dependencies {
+        unsigned detail=0,billboard=0,treeWords=0,methods=0,rtNodes=0;
+    } dependencies;
+
     void boundary() {
         if (!active) return;
         active=false;
@@ -58,6 +64,10 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u treeWords=%u methods=%u rtNodes=%u\n",
+            window+1,dependencies.detail,dependencies.billboard,dependencies.treeWords,
+            dependencies.methods,dependencies.rtNodes);
+        dependencies={};
         std::fprintf(stderr,"[FO2 LOOP WINDOW] id=%u frames=%u calls=%u ranges=%u\n",++window,frames,calls,draws);
         frames=0;
         loops.clear();

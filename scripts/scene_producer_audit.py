@@ -117,7 +117,10 @@ def race(text):
     if not report['frames'] or not samples or not views or '[FO2 SORT] mode=verify' in text:
         raise ValueError('Expected native race with loop, sort and view diagnostics')
     producers = producer_samples(text)
-    return dict(last_producer=producers[-1] if producers else None,
+    aux = [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', line))
+           for line in text.splitlines() if '[FO2 AUX]' in line]
+    return dict(dependencies=report['dependencies'], last_aux=aux[-1] if aux else None,
+                last_producer=producers[-1] if producers else None,
                 frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
                 ranges=report['ranges'], declined_ranges=report['declined'],
                 outside=report['accepted_scopes'][21],

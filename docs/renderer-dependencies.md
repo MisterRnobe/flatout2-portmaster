@@ -1,5 +1,8 @@
 # Native renderer dependency audit
 
+See [stage 19.1](scene-dependencies.md) for the current scene consumers,
+remaining guest calls and separate RT measurements.
+
 The player can render a race without entering the indirect D3D9 dispatcher.
 The guest still supplies state, material inputs and dynamic resource data.
 Removing the dispatcher alone would leave that work in place.

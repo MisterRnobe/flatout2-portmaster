@@ -10,6 +10,19 @@ from scene_loop_audit import check_projections, native_storage, summarize, two_p
 
 
 class LoopAuditTest(unittest.TestCase):
+    def test_dependency_windows(self):
+        entry = '[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1\n'
+        stats = '[FO2 DEPENDENCIES] window=1 detail=2 billboard=1 treeWords=40 methods=0 rtNodes=7\n'
+        end = '[FO2 LOOP WINDOW] id=1 frames=120 calls=1 ranges=0\n'
+        first = entry + stats + end
+        second = first.replace('window=1', 'window=2').replace('id=1', 'id=2')
+        self.assertIsNone(summarize(entry + end)['dependencies'])
+        self.assertEqual(summarize(first + second + stats.replace('window=1', 'window=3'))['dependencies'],
+                         dict(detail=4, billboard=2, treeWords=80, methods=0, rtNodes=14))
+        for bad in (stats + first, first + first, entry + end + second, first.replace('methods=', 'bad=')):
+            with self.assertRaises(ValueError):
+                summarize(bad)
+
     def test_native_storage(self):
         row = ('[FO2 STORAGE] textures=72 cubes=3 surfaces=23 programs=0 layouts=44 '
                'blocks=0 geometry=6 legacy=0\n')

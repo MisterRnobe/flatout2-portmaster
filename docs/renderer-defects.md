@@ -55,3 +55,15 @@ records. Scope 4 received and emitted 7,609 and 7,642 records by program.
 The sorter lost no inputs. Trace the writes of the 16-bit vertex counts
 at projector+0x58 and +0x8c to determine when empty geometry is expected.
 Keep the existing baseline until that condition is understood.
+
+## R8 — RT water mask in Derby
+
+Observed during [19.1](scene-dependencies.md) with the macOS developer
+player and `scripts/check_native_races.py --audit-rt --case derby`.
+The RT backend reported secondary hits in four samples. The same-frame
+comparisons at 381, 412 and 947 found zero significant changes on pixels
+classified as water. The inspection mask reported zero water pixels, while
+the non-water counts were 2, 31,925 and 5,863. The trace proves execution
+only. Check a camera with confirmed visible water, compare the inspection
+mask with the actual receiver mask and inspect the composite before
+attributing this to a rendering bug. Retest when migrating the RT collector.

@@ -163,12 +163,15 @@ void* fo2_tree_begin(uint32_t descriptor) {
     if (begin==end) return nullptr;
     auto input=trackAudit.primary.bindTree(slot,begin,end);
     if (!input) throw GuestStop("Native tree binding failed");
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
+        ++(slot<=14 ? audit->dependencies.detail : audit->dependencies.billboard);
     return input;
 }
 uint32_t fo2_tree_word(void* input,uint32_t address) {
     uint32_t value;
     if (!static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input)->word(address,value))
         throw GuestStop("Tree record outside native bucket");
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.treeWords;
     return value;
 }
 void fo2_tree_end() { trackAudit.primary.finishTree(); }
@@ -511,6 +514,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                     startedGroup=true;
                     const auto saved=g_ecx;
                     g_ecx=renderer;
+                    if (audit && audit->active) ++audit->dependencies.methods;
                     auto result=callGuest(method,args);
                     g_ecx=saved;
                     return result;
