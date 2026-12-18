@@ -176,16 +176,34 @@ No detached draws appeared in the six samples. The CPU fixture checks
 detached transforms, duplicate exclusion, hidden meshes and reattachment.
 [R8](renderer-defects.md#r8--rt-water-mask-in-derby) remains open.
 
+## 19.5 — indexed primary raster queues
+
+[PrimaryQueueAudit](../runtime/guest/primary_queue_audit.h) validates mesh
+and transform handles once and lends read-only views of the plan to the
+consumers. The plan owns the records and the node mirror owns the handle
+table until the view finishes. The 65,536-draw view limit applies independently
+of guest slot capacities. Sorting stores zero-based indices. Tree passes
+bind by slot before reading any guest list. Ordinary and two-pass material
+groups share a local world key across groups within each sort.
+
+The queue pointer still identifies the view at entry. Mesh, material,
+pose and dynamic buffer reads, material callbacks and depth changes still
+cross the adapter. Auxiliary lists have their own capacity rules. Unowned
+views, including the experimental RT raster path, retain descriptor access.
+
+Four parallel macOS production runs covered 4,200 completed views with
+zero invalid views or declined sorts. Sorted and consumed counts matched
+for Rocket (669,359), Stunt (2,094,720), Derby (436,281) and Impact (239,345).
+Impact reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+with 7,601 and 7,633 inputs and 15,234 outputs. The isolated rerun passed
+with 7,680 inputs per program and 15,360 outputs.
+
+Developer RT checks passed for Derby and Impact, each with 960 lists in
+960 frames and four Metal trace samples.
+
 ## Work remaining in dependency order
 
-1. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
-   still reads a 20-slot descriptor and uses guest addresses for capacity,
-   mesh and transform handles. [The sorter](../runtime/guest/scene_sort.inc)
-   updates guest list cursors, world and depth state. Replace synthetic
-   record addresses with array indices after migrating the remaining
-   consumers. Keep the gameplay pose, dynamic buffer and resource inputs
-   separate from renderer-owned state.
-2. **Before 19.6 — account for other submissions.** Resolve the remaining
+1. **Before 19.6 — account for other submissions.** Resolve the remaining
    caller chains below, including overlays, effects and water. Retain
    compatibility entries for uncovered views and unsupported material
    cases. Model loading and the effects compiler are separate cold paths.

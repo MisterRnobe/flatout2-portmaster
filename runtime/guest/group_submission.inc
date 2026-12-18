@@ -229,7 +229,7 @@ struct PackedGroup {
     void world(uint32_t key) { setSceneWorld(key); }
 };
 }
-static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started) {
+static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started,uint32_t* cursor) {
     if (!directStateEnabled() || effectEvalMode()!=1 || !nfsD3dShortcutsEnabled()) return false;
     static thread_local PackedGroup group;
     const auto reason=group.prepare(frame);
@@ -244,8 +244,8 @@ static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPa
     bool submitted;
     try {
         submitted=twoPass
-            ? fo2guest::visitMaterialGroup<true>(frame,q,readSceneGuest,write,group)
-            : fo2guest::visitMaterialGroup<false>(frame,q,readSceneGuest,write,group);
+            ? fo2guest::visitMaterialGroup<true>(frame,q,readSceneGuest,write,group,cursor)
+            : fo2guest::visitMaterialGroup<false>(frame,q,readSceneGuest,write,group,cursor);
     } catch (...) {
         // Already emitted writes cannot be replayed via the original loop.
         if (packet) fo2EndGroupPacket();
@@ -262,11 +262,13 @@ namespace {
 struct FoliageBatch {
     struct Entry { uint32_t key,mesh,instance,alpha; };
     std::vector<Entry> sorted;
-    void prepare(const std::vector<fo2guest::SceneRecord>& records) {
+    void prepare(const fo2guest::SceneBucket& records) {
         sorted.clear();
         sorted.reserve(records.size());
-        for (const auto& r:records)
+        for (size_t i=0;i<records.size();++i) {
+            const auto r=records[i];
             sorted.push_back({fo2guest::SceneSort::depthKey(r[2]),r[0],r[1],r[3]});
+        }
         std::stable_sort(sorted.begin(),sorted.end(),[](const Entry& a,const Entry& b){return a.key>b.key;});
     }
     void expand(size_t first,size_t count,fo2scene::BillboardRight right,
@@ -294,11 +296,9 @@ struct FoliageBatch {
 }
 // The guest still owns the queue descriptor and material handles. Neither
 // the temporary mesh at 69D314 nor a guest buffer lock is needed here.
-extern "C" void fo2_submit_billboards(void* input,uint32_t queues,uint32_t material) {
-    auto& tree=*static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input);
+static void submitBillboards(fo2guest::PrimaryQueueAudit::TreeInput& tree,uint32_t material) {
     const bool detail=tree.slot<15;
-    if (!tree.records || tree.records->empty() || (!detail && tree.records->size()>UINT16_MAX/6) ||
-        queues!=nodeMirror.queues || !memory->writable(queues+0x140,24))
+    if (!tree.records || tree.records->empty() || (!detail && tree.records->size()>UINT16_MAX/6))
         throw GuestStop("Invalid native billboard batch");
     const auto count=uint32_t(tree.records->size());
     static thread_local PackedGroup group;
@@ -321,7 +321,6 @@ extern "C" void fo2_submit_billboards(void* input,uint32_t queues,uint32_t mater
     mesh.stride=sizeof(fo2scene::BillboardVertex);
     mesh.indices=indexHandle;
     setSceneWorld(0);
-    write32(queues+0x14c,0);
     auto submit=[&](uint32_t records) {
         const auto n=uint32_t(quads.size());
         const uint32_t bytes=n*sizeof(fo2scene::BillboardQuad);
@@ -347,10 +346,6 @@ extern "C" void fo2_submit_billboards(void* input,uint32_t queues,uint32_t mater
         }
     };
     if (detail) {
-        // 554ACA resets the scratch list and instance caches before the first batch.
-        write32(queues+0x144,read32(queues+0x140));
-        write32(queues+0x150,0);
-        write32(queues+0x154,0);
         static thread_local FoliageBatch foliage;
         foliage.prepare(*tree.records);
         // Sort the entire sequence before splitting. Both passes of each
@@ -364,7 +359,8 @@ extern "C" void fo2_submit_billboards(void* input,uint32_t queues,uint32_t mater
         static thread_local fo2scene::BillboardBatch batch;
         batch.entries.clear();
         batch.entries.reserve(count);
-        for (const auto& record:*tree.records) {
+        for (size_t i=0;i<count;++i) {
+            const auto record=(*tree.records)[i];
             fo2scene::Billboard mesh;
             if (!readSceneGuest(record[0],&mesh,sizeof mesh)) throw GuestStop("Invalid billboard mesh");
             batch.entries.push_back({fo2guest::SceneSort::depthKey(record[2]),record[3],mesh});

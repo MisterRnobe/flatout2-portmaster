@@ -160,25 +160,27 @@ int fo2_native_projectors(uint32_t camera,uint32_t queues) {
     // VehicleAudit gathers and validates the whole registry during assembly.
     return trackAudit.primary.owned && camera==nodeMirror.camera && queues==nodeMirror.queues;
 }
-uint32_t fo2_tree_limit(uint32_t descriptor,uint32_t end) {
-    const auto offset=descriptor-nodeMirror.queues;
-    if (offset%16 || offset<13*16 || offset>16*16) return end;
-    return trackAudit.primary.limit(offset/16,end);
 }
-void* fo2_tree_begin(uint32_t descriptor) {
-    if (!trackAudit.primary.owned || !nodeMirror.counted || !nodeMirror.queues ||
-        descriptor<nodeMirror.queues || (descriptor-nodeMirror.queues)%16) return nullptr;
-    auto slot=(descriptor-nodeMirror.queues)/16;
-    if (slot<13 || slot>16) return nullptr;
-    auto begin=read32(descriptor),end=fo2_tree_limit(descriptor,read32(descriptor+4));
-    if (begin==end) return nullptr;
-    auto input=trackAudit.primary.bindTree(slot,begin,end);
+
+#if defined(__APPLE__) && defined(FO2_METAL) && defined(NFS_R36S)
+static void submitBillboards(fo2guest::PrimaryQueueAudit::TreeInput&,uint32_t);
+#endif
+extern "C" int fo2_tree_pass(uint32_t queues,uint32_t slot,uint32_t material) {
+#if defined(__APPLE__) && defined(FO2_METAL) && defined(NFS_R36S)
+    auto& primary=trackAudit.primary;
+    if (!primary.owned || !nodeMirror.counted || !queues || queues!=nodeMirror.queues ||
+        slot<13 || slot>16) return 0;
+    if (primary.records[slot].empty()) return 1;
+    auto* input=primary.bindTree(slot);
     if (!input) throw GuestStop("Native tree binding failed");
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
         ++(slot<=14 ? audit->dependencies.detail : audit->dependencies.billboard);
-    return input;
-}
-void fo2_tree_end() { trackAudit.primary.finishTree(); }
+    submitBillboards(*input,material);
+    primary.finishTree();
+    return 1;
+#else
+    return 0;
+#endif
 }
 static thread_local bool sceneSubmitted=false;
 extern "C" int fo2_scene_submitted() { return sceneSubmitted; }
@@ -387,7 +389,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (!fo2guest::appendGroup(faded,read,c.queues,17,material,group)) return;
                 const auto saved=fo2_exchange_material(0);
                 if (audit) audit->slot=17;
-                sceneSubmitted=submitNativeGroup(faded,c.queues,false,startedGroup);
+                sceneSubmitted=submitNativeGroup(faded,c.queues,false,startedGroup,group.world);
                 fo2_exchange_material(saved);
                 return;
             }
@@ -401,18 +403,22 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             if (!fo2scene::live() || fo2_rt_scene_enabled || !q || g_eax!=q ||
                 q>UINT32_MAX-0x14f || (va==0x00555A60u ? slot!=10 : slot!=11 && slot!=12)) return;
             visit.reason="tree";
-            uint32_t range[3],list=0;
-            if (!read(q+slot*16,range,12) || range[1]>range[2] || !read(q+0x140,&list,4) ||
-                !memory->writable(q+slot*16+4,4) || !memory->writable(q+0x144,12)) return;
-            range[1]=trackAudit.primary.limit(slot,range[1]);
-            if (range[0]==range[1]) { sceneSubmitted=visit.culled=true; return; }
+            uint32_t range[3]{},list=0;
+            const fo2guest::SceneBucket* native=nullptr;
+            if (trackAudit.primary.owned) {
+                if (!nodeMirror.counted || nodeMirror.queues!=q) throw GuestStop("Wrong native leaf view");
+                if (trackAudit.primary.records[slot].empty()) { sceneSubmitted=visit.culled=true; return; }
+                native=trackAudit.primary.take(slot);
+                if (!native) throw GuestStop("Native leaf binding failed");
+            } else {
+                if (!read(q+slot*16,range,12) || range[1]>range[2] || !read(q+0x140,&list,4) ||
+                    !memory->writable(q+slot*16+4,4) || !memory->writable(q+0x144,12)) return;
+                if (range[0]==range[1]) { sceneSubmitted=visit.culled=true; return; }
+            }
             fo2scene::Packet packet;
             packet.camera=c.frame.camera;
             packet.lighting=c.lighting;
             packet.shadow=c.shadow;
-            auto* native=trackAudit.primary.owned && nodeMirror.counted && nodeMirror.queues==q
-                ? trackAudit.primary.take(slot,range[0],range[1]) : nullptr;
-            if (trackAudit.primary.owned && !native) throw GuestStop("Native leaf binding failed");
             if (!packetProjection(packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection) ||
                 !c.track.trees(read,range[0],range[1],slot,arg(4),packet,native)) return;
@@ -430,17 +436,18 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             visit.reason="enqueue";
             if (!draws) visit.culled=true;
             else if (!fo2QueueScene(std::move(packet))) return;
-            // Both specialized pass loops consume the queue and reset the cached world.
+            const auto queued=native ? uint32_t(native->size()) : (range[1]-range[0])/16;
             sceneSubmitted=true;
             if (native) {
                 trackAudit.primary.treeReads[slot-10]+=native->size();
                 trackAudit.primary.records[slot].clear();
+            } else {
+                write32(q+slot*16+4,range[0]);
+                write32(q+0x144,list);
+                write32(q+0x14c,q);
             }
-            write32(q+slot*16+4,range[0]);
-            write32(q+0x144,list);
-            write32(q+0x14c,q);
             if (c.number%120==0 && std::getenv("FO2_SCENE_STATS"))
-                std::fprintf(stderr,"[FO2 TREES] slot=%u queued=%u draws=%zu extra=%zu batches=%zu\n",slot,(range[1]-range[0])/16,draws,extra,batches);
+                std::fprintf(stderr,"[FO2 TREES] slot=%u queued=%u draws=%zu extra=%zu batches=%zu\n",slot,queued,draws,extra,batches);
 #endif
         } else if (sort) {
             const bool two=va==0x00554380u,depth=va==0x00554670u;
@@ -503,13 +510,13 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             const bool projection=c.slot==4 &&
                 (sceneGroupProgram==fo2scene::GroupProgram::ShadowProjection ||
                  sceneGroupProgram==fo2scene::GroupProgram::Modulate);
-            if (direct && (twoPass || (projection && !snapshot)) && c.queues<=UINT32_MAX-0x14f &&
-                memory->writable(c.queues+0x14c,4)) {
+            if (direct && (twoPass || (projection && !snapshot)) &&
+                (group.world || (c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4)))) {
                 if (twoPass && (material>UINT32_MAX-0x6b || !memory->writable(material+0x14,8) ||
                                 !memory->writable(material+0x68,4))) return;
                 visit.reason="renderer";
 #if defined(__APPLE__)
-                if (submitNativeGroup(groupFrame,c.queues,twoPass,startedGroup)) {
+                if (submitNativeGroup(groupFrame,c.queues,twoPass,startedGroup,group.world)) {
                     sceneSubmitted=true;
                     return;
                 }
@@ -525,8 +532,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 };
                 auto write=[&](uint32_t a,uint32_t v){startedGroup=true; write32(a,v);};
                 sceneSubmitted=twoPass
-                    ? fo2guest::runMaterialGroup<true>(groupFrame,c.queues,read,write,invoke)
-                    : fo2guest::runMaterialGroup<false>(groupFrame,c.queues,read,write,invoke);
+                    ? fo2guest::runMaterialGroup<true>(groupFrame,c.queues,read,write,invoke,group.world)
+                    : fo2guest::runMaterialGroup<false>(groupFrame,c.queues,read,write,invoke,group.world);
                 if (sceneSubmitted) return;
             }
             if (twoPass) return;
@@ -575,8 +582,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                     if (!direct && !snapshot) {
 #if defined(__APPLE__)
                         if ((c.slot==1 || c.slot==2 || c.slot==5 || c.slot==7 || c.slot==8) &&
-                            c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4))
-                            sceneSubmitted=submitNativeGroup(c.frame,c.queues,false,startedGroup);
+                            (group.world || (c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4))))
+                            sceneSubmitted=submitNativeGroup(c.frame,c.queues,false,startedGroup,group.world);
 #endif
                         return;
                     }

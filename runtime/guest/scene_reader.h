@@ -75,6 +75,7 @@ struct SceneGroup {
     const SceneRecords* pending=nullptr;
     uint32_t slotIndex=UINT32_MAX;
     uint32_t list=0,lo=0,hi=0;
+    uint32_t* world=nullptr; // Shared only during this synchronous sort.
 
     size_t bucketSize() const {
         return pending ? (*pending)[slotIndex].size() : (hi-lo)/16;
@@ -106,7 +107,10 @@ struct SceneGroup {
             return true;
         }
         uint32_t address;
-        if (entries) address=entries[i].address;
+        if (entries) {
+            if (entries[i].source>=bucketSize()) return false;
+            address=lo+16*entries[i].source;
+        }
         else if (!read(list+4*i,&address,4)) return false;
         return address>=lo && address<hi && !((address-lo)%16) && read(address,words,16);
     }

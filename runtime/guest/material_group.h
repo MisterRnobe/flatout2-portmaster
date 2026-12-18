@@ -7,16 +7,20 @@ namespace fo2guest {
 // One traversal for packed materials and reference callbacks. Never replay
 // a partially submitted pass.
 template<bool TwoPass,class Read,class Write,class Sink>
-bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Sink& sink) {
-    if (frame.batches.empty() || !queues || queues>UINT32_MAX-0x14f) return false;
+bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Sink& sink,uint32_t* cursor=nullptr) {
+    if (frame.batches.empty() || (!cursor && (!queues || queues>UINT32_MAX-0x14f))) return false;
     const auto batch=frame.batches.back();
     if ((TwoPass ? (batch.bucket!=6 && batch.bucket!=19) :
          (batch.bucket!=1 && batch.bucket!=2 && batch.bucket!=4 && batch.bucket!=5 &&
           batch.bucket!=7 && batch.bucket!=8 && batch.bucket!=17)) ||
         !batch.count || batch.first>frame.instances.size() ||
         batch.count>frame.instances.size()-batch.first) return false;
-    uint32_t world=0;
-    if (batch.bucket!=17 && !read(queues+0x14c,&world,4)) return false;
+    uint32_t world=cursor ? *cursor : 0;
+    if (!cursor && batch.bucket!=17 && !read(queues+0x14c,&world,4)) return false;
+    auto publish=[&] {
+        if (cursor) *cursor=world;
+        else write(queues+0x14c,world);
+    };
     auto render=[&](bool reverse) {
         const auto passes=int32_t(sink.begin(batch.material));
         for (int32_t p=0;p<passes;++p) {
@@ -26,13 +30,13 @@ bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,W
                 const auto& item=frame.instances[batch.first+index];
                 if (batch.bucket!=17 && world!=item.transformKey) {
                     world=item.transformKey;
-                    if (!reverse) write(queues+0x14c,world);
+                    if (!reverse) publish();
                     sink.world(world);
                 }
                 sink.draw(index,item);
             }
             // 557434 publishes the reverse traversal's local key only at pass end.
-            if (reverse) write(queues+0x14c,world);
+            if (reverse) publish();
         }
         sink.end();
     };
@@ -88,9 +92,9 @@ bool withMaterialCallbacks(Read read,Invoke invoke,Visit visit) {
 
 // Compatibility path for unrecognized materials and register verification.
 template<bool TwoPass,class Read,class Write,class Invoke>
-bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Invoke invoke) {
+bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Invoke invoke,uint32_t* cursor=nullptr) {
     return withMaterialCallbacks<TwoPass>(read,invoke,[&](auto& callbacks) {
-        return visitMaterialGroup<TwoPass>(frame,queues,read,write,callbacks);
+        return visitMaterialGroup<TwoPass>(frame,queues,read,write,callbacks,cursor);
     });
 }
 }

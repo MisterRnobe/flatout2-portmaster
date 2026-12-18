@@ -16,7 +16,6 @@ struct NodeMirror {
     struct Visible { uint32_t node,type; };
     std::vector<Visible> traversal;
     std::vector<uint32_t> instanceNodes,treeNodes;
-    Slots inventorySlots{};
     std::unordered_map<uint32_t,uint32_t> handles;
     std::vector<uint32_t> addresses;
 

@@ -98,7 +98,7 @@ void sub_00596110(void) {
         self.assertNotIn('fo2_', clean)
 
     def test_primary_writer_dispatch_preserves_control_path(self):
-        from refresh_guest_hooks import primary_writers, tree_limits, TREE_ENDS
+        from refresh_guest_hooks import primary_writers
         original = """    RECOMP_ICALL_LW(0, FO2_SLOT(eax,0x4)); /* 0x004CA26A: call dword ptr [eax + 4] */
     RECOMP_FLAGS_IN();
 L_004CA343:
@@ -129,82 +129,31 @@ L_004CA367:"""
         self.assertEqual(result.count('RECOMP_ICALL_LW'), 2)
         with self.assertRaises(ValueError):
             primary_writers(original.replace('004CA26A', '004CA26B'))
-        limits = 'void sub_005548A0(void) {\n' + '\n'.join(line for line, _ in TREE_ENDS)
-        self.assertEqual(tree_limits(limits), tree_limits(tree_limits(limits)))
-        with self.assertRaises(ValueError):
-            tree_limits(limits.replace('00554FB8', '00554FB9'))
 
-    def test_tree_records_preserve_other_loads_and_repeat_builds(self):
-        from refresh_guest_hooks import tree_records
-        lines = ['void sub_005548A0(void) {',
-                 '    MEM32(ebp + 0x24) = ebx; /* 0x005548BF: bind */',
-                 '    eax = MEM32(eax); /* 0x00554BC3: pointer list */',
-                 '    MEM32(eax + 0x4) = ecx; /* 0x00554F82: done */',
-                 '    MEM32(ebp + (-0x30)) = ebx; /* 0x00554FBD: bind */',
-                 '    MEM32(eax + 0x4) = edx; /* 0x00555A47: done */']
-        lines.append('    ecx = FO2_TREE_WORD(ecx + 0xC); /* 0x00554C4F: load */')
-        source = '\n'.join(lines)
-        result = tree_records(source)
-        self.assertEqual(tree_records(result), result)
-        self.assertIn(lines[2], result)
-        self.assertNotIn('FO2_TREE_WORD', result)
-        self.assertIn('ecx = MEM32(ecx + 0xC);', result)
-        self.assertEqual(result.count('    FO2_TREE_BIND(ebx);'), 2)
-        self.assertEqual(result.count('    FO2_TREE_DONE();'), 2)
-        with self.assertRaises(ValueError):
-            tree_records(source.replace('005548BF', '005548BE'))
-        with self.assertRaises(ValueError):
-            tree_records(source + '\n' + lines[-2])
-
-    def test_detail_geometry(self):
-        from refresh_guest_hooks import detail_geometry
-        source = """L_005548C8:
-    original_detail();
-    eax = MEM32(ebp + 0x24); /* 0x00554F7D: mov eax, dword ptr [ebp + 0x24] */
+    def test_native_tree_entry_and_incremental_migration(self):
+        from refresh_guest_hooks import tree_passes
+        source = """    RECOMP_ENTER(0x005548A0u);
+    ecx = MEM32(eax + edi + 0x4);
+    RECOMP_ENTER(0x00554FA0u);
+    edi = MEM32(ebx + 0x4);
+"""
+        result = tree_passes(source)
+        self.assertEqual(tree_passes(result), result)
+        self.assertEqual(result.count('if (fo2_tree_pass(MEM32(esp + 4),eax,MEM32(esp + 8)))'), 2)
+        self.assertEqual(result.count('esp += 12; RECOMP_RETURN();'), 2)
+        legacy = source.replace('MEM32(ebx + 0x4)', 'FO2_TREE_LIMIT(ebx)') + """    FO2_TREE_BIND(ebx);
+#ifdef FO2_RT_SCENE_OBSERVER
+    if (tree_input) {
+        fo2_submit_billboards(tree_input,edi,MEM32(ebp + 0x7C));
+        goto FO2_DETAIL_DONE;
+    }
+#endif
     FO2_TREE_DONE();
 """
-        result = detail_geometry(source)
-        self.assertEqual(detail_geometry(result), result)
-        self.assertIn('fo2_submit_billboards(tree_input,edi,MEM32(ebp + 0x7C))', result)
-        self.assertLess(result.index('goto FO2_DETAIL_DONE'), result.index('original_detail'))
-        self.assertLess(result.index('original_detail'), result.index('FO2_DETAIL_DONE:'))
-        self.assertLess(result.index('FO2_DETAIL_DONE:'), result.index('eax = MEM32'))
-        for label in ('L_005548C8:', '0x00554F7D'):
+        self.assertEqual(tree_passes(legacy), result)
+        for invalid in (source + source, source.replace('005548A0', '005548A1')):
             with self.assertRaises(ValueError):
-                detail_geometry(source.replace(label, ''))
-
-    def test_billboard_geometry(self):
-        from refresh_guest_hooks import billboard_geometry
-        source = """L_00554FC6:
-#ifdef FO2_RT_SCENE_OBSERVER
-    if (tree_input) goto FO2_BILLBOARD_LOCK;
-#endif
-    original_sort();
-#ifdef FO2_RT_SCENE_OBSERVER
-FO2_BILLBOARD_LOCK:
-#endif
-    original_lock();
-#ifdef FO2_RT_SCENE_OBSERVER
-    fo2_write_billboards(tree_input,eax,edi);
-#endif
-    original_draw();
-L_00555A42:
-    FO2_TREE_DONE();
-"""
-        result = billboard_geometry(source)
-        self.assertEqual(result, billboard_geometry(result))
-        self.assertNotIn('FO2_BILLBOARD_LOCK', result)
-        self.assertNotIn('fo2_write_billboards', result)
-        self.assertIn('if (tree_input)', result)
-        self.assertLess(result.index('fo2_submit_billboards(tree_input'), result.index('goto L_00555A42'))
-        self.assertLess(result.index('goto L_00555A42'), result.index('original_sort'))
-        self.assertIn('original_lock();\n    original_draw();', result)
-        self.assertIn('L_00555A42:\n    FO2_TREE_DONE();', result)
-        for label in ('L_00554FC6:', 'L_00555A42:'):
-            with self.assertRaises(ValueError):
-                billboard_geometry(source.replace(label, ''))
-            with self.assertRaises(ValueError):
-                billboard_geometry(source + label)
+                tree_passes(invalid)
 
     def test_mip_writes(self):
         from refresh_guest_hooks import direct_mip_writes

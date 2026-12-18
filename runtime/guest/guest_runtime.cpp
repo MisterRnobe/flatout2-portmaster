@@ -27,7 +27,7 @@
 #include "group_geometry.h"
 #include "driver_palette.h"
 bool fo2QueueDriverPalette(uint32_t,const fo2guest::DriverPalette&);
-static bool submitNativeGroup(const fo2scene::Frame&,uint32_t,bool,bool&);
+static bool submitNativeGroup(const fo2scene::Frame&,uint32_t,bool,bool&,uint32_t*);
 #include "scene_pose.h"
 #include "state_update.h"
 #include "../scene/puddle.h"

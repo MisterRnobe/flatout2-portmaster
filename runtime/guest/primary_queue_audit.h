@@ -16,34 +16,16 @@ struct PrimaryQueueAudit {
     bool ready=false,owned=false;
     uint64_t bypassed[5]{},produced=0;
 
-    // Project host counts into the address domain used for sorting. Guest
-    // storage remains empty, including while a bucket is being consumed.
-    uint32_t limit(unsigned slot,uint32_t guestEnd) const {
-        if (!owned || !ready || slot>=records.size() || records[slot].empty()) return guestEnd;
-        return guestEnd+uint32_t(records[slot].size()*16);
-    }
-
-    bool emptyInput(const NodeMirror::Slots& slots) const {
-        for (auto& s:slots)
-            if (s.begin!=s.end || s.limit<s.begin || (s.limit-s.begin)%16 || (!s.begin && s.limit)) return false;
-        return true;
-    }
-
+    std::array<bool,20> bound{};
     bool publish(const NodeMirror& mirror) {
-        if (!emptyInput(mirror.inventorySlots) || treeInput.records) return false;
-        ranges=mirror.inventorySlots;
-        for (unsigned i=0;i<records.size();++i) {
-            auto& out=records[i];
-            out.clear();
-            auto& span=ranges[i];
-            if (plan.buckets[i].size()>(span.limit-span.begin)/16) return false;
-            for (auto& d:plan.buckets[i]) {
+        if (treeInput.records || plan.dropped) return false;
+        for (const auto& bucket:plan.buckets)
+            for (const auto& d:bucket)
                 if (!d.mesh || d.mesh>mirror.addresses.size() || d.transform>mirror.addresses.size()) return false;
-                out.push_back({mirror.addresses[d.mesh-1],d.transform ? mirror.addresses[d.transform-1] : 0,
-                               d.key,d.flags});
-            }
-            span.end+=uint32_t(out.size()*16);
-            produced+=out.size();
+        bound.fill(false);
+        for (unsigned i=0;i<records.size();++i) {
+            records[i]={&plan.buckets[i],&mirror.addresses};
+            produced+=records[i].size();
         }
         ++views;
         ready=true;
@@ -62,13 +44,13 @@ struct PrimaryQueueAudit {
     // A detail record can expand to several quads. Retire records only
     // after both passes of their batch have reached the native queue.
     struct TreeInput {
-        const std::vector<SceneRecord>* records=nullptr;
+        const SceneBucket* records=nullptr;
         uint32_t slot=0;
         size_t submitted=0;
     } treeInput;
-    TreeInput* bindTree(uint32_t slot,uint32_t begin,uint32_t end) {
+    TreeInput* bindTree(uint32_t slot) {
         if (slot<13 || slot>16 || treeInput.records) return nullptr;
-        auto bucket=take(slot,begin,end);
+        auto bucket=take(slot);
         if (!bucket) return nullptr;
         treeInput={bucket,slot};
         return &treeInput;
@@ -81,16 +63,12 @@ struct PrimaryQueueAudit {
         records[slot].clear();
         treeInput={};
     }
-    NodeMirror::Slots ranges{};
-
-    // Bind each native sequence once to its original address span.
-    const std::vector<NodeMirror::Record>* take(unsigned slot,uint32_t begin,uint32_t end) {
-        if (!ready || slot>=ranges.size() || begin>=end || ranges[slot].begin!=begin ||
-            ranges[slot].end!=end || end-begin!=records[slot].size()*16) {
+    const SceneBucket* take(unsigned slot) {
+        if (!ready || slot>=records.size() || bound[slot] || records[slot].empty()) {
             ++declined;
             return nullptr;
         }
-        ranges[slot]={};
+        bound[slot]=true;
         return &records[slot];
     }
 
@@ -115,11 +93,8 @@ struct PrimaryQueueAudit {
         }
         if (regular!=regularEnd || instance!=view.nodes.size()) return false;
         Plan::Limits limits;
-        for (unsigned i=0;i<limits.size();++i) {
-            auto& s=mirror.inventorySlots[i];
-            if (s.limit<s.begin || (s.limit-s.begin)%16) return false;
-            limits[i]=(s.limit-s.begin)/16;
-        }
+        // The plan already enforces a 65536-draw budget for the entire view.
+        limits.fill(65536);
         return plan.build(view,order,limits,trees,vehicles);
     }
 };

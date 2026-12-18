@@ -1,3 +1,4 @@
+#include "scene_bucket_fixture.h"
 #include "../runtime/guest/scene_sort.h"
 #include <cassert>
 #include <cstring>
@@ -26,7 +27,7 @@ int main() {
     auto check=[&](SortOrder mode,std::initializer_list<unsigned> order) {
         assert(plan.prepare(read,16,96,mode));
         size_t i=0;
-        for (auto index:order) assert(plan.entries[i++].address==16+16*index);
+        for (auto index:order) assert(plan.entries[i++].source==index);
     };
     check(SortOrder::Depth,{2,3,4,0,1});
     assert(plan.groupEnd(0)==4);
@@ -41,15 +42,22 @@ int main() {
     data[(1280+148)/4]=1;
     check(SortOrder::Material,{1,3,4,2,0});
     assert(!plan.prepare(read,16,95,SortOrder::Depth));
-    std::vector<std::array<uint32_t,4>> native(5);
-    std::memcpy(native.data(),data+4,80);
-    data[4]=UINT32_MAX;
-    for (auto mode:{SortOrder::Depth,SortOrder::Material,SortOrder::TwoPass}) {
-        assert(plan.prepare(read,16,96,mode,&native));
-        assert(plan.entries.size()==5);
-        for (auto& entry:plan.entries) assert(entry.address==16+16*entry.source);
+    BucketFixture fixture;
+    for (unsigned i=0;i<5;++i) {
+        SceneRecord r;
+        std::memcpy(&r,data+4+4*i,16);
+        fixture.add(r);
     }
-    native.pop_back();
-    assert(!plan.prepare(read,16,96,SortOrder::Material,&native));
+    auto native=fixture.view();
+    auto assets=[&](uint32_t a,void* out,size_t n){assert(a>=256);return read(a,out,n);};
+    for (auto mode:{SortOrder::Depth,SortOrder::Material,SortOrder::TwoPass}) {
+        assert(plan.prepare(read,16,96,mode));
+        auto expected=plan.entries;
+        assert(plan.prepare(assets,native,mode) && plan.entries.size()==5);
+        for (size_t i=0;i<5;++i) assert(plan.entries[i].source==expected[i].source);
+    }
+    native.clear();
+    assert(!plan.prepare(assets,native,SortOrder::Material));
+    data[4]=UINT32_MAX;
     assert(!plan.prepare(read,16,96,SortOrder::Material));
 }

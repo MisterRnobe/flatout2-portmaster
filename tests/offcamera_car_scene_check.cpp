@@ -1,3 +1,4 @@
+#include "scene_bucket_fixture.h"
 #include "../runtime/guest/offcamera_draws.h"
 #include "../runtime/guest/scene_shadows.h"
 #include "../runtime/render/ray_only_scope.h"
@@ -135,7 +136,7 @@ int main(){
   Fixture f;auto s=f.select();assert(s.cars==1&&s.visited==6&&s.visible==1&&s.hidden==1&&s.distant==1&&s.unsupported==1);
   assert(s.nodes.size()==1&&s.nodes[0].address==0x65000&&s.nodes[0].world==0x65080&&s.nodes[0].car==f.car);
   fo2guest::SceneRecords pending;
-  pending[1].push_back({1,0x65080,0,0});
+  BucketFixture fixture; fixture.add({1,0x65080,0,0}); pending[1]=fixture.view();
   auto native=[&]{return fo2offcamera::select(f.context,f.camera,
       [&](uint32_t a,void* out,size_t n){return f.read(a,out,n);},0,nullptr,&pending);};
   assert(native().nodes.empty());

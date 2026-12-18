@@ -86,7 +86,7 @@ std::shared_ptr<const fo2scene::ShadowView> shadowView(Read read,uint32_t queues
             const auto& bucket=(*pending)[slot];
             if (bucket.size()>entries) continue;
             entries-=bucket.size();
-            for (const auto& record:bucket) queued(record[0],record[1]);
+            for (size_t i=0;i<bucket.size();++i) { auto record=bucket[i]; queued(record[0],record[1]); }
             continue;
         }
         uint32_t range[2];

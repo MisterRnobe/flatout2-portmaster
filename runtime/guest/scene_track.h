@@ -162,7 +162,7 @@ struct Track {
 
     template<class Read> bool trees(Read read,uint32_t begin,uint32_t end,uint32_t slot,
                                   uint32_t material,fo2scene::Packet& packet,
-                                  const std::vector<SceneRecord>* native=nullptr) {
+                                  const SceneBucket* native=nullptr) {
         if (!native && (!begin || end<=begin || (end-begin)%16)) return false;
         const size_t count=native ? native->size() : (end-begin)/16;
         if (!count || count>8192 || slot<10 || slot>12 || !material) return false;

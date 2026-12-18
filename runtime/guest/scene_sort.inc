@@ -22,7 +22,7 @@ struct SceneQueues {
 
     // Only a declined group needs a guest list. Skip the observer once:
     // it has already captured this group and accounted for the decline.
-    void fallback(uint32_t pass,uint32_t q,fo2guest::SceneGroup group) {
+    void fallback(uint32_t pass,uint32_t q,uint32_t begin,fo2guest::SceneGroup group) {
         ++guestGroups;
         auto base=read32(q+0x140);
         uint32_t capacity=(read32(q+0x148)-base)/4;
@@ -33,7 +33,7 @@ struct SceneQueues {
             write32(q+0x140,base);
             write32(q+0x148,base+capacity*4);
         }
-        for (uint32_t j=0;j<group.count;++j) write32(base+4*j,group.entries[j].address);
+        for (uint32_t j=0;j<group.count;++j) write32(base+4*j,begin+16*group.entries[j].source);
         write32(q+0x144,base+4*group.count);
         struct Restore {
             uint32_t eax=g_eax,ecx=g_ecx;
@@ -54,41 +54,46 @@ struct SceneQueues {
         const bool two=va==0x554380,driver=va==0x555dc0;
         const auto order=two ? SortOrder::TwoPass : va==0x554670 ? SortOrder::Depth : SortOrder::Material;
         const uint32_t pass=two ? 0x557320 : driver ? 0x557140 : 0x557060;
-        uint32_t range[3],list[3];
-        if (slot>=20 || q>UINT32_MAX-0x14f || !readSceneGuest(q+slot*16,range,12)) return false;
-        if (primary) range[1]=primary->limit(slot,range[1]);
-        if (range[0]==range[1]) return true;
-        auto* native=primary ? primary->take(slot,range[0],range[1]) : nullptr;
-        if (primary && !native) throw GuestStop("Native sort binding failed");
-        if (range[1]>range[2] || !memory->writable(q+slot*16+4,4) ||
-            !readSceneGuest(q+0x140,list,12) || !memory->writable(q+0x140,16) ||
-            list[2]<list[0] || (list[2]-list[0])%4 ||
-            (list[2]!=list[0] && (!list[0] || !memory->writable(list[0],list[2]-list[0]))) ||
-            !plan.prepare(readSceneGuest,range[0],range[1],order,native)) {
-            if (primary) throw GuestStop("Native sort failed");
-            ++declined;
-            return false;
+        if (slot>=20) return false;
+        uint32_t range[3]{},list[3]{};
+        if (primary) {
+            if (primary->records[slot].empty()) return true;
+            const auto* bucket=primary->take(slot);
+            if (!bucket || !plan.prepare(readSceneGuest,*bucket,order)) throw GuestStop("Native sort failed");
+            primary->sorted+=bucket->size();
+        } else {
+            if (q>UINT32_MAX-0x14f || !readSceneGuest(q+slot*16,range,12)) return false;
+            if (range[0]==range[1]) return true;
+            if (range[1]>range[2] || !memory->writable(q+slot*16+4,4) ||
+                !readSceneGuest(q+0x140,list,12) || !memory->writable(q+0x140,16) ||
+                list[2]<list[0] || (list[2]-list[0])%4 ||
+                (list[2]!=list[0] && (!list[0] || !memory->writable(list[0],list[2]-list[0]))) ||
+                !plan.prepare(readSceneGuest,range[0],range[1],order)) {
+                ++declined;
+                return false;
+            }
+            write32(q+0x144,list[0]);
+            if (!driver) write32(q+0x14c,two ? 0 : q);
         }
-        if (native) primary->sorted+=native->size();
+        uint32_t world=two ? 0 : UINT32_MAX;
         ++batches;
         records+=plan.entries.size();
         started=true;
-        write32(q+0x144,list[0]);
         if (two) setSceneWorld(0);
-        if (!driver) write32(q+0x14c,two ? 0 : q);
         for (size_t i=0,end;i<plan.entries.size();i=end) {
             end=plan.groupEnd(i);
             fo2guest::SceneGroup group{plan.entries.data()+i,uint32_t(end-i),
-                                       native ? &primary->records : nullptr,slot};
+                                       primary ? &primary->records : nullptr,slot};
+            if (primary) group.world=&world;
             if (dispatch(pass,group)) {
                 ++directGroups;
-                if (native) primary->consumed+=group.count;
+                if (primary) primary->consumed+=group.count;
             } else if (primary) throw GuestStop("Native group declined");
-            else fallback(pass,q,group);
+            else fallback(pass,q,range[0],group);
         }
         if (two) setSceneDepth(4);
-        if (native) primary->records[slot].clear();
-        write32(q+slot*16+4,range[0]);
+        if (primary) primary->records[slot].clear();
+        else write32(q+slot*16+4,range[0]);
         return true;
     }
 };

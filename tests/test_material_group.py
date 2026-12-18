@@ -91,17 +91,20 @@ int main() {
     };
     std::vector<std::vector<unsigned>> trace;
     unsigned passes=2;
+    unsigned cursor=7;
+    bool local=false;
+    auto world=[&] { return local ? cursor : memory.at(0x114c); };
     auto run=[&] {
-        return fo2guest::runMaterialGroup<false>(frame,0x1000,read,
+        return fo2guest::runMaterialGroup<false>(frame,local ? 0 : 0x1000,read,
             [&](unsigned a,unsigned value){assert(a==0x114c); memory[a]=value;},
             [&](unsigned renderer,unsigned method,std::vector<unsigned> args) {
                 assert(renderer==100);
-                if (method==0xa8) assert(memory[0x114c]==args.at(0));
-                if (method==0xa4) assert(memory[0x114c]==0);
+                if (method==0xa8) assert(world()==args.at(0));
+                if (method==0xa4) assert(world()==0);
                 args.insert(args.begin(),method);
                 trace.push_back(args);
                 return passes;
-            });
+            },local ? &cursor : nullptr);
     };
     assert(!run() && trace.empty());
     memory[200+0xc8]=0xc8;
@@ -110,6 +113,12 @@ int main() {
         {0x74,55},{0x7c,0},{0xc8,1,1},{0xc8,2,0x10000},{0xa4},{0xc8,3,0},
         {0x7c,1},{0xa8,7},{0xc8,1,1},{0xc8,2,0x10000},{0xa4},{0xc8,3,0},{0x78}};
     assert(trace==expected && memory[0x114c]==0);
+    trace.clear();
+    local=true;
+    memory.erase(0x114c);
+    assert(run() && trace==expected && cursor==0 && !memory.count(0x14c));
+    local=false;
+    memory[0x114c]=0;
     trace.clear();
     passes=0;
     assert(run() && trace.size()==2 && trace.back()[0]==0x78);
@@ -124,7 +133,7 @@ int main() {
     memory[0x114c]=99;
     unsigned mode=0;
     auto both=[&] {
-        return fo2guest::runMaterialGroup<true>(frame,0x1000,read,
+        return fo2guest::runMaterialGroup<true>(frame,local ? 0 : 0x1000,read,
             [&](unsigned a,unsigned value){memory[a]=value;},
             [&](unsigned renderer,unsigned method,std::vector<unsigned> args) {
                 assert(renderer==100);
@@ -132,18 +141,18 @@ int main() {
                 if (mode==4) {
                     assert(memory[0x2014]==0 && memory[0x2018]==192 && memory[0x2068]==0x41);
                     if (method==0x78) {
-                        assert(memory[0x114c]==7);
+                        assert(world()==7);
                         memory[0x2068]|=0x100;
-                    } else assert(memory[0x114c]==99);
+                    } else assert(world()==99);
                 } else {
                     assert(mode==2 && memory[0x2014]==1 && memory[0x2018]==13);
                     assert(memory[0x2068]==0x143);
-                    if (method==0xa4) assert(memory[0x114c]==0);
+                    if (method==0xa4) assert(world()==0);
                 }
                 args.insert(args.begin(),method);
                 trace.push_back(args);
                 return 1u;
-            });
+            },local ? &cursor : nullptr);
     };
     assert(!both() && trace.empty() && memory[0x2068]==3);
     memory[200+0x68]=0x68;
@@ -158,6 +167,12 @@ int main() {
                   {0x68,3,2},{0x74,0x2000},{0x7c,0},{0xc8,1,1},{0xc8,2,0x10000},
                   {0xa4},{0xc8,3,0},{0x78}};
         assert(trace==expected && memory[0x114c]==0);
+        local=true;
+        cursor=99;
+        memory[0x2068]=3;
+        trace.clear();
+        assert(both() && trace==expected && cursor==0 && !memory.count(0x14c));
+        local=false;
     }
     frame.batches.back().bucket=7;
     assert(!both());

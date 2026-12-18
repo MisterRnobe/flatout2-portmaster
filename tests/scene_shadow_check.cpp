@@ -1,3 +1,4 @@
+#include "scene_bucket_fixture.h"
 #include "../runtime/guest/scene_shadows.h"
 #include <cassert>
 #include <cstring>
@@ -34,7 +35,7 @@ int main() {
     auto view=gather();
     assert(view && view->items.size()==1);
     fo2guest::SceneRecords pending;
-    pending[0].push_back({768,0,0,0});
+    BucketFixture fixture; fixture.add({768,0,0,0}); pending[0]=fixture.view();
     auto native=[&] {
         auto assets=[&](uint32_t a,void* out,size_t n) {
             assert(a>=768);

@@ -38,7 +38,7 @@ template<class Reader> Selection select(uint32_t context,uint32_t camera,Reader 
     size_t entries=0;
     for(const auto& bucket:*pending){
       if(bucket.size()>8192||(entries+=bucket.size())>32768)throw std::runtime_error("Offcamera native queue bounds");
-      for(const auto& record:bucket)queuedWorlds.insert(record[1]);
+      for(size_t i=0;i<bucket.size();++i)queuedWorlds.insert(bucket[i][1]);
     }
   }else if(buckets){
     if(u32(context,0x1b4)!=buckets||buckets>UINT32_MAX-20*16)throw std::runtime_error("Offcamera bucket identity");

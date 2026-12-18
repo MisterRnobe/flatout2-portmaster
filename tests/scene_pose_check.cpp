@@ -1,3 +1,4 @@
+#include "scene_bucket_fixture.h"
 #include "../runtime/guest/scene_pose.h"
 #include <cassert>
 
@@ -62,12 +63,11 @@ int main() {
     q[80]=q[81]=0;
     h[1]=0;
     budget=210;
-    fo2guest::SceneSort::Entry entry{1024,material};
+    fo2guest::SceneSort::Entry entry{0,material};
     assert(submit({&entry,1}) && h[1]==1400 && budget==0);
     fo2guest::SceneRecords pending;
-    pending[17].push_back({object,1400,0,0});
+    BucketFixture fixture; fixture.add({object,1400,0,0}); pending[17]=fixture.view();
     entry.source=0;
-    entry.address=0;
     q[68]=q[69]=0;
     mem[1024/4]=mem[1028/4]=0;
     budget=210;

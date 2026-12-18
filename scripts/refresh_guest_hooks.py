@@ -1193,43 +1193,6 @@ def texture_paths(source):
     return before + start + body + end + after
 
 
-# Both native foliage paths bind whole record sequences. Strip the old
-# per-word bridge from previously generated units on incremental builds.
-TREE_BRIDGE = """#ifdef FO2_RT_SCENE_OBSERVER
-extern void* fo2_tree_begin(uint32_t);
-extern void fo2_tree_end(void);
-#define FO2_TREE_BIND(p) void* tree_input=fo2_tree_begin(p)
-#define FO2_TREE_DONE() do { if (tree_input) fo2_tree_end(); } while(0)
-#else
-#define FO2_TREE_BIND(p) ((void)0)
-#define FO2_TREE_DONE() ((void)0)
-#endif
-"""
-
-
-def tree_records(source):
-    source = re.sub(r'#ifdef FO2_RT_SCENE_OBSERVER\nextern void\* fo2_tree_begin\(uint32_t\);\n.*?#endif\n',
-                    '', source, flags=re.S)
-    start = 'void sub_005548A0(void) {'
-    if source.count(start) != 1:
-        raise ValueError('Missing tree detail pass')
-    source = source.replace(start, TREE_BRIDGE + start).replace('FO2_TREE_WORD(', 'MEM32(')
-    for address, instruction, hook in (
-        ('005548BF', 'MEM32(ebp + 0x24) = ebx;', 'FO2_TREE_BIND(ebx);'),
-        ('00554FBD', 'MEM32(ebp + (-0x30)) = ebx;', 'FO2_TREE_BIND(ebx);'),
-        ('00554F82', 'MEM32(eax + 0x4) = ecx;', 'FO2_TREE_DONE();'),
-        ('00555A47', 'MEM32(eax + 0x4) = edx;', 'FO2_TREE_DONE();'),
-    ):
-        pattern = rf'(?m)^(    {re.escape(instruction)} /\* 0x{address}: .*)$'
-        matches = re.findall(pattern, source)
-        if len(matches) != 1:
-            raise ValueError(f'Unexpected tree boundary at {address}')
-        line = matches[0]
-        replacement = line + '\n    ' + hook
-        source = source.replace(replacement, line).replace(line, replacement)
-    return source
-
-
 # Keep the caller's flag updates and loop bookkeeping. Each skipped
 # virtual method takes three stack arguments and returns with ret 0xc.
 WRITER_SITES = (
@@ -1426,78 +1389,35 @@ def primary_dispatch(source):
     return source.replace(hook + begin, begin).replace(begin, hook + begin)
 
 
-# The lifted detail/billboard loops test end before binding and read it
-# again to size their pointer sort. Keep both reads on the same host range.
-TREE_ENDS = (
-    ('ecx = MEM32(eax + edi + 0x4); /* 0x005548B4:', 'eax + edi'),
-    ('ebx = MEM32(ebx + 0x4); /* 0x005549C6:', 'ebx'),
-    ('/* 0x00554FB8: cmp edx, dword ptr [ebx + 4] */\n    _flag_a = (uint32_t)(edx); _flag_b = (uint32_t)(MEM32(ebx + 0x4));', 'ebx'),
-    ('edi = MEM32(ebx + 0x4); /* 0x005550C0:', 'ebx'),
-)
+# Accept the slot before the lifted prologue reads any guest list. Both
+# functions return with ret 8. Other views keep their original code.
+def tree_passes(source):
+    # Remove the old split hooks from incremental lifts.
+    def migrate(match):
+        code = match.group()
+        if any(key in code for key in ('fo2_tree_begin(', 'fo2_tree_limit(', 'fo2_write_billboards(',
+                                       'FO2_BILLBOARD_LOCK', 'FO2_DETAIL_DONE', 'fo2_submit_billboards(')):
+            return ''
+        return code
 
-
-def tree_limits(source):
-    prefix = """#ifdef FO2_RT_SCENE_OBSERVER
-extern uint32_t fo2_tree_limit(uint32_t,uint32_t);
-#define FO2_TREE_LIMIT(p) fo2_tree_limit((p),MEM32((p) + 4))
-#else
-#define FO2_TREE_LIMIT(p) MEM32((p) + 4)
-#endif
-"""
-    start = 'void sub_005548A0(void) {'
-    for original, base in TREE_ENDS:
-        replacement = original.replace(f'MEM32({base} + 0x4)', f'FO2_TREE_LIMIT({base})')
-        source = source.replace(replacement, original)
-        if source.count(original) != 1:
-            raise ValueError(f'Unexpected tree range at {original}')
-        source = source.replace(original, replacement)
-    return source.replace(prefix, '').replace(start, prefix + start)
-
-
-def detail_geometry(source):
-    anchor = 'L_005548C8:'
-    cleanup = '    eax = MEM32(ebp + 0x24); /* 0x00554F7D: mov eax, dword ptr [ebp + 0x24] */'
-    block = """#ifdef FO2_RT_SCENE_OBSERVER
-    if (tree_input) {
-        extern void fo2_submit_billboards(void*,uint32_t,uint32_t);
-        fo2_submit_billboards(tree_input,edi,MEM32(ebp + 0x7C));
-        goto FO2_DETAIL_DONE;
+    source = re.sub(r'^#ifdef FO2_RT_SCENE_OBSERVER\n(?:(?!#endif).)*?#endif\n', migrate, source, flags=re.M | re.S)
+    source = source.replace('    FO2_TREE_BIND(ebx);\n', '').replace('    FO2_TREE_DONE();\n', '')
+    source = source.replace('FO2_TREE_WORD(', 'MEM32(')
+    for base in ('eax + edi', 'ebx'):
+        source = source.replace(f'FO2_TREE_LIMIT({base})', f'MEM32({base} + 0x4)')
+    for pc in ('005548A0', '00554FA0'):
+        anchor = f'    RECOMP_ENTER(0x{pc}u);'
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected tree entry at {pc}')
+        entry = anchor + """
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_tree_pass(uint32_t,uint32_t,uint32_t);
+    if (fo2_tree_pass(MEM32(esp + 4),eax,MEM32(esp + 8))) {
+        RECOMP_FLAGS_OUT(); esp += 12; RECOMP_RETURN();
     }
 #endif"""
-    label = '#ifdef FO2_RT_SCENE_OBSERVER\nFO2_DETAIL_DONE:\n#endif'
-    if source.count(anchor) != 1 or source.count(cleanup) != 1 or source.index(anchor) >= source.index(cleanup):
-        raise ValueError('Unexpected tree detail boundaries')
-    entry = anchor + '\n' + block
-    exit_site = label + '\n' + cleanup
-    source = source.replace(entry, anchor).replace(exit_site, cleanup)
-    return source.replace(anchor, entry).replace(cleanup, exit_site)
-
-
-# Remove the earlier split hooks on incremental builds before installing
-# the single pass entry. Non-owned views retain the entire lifted function.
-def billboard_geometry(source):
-    anchor = 'L_00554FC6:'
-    end = 'L_00555A42:'
-    block = """#ifdef FO2_RT_SCENE_OBSERVER
-    if (tree_input) {
-        extern void fo2_submit_billboards(void*,uint32_t,uint32_t);
-        fo2_submit_billboards(tree_input,MEM32(ebp + 0x78),MEM32(ebp + 0x7C));
-        goto L_00555A42;
-    }
-#endif
-"""
-    if source.count(anchor) != 1 or source.count(end) != 1 or source.index(anchor) >= source.index(end):
-        raise ValueError('Unexpected billboard boundaries')
-    start = source.index(anchor) + len(anchor)
-    stop = source.index(end)
-    body = source[start:stop].replace(block, '')
-    def remove_split_hook(match):
-        code = match.group()
-        return '' if 'FO2_BILLBOARD_LOCK' in code or 'fo2_write_billboards' in code else code
-
-    body = re.sub(r'^#ifdef FO2_RT_SCENE_OBSERVER\n(?:[^#\n]*\n)*#endif\n',
-                  remove_split_hook, body, flags=re.M)
-    return source[:start] + '\n' + block + body.lstrip('\n') + source[stop:]
+        source = source.replace(entry, anchor).replace(anchor, entry)
+    return source
 
 
 def refresh_unit(path: Path, descriptors=False) -> Path:
@@ -1513,7 +1433,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         unhooked = updated.replace(hook + instruction, instruction)
         updated = unhooked.replace(instruction, hook + instruction)
     if path.name == 'recomp_0020.c':
-        updated = detail_geometry(billboard_geometry(tree_limits(tree_records(updated))))
+        updated = tree_passes(updated)
     if path.name == 'recomp_0022.c':
         updated = strip_scene_checks(updated)
     if path.name == 'recomp_0021.c':

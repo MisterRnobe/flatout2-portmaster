@@ -1,3 +1,4 @@
+#include "scene_bucket_fixture.h"
 #include "../runtime/guest/scene_reader.h"
 #include <cassert>
 #include <cstring>
@@ -201,7 +202,7 @@ int main() {
     auto append=[&]{return fo2guest::appendGroup(frame,read,q,slot,11);};
     assert(append());
     // Native groups own the order even when the guest list is absent.
-    fo2guest::SceneSort::Entry entries[2]={{1040,11},{1024,11}};
+    fo2guest::SceneSort::Entry entries[2]={{1,11},{0,11}};
     fo2scene::Frame direct;
     auto native=[&] {
         auto source=[&](uint32_t a,void* out,size_t n) {
@@ -214,7 +215,10 @@ int main() {
     assert(direct.instances.size()==2 && direct.instances[0].object==9 && direct.instances[1].object==7);
     // With verified inputs neither the bucket nor the record addresses are readable.
     fo2guest::SceneRecords records;
-    records[slot]={{7,0,0,0},{9,2048,42,0x1234ffff}};
+    BucketFixture fixture;
+    fixture.add({7,0,0,0});
+    fixture.add({9,2048,42,0x1234ffff});
+    records[slot]=fixture.view();
     entries[0].source=1;
     entries[1].source=0;
     fo2scene::Frame host;
@@ -232,9 +236,9 @@ int main() {
     assert(!hostGroup(slot) && host.instances.size()==2 && host.batches.size()==1);
     records[slot].clear();
     assert(!hostGroup(slot));
-    entries[1].address=1025;
+    entries[1].source=UINT32_MAX;
     assert(!native() && direct.instances.size()==2 && direct.batches.size()==1);
-    entries[1].address=1056;
+    entries[1].source=2;
     assert(!native() && direct.instances.size()==2);
     mem[256]=10;
     mem[129]=1025;

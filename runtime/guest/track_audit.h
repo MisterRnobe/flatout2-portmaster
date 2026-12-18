@@ -62,8 +62,7 @@ struct TrackAudit {
                  const fo2scene::Matrix& projection) {
         auto& view=mirror.view;
         mirror.counted=true;
-        if (!Track::validProjection(projection) || !read(mirror.queues,mirror.inventorySlots.data(),sizeof mirror.inventorySlots)
-            || !primary.emptyInput(mirror.inventorySlots)) return false;
+        if (!Track::validProjection(projection)) return false;
         if (!(instances.gather(read,context,mirror) && foliage.gather(read,context,control,mirror) &&
             foliage.plan.build(view.foliage,view.camera,view.scale) && vehicles.gather(read,mirror) &&
             gather(read,track,mirror,projection) &&

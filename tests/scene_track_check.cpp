@@ -1,3 +1,4 @@
+#include "scene_bucket_fixture.h"
 #include "../runtime/guest/scene_shadows.h"
 #include "../runtime/render/commands.h"
 #include <cassert>
@@ -53,12 +54,15 @@ int main() {
         assert(a<14000 || a>=14016);
         return read(a,out,n);
     };
-    std::vector<fo2guest::SceneRecord> records{{object,0,42,0x80ffffff},{object,0,43,0xffffffff}};
+    BucketFixture fixture;
+    fixture.add({object,0,42,0x80ffffff});
+    fixture.add({object,0,43,0xffffffff});
+    auto records=fixture.view();
     Packet host;
     host.projection=projection;
     assert(track.trees(assetsOnly,0,0,11,mat,host,&records));
     assert(host.items.size()==2 && host.material.baseColor==packet.material.baseColor);
-    records[0][1]=1;
+    fixture.draws[0].transform=1;
     assert(!track.trees(assetsOnly,0,0,11,mat,host,&records));
     auto outside=track;
     outside.meshes.front().box=b;
