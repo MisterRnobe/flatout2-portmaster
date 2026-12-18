@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/view_traversal.h"
+#include "ground_query.h"
 #include <cstdio>
 #include <cstring>
 
@@ -18,7 +19,16 @@ struct SceneVisibility {
     unsigned long long fixedCount=0,movingCount=0,visited=0,masked=0;
 
     size_t cursor=0;
-    uint32_t pending=0,completed=0;
+    uint32_t completed=0,formats=0;
+    unsigned long long hits=0,checked=0;
+    bool ground(uint32_t source,uint32_t world,uint32_t map,uint16_t control,uint16_t& result) {
+        ++queries;
+        GroundQuery query;
+        if (!query.trace(read,source,world,map,control,result)) return false;
+        formats|=query.formats;
+        hits+=query.probe.hit;
+        return true;
+    }
     unsigned long long dispatched=0,flagged=0,queries=0;
     struct Flags { uint32_t source=0,value=0; bool dirty=false; };
     // 004CA210 selects a per-node or per-instance flag source. A missing
@@ -96,8 +106,8 @@ struct SceneVisibility {
         return true;
     }
     void report() const {
-        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u\n",
-            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed);
+        std::fprintf(stderr,"[FO2 VISIBILITY] views=%u native=%u compared=%u invalid=%u mismatches=%u static=%llu moving=%llu visited=%llu masked=%llu dispatched=%llu flagged=%llu queries=%llu completed=%u hits=%llu checked=%llu formats=%u\n",
+            views,native,compared,invalid,mismatches,fixedCount,movingCount,visited,masked,dispatched,flagged,queries,completed,hits,checked,formats);
     }
 };
 }

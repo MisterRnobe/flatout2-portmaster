@@ -20,7 +20,7 @@ def producer_samples(text):
 
 def check_visibility(text, samples, native):
     fields = {'views', 'native', 'compared', 'invalid', 'mismatches', 'static', 'moving', 'visited', 'masked',
-              'dispatched', 'flagged', 'queries', 'completed'}
+              'dispatched', 'flagged', 'queries', 'completed', 'hits', 'checked', 'formats'}
     rows = [{k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             for line in text.splitlines() if '[FO2 VISIBILITY]' in line]
     if not rows or len(rows) != len(samples):
@@ -30,6 +30,9 @@ def check_visibility(text, samples, native):
         if (not fields <= row.keys() or row['invalid'] or row['mismatches'] or
                 row['views'] != queue['views'] or row['views'] != previous.get('views', 0) + 120 or
                 row['completed'] != row['native'] or row['dispatched'] != row['static'] + row['moving'] or
+                row['checked'] != (0 if native else row['queries']) or
+                row['formats'] > 63 or previous.get('formats', 0) & ~row['formats'] or
+                row['hits'] - previous.get('hits', 0) > row['queries'] - previous.get('queries', 0) or
                 not row['queries'] <= row['flagged'] <= row['dispatched'] or
                 (native and row['dispatched'] != sum(queue.get(k, 0) for k in ('nodes', 'surfaces', 'instances', 'trees'))) or
                 row['native'] != (row['views'] if native else 0) or
@@ -37,7 +40,7 @@ def check_visibility(text, samples, native):
                 any(row[k] < previous.get(k, 0) for k in fields)):
             return False
         previous = row
-    return all(previous[k] for k in ('static', 'moving', 'visited'))
+    return all(previous[k] for k in ('static', 'moving', 'visited', 'hits', 'formats'))
 
 
 def check_producer(samples, case):

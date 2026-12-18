@@ -75,31 +75,45 @@ void fo2_visibility_finish() {
     v.active=false;
     if (!v.owned && !v.compare()) invalidVisibility();
 }
-int fo2_dispatch_begin(uint32_t context,uint32_t camera,uint32_t queues) {
+void fo2_verify_ground(uint32_t source,uint32_t world,uint32_t map,uint16_t control) {
+    auto& v=visibility;
+    if (!nodeMirror.queues || !v.descriptor || v.owned || !v.read) return;
+    uint16_t expected=0;
+    uint8_t actual[3];
+    if (!v.ground(source,world,map,control,expected) || !readSceneGuest(source,actual,3)) {
+        if (!v.invalid++) std::fprintf(stderr,"[FO2 GROUND] invalid source=%x world=%x map=%x\n",source,world,map);
+        return;
+    }
+    ++v.checked;
+    if (actual[0] || expected!=(actual[1]|actual[2]<<8)) {
+        if (++v.mismatches<=3)
+            std::fprintf(stderr,"[FO2 GROUND] query=%llu predicted=%04x actual=%02x%02x source=%x control=%x\n",
+                         v.queries,expected,actual[2],actual[1],source,control);
+    }
+}
+int fo2_dispatch_visible(uint32_t context,uint32_t camera,uint32_t queues,
+                         uint32_t world,uint32_t map,uint16_t control) {
     auto& v=visibility;
     if (!nodeMirror.queues || v.descriptor!=context+0x1a8 || camera!=nodeMirror.camera ||
         queues!=nodeMirror.queues) return 0;
     v.cursor=0;
-    v.pending=0;
     if (!trackAudit.primary.owned) return 0;
     if (!v.published || v.active || read32(v.descriptor)!=v.begin ||
         !readSceneGuest(camera+0x11c,&nodeMirror.view.scale,4) || !std::isfinite(nodeMirror.view.scale))
         throw GuestStop("Invalid native visibility handoff");
-    return 1;
-}
-uint32_t fo2_dispatch_next(uint32_t query) {
-    auto& v=visibility;
     auto& p=trackAudit.primary;
     while (v.cursor<v.tree.visible.size()) {
         auto node=v.tree.visible[v.cursor].object;
         fo2guest::SceneVisibility::Flags flags;
         if (!v.flags(node,flags)) throw GuestStop("Invalid object flag source");
-        if (v.pending && flags.source!=v.pending) throw GuestStop("Changed object flag source");
-        if (!v.pending && query && flags.dirty) {
-            ++v.queries;
-            return v.pending=flags.source;
+        if (map && flags.dirty) {
+            uint16_t value;
+            if (!v.ground(flags.source,world,map,control,value) || !memory->writable(flags.source,3))
+                throw GuestStop("Invalid native ground query");
+            const uint8_t bytes[]={0,uint8_t(value),uint8_t(value>>8)};
+            std::memcpy(ptr(flags.source,3),bytes,sizeof bytes);
+            flags.value=1u|(uint32_t(value)<<16);
         }
-        v.pending=0;
         if (flags.source) {
             if (!memory->writable(node+12,4)) throw GuestStop("Invalid object flag destination");
             write32(node+12,flags.value);
@@ -127,7 +141,7 @@ uint32_t fo2_dispatch_next(uint32_t query) {
     }
     nodeMirror.visibleContext=v.descriptor-0x1a8;
     ++v.completed;
-    return 0;
+    return 1;
 }
 void fo2_verify_dispatch(uint32_t node,uint32_t mask) {
     auto& v=visibility;

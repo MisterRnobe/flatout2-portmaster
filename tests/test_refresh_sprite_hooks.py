@@ -45,11 +45,17 @@ class SpriteHooks(unittest.TestCase):
         self.assertEqual(result.count('esp += 12;'), 1)
         from refresh_guest_hooks import primary_dispatch
         sites = '''    edi = MEM32(ecx + 0x1AC); /* 0x004CA1F3: mov edi, dword ptr [ecx + 0x1ac] */
+    RECOMP_CALL(sub_0058A870); /* 0x004CA242: call 0x58a870 */
+    RECOMP_FLAGS_IN();
     ecx = MEM32(esp + 0x38); /* 0x004CA258: mov ecx, dword ptr [esp + 0x38] */'''
         hooked = primary_dispatch(sites)
         self.assertEqual(primary_dispatch(hooked), hooked)
         self.assertIn('goto L_004CA27B', hooked)
-        self.assertIn('RECOMP_CALL(sub_0058A870)', hooked)
+        self.assertEqual(hooked.count('RECOMP_CALL(sub_0058A870)'), 1)
+        self.assertLess(hooked.index('fo2_dispatch_visible'), hooked.index('sub_0058A870'))
+        self.assertLess(hooked.index('sub_0058A870'), hooked.index('fo2_verify_ground'))
+        with self.assertRaises(ValueError):
+            primary_dispatch(sites.replace('004CA242', '004CA243'))
         with self.assertRaises(ValueError):
             primary_dispatch(sites + sites)
         self.assertEqual(result.count('RECOMP_ICALL_LW'), 2)

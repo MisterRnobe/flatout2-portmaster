@@ -1316,25 +1316,24 @@ def primary_writers(source):
 def primary_dispatch(source):
     begin = '    edi = MEM32(ecx + 0x1AC); /* 0x004CA1F3: mov edi, dword ptr [ecx + 0x1ac] */'
     flags = '    ecx = MEM32(esp + 0x38); /* 0x004CA258: mov ecx, dword ptr [esp + 0x38] */'
-    # Keep the spatial query on its original guest stack. The host resumes
-    # at the same object only after the callback has updated its flag bytes.
+    # Remove the previous callback loop from an already refreshed lift.
+    legacy = """#ifdef FO2_RT_SCENE_OBSERVER
+    extern int fo2_dispatch_begin(uint32_t,uint32_t,uint32_t);
+    extern uint32_t fo2_dispatch_next(uint32_t);"""
+    if legacy in source:
+        before, _, tail = source.partition(legacy)
+        loop, end, after = tail.partition('#endif\n')
+        if (not end or not after.startswith(begin) or 'RECOMP_CALL(sub_0058A870);' not in loop or
+                'goto L_004CA27B;' not in loop):
+            raise ValueError('Unexpected legacy dispatch loop')
+        source = before + after
+    query = """    RECOMP_CALL(sub_0058A870); /* 0x004CA242: call 0x58a870 */
+    RECOMP_FLAGS_IN();"""
     for anchor, hook in (
         (begin, """#ifdef FO2_RT_SCENE_OBSERVER
-    extern int fo2_dispatch_begin(uint32_t,uint32_t,uint32_t);
-    extern uint32_t fo2_dispatch_next(uint32_t);
-    if (fo2_mirror_nodes && fo2_dispatch_begin(ecx,MEM32(esp + 0x2C),MEM32(esp + 0x38))) {
-        uint32_t dirty;
-        while ((dirty = fo2_dispatch_next(MEM32(esp + 0x48)))) {
-            eax = MEM32(esp + 0x48);
-            ecx = MEM32(esp + 0x28);
-            PUSH32(esp, eax);
-            PUSH32(esp, ecx);
-            PUSH32(esp, dirty);
-            RECOMP_CALL(sub_0058A870);
-            RECOMP_FLAGS_IN();
-        }
-        goto L_004CA27B;
-    }
+    extern int fo2_dispatch_visible(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint16_t);
+    if (fo2_mirror_nodes && fo2_dispatch_visible(ecx,MEM32(esp + 0x2C),MEM32(esp + 0x38),
+            MEM32(esp + 0x28),MEM32(esp + 0x48),_fpu_cw)) goto L_004CA27B;
 #endif
 """),
         (flags, """#ifdef FO2_RT_SCENE_OBSERVER
@@ -1347,6 +1346,15 @@ def primary_dispatch(source):
             raise ValueError(f'Unexpected visible dispatch site {anchor}')
         if hook + anchor not in source:
             source = source.replace(anchor, hook + anchor)
+    checked = query + """
+#ifdef FO2_RT_SCENE_OBSERVER
+    extern void fo2_verify_ground(uint32_t,uint32_t,uint32_t,uint16_t);
+    if (fo2_mirror_nodes) fo2_verify_ground(ebx,MEM32(esp + 0x28),MEM32(esp + 0x48),_fpu_cw);
+#endif"""
+    if source.count(query) != 1:
+        raise ValueError('Unexpected ground query site')
+    if checked not in source:
+        source = source.replace(query, checked)
     return source
 
 

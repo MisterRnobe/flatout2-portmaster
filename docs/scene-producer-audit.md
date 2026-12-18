@@ -621,3 +621,28 @@ Rocket, Stunt, Impact, Derby and the separate garage passed. The parallel
 control run matched 3,382,930 entries and 1,622,316 flag words in 4,200
 views. Rocket missed the reset group and fade checks in that control run.
 An isolated 1,200-view repeat passed both checks unchanged.
+
+## Stage 18.13 — native ground queries during primary dispatch
+
+When an object's flag source is dirty and the map is available, the
+primary native loop now performs the ground query inline. It clears the
+dirty byte and updates both channels before capturing the object. This
+removes the per-query return to 0058A870 from that loop.
+
+The [guest reader](../runtime/guest/ground_query.h) traverses the game's
+static collision index for mask 8, decodes all six triangle encodings
+and preserves the 512-candidate limit. The [probe](../runtime/scene/ground_probe.h)
+casts down from half a unit above the pivot, selects the nearest front
+face within 16 units and interpolates its UVs. The two packed channels
+are sampled separately with wrap and bilinear filtering. Both fade to
+255 between distances 8 and 16. A miss returns 255 for both channels.
+The native path rejects a winning face without UVs, for which there is
+no defined map sample. This change leaves general physics queries and
+the ownership of the collision index and map in the game.
+
+With `--primary-queues`, the hook immediately after 004CA242 checks the
+dirty byte and the two sampled bytes against the original result. In
+Rocket, Stunt, Impact and Derby on macOS, 22,165 queries matched across
+4,080 primary views, including 557 misses. All six encodings appeared.
+A separate `--native-queues` run handled 26,803 queries with 26,243 hits
+in 4,080 views. Both runs passed all four races and the garage check.
