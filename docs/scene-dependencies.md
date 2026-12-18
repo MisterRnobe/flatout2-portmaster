@@ -201,7 +201,7 @@ with 7,680 inputs per program and 15,360 outputs.
 Developer RT checks passed for Derby and Impact, each with 960 lists in
 960 frames and four Metal trace samples.
 
-## 19.6 — standalone overlays and meshes
+## 19.6.1 — standalone overlays and meshes
 
 [Two entry points](../scripts/refresh_guest_hooks.py) account for the remaining
 standalone submissions observed in the four player scenarios. Both use
@@ -234,7 +234,7 @@ two passes per detail batch or billboard list. It also checks one Flare
 and one Water (Stunt) or Masked (other races) range per camera frame.
 These counts cover completed 120-view windows and exclude menus.
 
-## 19.7 — native overlay buffer preparation and binding
+## 19.6.2 — native overlay buffer preparation and binding (commit ec27b10)
 
 The [flush hook](../scripts/refresh_guest_hooks.py) now enters at 005AB5E5,
 after saving registers and before the original buffer request. On owned
@@ -248,8 +248,8 @@ cleanup. A decline before submission leaves the complete original path
 available. No partially uploaded batch can be replayed.
 
 The game still builds the CPU-side quads, chooses flush boundaries and
-owns the shared ring descriptor. The next step is to isolate that batching
-logic and the remaining mesh material setup from guest callbacks.
+owns the shared ring descriptor. Sections 19.6.3 and 19.6.4 cover batching
+and standalone mesh material setup.
 
 The audit compares input batches, native uploads and accepted scope 22
 ranges. Derby and Impact can omit flares. Before this change, the 19.5
@@ -273,7 +273,7 @@ In the stationary Stunt scenario the resource lock counter fell from
 counter includes other producers. The parallel tests measure coverage,
 not frame time.
 
-## 19.8 — native overlay batching
+## 19.6.3 — native overlay batching (commit d385446)
 
 On owned views [OverlayBatch](../runtime/scene/overlay_batch.h) holds
 up to 256 quads in producer-local memory. 005AB4C0 supplies 96 bytes
@@ -303,8 +303,42 @@ matched scope 22 ranges. The parallel Impact run reproduced
 and 8,596 projection inputs and 17,159 outputs. The isolated repeat
 passed with 7,680 inputs per program and 15,360 outputs.
 
-Next, isolate material setup for the standalone meshes submitted through
-005ACF00, including effects and water.
+## 19.6.4 — standalone material setup for effects and water
+
+The [adapter](../runtime/guest/group_submission.inc) now opens supported
+standalone materials via the same packed state, sampler, texture and
+register setup as sorted geometry. The [entry hooks](../scripts/refresh_guest_hooks.py)
+cover 005AB710 (begin), 005AB760 (select pass), 005ACF00 (draw) and
+005AB740 (restore). The draw hook runs before the original transform
+and depth updates. Each draw uses the current matrices, even when several
+meshes share a material. The binding is local to the producer thread.
+Unrecognized setups, unowned views and developer RT keep their original
+material callbacks.
+
+| macOS case | Camera frames | Native material starts and ends | Draws under a selected native pass |
+| --- | ---: | ---: | ---: |
+| Rocket | 1,200 | 9,487 | 8,478 |
+| Derby | 960 | 4,482 | 2,691 |
+| Impact | 960 | 4,133 | 2,450 |
+| Stunt | 960 | 5,759 | 5,698 |
+| Stunt SSR | 960 | 5,759 | 5,748 |
+
+All final player runs matched material requests to starts and ends.
+Every accepted scope 23 range had a selected native binding. The two
+Stunt runs each included 960 Water ranges. The first Impact run reproduced
+[R7](renderer-defects.md#r7--impact-projection-input-count) with 7,603
+and 7,665 inputs and 15,268 outputs. The final run passed with 7,680
+per program. Separate developer RT checks passed for Derby and Impact,
+each with 720 frames, three trace samples and no native material starts.
+
+### Remaining work in the original stage 19 plan
+
+* 19.6.5 — move the remaining pass orchestration out of the original
+  callers. For example, 004CDA10 still chooses the water material and
+  orders begin, select, draw and restore.
+* Revisit 19.3 (auxiliary object callbacks) and 19.4 (RT raster path)
+  before 19.7 (compatibility cleanup). The historical 19.7 and 19.8
+  overlay commits correspond to 19.6.2 and 19.6.3 above.
 
 ## Other draw ranges before 19.6
 

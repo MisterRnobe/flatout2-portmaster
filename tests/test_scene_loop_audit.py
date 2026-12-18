@@ -16,9 +16,11 @@ class LoopAuditTest(unittest.TestCase):
         report = dict(frames=120, declined=0, programs_by_scope=scopes,
                       dependencies=dict(detailBatches=30, billboard=120, overlayUploads=520,
                                         overlayQuads=600, overlayRaw=100, overlayRects=500,
-                                        overlayInputs=520, flareInputs=120))
+                                        overlayInputs=520, flareInputs=120,
+                                        meshInputs=130, meshBegins=130, meshEnds=130, meshDraws=120))
         self.assertTrue(check_standalone(report, 'stunt'))
-        for key, value in (('overlayRaw', 99), ('overlayRects', 501), ('overlayInputs', 521), ('flareInputs', 119),
+        for key, value in (('meshInputs', 131), ('meshBegins', 129), ('meshEnds', 129), ('meshDraws', 119),
+                           ('overlayRaw', 99), ('overlayRects', 501), ('overlayInputs', 521), ('flareInputs', 119),
                            ('overlayUploads', 519), ('overlayQuads', 519), ('overlayQuads', 520 * 256 + 1)):
             broken = dict(report, dependencies={**report['dependencies'], key: value})
             self.assertFalse(check_standalone(broken, 'stunt'))
@@ -40,7 +42,8 @@ class LoopAuditTest(unittest.TestCase):
                 overlays[13] = count
             scopes = {21: {3: 240}, 22: overlays, 23: {12: 120}}
             deps = dict(billboard=120, overlayUploads=400+count, overlayQuads=600,
-                        overlayRaw=100, overlayRects=500, overlayInputs=400+count, flareInputs=count)
+                        overlayRaw=100, overlayRects=500, overlayInputs=400+count, flareInputs=count,
+                        meshInputs=60, meshBegins=60, meshEnds=60, meshDraws=120)
             report = dict(frames=120, declined=0, programs_by_scope=scopes, dependencies=deps)
             self.assertTrue(check_standalone(report, 'impact'))
             self.assertEqual(check_standalone(report, 'rocket'), count == 120)
@@ -74,6 +77,10 @@ class LoopAuditTest(unittest.TestCase):
         batched = measured.replace('flareInputs=4', 'flareInputs=4 overlayRaw=7 overlayRects=25')
         self.assertEqual(summarize(batched)['dependencies']['overlayRaw'], 14)
         self.assertEqual(summarize(batched)['dependencies']['overlayRects'], 50)
+        meshes = batched.replace('overlayRects=25', 'overlayRects=25 meshInputs=12 meshBegins=12 meshEnds=12 meshDraws=20')
+        self.assertEqual(summarize(meshes)['dependencies']['meshBegins'], 24)
+        self.assertEqual(summarize(meshes)['dependencies']['meshDraws'], 40)
+        self.assertNotIn('meshDraws', summarize(batched)['dependencies'])
         for bad in (stats + first, first + first, entry + end + second, first.replace('methods=', 'bad=')):
             with self.assertRaises(ValueError):
                 summarize(bad)

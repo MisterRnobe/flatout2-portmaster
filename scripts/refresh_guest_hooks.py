@@ -1471,20 +1471,45 @@ def standalone_draws(source):
 #endif"""
         patched = anchor + '\n' + hook
         source = source.replace(patched, anchor).replace(anchor, patched)
-    if 'void sub_005ACF00(void) {' in source:
-        anchor = '    RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */'
-        hook = """#ifdef FO2_SPRITE_BATCHES
+    # Replace the geometry-only shortcut from 19.6.1 on incremental builds.
+    source = source.replace("""#ifdef FO2_SPRITE_BATCHES
     extern uint32_t fo2_scene_mesh(uint32_t);
     uint32_t fo2_table = fo2_scene_mesh(esi);
     if (fo2_table) {
         edx = fo2_table;
         eax = 0;
     } else
+#endif""" + '\n', '')
+    sites = (
+        ('005AB710', '005AB72F', 'uint32_t fo2_mesh_begin(uint32_t,uint32_t)',
+         'fo2_mesh_begin(ecx,MEM32(esp + 4))', 'eax = result;', 8),
+        ('005AB760', '005AB76F', 'int fo2_mesh_pass(uint32_t)',
+         'fo2_mesh_pass(MEM32(esp + 4))', 'eax = 0;', 8),
+        ('005AB740', '005AB75F', 'int fo2_mesh_end(void)',
+         'fo2_mesh_end()', 'eax = 0;', 4),
+        ('005ACF00', '005ACF66', 'uint32_t fo2_scene_mesh(uint32_t,uint32_t)',
+         'fo2_scene_mesh(ecx,MEM32(esp + 4))', 'edx = result; eax = 0;', 12),
+    )
+    for pc, end, declaration, call, success, pop in sites:
+        entry = f'void sub_{pc}(void) {{'
+        if entry not in source:
+            continue
+        anchor = f'    RECOMP_ENTER(0x{pc}u);'
+        block = source.partition(entry)[2].partition('\n}')[0]
+        if (source.count(anchor) != 1 or anchor not in block or
+                f'esp += {pop}; RECOMP_RETURN(); /* 0x{end}:' not in block):
+            raise ValueError(f'Unexpected standalone material entry at {pc}')
+        patched = anchor + f"""
+#if defined(FO2_SPRITE_BATCHES) && !defined(FO2_GRAPHICS_SITES)
+    {{
+        extern {declaration};
+        uint32_t result = {call};
+        if (result) {{
+            {success}
+            RECOMP_FLAGS_OUT(); esp += {pop}; RECOMP_RETURN();
+        }}
+    }}
 #endif"""
-        block = source.partition('void sub_005ACF00(void) {')[2].partition('\n}')[0]
-        if source.count(anchor) != 1 or anchor not in block:
-            raise ValueError('Unexpected standalone mesh draw at 005ACF00')
-        patched = hook + '\n' + anchor
         source = source.replace(patched, anchor).replace(anchor, patched)
     return source
 

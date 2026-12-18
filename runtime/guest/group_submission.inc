@@ -5,8 +5,22 @@ bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,u
 // Producer-only bridge from a validated sorted group to the packed material
 // and buffer queues. Resolve the whole group before changing any live state.
 namespace {
-struct PackedGroup {
-    uint32_t device=0,wrapper=0,proxy=0,setup=0;
+struct PackedBinding {
+    uint32_t wrapper=0,proxy=0;
+    void pass(uint32_t index) {
+        fo2_bind_material(proxy,index);
+        write32(wrapper+0x8c,index);
+    }
+    void end() {
+        write32(wrapper+0x8c,UINT32_MAX);
+        fo2_restore_material(proxy);
+        write32(0x8e5698,0);
+        write32(0x8e569c,0);
+    }
+};
+
+struct PackedGroup : PackedBinding {
+    uint32_t device=0,setup=0;
     uint32_t textures[4]{};
     std::vector<fo2guest::GroupGeometry> geometry;
 
@@ -56,12 +70,12 @@ struct PackedGroup {
         write32(ring+20,cursor.available-bytes/stride);
         *static_cast<uint8_t*>(ptr(tail-16,1))=0;
     }
-    const char* prepareMaterial(uint32_t m,bool driver,uint32_t count,bool overlay=false) {
+    const char* prepareMaterial(uint32_t m,bool driver,uint32_t count,bool allowDefault=false) {
         device=read32(0x8da788);
         if (!device || !m || m>UINT32_MAX-147 || !memory->readable(m,148)) return "material";
         wrapper=read32(m+16);
-        // 005AB710 resolves an omitted HUD effect through renderer slot 15.
-        if (!wrapper && overlay) {
+        // 005AB710 resolves an omitted effect through renderer slot 15.
+        if (!wrapper && allowDefault) {
             const auto renderer=read32(0x8da718);
             if (!renderer || renderer>UINT32_MAX-0x26b ||
                 !readSceneGuest(renderer+0x22c+15*4,&wrapper,4)) return "default effect";
@@ -193,6 +207,10 @@ struct PackedGroup {
                 write32(0x8e5df8,0);
             }
         }
+        applyMeshState();
+        submitGeometry(g);
+    }
+    void applyMeshState() {
         if (read32(0x8e5df4)) {
             write32(0x8e5df4,0);
             write32(0x8e5e04,0);
@@ -202,7 +220,6 @@ struct PackedGroup {
         }
         cached(0x8e5684,25,read32(0x8e56bc));
         cached(0x8e5680,23,read32(0x8e56b8));
-        submitGeometry(g);
     }
     void bindGeometry(const fo2guest::GroupGeometry& g) {
         if (read32(0x8da7ac)!=g.stream || read32(0x8da7b0)!=g.stride) {
@@ -232,16 +249,6 @@ struct PackedGroup {
         return table;
     }
     void depth(uint32_t mode) { setSceneDepth(mode); }
-    void pass(uint32_t index) {
-        fo2_bind_material(proxy,index);
-        write32(wrapper+0x8c,index);
-    }
-    void end() {
-        write32(wrapper+0x8c,UINT32_MAX);
-        fo2_restore_material(proxy);
-        write32(0x8e5698,0);
-        write32(0x8e569c,0);
-    }
     void world(uint32_t key) { setSceneWorld(key); }
 };
 }
@@ -407,17 +414,64 @@ static bool standaloneSceneDraw() {
            effectEvalMode()==1 && nfsD3dShortcutsEnabled();
 }
 
-extern "C" uint32_t fo2_scene_mesh(uint32_t object) {
-    if (!standaloneSceneDraw()) return 0;
+// The caller still chooses the material and pass boundaries. Keep only the
+// validated binding across entry points, never a pointer into guest memory.
+namespace {
+struct MeshMaterial : PackedBinding {
+    bool selected=false;
+};
+thread_local MeshMaterial meshMaterial;
+}
+
+extern "C" uint32_t fo2_mesh_begin(uint32_t renderer,uint32_t material) {
+    if (!standaloneSceneDraw() || !renderer || renderer!=read32(0x8da718) ||
+        meshMaterial.wrapper || read32(0x8e5698)) return 0;
+    PackedGroup group;
+    auto* audit=fo2guest::sceneAudit();
+    if (audit && audit->active) ++audit->dependencies.meshInputs;
+    // Lit and skinned wrappers have different draw callbacks. Leave the
+    // complete original sequence available until setup has been validated.
+    if (group.prepareMaterial(material,false,1,true) || group.setup==0x5b1040) return 0;
+    const auto passes=group.begin(material);
+    meshMaterial={{group.wrapper,group.proxy},false};
+    if (audit && audit->active) ++audit->dependencies.meshBegins;
+    return passes;
+}
+
+extern "C" int fo2_mesh_pass(uint32_t index) {
+    if (!meshMaterial.wrapper) return 0;
+    if (read32(0x8e5698)!=meshMaterial.wrapper || index)
+        throw GuestStop("Invalid standalone material pass");
+    meshMaterial.pass(index);
+    meshMaterial.selected=true;
+    return 1;
+}
+
+extern "C" int fo2_mesh_end() {
+    if (!meshMaterial.wrapper) return 0;
+    if (read32(0x8e5698)!=meshMaterial.wrapper) throw GuestStop("Lost standalone material");
+    meshMaterial.end();
+    meshMaterial={};
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.meshEnds;
+    return 1;
+}
+
+extern "C" uint32_t fo2_scene_mesh(uint32_t wrapper,uint32_t object) {
+    if (!standaloneSceneDraw() || !wrapper || wrapper!=read32(0x8e5698)) return 0;
+    if (meshMaterial.wrapper && (!meshMaterial.selected || meshMaterial.wrapper!=wrapper))
+        throw GuestStop("Standalone mesh outside selected pass");
     PackedGroup group;
     group.device=read32(0x8da788);
     fo2guest::GroupGeometry mesh;
     if (!group.device || !mesh.prepare(object,readSceneGuest,true) ||
         (mesh.stride==16 && fo2guest::activeProgram(readSceneGuest)!=fo2scene::GroupProgram::Water) ||
         group.prepareBuffers(mesh)) return 0;
-    // 005ACF00 already published transforms and depth for the active pass.
     StandaloneAudit scope(23);
-    return group.submitGeometry(mesh);
+    group.applyMeshState();
+    const auto table=group.submitGeometry(mesh);
+    if (auto* audit=scope.audit; audit && audit->active && meshMaterial.selected)
+        ++audit->dependencies.meshDraws;
+    return table;
 }
 
 #include "../scene/overlay_batch.h"

@@ -34,6 +34,7 @@ struct SceneLoopAudit {
     struct Dependencies {
         unsigned detail=0,billboard=0,detailRecords=0,detailQuads=0,detailBatches=0,methods=0,rtNodes=0,quads=0,rtLists=0,rtDraws=0;
         unsigned overlayUploads=0,overlayQuads=0,overlayInputs=0,flareInputs=0,overlayRaw=0,overlayRects=0;
+        unsigned meshInputs=0,meshBegins=0,meshEnds=0,meshDraws=0;
     } dependencies;
 
     void boundary() {
@@ -65,12 +66,13 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
-        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u methods=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u\n",
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u methods=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u\n",
             window+1,dependencies.detail,dependencies.billboard,dependencies.detailRecords,
             dependencies.detailQuads,dependencies.detailBatches,
             dependencies.methods,dependencies.rtNodes,dependencies.quads,dependencies.rtLists,dependencies.rtDraws,
             dependencies.overlayUploads,dependencies.overlayQuads,dependencies.overlayInputs,dependencies.flareInputs,
-            dependencies.overlayRaw,dependencies.overlayRects);
+            dependencies.overlayRaw,dependencies.overlayRects,
+            dependencies.meshInputs,dependencies.meshBegins,dependencies.meshEnds,dependencies.meshDraws);
         dependencies={};
         std::fprintf(stderr,"[FO2 LOOP WINDOW] id=%u frames=%u calls=%u ranges=%u\n",++window,frames,calls,draws);
         frames=0;

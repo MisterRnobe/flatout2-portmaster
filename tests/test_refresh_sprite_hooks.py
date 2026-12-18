@@ -36,12 +36,20 @@ uint32_t fo2_overlay_append(uint32_t renderer,uint32_t input,uint32_t rect) {
     ++appends;
     return handled ? 2 : 0;
 }
-uint32_t fo2_scene_mesh(uint32_t object) {
-    assert(object==77);
+uint32_t fo2_mesh_begin(uint32_t renderer,uint32_t material) {
+    assert(renderer==77 && material==14);
+    return handled;
+}
+int fo2_mesh_pass(uint32_t pass) { assert(pass==14); return handled; }
+int fo2_mesh_end(void) { return handled; }
+uint32_t fo2_scene_mesh(uint32_t wrapper,uint32_t object) {
+    assert(wrapper==77 && object==14);
     return handled ? 123 : 0;
 }
 void sub_005ACF00(void) {
+    RECOMP_ENTER(0x005ACF00u);
     RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */
+    RECOMP_FLAGS_OUT(); esp += 12; RECOMP_RETURN(); /* 0x005ACF66: ret 8 */
 }
 """
         for pc in ('005AB480','005AB780','005AB5D0','005AB4C0','005AB510'):
@@ -51,12 +59,20 @@ void sub_005ACF00(void) {
     ++original;
 }}
 """
+        for pc, end, size in (('005AB710','005AB72F',8), ('005AB760','005AB76F',8), ('005AB740','005AB75F',4)):
+            source += f"""void sub_{pc}(void) {{
+    RECOMP_ENTER(0x{pc}u);
+    ++original;
+    RECOMP_FLAGS_OUT(); esp += {size}; RECOMP_RETURN(); /* 0x{end}: return */
+}}
+"""
         source += """int main(void) {
     ecx=77;
     sub_005AB4C0();
     sub_005AB510();
     sub_005ACF00();
-    assert(original==3);
+    assert(original==3 && esp==22);
+    esp=10;
     handled=1;
     sub_005AB4C0();
 #ifdef FO2_SPRITE_BATCHES
@@ -67,7 +83,9 @@ void sub_005ACF00(void) {
 #ifdef FO2_SPRITE_BATCHES
     assert(eax==2 && ecx==42 && edx==30 && esp==18);
 #endif
+    ecx=77; esp=10;
     sub_005ACF00();
+    assert(esp==22);
 #ifdef FO2_SPRITE_BATCHES
     assert(original==3 && !eax && edx==123);
 #else
@@ -80,6 +98,25 @@ void sub_005ACF00(void) {
     assert(flushes==3 && original==6);
 #else
     assert(!flushes && original==9);
+#endif
+    original=0;
+    for (handled=0; handled<=1; ++handled) {
+        esp=10; ecx=77;
+        sub_005AB710();
+        assert(esp==18);
+#ifdef FO2_SPRITE_BATCHES
+        if (handled) assert(eax==1);
+#endif
+        esp=10;
+        sub_005AB760();
+        assert(esp==18);
+        sub_005AB740();
+        assert(esp==22);
+    }
+#ifdef FO2_SPRITE_BATCHES
+    assert(original==3);
+#else
+    assert(original==6);
 #endif
 }
 """
@@ -96,7 +133,18 @@ void sub_005ACF00(void) {
         self.assertEqual(standalone_draws(source + legacy), result)
         older = legacy.replace('uint32_t);', 'uint32_t,uint32_t);').replace('overlay(esi)', 'overlay(ebp,MEM32(esp + 0x10))')
         self.assertEqual(standalone_draws(source + older), result)
-        for key in ('005AB510u', '005ACF5F', 'MEM32(0x8DA44C)'):
+        previous = """#ifdef FO2_SPRITE_BATCHES
+    extern uint32_t fo2_scene_mesh(uint32_t);
+    uint32_t fo2_table = fo2_scene_mesh(esi);
+    if (fo2_table) {
+        edx = fo2_table;
+        eax = 0;
+    } else
+#endif
+"""
+        old = source.replace('    RECOMP_CALL(sub_005AD450);', previous + '    RECOMP_CALL(sub_005AD450);')
+        self.assertEqual(standalone_draws(old), result)
+        for key in ('005AB510u', '005ACF66', '005AB72F', '005AB75F', '005AB76F', 'MEM32(0x8DA44C)'):
             with self.assertRaises(ValueError):
                 standalone_draws(source.replace(key, 'changed'))
         with tempfile.TemporaryDirectory() as folder:
