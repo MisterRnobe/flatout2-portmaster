@@ -123,7 +123,9 @@ def race(text):
                 last_producer=producers[-1] if producers else None,
                 frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
                 ranges=report['ranges'], declined_ranges=report['declined'],
-                outside=report['accepted_scopes'][21],
+                outside=sum(report['accepted_scopes'][slot] for slot in (21, 22, 23)),
+                other=report['accepted_scopes'][21], overlays=report['accepted_scopes'][22],
+                standalone_meshes=report['accepted_scopes'][23],
                 last_sort=dict(zip(('queues', 'records', 'declined', 'direct', 'fallback'), map(int, samples[-1]))),
                 last_views=dict(zip(('primary', 'secondary', 'multi', 'invalid'), map(int, views[-1]))))
 

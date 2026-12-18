@@ -34,11 +34,11 @@ struct PrimaryQueueAudit {
 
     void reportOwned() const {
         std::fprintf(stderr,"[FO2 PRODUCER] views=%llu invalid=%llu nodes=%llu surfaces=%llu instances=%llu trees=%llu "
-            "projectors=%llu produced=%llu sorted=%llu consumed=%llu declined=%llu shadowViews=%llu",
+            "projectors=%llu produced=%llu sorted=%llu consumed=%llu declined=%llu shadowViews=%llu"
+            " slot10=%llu slot11=%llu slot12=%llu slot13=%llu slot14=%llu slot15=%llu slot16=%llu\n",
             views,invalid,bypassed[0],bypassed[1],bypassed[2],bypassed[3],bypassed[4],
-            produced,sorted,consumed,declined,shadowViews);
-        for (unsigned i=0;i<treeReads.size();++i) std::fprintf(stderr," slot%u=%llu",10+i,treeReads[i]);
-        std::fprintf(stderr,"\n");
+            produced,sorted,consumed,declined,shadowViews,
+            treeReads[0],treeReads[1],treeReads[2],treeReads[3],treeReads[4],treeReads[5],treeReads[6]);
     }
 
     // A detail record can expand to several quads. Retire records only

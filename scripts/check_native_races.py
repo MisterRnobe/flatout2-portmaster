@@ -588,6 +588,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==
                                                  two_pass.get('queued', 0))
             checks['packed projection groups'] = check_projections(loops, name)
+            from scene_loop_audit import check_standalone
+            checks['standalone scene draws'] = check_standalone(loops, name)
+            scopes = loops['programs_by_scope']
+            print(f"{name}: overlays={dict(scopes.get(22, {}))} meshes={dict(scopes.get(23, {}))} "
+                  f"other={dict(scopes.get(21, {}))}", flush=True)
             checks['scene loops'] = not loops['guest']
             if name == 'rocket':
                 checks['packed reset'] = (routes['2/native'] > 0 and routes['17/native'] > 0 and

@@ -151,6 +151,19 @@ def native_storage(text):
     return final
 
 
+def check_standalone(report, case):
+    # The only unscoped ranges left in these four races are the two
+    # foliage passes per detail batch or billboard list (Static2x).
+    deps = report['dependencies'] or {}
+    foliage = 2 * (deps.get('detailBatches', 0) + deps.get('billboard', 0))
+    scopes = report['programs_by_scope']
+    overlays, meshes = scopes.get(22, {}), scopes.get(23, {})
+    # Each camera submits Flare and either Water (Stunt) or Masked.
+    return (not report['declined'] and foliage > 0 and scopes.get(21) == {3: foliage}
+            and overlays.get(10, 0) > 0 and overlays.get(13) == report['frames']
+            and meshes.get(26 if case == 'stunt' else 12) == report['frames'])
+
+
 def check_projections(report, case):
     # Rocket can add projected shadows mid-race. Check both programs against
     # their actual inputs, retaining the baseline for each traversal.

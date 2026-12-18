@@ -32,6 +32,16 @@ int main() {
     assert(g.prepare(1000,load) && g.stream==101 && g.indices==102 && g.tint==77);
     assert(g.range.indexed && g.range.start==7 && g.range.base==8 &&
            g.range.minimum==3 && g.range.vertices==6 && g.range.triangles==2);
+    // The standalone Water strip uses packed XYZ + diffuse, unlike sorted groups.
+    mesh[3]=0x42;
+    mesh[4]=stream[7]=16;
+    mesh[5]=5;
+    assert(!g.prepare(1000,load));
+    assert(g.prepare(1000,load,true) && g.range.indexed && g.range.strip && g.stride==16);
+    mesh[3]=0;
+    assert(!g.prepare(1000,load,true));
+    mesh[4]=stream[7]=24;
+    mesh[5]=4;
     mesh[2]=0x4000;
     mesh[11]=4000;
     assert(g.prepare(1000,load) && g.update==2000 && g.updateOffset==24*(8+3) &&

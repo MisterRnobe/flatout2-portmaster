@@ -1420,6 +1420,38 @@ def tree_passes(source):
     return source
 
 
+def standalone_draws(source):
+    # The original flush epilogue owns queue reset and stack restoration.
+    overlay = '    ecx = MEM32(0x8DA448); /* 0x005AB6A2: mov ecx, dword ptr [0x8da448] */'
+    mesh = '    RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */'
+    for pc, anchor, hook in (
+        ('005AB5D0', overlay, """#ifdef FO2_SPRITE_BATCHES
+    extern int fo2_scene_overlay(uint32_t,uint32_t);
+    if (fo2_scene_overlay(ebp,MEM32(esp + 0x10))) {
+        eax = 0;
+        goto L_005AB6F3;
+    }
+#endif"""),
+        ('005ACF00', mesh, """#ifdef FO2_SPRITE_BATCHES
+    extern uint32_t fo2_scene_mesh(uint32_t);
+    uint32_t fo2_table = fo2_scene_mesh(esi);
+    if (fo2_table) {
+        edx = fo2_table;
+        eax = 0;
+    } else
+#endif""")):
+        entry = f'void sub_{pc}(void) {{'
+        if entry not in source:
+            continue
+        block = source.partition(entry)[2].partition('\n}')[0]
+        if source.count(anchor) != 1 or anchor not in block or (
+                pc == '005AB5D0' and 'L_005AB6F3:' not in block.partition(anchor)[2]):
+            raise ValueError(f'Unexpected standalone draw at {pc}')
+        patched = hook + '\n' + anchor
+        source = source.replace(patched, anchor).replace(anchor, patched)
+    return source
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
     updated = original_slots(source) if descriptors else source
@@ -1449,7 +1481,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
             raise ValueError(f'Missing guest postprocess block in {path}')
         updated = direct_adapter(direct_frame(clean.replace(start + end, start + hook + end)))
     if path.name == 'recomp_0024.c':
-        updated = direct_resources(direct_ranges(updated, path))
+        updated = standalone_draws(direct_resources(direct_ranges(updated, path)))
         if descriptors:
             updated = texture_paths(updated)
     if path.name in STATE_UNITS:

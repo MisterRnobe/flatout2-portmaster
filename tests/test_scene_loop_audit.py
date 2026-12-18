@@ -10,6 +10,22 @@ from scene_loop_audit import check_projections, native_storage, summarize, two_p
 
 
 class LoopAuditTest(unittest.TestCase):
+    def test_standalone_coverage(self):
+        from scene_loop_audit import check_standalone
+        scopes = {21: {3: 300}, 22: {10: 400, 13: 120}, 23: {26: 120}}
+        report = dict(frames=120, declined=0, programs_by_scope=scopes,
+                      dependencies=dict(detailBatches=30, billboard=120))
+        self.assertTrue(check_standalone(report, 'stunt'))
+        self.assertFalse(check_standalone(report, 'derby'))
+        scopes[23] = {12: 120}
+        self.assertTrue(check_standalone(report, 'derby'))
+        for slot, program in ((21, 3), (22, 13), (23, 12)):
+            scopes[slot][program] -= 1
+            self.assertFalse(check_standalone(report, 'derby'))
+            scopes[slot][program] += 1
+        scopes[21][10] = 1
+        self.assertFalse(check_standalone(report, 'derby'))
+
     def test_dependency_windows(self):
         entry = '[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1\n'
         stats = '[FO2 DEPENDENCIES] window=1 detail=2 billboard=1 treeWords=40 methods=0 rtNodes=7\n'

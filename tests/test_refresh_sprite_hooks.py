@@ -17,6 +17,59 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_standalone_draws(self):
+        from refresh_guest_hooks import standalone_draws
+        source = """#include <stdint.h>
+#include <assert.h>
+static uint32_t eax,ecx,edx,esi=77,ebp=8,esp=10;
+static unsigned handled,original,reset;
+#define MEM32(x) (x)
+#define RECOMP_CALL(x) (++original)
+int fo2_scene_overlay(uint32_t n,uint32_t base) {
+    assert(n==8 && base==26);
+    return handled;
+}
+uint32_t fo2_scene_mesh(uint32_t object) {
+    assert(object==77);
+    return handled ? 123 : 0;
+}
+void sub_005AB5D0(void) {
+    ecx = MEM32(0x8DA448); /* 0x005AB6A2: mov ecx, dword ptr [0x8da448] */
+    ++original;
+L_005AB6F3:
+    ++reset;
+}
+void sub_005ACF00(void) {
+    RECOMP_CALL(sub_005AD450); /* 0x005ACF5F: call 0x5ad450 */
+}
+int main(void) {
+    sub_005AB5D0();
+    sub_005ACF00();
+    assert(original==2 && reset==1);
+    handled=1;
+    eax=42;
+    sub_005AB5D0();
+    sub_005ACF00();
+#ifdef FO2_SPRITE_BATCHES
+    assert(original==2 && !eax && edx==123);
+#else
+    assert(original==4);
+#endif
+    assert(reset==2);
+}
+"""
+        result = standalone_draws(source)
+        self.assertEqual(result, standalone_draws(result))
+        for key in ('005AB6A2', '005ACF5F', 'L_005AB6F3:'):
+            with self.assertRaises(ValueError):
+                standalone_draws(source.replace(key, 'changed'))
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / 'standalone'
+            for flags in ([], ['-DFO2_SPRITE_BATCHES']):
+                subprocess.run(['cc', '-std=c11', *flags, '-x', 'c', '-', '-o', exe],
+                               input=result, text=True, check=True)
+                subprocess.run([exe], check=True)
+
     def test_camera_hooks(self):
         from refresh_guest_hooks import camera_entry
         tail = """    ecx = MEM32(0x8DA718); /* 0x004C9D3A: mov ecx, dword ptr [0x8da718] */

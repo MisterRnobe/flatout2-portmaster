@@ -69,6 +69,12 @@ class ProducerAuditTest(unittest.TestCase):
         self.assertEqual(data['last_sort']['fallback'], 2)
         self.assertEqual(data['guest'], 2)
         self.assertEqual(data['outside'], 3)
+        split = race(log.replace('scope=21 program=6 accepted=1 count=3',
+            'scope=21 program=6 accepted=1 count=1\n'
+            '[FO2 RANGE] scope=22 program=10 accepted=1 count=1\n'
+            '[FO2 RANGE] scope=23 program=26 accepted=1 count=1'))
+        self.assertEqual(split['outside'], 3)
+        self.assertEqual((split['other'], split['overlays'], split['standalone_meshes']), (1, 1, 1))
         self.assertEqual(data['declined_ranges'], 1)
         for bad in ('', log.replace('mode=native', 'mode=verify'), log.replace('calls=2', 'calls=3')):
             with self.assertRaises(ValueError):

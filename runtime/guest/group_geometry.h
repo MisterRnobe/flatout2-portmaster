@@ -28,12 +28,13 @@ struct GroupGeometry {
     uint32_t vertexData=0,indexData=0,vertexBytes=0,indexBytes=0,format=0,object=0;
     uint32_t update=0,updateOffset=0;
     fo2scene::MaterialBatch range{};
-    template<class Read> bool prepare(uint32_t address,Read read) {
+    template<class Read> bool prepare(uint32_t address,Read read,bool standalone=false) {
         *this={};
         object=address;
         uint32_t h[13],vb[10];
         if (!object || object>UINT32_MAX-51 || !read(object,h,sizeof h) ||
-            !fo2scene::materialRoutes().accepts(h[4])) return false;
+            (!fo2scene::materialRoutes().accepts(h[4]) &&
+             !(standalone && h[4]==16 && h[3]==0x42 && h[5]==5 && h[9] && h[10]))) return false;
         stride=h[4]; tint=h[1]; format=h[3];
         if (!h[9]) {
             vertexData=h[11];

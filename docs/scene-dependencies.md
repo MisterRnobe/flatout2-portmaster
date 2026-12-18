@@ -201,14 +201,44 @@ with 7,680 inputs per program and 15,360 outputs.
 Developer RT checks passed for Derby and Impact, each with 960 lists in
 960 frames and four Metal trace samples.
 
-## Work remaining in dependency order
+## 19.6 — standalone overlays and meshes
 
-1. **Before 19.6 — account for other submissions.** Resolve the remaining
-   caller chains below, including overlays, effects and water. Retain
-   compatibility entries for uncovered views and unsupported material
-   cases. Model loading and the effects compiler are separate cold paths.
+[Two entry points](../scripts/refresh_guest_hooks.py) account for the remaining
+standalone submissions observed in the four player scenarios. Both use
+[packed submission](../runtime/guest/group_submission.inc) synchronously
+at the original call site. The adapter can decline before making changes.
+Unowned views and developer RT keep the original calls.
 
-## Other draw ranges
+* Scope 22 replaces the material pass loop in 005AB5D0. The game still
+  fills and binds the quad buffers and resets the batch. 005AB480 and
+  005AB780 share that flush. For a missing effect the adapter follows
+  005AB710 and uses renderer slot 15 without modifying the material.
+* Scope 23 replaces the call from 005ACF00 to 005AD450. This includes
+  meshes submitted by auxiliary readers. The caller still sets up the
+  active material, transforms and depth. The extra 16-byte vertex layout
+  is restricted to indexed strips with format 0x42 and the Water program.
+* Scope 21 retains the caller audit. The producer report sums scopes
+  21–23 for comparability with the previous outside count.
+
+| Player case | Views | Overlays | Standalone meshes | Other |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket | 1,320 | 32,731 | 9,919 | 10,764 |
+| Derby | 1,080 | 32,755 | 3,116 | 4,336 |
+| Impact | 960 | 24,803 | 2,635 | 3,840 |
+| Stunt | 960 | 31,757 | 5,691 | 1,920 |
+
+All four parallel macOS runs passed with zero declined ranges. Symbolizing
+the remaining 20,860 ranges found only fo2_tree_pass through 005548A0
+(9,696) and 00554FA0 (11,164). The player audit checks their total against
+two passes per detail batch or billboard list. It also checks one Flare
+and one Water (Stunt) or Masked (other races) range per camera frame.
+These counts cover completed 120-view windows and exclude menus.
+
+Next, separate quad buffer preparation and binding from 005AB5D0, then
+address the remaining material setup and original ordering of these calls.
+Retain compatibility entries until additional views and materials are covered.
+
+## Other draw ranges before 19.6
 
 The scope 21 stacks captured 162,424 accepted ranges outside the tracked
 material scopes. These ranges overlap the consumers above. Symbolizing

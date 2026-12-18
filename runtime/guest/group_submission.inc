@@ -56,10 +56,16 @@ struct PackedGroup {
         write32(ring+20,cursor.available-bytes/stride);
         *static_cast<uint8_t*>(ptr(tail-16,1))=0;
     }
-    const char* prepareMaterial(uint32_t m,bool driver,uint32_t count) {
+    const char* prepareMaterial(uint32_t m,bool driver,uint32_t count,bool overlay=false) {
         device=read32(0x8da788);
         if (!device || !m || m>UINT32_MAX-147 || !memory->readable(m,148)) return "material";
         wrapper=read32(m+16);
+        // 005AB710 resolves an omitted HUD effect through renderer slot 15.
+        if (!wrapper && overlay) {
+            const auto renderer=read32(0x8da718);
+            if (!renderer || renderer>UINT32_MAX-0x26b ||
+                !readSceneGuest(renderer+0x22c+15*4,&wrapper,4)) return "default effect";
+        }
         if (!wrapper || wrapper>UINT32_MAX-143 || !memory->writable(wrapper,144)) return "wrapper";
         const auto table=read32(wrapper);
         if (!table || table>UINT32_MAX-19 || !memory->readable(table,20)) return "table";
@@ -86,6 +92,27 @@ struct PackedGroup {
         }
         return nullptr;
     }
+    const char* prepareBuffers(const fo2guest::GroupGeometry& g) {
+        if (g.update) {
+            if (!memory->writable(g.update,64) || read32(g.update)!=0x67dae8 ||
+                (read32(g.update+40)&0x200) || read32(g.update+48) ||
+                g.updateOffset+g.vertexBytes>read32(g.update+52) ||
+                !memory->readable(g.vertexData,g.vertexBytes) || !memory->writable(g.object+8,4))
+                return "update";
+        } else if (g.vertexData) {
+            const auto list=read32(0x8e5e10);
+            if (!list || !memory->readable(list,4)) return "stream";
+            vertexRing=read32(list);
+            if (!memory->readable(g.vertexData,g.vertexBytes) || !memory->writable(g.object+8,4) ||
+                !ringReady(vertexRing,false,g.vertexBytes)) return "vertices";
+        }
+        if (g.indexData) {
+            indexRing=read32(0x8da77c);
+            if (!memory->readable(g.indexData,g.indexBytes) ||
+                !ringReady(indexRing,true,g.indexBytes)) return "indices";
+        }
+        return nullptr;
+    }
     const char* prepare(const fo2scene::Frame& frame) {
         const auto batch=frame.batches.back();
         const auto m=batch.material;
@@ -96,24 +123,7 @@ struct PackedGroup {
             if (!g.prepare(frame.instances[batch.first+i].object,readSceneGuest)) return "geometry";
             if (batch.bucket==17 && (read32(g.object)!=m || !memory->writable(g.object+4,4) ||
                 !palettes[i].prepare(frame.instances[batch.first+i].transformKey,readSceneGuest))) return "pose";
-            if (g.update) {
-                if (!memory->writable(g.update,64) || read32(g.update)!=0x67dae8 ||
-                    (read32(g.update+40)&0x200) || read32(g.update+48) ||
-                    g.updateOffset+g.vertexBytes>read32(g.update+52) ||
-                    !memory->readable(g.vertexData,g.vertexBytes) || !memory->writable(g.object+8,4))
-                    return "update";
-            } else if (g.vertexData) {
-                const auto list=read32(0x8e5e10);
-                if (!list || !memory->readable(list,4)) return "stream";
-                vertexRing=read32(list);
-                if (!memory->readable(g.vertexData,g.vertexBytes) || !memory->writable(g.object+8,4) ||
-                    !ringReady(vertexRing,false,g.vertexBytes)) return "vertices";
-            }
-            if (g.indexData) {
-                indexRing=read32(0x8da77c);
-                if (!memory->readable(g.indexData,g.indexBytes) ||
-                    !ringReady(indexRing,true,g.indexBytes)) return "indices";
-            }
+            if (auto reason=prepareBuffers(g)) return reason;
             if (setup==0x5b1040 && g.tint && !memory->readable(g.tint,16)) return "tint";
         }
         return nullptr;
@@ -192,6 +202,9 @@ struct PackedGroup {
         }
         cached(0x8e5684,25,read32(0x8e56bc));
         cached(0x8e5680,23,read32(0x8e56b8));
+        submitGeometry(g);
+    }
+    uint32_t submitGeometry(fo2guest::GroupGeometry& g) {
         auto r=g.range;
         if (g.update) updateVertices(g);
         else if (g.vertexData) {
@@ -212,8 +225,9 @@ struct PackedGroup {
             write32(0x8da7c0,g.indices);
         }
 
-        if (!fo2_draw_range(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices))
-            throw GuestStop("Group range rejected");
+        const auto table=fo2_draw_range(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices);
+        if (!table) throw GuestStop("Group range rejected");
+        return table;
     }
     void depth(uint32_t mode) { setSceneDepth(mode); }
     void pass(uint32_t index) {
@@ -373,4 +387,52 @@ static void submitBillboards(fo2guest::PrimaryQueueAudit::TreeInput& tree,uint32
         submit(count);
     }
     group.depth(4);
+}
+
+// These calls arrive outside the sorted groups. Keep the original material
+// boundaries and primitive order. Decline only before the first state change.
+struct StandaloneAudit {
+    fo2guest::SceneLoopAudit* audit=fo2guest::sceneAudit();
+    unsigned previous=0;
+    explicit StandaloneAudit(unsigned slot) {
+        if (audit) { previous=audit->slot; audit->slot=slot; }
+    }
+    ~StandaloneAudit() { if (audit) audit->slot=previous; }
+};
+static bool standaloneSceneDraw() {
+    return SceneQueues::nativeRace() && trackAudit.primary.owned && parallelGuest &&
+           fo2scene::live() && !fo2_rt_scene_enabled && directStateEnabled() &&
+           effectEvalMode()==1 && nfsD3dShortcutsEnabled();
+}
+
+extern "C" uint32_t fo2_scene_mesh(uint32_t object) {
+    if (!standaloneSceneDraw()) return 0;
+    PackedGroup group;
+    group.device=read32(0x8da788);
+    fo2guest::GroupGeometry mesh;
+    if (!group.device || !mesh.prepare(object,readSceneGuest,true) ||
+        (mesh.stride==16 && fo2guest::activeProgram(readSceneGuest)!=fo2scene::GroupProgram::Water) ||
+        group.prepareBuffers(mesh)) return 0;
+    // 005ACF00 already published transforms and depth for the active pass.
+    StandaloneAudit scope(23);
+    return group.submitGeometry(mesh);
+}
+
+extern "C" int fo2_scene_overlay(uint32_t vertices,uint32_t base) {
+    if (!standaloneSceneDraw() || !vertices || vertices>1024 || vertices%4 ||
+        !fo2scene::materialRoutes().overlays) return 0;
+    const auto material=read32(0x8da448);
+    PackedGroup group;
+    if (group.prepareMaterial(material,false,1,true) || group.setup==0x5b1040) return 0;
+    // 005AB5D0 has bound the shared quad buffers and reset the renderer.
+    // Its flush uses the current bindings directly, without mesh transforms.
+    StandaloneAudit scope(22);
+    const auto passes=group.begin(material);
+    for (uint32_t i=0;i<passes;++i) {
+        group.pass(i);
+        if (!fo2_draw_range(group.device,1,4,0,vertices/2,base,0,vertices))
+            throw GuestStop("Overlay range rejected");
+    }
+    group.end();
+    return 1;
 }
