@@ -14,7 +14,11 @@ RANGE = re.compile(r'\[FO2 RANGE\] scope=(\d+) program=(\d+) accepted=([01]) cou
 WINDOW = re.compile(r'\[FO2 LOOP WINDOW\] id=(\d+) frames=(\d+) calls=(\d+) ranges=(\d+)')
 
 
-DEPENDENCIES = re.compile(r'\[FO2 DEPENDENCIES\] window=(\d+) detail=(\d+) billboard=(\d+) treeWords=(\d+) methods=(\d+) rtNodes=(\d+)(?: quads=(\d+))?\s*$')
+DEPENDENCIES = re.compile(
+    r'\[FO2 DEPENDENCIES\] window=(\d+) detail=(?P<detail>\d+) billboard=(?P<billboard>\d+) '
+    r'(?:treeWords=(?P<treeWords>\d+)|detailRecords=(?P<detailRecords>\d+) '
+    r'detailQuads=(?P<detailQuads>\d+) detailBatches=(?P<detailBatches>\d+)) '
+    r'methods=(?P<methods>\d+) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
@@ -49,10 +53,7 @@ def summarize(text, resolve=None):
             row = DEPENDENCIES.search(line)
             if not row or pending_dependencies is not None or int(row[1]) != windows + 1:
                 raise ValueError('Malformed or duplicate dependency window')
-            pending_dependencies = dict(zip(('detail', 'billboard', 'treeWords', 'methods', 'rtNodes'),
-                                            map(int, row.groups()[1:6])))
-            if row[7] is not None:
-                pending_dependencies["quads"] = int(row[7])
+            pending_dependencies = {k: int(v) for k, v in row.groupdict().items() if v is not None}
             continue
         if '[FO2 GROUP ROUTE]' in line:
             row = ROUTE.search(line)

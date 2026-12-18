@@ -52,11 +52,8 @@ int main() {
     audit.ranges[13]={2000,2032,2032,0};
     auto input=audit.bindTree(13,2000,2032);
     assert(input && !audit.bindTree(13,2000,2032));
-    uint32_t word;
-    assert(!input->word(1996,word) && !input->word(2001,word) && !input->word(2032,word));
-    assert(input->word(2008,word) && word==30 && input->word(2024,word) && word==70);
-    assert(input->word(2016,word) && word==50 && input->word(2020,word) && word==60);
-    assert(input->word(2028,word) && word==80 && input->word(2012,word) && word==40);
+    assert(input->records==&audit.records[13] && input->slot==13);
+    input->submitted=2;
     audit.finishTree();
     assert(!audit.invalid && audit.treeReads[3]==2 && audit.records[13].empty());
     mirror.inventorySlots[1].limit=1064;
@@ -65,12 +62,17 @@ int main() {
     assert(!audit.assemble(mirror,600,1,trees,vehicles));
     audit.records[16]={{1,0,3,4}};
     audit.ranges[16]={2000,2016,2016,0};
-    audit.bindTree(16,2000,2016)->quads=1;
+    audit.bindTree(16,2000,2016)->submitted=1;
     audit.finishTree();
     assert(!audit.invalid && audit.treeReads[6]==1);
     audit.records[16]={{1,0,3,4}};
     audit.ranges[16]={2000,2016,2016,0};
-    assert(audit.bindTree(16,2000,2016)->word(2008,word));
+    assert(audit.bindTree(16,2000,2016));
     audit.finishTree();
     assert(audit.invalid==1 && audit.treeReads[6]==1);
+    audit.records[14].resize(65);
+    audit.ranges[14]={2000,3040,3040,0};
+    audit.bindTree(14,2000,3040)->submitted=64;
+    audit.finishTree();
+    assert(audit.invalid==2 && !audit.treeReads[4]);
 }

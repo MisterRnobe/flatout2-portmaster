@@ -87,27 +87,48 @@ All four passed in one run. The quads counter advances after both draws.
 This covers 5,254 uploads and 10,508 draws. The audit checks submission
 and queue coverage. It does not compare the framebuffer pixel by pixel.
 
+## Stage 19.2.3 — detailed foliage
+
+Owned slots 13 and 14 bypass 005548C8 through 00554F7A. The adapter
+sorts the full list by descending depth, preserving ties, then expands
+up to 64 instances per batch. [Foliage geometry](../runtime/scene/billboard.h)
+uses the instance matrix, width, height, per-quad color and record alpha.
+Each batch uses the same ring upload and two material passes as distant
+billboards. The [queue audit](../runtime/guest/primary_queue_audit.h)
+retires input records after both passes. The old per-word bridge is gone.
+Non-owned views retain the original loops and ordinary memory reads.
+
+A temporary comparison before buffer unlock at 00554E5D matched all
+5,469,505 reported quads byte for byte (4,641,310 in slot 13 and 828,195
+in slot 14). The table shows the separate production run without the
+comparison. All four parallel macOS cases passed.
+
+| Scenario | Primary views | Slot 13 | Slot 14 | Detail batches | Detail quads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rocket | 1,080 | 5,799 | 47,951 | 2,008 | 1,073,004 |
+| Derby | 960 | 71,350 | 0 | 1,920 | 2,611,088 |
+| Impact | 960 | 70,790 | 0 | 1,494 | 2,621,954 |
+| Stunt | 960 | 0 | 0 | 0 | 0 |
+
+All 195,890 input records were accounted for. Rocket covers both detail
+slots. Stunt exercises the empty path. Logs now report detailRecords,
+detailBatches and detailQuads in place of treeWords. The audit reader
+continues to accept older logs.
+
 ## Work remaining in dependency order
 
-1. **19.2 — tree consumers.** 005548A0 (slots 13–14) bound 4,440 nonempty
-   detail lists. 00554FA0 (15–16) bound 5,400 billboard lists. Their
-   original baseline used 24 load sites. Nine detail sites still use
-   [TreeInput](../runtime/guest/primary_queue_audit.h). Slots 10–12
-   already submit natively. Next move the 005548A0 detail consumer. Preserve
-   alpha transitions, transforms and material grouping. Require nonempty
-   slot coverage when checking that bridge reads disappear.
-2. **19.3 — auxiliary consumers.** 00595000 calls the partition query at
+1. **19.3 — auxiliary consumers.** 00595000 calls the partition query at
    00595031, then reads the returned list and per-object far depths.
    00596110 calls the mixed query at 00596335 and consumes the ordered
    list including moving objects. [AuxiliaryView](../runtime/guest/auxiliary_view.h)
    publishes planes, list pointer, pairs, depths and end to guest memory.
    Move each reader before dropping its writes. Keep sector and moving
    index publication until shared readers have been checked.
-3. **19.4 — RT.** See the separate developer run below. Start by adding
+2. **19.4 — RT.** See the separate developer run below. Start by adding
    off-camera nodes to a dedicated native list. Preserve pose, detached
    parts and ray-only provenance without inserting duplicates into the
    raster queues.
-4. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
+3. **19.5 — address dependencies.** [The producer](../runtime/guest/track_audit.h)
    still reads a 20-slot descriptor and uses guest addresses for capacity,
    mesh and transform handles. [The sorter](../runtime/guest/scene_sort.inc)
    updates guest list cursors, world and depth state. Replace synthetic

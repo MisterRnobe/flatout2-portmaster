@@ -168,13 +168,6 @@ void* fo2_tree_begin(uint32_t descriptor) {
         ++(slot<=14 ? audit->dependencies.detail : audit->dependencies.billboard);
     return input;
 }
-uint32_t fo2_tree_word(void* input,uint32_t address) {
-    uint32_t value;
-    if (!static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input)->word(address,value))
-        throw GuestStop("Tree record outside native bucket");
-    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.treeWords;
-    return value;
-}
 void fo2_tree_end() { trackAudit.primary.finishTree(); }
 }
 static thread_local bool sceneSubmitted=false;

@@ -32,7 +32,7 @@ struct SceneLoopAudit {
     // Counts for the same complete windows as the loop totals. Calls to
     // lifted code and word reads from native records are different units.
     struct Dependencies {
-        unsigned detail=0,billboard=0,treeWords=0,methods=0,rtNodes=0,quads=0;
+        unsigned detail=0,billboard=0,detailRecords=0,detailQuads=0,detailBatches=0,methods=0,rtNodes=0,quads=0;
     } dependencies;
 
     void boundary() {
@@ -64,8 +64,9 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
-        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u treeWords=%u methods=%u rtNodes=%u quads=%u\n",
-            window+1,dependencies.detail,dependencies.billboard,dependencies.treeWords,
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u methods=%u rtNodes=%u quads=%u\n",
+            window+1,dependencies.detail,dependencies.billboard,dependencies.detailRecords,
+            dependencies.detailQuads,dependencies.detailBatches,
             dependencies.methods,dependencies.rtNodes,dependencies.quads);
         dependencies={};
         std::fprintf(stderr,"[FO2 LOOP WINDOW] id=%u frames=%u calls=%u ranges=%u\n",++window,frames,calls,draws);

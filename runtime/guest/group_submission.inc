@@ -258,61 +258,123 @@ static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPa
 }
 
 
+namespace {
+struct FoliageBatch {
+    struct Entry { uint32_t key,mesh,instance,alpha; };
+    std::vector<Entry> sorted;
+    void prepare(const std::vector<fo2guest::SceneRecord>& records) {
+        sorted.clear();
+        sorted.reserve(records.size());
+        for (const auto& r:records)
+            sorted.push_back({fo2guest::SceneSort::depthKey(r[2]),r[0],r[1],r[3]});
+        std::stable_sort(sorted.begin(),sorted.end(),[](const Entry& a,const Entry& b){return a.key>b.key;});
+    }
+    void expand(size_t first,size_t count,fo2scene::BillboardRight right,
+                std::vector<fo2scene::BillboardQuad>& quads) const {
+        quads.clear();
+        for (size_t i=first;i<first+count;++i) {
+            const auto& e=sorted[i];
+            uint32_t mesh[12],colors;
+            fo2scene::FoliageTransform pose;
+            if (!readSceneGuest(e.mesh,mesh,sizeof mesh) || !e.instance || e.instance>UINT32_MAX-0x6b ||
+                !readSceneGuest(e.instance+16,&pose,sizeof pose) || !readSceneGuest(e.instance+0x68,&colors,4))
+                throw GuestStop("Invalid foliage instance");
+            const auto n=mesh[6]>>16;
+            if (!n || (mesh[6]&65535)!=4*n || n>UINT16_MAX/6-quads.size() ||
+                !viewSceneGuest(mesh[11],n*sizeof(fo2scene::Billboard)) || !viewSceneGuest(colors,n*4))
+                throw GuestStop("Invalid foliage geometry");
+            for (uint32_t j=0;j<n;++j) {
+                fo2scene::Billboard local;
+                std::memcpy(&local,ptr(mesh[11]+j*sizeof local,sizeof local),sizeof local);
+                quads.push_back(fo2scene::foliageQuad(local,pose,right,read32(colors+j*4),e.alpha));
+            }
+        }
+    }
+};
+}
 // The guest still owns the queue descriptor and material handles. Neither
 // the temporary mesh at 69D314 nor a guest buffer lock is needed here.
 extern "C" void fo2_submit_billboards(void* input,uint32_t queues,uint32_t material) {
     auto& tree=*static_cast<fo2guest::PrimaryQueueAudit::TreeInput*>(input);
-    if (tree.slot<15 || !tree.records || tree.records->empty() || tree.records->size()>UINT16_MAX/6 ||
-        queues!=nodeMirror.queues || !memory->writable(queues+0x14c,4))
+    const bool detail=tree.slot<15;
+    if (!tree.records || tree.records->empty() || (!detail && tree.records->size()>UINT16_MAX/6) ||
+        queues!=nodeMirror.queues || !memory->writable(queues+0x140,24))
         throw GuestStop("Invalid native billboard batch");
     const auto count=uint32_t(tree.records->size());
-    const uint32_t bytes=count*sizeof(fo2scene::BillboardQuad);
     static thread_local PackedGroup group;
     if (auto reason=group.prepareMaterial(material,false,1))
         throw GuestStop(std::string("Billboard material rejected: ")+reason);
     const auto list=read32(0x8e5e10),indices=read32(0x8da780);
     uint32_t ring=0,indexHandle=0;
-    if (!readSceneGuest(list,&ring,4) || !group.ringReady(ring,false,bytes) ||
+    if (!readSceneGuest(list,&ring,4) ||
         !indices || indices>UINT32_MAX-31 || !readSceneGuest(indices+28,&indexHandle,4) || !indexHandle)
         throw GuestStop("Billboard buffers unavailable");
 
     float forward[3];
     if (!readSceneGuest(0x8e5ee0,forward,sizeof forward)) throw GuestStop("Missing billboard camera");
     const auto right=fo2scene::billboardRight(forward[0],forward[2]);
-    static thread_local fo2scene::BillboardBatch batch;
     static thread_local std::vector<fo2scene::BillboardQuad> quads;
-    batch.entries.clear();
-    batch.entries.reserve(count);
-    for (const auto& record:*tree.records) {
-        fo2scene::Billboard mesh;
-        if (!readSceneGuest(record[0],&mesh,sizeof mesh)) throw GuestStop("Invalid billboard mesh");
-        batch.entries.push_back({fo2guest::SceneSort::depthKey(record[2]),record[3],mesh});
-    }
-    batch.sort();
-    quads.clear();
-    quads.reserve(count);
-    for (const auto& entry:batch.entries)
-        quads.push_back(fo2scene::billboardQuad(entry.mesh,right.x,right.z,entry.alpha));
-
     const auto passes=fo2scene::billboardPasses(read32(material+20),read32(material+24),read32(material+104));
     group.geometry.resize(1);
     auto& mesh=group.geometry.front();
     mesh={};
     mesh.stride=sizeof(fo2scene::BillboardVertex);
     mesh.indices=indexHandle;
-    uint32_t base;
-    group.upload(ring,false,quads.data(),bytes,mesh.stride,0x142,mesh.stream,base);
-    mesh.range={1,0,0,count*2,int32_t(base),0,count*4};
     setSceneWorld(0);
     write32(queues+0x14c,0);
-    for (const auto& pass:passes) {
-        group.depth(pass.depth);
-        group.begin(material,pass.blend,pass.threshold,pass.flags);
-        group.pass(0);
-        group.draw(0,{});
-        group.end();
+    auto submit=[&](uint32_t records) {
+        const auto n=uint32_t(quads.size());
+        const uint32_t bytes=n*sizeof(fo2scene::BillboardQuad);
+        if (!group.ringReady(ring,false,bytes)) throw GuestStop("Invalid foliage upload range");
+        uint32_t base;
+        group.upload(ring,false,quads.data(),bytes,mesh.stride,0x142,mesh.stream,base);
+        mesh.range={1,0,0,n*2,int32_t(base),0,n*4};
+        for (const auto& pass:passes) {
+            group.depth(pass.depth);
+            group.begin(material,pass.blend,pass.threshold,pass.flags);
+            group.pass(0);
+            group.draw(0,{});
+            group.end();
+        }
+        tree.submitted+=records;
+        if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
+            auto& counters=audit->dependencies;
+            if (detail) {
+                counters.detailRecords+=records;
+                counters.detailQuads+=n;
+                ++counters.detailBatches;
+            } else counters.quads+=n;
+        }
+    };
+    if (detail) {
+        // 554ACA resets the scratch list and instance caches before the first batch.
+        write32(queues+0x144,read32(queues+0x140));
+        write32(queues+0x150,0);
+        write32(queues+0x154,0);
+        static thread_local FoliageBatch foliage;
+        foliage.prepare(*tree.records);
+        // Sort the entire sequence before splitting. Both passes of each
+        // batch must finish before the next ring reservation.
+        for (uint32_t first=0;first<count;first+=64) {
+            const auto records=std::min(64u,count-first);
+            foliage.expand(first,records,right,quads);
+            submit(records);
+        }
+    } else {
+        static thread_local fo2scene::BillboardBatch batch;
+        batch.entries.clear();
+        batch.entries.reserve(count);
+        for (const auto& record:*tree.records) {
+            fo2scene::Billboard mesh;
+            if (!readSceneGuest(record[0],&mesh,sizeof mesh)) throw GuestStop("Invalid billboard mesh");
+            batch.entries.push_back({fo2guest::SceneSort::depthKey(record[2]),record[3],mesh});
+        }
+        batch.sort();
+        quads.clear();
+        quads.reserve(count);
+        for (const auto& entry:batch.entries)
+            quads.push_back(fo2scene::billboardQuad(entry.mesh,right.x,right.z,entry.alpha));
+        submit(count);
     }
     group.depth(4);
-    tree.quads=count;
-    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) audit->dependencies.quads+=count;
 }

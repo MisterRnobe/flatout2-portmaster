@@ -59,35 +59,24 @@ struct PrimaryQueueAudit {
         std::fprintf(stderr,"\n");
     }
 
-    // The two lifted foliage loops sort 32-bit record addresses. Treat
-    // them as offsets into the bound host sequence, even after sorting.
+    // A detail record can expand to several quads. Retire records only
+    // after both passes of their batch have reached the native queue.
     struct TreeInput {
         const std::vector<SceneRecord>* records=nullptr;
-        uint32_t slot=0,base=0;
-        size_t depths=0,alphas=0,quads=0;
-        bool word(uint32_t address,uint32_t& value) {
-            auto offset=address-base;
-            if (!records || address<base || offset%4 || offset/16>=records->size()) return false;
-            value=(*records)[offset/16][(offset%16)/4];
-            depths+=offset%16==8;
-            alphas+=offset%16==12;
-            return true;
-        }
+        uint32_t slot=0;
+        size_t submitted=0;
     } treeInput;
     TreeInput* bindTree(uint32_t slot,uint32_t begin,uint32_t end) {
         if (slot<13 || slot>16 || treeInput.records) return nullptr;
         auto bucket=take(slot,begin,end);
         if (!bucket) return nullptr;
-        treeInput={bucket,slot,begin};
+        treeInput={bucket,slot};
         return &treeInput;
     }
     void finishTree() {
         auto slot=treeInput.slot;
         auto count=records[slot].size();
-        const bool complete=slot>=15
-            ? treeInput.quads==count && !treeInput.depths && !treeInput.alphas
-            : treeInput.depths==count && treeInput.alphas==count;
-        if (!complete) ++invalid;
+        if (treeInput.submitted!=count) ++invalid;
         else treeReads[slot-10]+=count;
         records[slot].clear();
         treeInput={};

@@ -553,6 +553,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                                          and not dependencies['rtNodes'])
         checks['native billboards'] = bool(samples and dependencies and
             dependencies.get('quads') == samples[-1].get('slot15', 0) + samples[-1].get('slot16', 0))
+        checks['native tree detail'] = bool(samples and dependencies and
+            dependencies.get('detailRecords') == samples[-1].get('slot13', 0) + samples[-1].get('slot14', 0)
+            and dependencies['detailQuads'] >= dependencies['detailRecords']
+            and dependencies['detail'] <= dependencies['detailBatches'] <= dependencies['detailRecords']
+            and dependencies['detailRecords'] <= 64 * dependencies['detailBatches'])
         print(f'{name}: dependencies={dependencies}', flush=True)
         two_pass = loops['loops'].get('two_pass', {})
         programs = two_pass_ranges(loops)
