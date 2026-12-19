@@ -1415,6 +1415,28 @@ def tree_passes(source):
     return source
 
 
+def projector_queries(source):
+    """Observe count reset, both surface queries and the first part's triangle filter."""
+    for anchor, args in (
+        ('    MEM16(esi + 0x58) = (uint16_t)(LO16(eax)); /* 0x004C1F22: mov word ptr [esi + 0x58], ax */', 'esi,0,0'),
+        ('    RECOMP_CALL(sub_005630D0); /* 0x004C297F: call 0x5630d0 */', 'MEM32(ebp+8),1,eax'),
+        ('    RECOMP_CALL(sub_005624E0); /* 0x004C3613: call 0x5624e0 */', 'esi,2,eax'),
+        ('    /* cmp ecx, eax */ /* 0x004C2F3D: cmp ecx, eax */', 'MEM32(ebp+8),3,ecx'),
+    ):
+        if anchor not in source:
+            raise ValueError(f'Missing projector instruction {anchor}')
+        block = anchor + f"""
+#ifdef FO2_RT_SCENE_OBSERVER
+    {{
+        extern int fo2_trace_projectors;
+        extern void fo2_projector_query(uint32_t,uint32_t,uint32_t);
+        if (fo2_trace_projectors) fo2_projector_query({args});
+    }}
+#endif"""
+        source = source.replace(block, anchor).replace(anchor, block)
+    return source
+
+
 def reset_decisions(source):
     """Observe the input edge and the actual start of the player's reset timers."""
     for anchor, player, stage in (
@@ -1700,6 +1722,7 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
             updated = discard_device_results(updated)
         updated = descriptor_calls(updated)
         if path.name == 'recomp_0010.c':
+            updated = projector_queries(updated)
             updated = camera_entry(primary_dispatch(primary_writers(direct_stunt_registers(updated))))
         if path.name == "d3dx_recomp_0020.c":
             updated = remove_legacy_effect_hooks(updated)

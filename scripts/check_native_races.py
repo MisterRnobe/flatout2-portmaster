@@ -420,6 +420,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.pop('FO2_VERIFY_MATERIALS', None)
         if audit_loops or audit_rt or (name == 'garage' and audit_graphics == 'player'):
             env['FO2_AUDIT_LOOPS'] = '1'
+        if audit_loops and name == 'impact':
+            env['FO2_AUDIT_PROJECTORS'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
             if audit_graphics == 'registers':
@@ -725,6 +727,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==
                                                  two_pass.get('queued', 0))
             checks['packed projection groups'] = check_projections(loops, name)
+            if name == 'impact':
+                print(f"impact: views={loops['frames']} projector geometry={loops['projectors']} "
+                      f"inputs={loops['projections']} accepted={loops['programs_by_scope'].get(4)}", flush=True)
             from scene_loop_audit import check_standalone
             checks['standalone scene draws'] = check_standalone(loops, name, pause=pause)
             scopes = loops['programs_by_scope']

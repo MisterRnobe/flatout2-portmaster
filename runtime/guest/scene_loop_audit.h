@@ -60,11 +60,18 @@ struct SceneLoopAudit {
         if (stage==4) ++flareVisible;
     }
 
+    const bool traceProjectors=std::getenv("FO2_AUDIT_PROJECTORS")!=nullptr;
+    unsigned projectionDraws[2]{};
     bool paused=false;
     unsigned mapInputs=0,mapQueued=0;
     void boundary() {
         if (!active) return;
         active=false;
+        if (traceProjectors) {
+            std::fprintf(stderr,"[FO2 PROJECTOR DRAWS] view=%u shadow=%u modulate=%u\n",
+                         window*120+frames+1,projectionDraws[0],projectionDraws[1]);
+            projectionDraws[0]=projectionDraws[1]=0;
+        }
         // A menu flag can still be set while the first HUD is visible.
         // Count only views where the game actually withheld the map.
         if (paused && !mapInputs) ++dependencies.mapPaused;

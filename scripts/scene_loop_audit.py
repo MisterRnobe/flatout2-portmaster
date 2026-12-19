@@ -132,7 +132,8 @@ def summarize(text, resolve=None):
             programs[program] += count
             scopes[scope] += count
             by_scope.setdefault(scope, Counter())[program] += count
-    return dict(dependencies=dict(dependencies) if measured else None, projections=projections, group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
+    projectors = impact_projectors(text, frames) if '[FO2 PROJECTOR]' in text else None
+    return dict(projectors=projectors, dependencies=dict(dependencies) if measured else None, projections=projections, group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
                 accepted_programs=programs, accepted_scopes=scopes, programs_by_scope=by_scope)
@@ -205,12 +206,76 @@ def check_standalone(report, case, *, pause=False):
             and overlays.get(10, 0) > 0)
 
 
+PROJECTOR = re.compile(
+    r'\[FO2 PROJECTOR\] view=(\d+) node=([0-9a-f]{8}) queries=(-?\d+),(-?\d+) '
+    r'filtered=(-?\d+) vertices=(\d+),(\d+) blend=(\d+),(\d+) paused=[01]')
+PROJECTOR_DRAWS = re.compile(r'\[FO2 PROJECTOR DRAWS\] view=(\d+) shadow=(\d+) modulate=(\d+)')
+
+
+def impact_projectors(text, frames):
+    """Match the eight paired projectors to accepted draws in each complete view."""
+    fleet = set()
+    # Impact parks the AI. Only one projector has been observed to lose
+    # contact, and its two surface queries can go empty independently.
+    intermittent = set()
+    seen = set()
+    view = 1
+    shadow = modulate = 0
+    totals = Counter()
+    for line in text.splitlines():
+        if '[FO2 PROJECTOR]' in line:
+            row = PROJECTOR.search(line)
+            if not row or int(row[1]) != view:
+                return None
+            node = row[2]
+            first, second, filtered, a, b, blend_a, blend_b = map(int, row.groups()[2:])
+            # The spare single-material projector never requests either surface.
+            if (blend_a, blend_b) == (5, 0) and (first, second, filtered, a, b) == (-1, -1, -1, 0, 0):
+                continue
+            if (blend_a, blend_b) != (5, 6) or node in seen or min(first, second) < 0:
+                return None
+            seen.add(node)
+            # 4C298A skips clipping on an empty query. A missing query or a
+            # positive query with lost vertices must never earn coverage.
+            if first == 0:
+                if filtered != -1 or a:
+                    return None
+            elif not 0 < filtered <= 256 or a != 3 * filtered:
+                return None
+            if b != 3 * min(second, 256):
+                return None
+            if not a or not b:
+                intermittent.add(node)
+            shadow += int(a > 0)
+            modulate += int(b > 0)
+        elif '[FO2 PROJECTOR DRAWS]' in line:
+            row = PROJECTOR_DRAWS.search(line)
+            if not row or tuple(map(int, row.groups())) != (view, shadow, modulate):
+                return None
+            if view == 1:
+                if len(seen) != 8 or shadow != 8 or modulate != 8:
+                    return None
+                fleet = seen.copy()
+            if seen != fleet or len(intermittent) > 1:
+                return None
+            totals[2] += shadow
+            totals[1] += modulate
+            if view == frames:
+                return totals
+            view += 1
+            seen.clear()
+            shadow = modulate = 0
+    return None
+
+
 def check_projections(report, case):
     # Rocket can add projected shadows mid-race. Check both programs against
     # their actual inputs, retaining the baseline for each traversal.
     expected = report['projections']
     baseline = report['frames'] * (1 if case == 'stunt' else 8)
-    return (min(expected[1], expected[2]) >= baseline and
+    covered = (report.get('projectors') == expected if case == 'impact'
+               else min(expected[1], expected[2]) >= baseline)
+    return (covered and
             sum(expected.values()) == report['group_routes']['4/native'] and
             expected == report['programs_by_scope'].get(4, {}))
 

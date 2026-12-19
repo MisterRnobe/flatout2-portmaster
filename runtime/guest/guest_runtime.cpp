@@ -3089,6 +3089,10 @@ static uint32_t submitMaterialRange(uint32_t device,uint32_t indexed,uint32_t to
     const auto table=fo2QueueMaterialBatch(device,batch,palette);
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
         ++audit->ranges[{audit->slot,uint32_t(batch.program),table!=0}];
+        if (audit->slot==4 && table && audit->traceProjectors) {
+            if (batch.program==fo2scene::GroupProgram::ShadowProjection) ++audit->projectionDraws[0];
+            if (batch.program==fo2scene::GroupProgram::Modulate) ++audit->projectionDraws[1];
+        }
         if (audit->slot==22 && batch.program==fo2scene::GroupProgram::Flare && table) ++audit->flareQueued;
         if (audit->slot==23 && batch.program==fo2scene::GroupProgram::Masked && table) ++audit->mapQueued;
 #if defined(FO2_METAL) && defined(__APPLE__)

@@ -35,6 +35,38 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
 #include "scene_sort.inc"
 #include "auxiliary_queues.h"
 static thread_local fo2guest::NodeMirror nodeMirror;
+extern "C" {
+int fo2_trace_projectors=std::getenv("FO2_AUDIT_PROJECTORS")!=nullptr;
+}
+// A paused view can reuse the previous geometry. Invalidate the query evidence
+// at the game's vertex-count clear, not at a camera or Present boundary.
+struct ProjectorQuery {
+    int32_t first=-1,second=-1,filtered=-1;
+};
+static thread_local std::map<uint32_t,ProjectorQuery> projectorQueries;
+extern "C" void fo2_projector_query(uint32_t node,uint32_t step,uint32_t count) {
+    auto& q=projectorQueries[node];
+    if (!step) q={};
+    else if (step==1) q.first=int32_t(count);
+    else if (step==2) q.second=int32_t(count);
+    else q.filtered=int32_t(count);
+}
+
+static void auditProjectors(fo2guest::SceneLoopAudit& audit) {
+    const unsigned frame=audit.window*120+audit.frames+1;
+    for (const auto& candidate:nodeMirror.view.projections) {
+        const auto node=nodeMirror.addresses.at(candidate.parts[0].mesh-1)-0x40;
+        const auto& q=projectorQueries[node];
+        unsigned blend[2]={};
+        for (unsigned j=0;j<2;++j) {
+            const auto material=candidate.parts[j].material;
+            if (material) readSceneGuest(nodeMirror.addresses.at(material-1)+20,&blend[j],4);
+        }
+        std::fprintf(stderr,"[FO2 PROJECTOR] view=%u node=%08x queries=%d,%d filtered=%d vertices=%u,%u blend=%u,%u paused=%u\n",
+            frame,node,q.first,q.second,q.filtered,unsigned(candidate.parts[0].vertices),
+            unsigned(candidate.parts[1].vertices),blend[0],blend[1],unsigned(audit.paused));
+    }
+}
 static thread_local fo2guest::TrackAudit trackAudit;
 static thread_local fo2guest::SceneVisibility visibility;
 static thread_local fo2guest::AuxiliaryView auxiliaryView{visibility};
@@ -495,6 +527,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (!visibility.prepared ||
                     !trackAudit.produce(read,c.context,g_fpu_cw,c.track,nodeMirror,visibility.camera.projection))
                     throw GuestStop("Native primary queue assembly failed");
+                if (audit && audit->active && audit->traceProjectors) auditProjectors(*audit);
                 // Collect before the first sort consumes any native records.
                 if (fo2_rt_scene_enabled && offcameraFrame.context==c.context &&
                     offcameraFrame.camera==c.camera && offcameraFrame.buckets==q)

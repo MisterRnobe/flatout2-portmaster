@@ -103,6 +103,31 @@ per program over 1,080 views. The threshold remains eight per view.
 In the first 21.2 matrix, Impact had 7,680 ShadowProjection and 7,622
 Modulate inputs in 960 views. The projection gate is unchanged.
 
+### 21.5 — Impact projection accounting resolved
+
+The original producer clears both parts at 004C1F22 and 004C1F2E.
+For the first part (blend 5, ShadowProjection), a zero return at
+004C297F skips clipping and the vertex write at 004C2F69. For the second
+(blend 6, Modulate), a zero return at 004C3613 skips 004C367E.
+These are independent surface queries. At a 50 FPS cap the first probe
+lost 38 and 62 inputs on one projector. All 100 had empty query results.
+
+Impact loop audits enable `FO2_AUDIT_PROJECTORS`. The player check requires
+the same eight paired projectors in every completed view, full initial
+coverage and both queries for each. The unused single-material node is
+excluded. Only one projector may have empty results in this parked grid.
+A positive query must produce the expected vertices, including the first
+part's clipped triangles. A pause can retain geometry until the next clear.
+Each view must submit exactly its nonempty parts by program. Complete
+windows must also match slot 4 inputs, native routes and accepted ranges.
+Other scenes retain their existing baselines.
+
+Five production repeats capped at 37, 45, 50, 59 and 60 FPS covered
+4,200 views, with pause at 45 and 60 and short FIFO at 50 and 60.
+All 33,516 ShadowProjection and 33,283 Modulate inputs reached submission.
+The 84 and 317 empty results account for the difference from 33,600
+per program. No geometry, physics or rendering behavior was changed.
+
 ## R8 — RT water mask in Derby
 
 Observed during [19.1](scene-dependencies.md) with the macOS developer

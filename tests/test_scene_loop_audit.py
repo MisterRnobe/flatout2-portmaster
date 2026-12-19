@@ -142,6 +142,31 @@ class LoopAuditTest(unittest.TestCase):
         self.assertFalse(check_direct_uploads(trace, dict(storage, surfaces=1)))
         self.assertFalse(check_direct_uploads(trace+trace.replace('upload=mip', 'upload=surface'), storage))
 
+    def test_impact_geometry_and_draws(self):
+        from scene_loop_audit import impact_projectors
+        lines = []
+        for view in (1, 2):
+            for node in range(8):
+                data = ('0,2 filtered=-1 vertices=0,6' if view == 2 and not node
+                        else '1,2 filtered=3 vertices=9,6')
+                lines.append(f'[FO2 PROJECTOR] view={view} node={node+1:08x} queries={data} blend=5,6 paused=0')
+            lines.append(f'[FO2 PROJECTOR DRAWS] view={view} shadow={9-view} modulate=8')
+        log = '\n'.join(lines)
+        counts = impact_projectors(log, 2)
+        self.assertEqual(counts, {1: 16, 2: 15})
+        report = dict(frames=2, projectors=counts, projections=counts, group_routes={'4/native': 31},
+                      programs_by_scope={4: dict(counts)})
+        self.assertTrue(check_projections(report, 'impact'))
+        self.assertFalse(check_projections(report, 'derby'))
+        self.assertFalse(check_projections(dict(report, projectors=None), 'impact'))
+        self.assertFalse(check_projections(dict(report, group_routes={'4/native': 30}), 'impact'))
+        for before, after in [('queries=0', 'queries=-1'), ('queries=0', 'queries=1'),
+                              ('vertices=9', 'vertices=0'), ('shadow=7', 'shadow=8'),
+                              ('node=00000002', 'node=00000001'), ('modulate=8', 'modulate=7')]:
+            with self.subTest(before=before):
+                self.assertIsNone(impact_projectors(log.replace(before, after, 1), 2))
+        self.assertIsNone(impact_projectors(log, 3))
+
     def test_extra_projection_is_counted(self):
         log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1000
 [FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=6 result=queued count=960

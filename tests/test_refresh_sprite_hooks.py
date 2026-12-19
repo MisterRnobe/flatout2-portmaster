@@ -17,6 +17,19 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_projector_queries(self):
+        from refresh_guest_hooks import projector_queries
+        source = """    MEM16(esi + 0x58) = (uint16_t)(LO16(eax)); /* 0x004C1F22: mov word ptr [esi + 0x58], ax */
+    RECOMP_CALL(sub_005630D0); /* 0x004C297F: call 0x5630d0 */
+    RECOMP_CALL(sub_005624E0); /* 0x004C3613: call 0x5624e0 */
+    /* cmp ecx, eax */ /* 0x004C2F3D: cmp ecx, eax */
+"""
+        hooked = projector_queries(source * 2)
+        self.assertEqual(hooked, projector_queries(hooked))
+        self.assertEqual(hooked.count('if (fo2_trace_projectors)'), 8)
+        with self.assertRaises(ValueError):
+            projector_queries(source.replace('004C3613', '00000000'))
+
     def test_reset_decisions(self):
         from refresh_guest_hooks import reset_decisions
         source = """L_0046C9F2:
