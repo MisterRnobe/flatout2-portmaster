@@ -629,6 +629,69 @@ void fo2SetMaterialTexture(std::shared_ptr<BackendTexture>& current,uint32_t han
     current=backendRetain(storage);
 }
 
+// Exercise actual FIFO ownership with a CPU-backed 4x4 RGBA level. Expected
+// failures run inside a sync slot so the normal fatal stop policy stays intact.
+void fo2CheckPixelOrderingCPU(fo2render::PixelTarget target) {
+    if (rt::running || rt::queue || rt::enabled) throw std::runtime_error("Expected idle render FIFO");
+    std::weak_ptr<fo2render::PixelStorage> owner=target.storage;
+    uint8_t bytes[64]={},out[64]={};
+    const fo2render::PixelUpload pixels{bytes,sizeof bytes,16,4,16};
+    for (unsigned round=0;round<2;++round) {
+        rt::start();
+        struct Stop { ~Stop(){rt::stop();} } stop;
+        for (unsigned i=1;i<=128;++i) {
+            bytes[0]=uint8_t(i);
+            rt::Cmd cmd{};
+            cmd.op=i%2 ? rt::OpTexUpload : rt::OpSurfaceUpload;
+            cmd.p0=bytes;
+            cmd.a[1]=64;cmd.a[2]=16;cmd.a[3]=4;cmd.a[4]=16;
+            rt::pushUpload(cmd,std::make_unique<fo2render::PixelTarget>(target));
+            rt::submitFunction([&]{
+                std::unique_ptr<GuestPixelMapping> mapping;
+                D3DLOCKED_RECT lock{};
+                if (FAILED(backendMap(target,&lock,nullptr,D3DLOCK_READONLY,mapping)) ||
+                    *static_cast<uint8_t*>(lock.pBits)!=i || target.upload(pixels) ||
+                    target.read(out,sizeof out,16) || FAILED(mapping->finish()) ||
+                    !target.read(out,sizeof out,16) || out[0]!=i)
+                    throw std::runtime_error("Mapped mip ordering failed");
+            },false);
+        }
+        // Reject both raw and decoded writes while the target is mapped.
+        rt::submitFunction([&]{
+            std::unique_ptr<GuestPixelMapping> mapping;
+            D3DLOCKED_RECT lock{};
+            if (FAILED(backendMap(target,&lock,nullptr,D3DLOCK_READONLY,mapping)))
+                throw std::runtime_error("Missing failure fixture mapping");
+            for (auto op:{rt::OpSurfaceUpload,rt::OpTexUpload}) {
+                rt::Cmd cmd{};
+                cmd.op=op;
+                cmd.p0=bytes;
+                cmd.a[1]=64;cmd.a[2]=16;cmd.a[3]=4;cmd.a[4]=16;
+                std::weak_ptr<CompressedTexture> lifetime;
+                if (op==rt::OpTexUpload) {
+                    cmd.a[1]=8;
+                    auto shadow=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
+                    lifetime=shadow;
+                    auto job=rt::prepareDecode(cmd,target,std::move(shadow),true);
+                    rt::decodePool.submit(job.get());
+                    cmd.obj2=job.release();
+                } else cmd.obj=new fo2render::PixelTarget(target);
+                try { rt::exec(cmd); }
+                catch (const std::runtime_error& error) {
+                    if (!lifetime.expired() || std::strcmp(error.what(),op==rt::OpTexUpload ?
+                        "Invalid decoded texture upload" : "Invalid pixel upload target")) throw;
+                    continue;
+                }
+                throw std::runtime_error("Mapped write succeeded");
+            }
+        },false);
+        if (target.storage.use_count()!=1) throw std::runtime_error("Upload retained its target");
+    }
+    target={};
+    if (!owner.expired() || rt::queue || rt::enabled || rt::worker.joinable())
+        throw std::runtime_error("Render FIFO retained resources after restart");
+    std::puts("[Metal check] CPU mapped uploads, rejection cleanup and FIFO restart passed");
+}
 void fo2CheckMetalDXTUploadCPU(fo2render::PixelTarget target){
     const uint8_t red[]={0,248,0,0,0,0,0,0};
     auto shadow=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
@@ -637,7 +700,7 @@ void fo2CheckMetalDXTUploadCPU(fo2render::PixelTarget target){
     upload.op=rt::OpTexUpload;
     upload.a[1]=sizeof red;
     upload.p0=rt::copyData(red,sizeof red);
-    rt::prepareDecode(upload,std::move(target),shadow,false);
+    upload.obj2=rt::prepareDecode(upload,std::move(target),shadow,false).release();
     shadow.reset();
     if(lifetime.expired())throw std::runtime_error("DXT shadow retired before upload");
     rt::exec(upload);
@@ -1312,6 +1375,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
 }
 // Exercise ordered parent and child retirement without creating a device.
 // The mock models a surface owned by a binding and by its texture container.
+bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor);
 int fo2CheckMetalBridgeResetCPU(){
     if(!objects.empty()||rt::running.load())
         throw std::runtime_error("Reset bridge CPU test requires an idle bridge");
@@ -1467,6 +1531,24 @@ int fo2CheckMetalBridgeResetCPU(){
         }
         rt::head=0;rt::tail=0;freed.clear();
         std::puts("[Metal check] CPU geometry: direct references and queued copies survive guest retirement");
+        // A 20-bit wire token repeats. Recycle a real address, priming the
+        // lookup cache before retirement. The full serial must still change.
+        const auto block=wrap(new CounterObject(retired),Kind::StateBlock);
+        const auto serial=objects.at(block).serial;
+        const auto token=objects.at(block).descriptor;
+        if (!fo2MatchesDescriptor(block,token)) throw std::runtime_error("Missing block token");
+        releaseGuest(block);
+        if (fo2MatchesDescriptor(block,token)) throw std::runtime_error("Cached retired block");
+        next=block;
+        const auto resume=nextObjectSerial;
+        nextObjectSerial=serial+(1u<<20);
+        const auto recycled=wrap(new CounterObject(retired),Kind::StateBlock);
+        nextObjectSerial=resume;
+        if (recycled!=block || !fo2MatchesDescriptor(block,token) ||
+            rt::cachedObject(block)->serial==serial)
+            throw std::runtime_error("Descriptor wrap fixture did not recycle the token");
+        releaseGuest(recycled);
+        freed.clear();
         // Same guest handle AND same native address can denote a new object.
         // A video-sized shadow must not survive into a reused small cube face.
         rt::SurfaceShadow stale;
@@ -1474,7 +1556,7 @@ int fo2CheckMetalBridgeResetCPU(){
         rt::surfaceShadows.emplace(surfaceHandle,stale);
         rt::sweepSurfaceShadows();
         if(rt::surfaceShadows.size()!=1)throw std::runtime_error("Live surface shadow was discarded");
-        ++objects.at(surfaceHandle).serial;
+        objects.at(surfaceHandle).serial+=1u<<20;
         rt::sweepSurfaceShadows();
         if(!rt::surfaceShadows.empty()||freed.size()!=1||freed.back()!=stale.guest)
             throw std::runtime_error("Reused surface address retained stale upload layout");

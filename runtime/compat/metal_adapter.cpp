@@ -65,6 +65,7 @@ using namespace fo2guest::gfx;
 #include <stdexcept>
 extern int fo2CheckMetalBridgeResetCPU();
 extern void fo2CheckMetalBridgeState(DeviceHandle*);
+extern void fo2CheckPixelOrderingCPU(fo2render::PixelTarget);
 extern void fo2CheckMetalDXTUploadCPU(fo2render::PixelTarget);
 extern void fo2MetalPrepareWindow(void *);
 extern void fo2MetalDestroyWindow();
@@ -3178,6 +3179,7 @@ int fo2CheckMetalMemoryCPU() {
     std::puts("[Metal check] CPU DXT1 upload survives guest retirement");
   }
   fo2CheckMetalBridgeResetCPU();
+  fo2CheckPixelOrderingCPU({std::make_shared<TextureData>(4,4,1,1,D3DFMT_A8B8G8R8,0,D3DPOOL_MANAGED,nullptr)});
   unsigned levelsChecked = 0;
   for (unsigned repeat = 0; repeat < 8; ++repeat)
     for (auto format : {D3DFMT_A8R8G8B8, D3DFMT_A8, D3DFMT_R5G6B5,

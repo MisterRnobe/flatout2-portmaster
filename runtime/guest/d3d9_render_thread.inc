@@ -656,6 +656,9 @@ void stop(){
     if(!running.load())return;
     drain();running=false;{std::lock_guard<std::mutex> l(wakeMutex);wakeCv.notify_all();}
     if(worker.joinable())worker.join();
+    delete[] queue;
+    queue=nullptr;
+    enabled=false;
     for(auto& groups:sceneGroups)groups.clear();
     for(auto& pages:materialPages)pages={};
     for(auto& pages:groupPages)pages={};
@@ -824,16 +827,28 @@ bool unlockBufferAsync(uint32_t kind,const uint32_t* args,uint32_t* count,uint32
     queueBufferUpload(o->geometry,sh,pointer(sh.guest+sh.offset));return true;
 }
 // A fresh or discarded level can be filled without reading prior pixels.
-void prepareDecode(Cmd& c,fo2render::PixelTarget target,std::shared_ptr<CompressedTexture> compressed,bool threaded){
+std::unique_ptr<DecodeJob> prepareDecode(const Cmd& c,fo2render::PixelTarget target,
+                                         std::shared_ptr<CompressedTexture> compressed,bool threaded){
     const auto level=c.a[0];
     target.level=level;
     const auto bytes=compressed->bytes(0,level).size();
     if(bytes!=c.a[1])throw std::runtime_error("Incomplete DXT level upload");
-    auto* job=new DecodeJob{compressed->mode(),compressed->mipWidth(level),compressed->mipHeight(level),
+    return std::unique_ptr<DecodeJob>(new DecodeJob{compressed->mode(),compressed->mipWidth(level),compressed->mipHeight(level),
                             static_cast<const uint8_t*>(c.p0),bytes,{},std::move(target),false,false,
-                            std::move(compressed),threaded};
-    c.obj2=job;
-    if(threaded)decodePool.submit(job);
+                            std::move(compressed),threaded});
+}
+// Flush earlier work while the producer still owns the payload. Launch a
+// decoder only when no fallible packet construction remains before publication.
+template<class T> void pushUpload(Cmd c,std::unique_ptr<T> payload) {
+    groupBarrier();
+    const auto rayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
+    if constexpr (std::is_same_v<T,DecodeJob>) {
+        if (payload->submitted) decodePool.submit(payload.get());
+        c.obj2=payload.release();
+    } else {
+        c.obj=payload.release();
+    }
+    publish(c,false,rayOnly);
 }
 // firstRow stores row + 1. Zero selects a complete level upload.
 struct TexLock {uint32_t guest=0,size=0,pitch=0,rows=0,rowBytes=0,firstRow=0,leftBytes=0;};
@@ -906,9 +921,8 @@ bool endMipWrite(uint32_t handle,uint32_t level) {
         // Keep the guest heap bounded even if the consumer stalls.
         const bool pin=L.size<=(8u<<20)-pendingMipBytes;
         c.p0=pin ? pointer(L.guest) : copyData(pointer(L.guest),L.size);
-        if(o->compressed.texture)prepareDecode(c,o->pixels,o->compressed.texture,decodePool.enabled());
-        else c.obj=new fo2render::PixelTarget{o->pixels.storage,0,level};
-        push(c);
+        if(o->compressed.texture) pushUpload(c,prepareDecode(c,o->pixels,o->compressed.texture,decodePool.enabled()));
+        else pushUpload(c,std::make_unique<fo2render::PixelTarget>(fo2render::PixelTarget{o->pixels.storage,0,level}));
         if (pin) {
             pendingMips.push_back({head.load(std::memory_order_relaxed),L.guest,L.size});
             pendingMipBytes+=L.size;
@@ -991,8 +1005,7 @@ bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
             Cmd c{};c.op=OpSurfaceUpload;
             c.a[1]=s.pitch*s.rows;c.a[2]=s.pitch;c.a[3]=s.rows;c.a[4]=s.rowBytes;
             c.p0=copyData(pointer(s.guest),c.a[1]);
-            c.obj=new fo2render::PixelTarget(s.pixels);
-            push(c);
+            pushUpload(c,std::make_unique<fo2render::PixelTarget>(s.pixels));
         }
         if(s.stale){freeGuest(s.guest);surfaceShadows.erase(found);}
         *count=1;*result=D3D_OK;return true;

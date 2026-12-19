@@ -259,3 +259,70 @@ assert '[FO2 GROUP FAILURE] view=1 pass=00557140 slot=17' in log
 assert log.index('reason=drivers-disabled') < log.index('Native group declined')
 PY
 ```
+
+## 20.2.1 — owned raster pass inputs
+
+[RasterPass](../runtime/render/raster_pass.h) contains two exact image views,
+viewport including the depth range, signed scissor edges and the scissor
+enable bit. The header depends only on common image and view definitions.
+DrawState can export and apply these fields without changing unrelated
+pipeline values. The first path requires color and allows an explicit
+empty depth. Unknown producer bindings must be resolved at an ordered
+boundary before capture. An unknown binding must never become an empty one.
+
+* The producer can share the last immutable snapshot across consecutive
+  packets while every input and the upload sequence match. Compare view
+  identity for reuse. Check the underlying allocation for conflicts using
+  [aliasesImage](../runtime/render/image.h). A mip or face change splits
+  the pass even when both views name the same allocation.
+* The snapshot owns image identity. FIFO ordering determines pixel contents.
+  Do not read a consumer-owned version on the producer or replay old passes
+  across intervening writes. The upload sequence in 20.1 excludes copies
+  and clears. Invalidate explicitly across those writes, barriers, unknown
+  state changes, target rebinding and Present.
+* Invalidation releases the cache reference. Command references remain live
+  until their arena retires after the CPU fence. GPU resource reuse still
+  follows backend completion. Snapshot identity is independent of the
+  shortened guest descriptor.
+* [The CPU fixture](../tests/raster_pass_check.cpp) exercises replacement,
+  a write to the same image, sibling views, failed capture, signed scissor,
+  optional depth, applying the captured state and independent arena reuse.
+  It passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The new cache is not installed on MeshScene yet. Stage 20.3 should first
+compare the captured values against drawMeshes. The producer currently
+tracks viewport validity but lacks a complete scissor mirror. Establish
+the source for missing fields and state-block restores before switching.
+
+## 20.2.2 — bridge resource lifetime checks
+
+The [memory check](../runtime/guest/d3d9_bridge.cpp) now exercises two
+render worker lifetimes. Each queues 128 alternating texture and surface
+writes followed by mapped reads and rejection of conflicting operations.
+Invalid raw and decoded uploads execute in a synchronous slot to observe
+the exceptions without stopping the game. Weak references check retirement.
+
+Run after a production build with the following commands.
+
+```sh
+for locks in 0 1; do
+  SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 FO2_ASYNC_SURFACE_LOCKS=$locks \
+    work/production/fo2 --metal-check-memory || exit 1
+done
+SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 work/production/fo2 --metal-check
+```
+
+The macOS checks passed. Separate local memory runs instrumented
+d3d9_bridge.cpp and metal_adapter.cpp with ASan and TSan. The fixture
+exercises the FIFO and storage APIs directly in both configurations.
+It does not drive every guest lock route or establish whole-game race
+freedom. See [R1, R2 and R5](renderer-defects.md) for scope.
+
+Seven muted macOS regressions passed on the current rendering path.
+Rocket, Impact, Derby and Stunt used the 1,024-slot FIFO. Stunt SSR and
+the developer RT runs for Derby and Impact used the default size. The
+camera audit counted 6,960 views and 615,878 direct groups with zero
+observed guest loop entries and zero declined ranges. Independent Present
+windows counted 7,050 HDR claims with zero misses. These runs cover
+resource changes and existing rendering. They do not measure performance
+or validate the future MeshScene switch.

@@ -11,6 +11,25 @@ hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
 | R4 | Unconfirmed. Viewport cache consistency during recording, capture and apply. Direct and deferred setters have different entry conditions. | Record a viewport, change target 0 during recording, then capture and apply with different live viewports. Compare producer reads with render-thread state after each barrier for recorded, pixel, vertex and full blocks. |
 | R5 | Unconfirmed. TextureData::mappings uses ordinary counters. Establish whether conflicting operations on one face and mip can overlap across threads. | Run mixed lock, upload, readback and release tests under TSan with asynchronous surface locks on and off. Verify FIFO ownership or synchronize the entire conflicting operation if a race is observed. |
 
+## Stage 20.2.2 checks
+
+* R1. Confirmed and fixed a separate command ring leak at stop. Join the
+  worker before deleting the ring. Keep upload payloads owned during
+  packet construction and defer decode submission until after barriers.
+  Invalid raw and decoded writes released their targets. The small FIFO
+  restarted and stopped twice. No full-process leak sanitizer run.
+* R2. The CPU fixture recycled a state block at the same guest address
+  after a forced serial gap of 2^20. The wire token matched as expected.
+  Retirement cleared the lookup and the new object's full serial differed.
+  A surface shadow with the same address and a 2^20 serial gap was discarded.
+  The token alone cannot identify a retained resource. No spontaneous
+  stale guest call has been established. Pass snapshots own image views.
+* R5. The FIFO mapping fixture passed targeted ASan and TSan checks with
+  both settings of FO2_ASYNC_SURFACE_LOCKS. It checks ordered mapped
+  access, rejection, readback and release. The fixture bypasses guest
+  lock selection. Cross-thread behavior of all guest lock paths remains
+  an open question, particularly the plain surface unlock shortcut.
+
 ## R6 — intermittent HDR handoff in Impact
 
 Observed both before and during 16.3. In a 1,024-slot FIFO run the log

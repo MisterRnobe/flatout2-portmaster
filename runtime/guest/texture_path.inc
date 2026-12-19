@@ -72,8 +72,7 @@ extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
         }
         rt::Cmd cmd{};
         cmd.op=rt::OpBlockChain;
-        cmd.obj=upload.release();
-        rt::push(cmd);
+        rt::pushUpload(cmd,std::move(upload));
         if (std::getenv("FO2_CONTENT_TRACE"))
             std::fprintf(stderr,"[FO2 %s] %ux%u mode=%u levels=%u path=%s\n",
                          chain->astc.empty() ? "BC" : "ASTC",shadow->width,shadow->height,shadow->mode(),shadow->levels,
@@ -87,10 +86,10 @@ extern "C" void fo2_texture_finish(void* token,uint32_t handle) {
         cmd.a[0]=i;
         cmd.a[1]=uint32_t(level.blocks.size());
         cmd.p0=rt::copyData(level.blocks.data(),level.blocks.size());
-        rt::prepareDecode(cmd,obj->pixels,shadow,false);
-        static_cast<rt::DecodeJob*>(cmd.obj2)->pixels=std::move(level.pixels);
+        auto job=rt::prepareDecode(cmd,obj->pixels,shadow,false);
+        job->pixels=std::move(level.pixels);
         rt::texTouched.insert((uint64_t(handle)<<32)|i);
-        rt::push(cmd);
+        rt::pushUpload(cmd,std::move(job));
         if (std::getenv("FO2_CONTENT_TRACE"))
             std::fprintf(stderr,"[FO2 CONTENT] rgba %ux%u mode=%u path=FTX1\n",
                          shadow->mipWidth(i),shadow->mipHeight(i),shadow->mode());
