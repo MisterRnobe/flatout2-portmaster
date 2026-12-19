@@ -2,6 +2,7 @@
 #include "../render/draw_packet.h"
 #include "../render/geometry_storage.h"
 #include "state_update.h"
+#include "../render/raster_pass.h"
 #include "material_pass.h"
 #include "../render/pixel_storage.h"
 #include <vector>
@@ -45,6 +46,7 @@ struct BackendBinding {
 };
 bool backendReadBinding(const fo2render::CommandContext*,const fo2render::StateRead&,BackendBinding&);
 bool backendReadState(const fo2render::CommandContext*,const fo2render::StateRead&,void*);
+fo2render::RasterPass backendRasterPass(fo2render::CommandContext*);
 void backendApplyState(fo2render::CommandContext*,const fo2render::StateUpdate&);
 void backendPresent(fo2render::CommandContext*);
 void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);

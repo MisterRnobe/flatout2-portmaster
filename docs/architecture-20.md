@@ -289,11 +289,6 @@ boundary before capture. An unknown binding must never become an empty one.
   optional depth, applying the captured state and independent arena reuse.
   It passed with AddressSanitizer and UndefinedBehaviorSanitizer.
 
-The new cache is not installed on MeshScene yet. Stage 20.3 should first
-compare the captured values against drawMeshes. The producer currently
-tracks viewport validity but lacks a complete scissor mirror. Establish
-the source for missing fields and state-block restores before switching.
-
 ## 20.2.2 — bridge resource lifetime checks
 
 The [memory check](../runtime/guest/d3d9_bridge.cpp) now exercises two
@@ -326,3 +321,41 @@ observed guest loop entries and zero declined ranges. Independent Present
 windows counted 7,050 HDR claims with zero misses. These runs cover
 resource changes and existing rendering. They do not measure performance
 or validate the future MeshScene switch.
+
+## 20.3 — MeshScene consumes the captured pass
+
+[Scene publication](../runtime/guest/d3d9_bridge.cpp) seals prior object
+uploads and captures a RasterPass before publishing MeshScene. The producer
+uses the existing retained surface bindings and viewport, plus a mirror of
+the scissor rectangle and enable bit. Recording a state block leaves these
+scissor values alone. Applying one marks them unknown. A single ordered
+query fills only missing fields on first use, reset or loss of knowledge.
+Each scene group owns the snapshot through the existing Present fence.
+The material prefix and geometry window still use the same FIFO slot.
+
+[drawMeshes](../runtime/compat/metal_adapter.cpp) validates the captured
+viewport, tests texture feedback against the captured color view and sends
+the captured color and depth views to the renderer. The existing full-target
+restriction remains. The snapshot includes scissor and depth range for
+comparison. This step does not introduce new clipping or depth behavior.
+Recording guards and rejection diagnostics still use the adapter. Object
+materials and individual draws remain separate work for 20.4 and 20.5.
+
+With FO2_AUDIT_LOOPS, compare at execution after the material prefix and
+stop on the first mismatch. For each completed HDR window, the race check
+requires the consumer count to match producer MeshScene submissions,
+including partial race windows. The offline reader accepts older captures.
+The Metal unlit test changes both live attachments and the viewport after
+capture, invalidates the cache, checks the original target pixel and verifies
+that the draw preserved the changed state. It also checks the feedback
+predicate with the original color view bound as a sampled texture.
+
+Final muted macOS runs passed for Rocket, Stunt, Derby and Impact with
+1,024 FIFO slots, plus Stunt SSR and developer RT Derby and Impact with
+the default queue. Completed windows covered 473,899 mesh comparisons
+with no discrepancies, one ordered initial query per run, 7,217 HDR claims
+and as many seeds. Auxiliary counters reported zero drops. Stunt SSR
+verified the shadow graph. See [R10](renderer-defects.md) for the earlier
+Rocket run. Both memory modes, the Metal check, the CPU pass fixture
+under ASan/UBSan and the dependency check passed. No device timing or
+iOS validation was performed.

@@ -20,6 +20,12 @@ class ProducerAuditTest(unittest.TestCase):
         self.assertEqual(data['windows'], 1)
         self.assertEqual(data['group']['draws'], 2)
         self.assertEqual(data['single']['raster'], 1)
+        audited = log + '[FO2 MESH PASS] frame=120 checked=9\n[FO2 MESH SYNC] frame=120 queries=1\n'
+        self.assertEqual(pass_inputs(audited)['checked'], 9)
+        self.assertEqual(pass_inputs(audited)['queries'], 1)
+        for key, bad in [('checked=9', 'checked=8'), ('MESH SYNC', 'missing'), ('MESH PASS', 'missing')]:
+            with self.assertRaises(ValueError):
+                pass_inputs(audited.replace(key, bad))
         partial = pass_inputs(log.replace('claims=120', 'claims=119'))
         self.assertEqual(partial['windows'], 0)
         self.assertEqual(partial['claims'], 119)

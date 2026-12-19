@@ -2946,6 +2946,9 @@ HRESULT fo2metal::RenderContext::apply(const StateUpdate& u) {
   }
 }
 
+fo2render::RasterPass backendRasterPass(fo2render::CommandContext* context) {
+  return static_cast<fo2metal::RenderContext*>(context)->state.rasterPass();
+}
 void backendApplyState(fo2render::CommandContext* context,const fo2render::StateUpdate& u) {
   static_cast<fo2metal::RenderContext*>(context)->apply(u);
 }
@@ -4167,11 +4170,15 @@ std::shared_ptr<fo2render::Image> backendSceneImage(GraphicsObject* object,bool 
     return data->image;
 }
 
+static bool meshFeedback(const fo2render::MeshPacket& mesh) {
+    // A previous color pass may be sampled once a different target is bound.
+    return mesh.submission->aliases(mesh.pass.color);
+}
+
 static bool drawMeshes(fo2render::CommandContext* raw,const fo2render::MeshPacket& mesh) {
     const auto& packet=*mesh.submission;
     auto device=static_cast<fo2metal::RenderContext*>(raw);
     if (!device) return false;
-    auto& state=device->state;
     // A rejected packet normally disables native submission for future
     // groups. Strict mode drops just this packet and keeps testing the rest.
     auto reject=[&](const char* reason) {
@@ -4179,19 +4186,37 @@ static bool drawMeshes(fo2render::CommandContext* raw,const fo2render::MeshPacke
             std::fprintf(stderr,"[FO2 SCENE REJECT] reason=%s items=%zu\n",reason,packet.items.size());
             return false;
         }
-        fo2metal::logRejectedDraw(state,reason,0,false);
+        fo2metal::logRejectedDraw(device->state,reason,0,false);
         return true;
     };
     if (device->recording) return reject("scene-recording");
-    auto color=state.colorTarget;
-    auto depth=state.depthTarget;
-    const auto& vp=state.viewport;
+    const auto& color=mesh.pass.color;
+    const auto& depth=mesh.pass.depth;
+    const auto& vp=mesh.pass.viewport;
     if (!color || !depth || vp.x || vp.y || vp.width!=color->width || vp.height!=color->height ||
         depth->width!=color->width || depth->height!=color->height) return reject("scene-target");
-    // A previous color pass may be sampled once a different target is bound.
-    if (packet.aliases(color)) return reject("scene-feedback");
+    if (meshFeedback(mesh)) return reject("scene-feedback");
     return device->renderer->drawScene(packet,color,depth,mesh.prepared)
         || reject("scene-packet");
+}
+
+// The caller owns the renderer and reads back the original attachment.
+bool fo2CheckMeshPass(fo2render::Renderer& renderer,const fo2scene::Submission& packet,
+                      const std::shared_ptr<fo2render::Image>& color,
+                      const std::shared_ptr<fo2render::Image>& depth) {
+    fo2metal::RenderContext context(std::shared_ptr<fo2render::Renderer>(std::shared_ptr<void>{},&renderer));
+    context.state.setRasterPass({color,depth,{0,0,color->width,color->height}});
+    fo2render::RasterPassCache cache;
+    auto captured=cache.capture(backendRasterPass(&context),0);
+    if (!captured) return false;
+    context.state.setRasterPass({packet.images.base,nullptr,{1,2,3,4}});
+    cache.invalidate();
+    const auto changed=backendRasterPass(&context);
+    if (!fo2DrawScene(&context,fo2render::MeshPacket{&packet,nullptr,captured->inputs}) ||
+        !changed.sameInputs(backendRasterPass(&context))) return false;
+    fo2scene::Submission feedback;
+    feedback.images.base=color;
+    return meshFeedback({&feedback,nullptr,captured->inputs});
 }
 
 namespace fo2metal {

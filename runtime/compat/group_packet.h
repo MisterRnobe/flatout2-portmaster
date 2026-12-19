@@ -162,6 +162,7 @@ ResolvedObject resolveObject(const DrawState& bindings,const MaterialState& prop
 struct MeshPacket {
     const fo2scene::Submission* submission;
     const fo2scene::PreparedGeometry* prepared;
+    const RasterPass& pass;
 };
 using ScenePacket=std::variant<MeshPacket,const GroupPacket*>;
 }

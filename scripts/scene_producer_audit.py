@@ -136,6 +136,8 @@ def pass_inputs(text):
 
     hdr = rows('HDR WINDOW')
     entries = rows('PASS ENTRY')
+    checks = rows('MESH PASS')
+    sync = rows('MESH SYNC')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -151,6 +153,14 @@ def pass_inputs(text):
                 or not gate['misses'] <= gate['claims'] <= gate['scheduled'] <= 120
                 or not gate['claims'] - gate['misses'] <= gate['seeds'] <= 120):
             raise ValueError(f'Inconsistent pass window at {frame}')
+        # Older archived traces predate the MeshScene switch.
+        if checks or sync:
+            if (i >= len(checks) or i >= len(sync) or checks[i].get('frame') != frame
+                    or checks[i].get('checked') != entries[i]['meshes']
+                    or sync[i].get('frame') != frame or 'queries' not in sync[i]):
+                raise ValueError(f'Inconsistent MeshScene coverage at {frame}')
+            result['checked'] = result.get('checked', 0) + checks[i]['checked']
+            result['queries'] = result.get('queries', 0) + sync[i]['queries']
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.
         for key in ('claims', 'seeds', 'misses'):

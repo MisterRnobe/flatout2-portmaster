@@ -2340,6 +2340,8 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
     }
     auto submission=fo2scene::Submission::resolve(std::move(packet),fo2scene::resources);
     if (!submission) return false;
+    auto pass=rt::captureMeshPass();
+    if (!pass) return false;
     auto& groups=rt::sceneGroups[rt::arenaIndex];
     // Race capture can submit the entire first frame between two host
     // input polls. Publish visibility before the first scene packet so
@@ -2348,7 +2350,7 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
         fo2MetalSetRaceActive(true);
     auto& gate=rt::postGates[rt::arenaIndex];
     if (submission->images.base && submission->lighting.valid) gate.scheduled=true;
-    groups.push_back({std::move(*submission),&gate});
+    groups.push_back({std::move(*submission),&gate,std::move(pass)});
     rt::Cmd command{};
     command.op=rt::OpScene;
     command.detail=rt::MeshScene;

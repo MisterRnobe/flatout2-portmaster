@@ -127,3 +127,7 @@ The parallel 20.1 run with a 1,024-slot FIFO had 1,152 flare requests
 and matching submissions over 1,200 Rocket views. All 30,511 overlay
 inputs matched uploads. The isolated repeat reached 1,200 flares.
 The input threshold remains unchanged.
+
+In the first 20.3 parallel run with 1,024 slots, Rocket issued 1,076
+flare requests in 1,200 views. All 1,076 were queued, and all 30,042
+overlay inputs matched uploads. The repeat reached 1,200 requests.

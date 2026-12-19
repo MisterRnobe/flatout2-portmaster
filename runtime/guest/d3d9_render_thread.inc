@@ -41,6 +41,7 @@ int arenaIndex=0;
 struct SceneGroup {
     fo2scene::Submission submission;
     fo2scene::PostGate* post;
+    fo2render::RasterPassRef pass;
 };
 std::deque<SceneGroup> sceneGroups[2];
 std::vector<fo2scene::Snapshot> uploadPins[2];
@@ -61,8 +62,16 @@ struct SavedTargets {
     std::shared_ptr<BackendSurface> color,depth;
 };
 SavedTargets savedTargets;
+D3DVIEWPORT9 viewportShadow{};
+bool viewportKnown=false;
+fo2render::Scissor scissorShadow{};
+bool scissorKnown=false,scissorEnabledKnown=false,scissorEnabled=false;
+fo2render::RasterPassCache meshPasses;
+unsigned meshQueries=0,meshChecks=0; // Producer and consumer respectively.
 std::vector<SavedTargets> targetPins[2];
 void resetBindings() {
+    meshPasses.invalidate();
+    viewportKnown=scissorKnown=scissorEnabledKnown=false;
     savedTargets={};
     colorBinding={};
     depthBinding={};
@@ -77,9 +86,6 @@ void forgetShadow(){
     std::memset(s.vscValid,0,sizeof s.vscValid);std::memset(s.pscValid,0,sizeof s.pscValid);
 }
 uint64_t filtered=0;
-// GetViewport (Alien Shooter 2: ~26 a frame) answered from the last viewport set or read, without a synchronous
-// call. Unknown after SetRenderTarget (which resets it), a state-block Apply and any other synchronous call.
-D3DVIEWPORT9 viewportShadow{};bool viewportKnown=false;
 std::unordered_map<uint32_t,const void*> plainSurfaces;   // CreateOffscreenPlainSurface handle -> native (surfaceLockAsync)
 // State blocks and the viewport: which blocks hold one (CreateStateBlock(ALL), or a SetViewport recorded
 // between Begin/EndStateBlock) and the value their Capture took, so Apply keeps the shadow known.
@@ -129,6 +135,19 @@ void wake(){if(sleeping.load(std::memory_order_acquire)){std::lock_guard<std::mu
 // synchronous calls, drains). Waking the render thread for every call cost a futex syscall per call
 // (~1/3 of the game thread's CPU); a sleeping render thread also re-checks every millisecond.
 void publish(const Cmd& c,bool urgent,uint8_t rayOnly,fo2render::MaterialRun prefix={}){
+    switch (c.op) {
+    case OpStateUpdate: {
+        const auto field=c.load<fo2render::StateUpdate>().field;
+        if (field==fo2render::StateField::ColorTarget || field==fo2render::StateField::DepthTarget)
+            meshPasses.invalidate();
+        break;
+    }
+    case OpPresent: case OpClear: case OpTransfer: case OpTextureCopy:
+    case OpFunction: case OpStateBlock: case OpRelease:
+        meshPasses.invalidate();
+        break;
+    default: break;
+    }
     // Publication order, including uploads embedded in object packets.
     if (c.op==OpScene && c.detail==ObjectScene) {
         const auto& group=*static_cast<const fo2render::GroupPacket*>(c.p0);
@@ -349,6 +368,7 @@ void reclaimMips() {
     }
 }
 void drain(){
+    meshPasses.invalidate();
     groupBarrier();
     uint32_t target=head.load(std::memory_order_relaxed);
     wake();
@@ -453,6 +473,11 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     if (c.materialCount) backendMaterialPass(c.context,{c.material,c.materialCount});
     switch(c.op){
     case OpPresent:
+        if (auditPasses && (presentsDone.load()+1)%120==0) {
+            std::fprintf(stderr,"[FO2 MESH PASS] frame=%llu checked=%u\n",
+                         (unsigned long long)presentsDone.load()+1,meshChecks);
+            meshChecks=0;
+        }
         backendPresent(c.context);
         // A non-strict target mismatch must not disable later frames.
         fo2scene::unavailable.store(false);
@@ -480,9 +505,14 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     }
     case OpScene: {
         const SceneGroup* mesh=c.detail==MeshScene ? static_cast<const SceneGroup*>(c.p0) : nullptr;
-        fo2render::ScenePacket scene;
-        if (mesh) scene=fo2render::MeshPacket{&mesh->submission,prepared};
-        else scene=static_cast<const fo2render::GroupPacket*>(c.p0);
+        if (mesh && auditPasses) {
+            if (!mesh->pass->inputs.sameInputs(backendRasterPass(c.context)))
+                throw std::runtime_error("MeshScene raster inputs differ at FIFO execution");
+            ++meshChecks;
+        }
+        fo2render::ScenePacket scene=mesh
+            ? fo2render::ScenePacket{fo2render::MeshPacket{&mesh->submission,prepared,mesh->pass->inputs}}
+            : fo2render::ScenePacket{static_cast<const fo2render::GroupPacket*>(c.p0)};
         fo2scene::seededPost=false;
         if (fo2DrawScene(c.context,scene)) {
             if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
@@ -1156,6 +1186,35 @@ bool bindMipTarget(uint32_t texture,bool cube,unsigned face,unsigned level) {
     return true;
 }
 
+fo2render::RasterPassRef captureMeshPass() {
+    // Seal any embedded uploads before sampling the publication sequence.
+    if (groupContext) groupBarrier();
+    if (!colorBinding.known || !depthBinding.known || !viewportKnown ||
+        !scissorKnown || !scissorEnabledKnown) {
+        auto* device=static_cast<DeviceHandle*>(deviceNative);
+        SavedTargets targets;
+        fo2render::RasterPass initial;
+        submitFunction([&]{
+            initial=backendRasterPass(commandContext);
+            targets={backendAttachment(device,false),backendAttachment(device,true)};
+        },false);
+        if (!colorBinding.known) colorBinding={std::move(targets.color),true};
+        if (!depthBinding.known) depthBinding={std::move(targets.depth),true};
+        if (!viewportKnown) std::memcpy(&viewportShadow,&initial.viewport,sizeof viewportShadow);
+        if (!scissorKnown) scissorShadow=initial.scissor;
+        if (!scissorEnabledKnown) scissorEnabled=initial.scissorOn;
+        viewportKnown=scissorKnown=scissorEnabledKnown=true;
+        if (auditPasses) ++meshQueries;
+    }
+    fo2render::RasterPass pass;
+    if (colorBinding.storage) pass.color=colorBinding.storage->view;
+    if (depthBinding.storage) pass.depth=depthBinding.storage->view;
+    std::memcpy(&pass.viewport,&viewportShadow,sizeof viewportShadow);
+    pass.scissor=scissorShadow;
+    pass.scissorOn=scissorEnabled;
+    return meshPasses.capture(pass,uploadSequence);
+}
+
 bool saveTargets() {
     if (!colorBinding.known || !depthBinding.known) {
         // Startup and reset have no producer mirror yet. Read both bindings
@@ -1376,13 +1435,24 @@ inline bool queueState(fo2guest::StateMethod spec,uint32_t method,const uint32_t
         break;
     case F::Scissor: case F::Material:
         if (!args[1]) return false;
-        u.data=copyData(pointer(args[1]),spec.field==F::Scissor ? sizeof(fo2render::Scissor) : sizeof(fo2render::SurfaceMaterial));break;
+        u.data=copyData(pointer(args[1]),spec.field==F::Scissor ? sizeof(fo2render::Scissor) : sizeof(fo2render::SurfaceMaterial));
+        if (spec.field==F::Scissor && !recordingBlock) {
+            std::memcpy(&scissorShadow,u.data,sizeof scissorShadow);
+            scissorKnown=true;
+        }
+        break;
     case F::Transform: case F::MultiplyTransform:
         if (!args[2]) return false;
         u.key=args[1];u.data=copyData(pointer(args[2]),sizeof(fo2render::TransformMatrix));break;
     case F::Declaration: u.resource=pipeline;break;
     case F::VertexFormat: u.value=args[1];break;
-    case F::Raster: u.key=args[1];u.value=args[2];break;
+    case F::Raster:
+        u.key=args[1];u.value=args[2];
+        if (u.key==D3DRS_SCISSORTESTENABLE && !recordingBlock) {
+            scissorEnabled=u.value!=0;
+            scissorEnabledKnown=true;
+        }
+        break;
     case F::TextureStage: u.slot=args[1];u.key=args[2];u.value=args[3];break;
     case F::StreamRate: u.slot=args[1];u.value=args[2];break;
     case F::Stream: case F::Indices:
@@ -1597,7 +1667,10 @@ bool queueBlock(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* r
     using S=fo2render::StateScope;
     if(method==4 || method==5){
         Object* block=cachedObject(args[0]);if(!block||block->kind!=Kind::StateBlock)return false;
-        if(method==5)forgetShadow();  // Apply changes device state behind the shadow
+        if(method==5) {
+            forgetShadow();
+            scissorKnown=scissorEnabledKnown=false;
+        }
         updateBlockViewport(args[0],method==5);
         Cmd c{};c.op=OpStateBlock;
         c.detail=uint16_t(method==4 ? fo2render::BlockAction::Capture : fo2render::BlockAction::Apply);
@@ -1741,7 +1814,11 @@ void queuePresent(bool direct) {
     Cmd c{};c.op=OpPresent;c.context=commandContext;
     static bool noted=false;if(!noted){noted=true;d3d9NoteGameThread();}
     uint64_t frame=presentsQueued.fetch_add(1)+1;push(c,true);
-    if (auditPasses && frame%120==0) passAudit.submitted(frame);
+    if (auditPasses && frame%120==0) {
+        passAudit.submitted(frame);
+        std::fprintf(stderr,"[FO2 MESH SYNC] frame=%llu queries=%u\n",(unsigned long long)frame,meshQueries);
+        meshQueries=0;
+    }
     if(frame%60==0)sweepSurfaceShadows();
     if (frame%120==0 && fo2scene::coverage::inventory()) {
         std::fprintf(stderr,"[FO2 BINDS] vertices=%u indices=%u elided=%u\n",
@@ -1905,7 +1982,7 @@ bool tryDeferImpl(uint32_t kind,uint32_t method,const uint32_t* args,uint32_t* c
         if(method!=17){
             const bool queued=queueDeviceCall(method,args,count,commandContext);
             // queueState updates the cache only for supported target slots.
-            if (!queued && method==37 && !args[1]) colorBinding={};
+            if (!queued && method==37 && !args[1]) { colorBinding={};viewportKnown=false; }
             if (!queued && method==39) depthBinding={};
             return queued;
         }

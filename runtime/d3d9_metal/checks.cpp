@@ -35,6 +35,9 @@
 #include <limits>
 #include <stdexcept>
 extern int fo2CheckMetalAdapter();
+extern bool fo2CheckMeshPass(fo2render::Renderer&,const fo2scene::Submission&,
+                             const std::shared_ptr<fo2render::Image>&,
+                             const std::shared_ptr<fo2render::Image>&);
 extern void fo2BindLitFixture(fo2render::Draw&,fo2scene::LitMaterial,const float*,const float*);
 extern void fo2BindSpriteFixture(fo2render::Draw&,fo2scene::Sprite);
 extern int fo2CheckMetalFixedShaders(fo2render::Renderer *);
@@ -1417,7 +1420,7 @@ static void checkUnlitScene(Renderer& renderer) {
     auto submission=fo2scene::Submission::resolve(std::move(packet),registry);
     float black[4]{};
     renderer.clear(color,depth,3,black,1,0);
-    require(submission && renderer.drawScene(*submission,color,depth),"Unlit scene pipeline");
+    require(submission && fo2CheckMeshPass(renderer,*submission,color,depth),"Captured MeshScene pass");
     nearPixel(renderer.read(color),8,8,{36,128,210,255},"Unlit XYZ+UV texture sampling");
     // Identical resident slices, two transforms. Reading instance zero
     // twice would leave the right hand triangle black.

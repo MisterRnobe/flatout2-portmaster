@@ -557,6 +557,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
     if completed and (audit_rt or (audit_loops and audit_graphics == 'player')):
         from scene_producer_audit import pass_inputs
         passes = pass_inputs(text)
+        checks['mesh pass'] = bool(passes.get('checked'))
         checks['pass inputs'] = bool(passes['windows'] and passes['meshes'] and
                                       not passes['misses'] and '[FO2 HDR MISS]' not in text)
         print(f'{name}: pass inputs {passes}', flush=True)
