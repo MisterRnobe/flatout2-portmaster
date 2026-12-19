@@ -10,8 +10,11 @@ bool groupStart(const fo2scene::Frame& frame,uint32_t queues,bool twoPass,Read r
                 const uint32_t* cursor,uint32_t& world) {
     if (frame.batches.empty() || (!cursor && (!queues || queues>UINT32_MAX-0x14f))) return false;
     const auto batch=frame.batches.back();
+    // Slot 0 is only routed here for a validated reflection-only window
+    // from the native sorter. Never traverse it via the guest queue.
+    const bool nativeWindow=batch.bucket==0 && cursor;
     if ((twoPass ? (batch.bucket!=6 && batch.bucket!=19) :
-         (batch.bucket!=1 && batch.bucket!=2 && batch.bucket!=4 && batch.bucket!=5 &&
+         (!nativeWindow && batch.bucket!=1 && batch.bucket!=2 && batch.bucket!=4 && batch.bucket!=5 &&
           batch.bucket!=7 && batch.bucket!=8 && batch.bucket!=17)) ||
         !batch.count || batch.first>frame.instances.size() ||
         batch.count>frame.instances.size()-batch.first) return false;

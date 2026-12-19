@@ -550,7 +550,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             const bool projection=c.slot==4 &&
                 (sceneGroupProgram==fo2scene::GroupProgram::ShadowProjection ||
                  sceneGroupProgram==fo2scene::GroupProgram::Modulate);
-            if (direct && (twoPass || (projection && !snapshot)) &&
+            const bool window=!twoPass && c.slot==0 && group.world &&
+                fo2guest::reflectionOnlyWindow(read,material);
+            if (direct && (twoPass || window || (projection && !snapshot)) &&
                 (group.world || (c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4)))) {
                 if (twoPass && (material>UINT32_MAX-0x6b || !memory->writable(material+0x14,8) ||
                                 !memory->writable(material+0x68,4))) return;

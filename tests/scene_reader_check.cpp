@@ -81,6 +81,34 @@ int main() {
             mem[(material+20)/4]=blend;
             return fo2guest::groupProgram(read,slot,material);
         };
+        // Opaque window without a base map. The reflection cube is mandatory.
+        renderer=256;
+        table[34]=mem[(material+16)/4]=2048;
+        mem[(material+4)/4]=1536;
+        mem[(1536+80)/4]=32;
+        auto window=[&] {
+            return fo2guest::reflectionOnlyWindow([&](uint32_t a,void* out,size_t n) {
+                if (a!=0x8da718) return read(a,out,n);
+                assert(n==4);
+                std::memcpy(out,&renderer,n);
+                return true;
+            },material);
+        };
+        classify(0,34,0,0);
+        assert(window());
+        mem[material/4]=1024;
+        assert(!window()); // An unresolved base wrapper must still fail.
+        mem[material/4]=0;
+        mem[(1536+80)/4]=0;
+        assert(!window());
+        mem[(1536+80)/4]=32;
+        classify(0,34,8,1); assert(!window());
+        classify(0,34,0,1); assert(!window());
+        classify(0,35,0,0); assert(!window());
+        classify(0,34,0,0);
+        table[34]=0;
+        assert(!window());
+        assert(!fo2guest::reflectionOnlyWindow(read,UINT32_MAX-140));
         assert(classify(4,15,0,5)==P::ShadowProjection);
         assert(classify(4,15,0,6)==P::Modulate);
         assert(classify(5,0,5,1)==P::Static2x);

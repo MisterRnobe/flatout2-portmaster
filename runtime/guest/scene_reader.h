@@ -294,6 +294,16 @@ template<class Read> uint32_t baseColor(Read read,uint32_t material) {
         !wrapper || wrapper>UINT32_MAX-83 || !read(wrapper+80,&handle,4)) return 0;
     return handle;
 }
+// Static window surfaces can be sorted with opaque meshes but carry only
+// the reflection cube. An unresolved base wrapper is not an absent map.
+template<class Read> bool reflectionOnlyWindow(Read read,uint32_t material) {
+    uint32_t shader[2],blend,base,effect;
+    return material && material<=UINT32_MAX-147 &&
+        read(material+140,shader,sizeof shader) && shader[0]==34 && !shader[1] &&
+        read(material+20,&blend,4) && !blend && read(material,&base,4) && !base &&
+        baseColor(read,material+4) && read(material+16,&effect,4) &&
+        wrapperProgram(read,effect)==fo2scene::GroupProgram::Window;
+}
 // Family 3: pro_lightmapped_spec. Both layers must be resident.
 template<class Read> uint32_t terrainDetail(Read read,uint32_t material) {
     uint32_t blend=0,family=0;

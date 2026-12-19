@@ -161,6 +161,14 @@ int main() {
     local=false;
     memory[0x114c]=0;
     trace.clear();
+    frame.batches.back().bucket=0;
+    assert(!run() && trace.empty());
+    local=true;
+    cursor=7;
+    assert(run() && trace==expected && cursor==0);
+    local=false;
+    frame.batches.back().bucket=4;
+    trace.clear();
     passes=0;
     assert(run() && trace.size()==2 && trace.back()[0]==0x78);
     frame.batches.back().count=4;

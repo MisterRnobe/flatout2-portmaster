@@ -157,6 +157,33 @@ started=0, reason=material. This predates the new slot-0 diagnostic
 for shader, blend, flags, texture wrappers and handles. Capture those
 on the next refusal before changing material acceptance.
 
+### 21.1 — Reflection-only static windows fixed
+
+Timberlands surfaces 15 and 663 share `dyn_logloader_two_modern_windows`.
+They were the only slot-0 track surfaces observed without a base map.
+Both had layout 0x152, stride 36, shader 34, family 0, blend 0, flags
+0x30, a null base wrapper and a live reflection cube in texture slot 1.
+The opaque mesh route required a base map. The native window program
+already [handles the absent map](renderer-dependencies.md)
+but the native sorter could not dispatch it from bucket 0.
+
+A temporary producer probe appended these two real surfaces to the
+view-20 bucket after primary assembly and before sorting. The unpatched
+route stopped at 00557060, slot 0, started=0, reason=material. With
+the fix, both FIFO sizes reported one queued group and two accepted
+program-19 draws in scope 0. Both Rocket runs completed ten windows
+with no rejected draws. The probe was removed. Both ordinary runs then
+passed 1,200 views each without encountering those windows. The Metal
+pixel test also passed with an unbound base map. The historical logs
+lack wrapper IDs and cannot prove that every refusal had this cause.
+
+The classifier requires the opaque shader/family, a genuinely absent
+base wrapper, a cube handle and a matching live Window effect. Normal
+geometry, texture and program validation remain active. Reader and
+material group tests cover this signature, missing or mismatched
+resources and the native world cursor requirement. Retain the strict
+failure log for other signatures.
+
 ## R10 — Rocket flare count
 
 In 19.6.5 the strict one-flare-per-view assertion failed in the first
