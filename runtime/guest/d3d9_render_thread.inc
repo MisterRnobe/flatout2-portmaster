@@ -503,6 +503,9 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
                          materialChecks.poses,materialChecks.bones);
             std::fprintf(stderr,"[FO2 SINGLE CHECK] frame=%llu checked=%u fallback=%u\n",
                          (unsigned long long)presentsDone.load()+1,materialChecks.singles,materialChecks.singleFallbacks);
+            std::fprintf(stderr,"[FO2 SCREEN CHECK] frame=%llu frontend=%u hud=%u overlays=%u visibility=%u\n",
+                         (unsigned long long)presentsDone.load()+1,materialChecks.frontend,materialChecks.hud,
+                         materialChecks.overlays,materialChecks.visibility);
             materialChecks={};
             meshChecks=0;
         }

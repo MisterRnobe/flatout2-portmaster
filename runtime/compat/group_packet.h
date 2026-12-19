@@ -190,6 +190,7 @@ struct MeshPacket {
 };
 struct MaterialChecks {
     unsigned singles=0,singleFallbacks=0;
+    unsigned frontend=0,hud=0,overlays=0,visibility=0;
     unsigned shadow=0,modulate=0,reverse=0,forward=0;
     unsigned drivers=0,masks=0,poses=0,bones=0;
 };

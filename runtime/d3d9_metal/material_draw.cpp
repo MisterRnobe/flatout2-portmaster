@@ -180,7 +180,7 @@ static EffectGraph::Depth effectDepth(bool attached,const Raster& r) {
   return (r.depthOn && r.depthWrite) || r.stencilOn ? EffectGraph::Depth::Write : EffectGraph::Depth::Test;
 }
 
-bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const DrawTrace* diagnostic) {
+MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const DrawTrace* diagnostic,bool rayOnly) {
   const auto& state=object.bindings;
   const auto& params=object.properties;
   const auto& batch=object.range;
@@ -188,7 +188,7 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
   auto reject=[&](const char* reason) {
     if (strict) logRejectedDraw(state,reason,unsigned(batch.program),batch.indexed);
     // Consumed even when omitted. Returning false would replay the device draw.
-    return strict;
+    return strict ? MaterialRoute::Consumed : MaterialRoute::Unhandled;
   };
   if (state.rates[0].nonDefault) return reject("instanced");
   using Pass=fo2scene::VehiclePass;
@@ -202,7 +202,7 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
   using Sprite=fo2scene::Sprite;
   using Lit=fo2scene::LitMaterial;
   const MaterialSelector selector(state,batch,d,params.clip(),routes,reflectionRTEnabled(),
-                                  fo2scene::directBodies(),fo2MetalRaceActive(),spriteSupport());
+                                  fo2scene::directBodies(),fo2MetalRaceActive(),spriteSupport(),rayOnly);
   auto selected=selector.select();
   const bool fromGroup=!selected.empty();
   if (!fromGroup && strict)
@@ -222,7 +222,7 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
   }
   const bool mask=pass==Pass::ShadowMask || pass==Pass::DriverMask;
   if (!d.depth && !mask && screen==O::None) return reject("depth-target");
-  if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return true;
+  if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return MaterialRoute::Consumed;
   const auto inputs=selected.inputs();
   if (!bindMaterialInputs(state,d,inputs)) {
     if (strict && fo2scene::coverage::inventory()) {
@@ -330,7 +330,9 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
   else if (lit==fo2scene::LitMaterial::Lamp) ++particleCounters.lamps;
   else if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.directStatic;
   else ++particleCounters.directSprites;
-  return true;
+  if (d.hudBoundary) return MaterialRoute::Hud;
+  if (screen==O::Visibility || screen==O::AlphaVisibility || screen==O::Filter) return MaterialRoute::Visibility;
+  return screen!=O::None ? MaterialRoute::Overlay : MaterialRoute::Consumed;
 }
 
 // The front end has no race depth, temporal history or HUD boundary.

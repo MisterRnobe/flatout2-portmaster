@@ -53,6 +53,12 @@ class ProducerAuditTest(unittest.TestCase):
                     'frame=240 checked=1 fallback=0', 'frame=120 checked=1'):
             with self.assertRaises(ValueError):
                 pass_inputs(audited + f'[FO2 SINGLE CHECK] {bad}\n')
+        screen = '[FO2 SCREEN CHECK] frame=120 frontend=0 hud=1 overlays=0 visibility=0\n'
+        self.assertEqual(pass_inputs(single + screen)['hud'], 1)
+        for bad in (audited + screen, fallback + screen, single + screen.replace('120', '240'),
+                    single + screen.replace('visibility=0', ''), single + screen.replace('frontend=0', 'frontend=1')):
+            with self.assertRaises(ValueError):
+                pass_inputs(bad)
         driver = 'frame=120 drivers=1 masks=1 poses=1 bones=54'
         entry = audited + f'[FO2 DRIVER ENTRY] {driver}\n'
         checked = entry + f'[FO2 DRIVER CHECK] {driver}\n'

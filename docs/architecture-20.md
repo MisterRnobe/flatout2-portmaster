@@ -562,3 +562,52 @@ not visible pixels or the cost of the fallback.
 The SSR audit verified 1,439 frame plans. Both builds, Metal checks,
 both surface lock modes, 43 unit tests, the ASan/UBSan material FIFO
 fixture and renderer dependency checks passed. No device or timing runs.
+
+## 20.5.2 — frontend, HUD and screen effects
+
+Material draws now use the resolved bindings, properties and range for
+the native frontend graph. Scene selection runs first to preserve the
+16×16 visibility pass during transitions. A successful frontend draw
+needs no state publication, temporary adapter swap or translator dispatch.
+Raw bound and inline commands retain their existing frontend entry point.
+An unsupported material is logged in production. Only the developer
+translator needs a staged state and it skips a second frontend attempt.
+
+[MaterialSelector](../runtime/render/material_selector.h) distinguishes
+a camera using RT reflections from a ray-only collection. The former can
+use the native HUD, overlays, flares and visibility filters. The latter
+cannot emit screen geometry. Lighting and vehicle selection keep the RT
+exclusions. Tests cover typed and identified overlays, perspective reuse,
+stencil, missing depth, the small target and ray-only exclusion.
+
+SCREEN CHECK counts actual single frontend, HUD, overlay and visibility
+draws per 120 Presents. Their sum plus unclassified singles cannot exceed
+the independently checked FIFO singles. Non-RT runs require zero single
+fallbacks across completed windows, including mixed menu and race windows.
+Strict draw rejections remain a separate failure. The garage audit enables
+the same input comparisons and requires native frontend activity.
+
+| macOS run | Checked singles | Frontend | HUD | Other overlays | Visibility and filters | Unclassified |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Derby, Impact, Stunt and Rocket repeat, 1,024 FIFO entries | 366,420 | 15,147 | 101,861 | 15,641 | 30,218 | 0 |
+| Garage | 70,833 | 65,859 | 0 | 0 | 0 | 0 |
+| Stunt SSR with pause | 62,050 | 1,174 | 26,618 | 3,977 | 12,350 | 0 |
+| Stunt with startup movies | 73,749 | 5,651 | 30,161 | 5,038 | 13,390 | 0 |
+| Developer RT Derby and Impact | 160,121 | 2,659 | 41,475 | 5,405 | 7,027 | 79,920 |
+
+The difference includes other native materials. In full HDR windows only,
+RT used the translator for 72,000 of 141,620 singles (50.8%), compared
+with 108,960 of 130,954 (83.2%) in 20.5.1. The runs have different frame
+counts. These are command shares, not GPU costs. Remaining RT fallbacks
+need a material breakdown before changing lighting or vehicle selection.
+
+The first parallel Rocket run pressed reset but missed fade and driver
+coverage. The repeat recorded 1,326 faded paint and 102 driver draws.
+The combined intro and garage run decoded video but missed car coverage.
+The separate garage run reached paint and diffuse materials. Stunt with
+startup movies decoded over 3,900 frames and entered the race. Inspection
+of Stunt captures showed the darkened start prompt and resumed countdown.
+The RT Derby capture showed the HUD and minimap. Both builds, Metal
+checks, both surface lock modes, 43 unit tests, ASan/UBSan common,
+frontend and material FIFO fixtures and the dependency check passed.
+No iOS or performance measurements.

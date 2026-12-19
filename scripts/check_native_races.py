@@ -337,7 +337,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.update(FO2_NATIVE_SCENE='1', FO2_SCENE_HDR='1', FO2_REFLECTION_MODE='rt', FO2_RT_WATER='1', FO2_RT_CAR_SCENE='1',
                        FO2_DEBUG_VIEW='ssr', FO2_WATER_LEGACY_CUBE='0', FO2_SSR_MATERIALS='1')
             env.pop('FO2_VERIFY_MATERIALS', None)
-        if audit_loops or audit_rt:
+        if audit_loops or audit_rt or (name == 'garage' and audit_graphics == 'player'):
             env['FO2_AUDIT_LOOPS'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
@@ -559,9 +559,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         passes = pass_inputs(text)
         checks['mesh pass'] = bool(passes.get('checked'))
         checks['single objects'] = bool(passes.get('singleChecks') and passes['single']['draws'])
-        # RT explicitly excludes lighting, overlays and vehicle passes in MaterialSelector.
+        checks['native screen'] = bool(passes.get('hud') and passes.get('overlays'))
+        # RT still excludes lighting and vehicle passes in MaterialSelector.
         if not audit_rt:
-            checks['native singles'] = passes.get('raceSingleFallbacks') == 0
+            checks['native singles'] = passes.get('singleFallbacks') == 0
         checks['driver defaults'] = 'poses' in passes and (name != 'rocket' or passes['poses'] > 0)
         checks['two-pass defaults'] = bool(passes.get('pairs'))
         checks['projection pass'] = bool(passes.get('shadow') and passes.get('modulate'))
@@ -651,6 +652,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['direct texture metadata and copies'] = texture_ops is not None
         print(f'{name}: texture operations={texture_ops}', flush=True)
     if audit_graphics and name == 'garage':
+        from scene_producer_audit import pass_inputs
+        passes = pass_inputs(text)
+        checks['native frontend'] = bool(passes.get('frontend') and passes.get('singleFallbacks') == 0)
+        print(f'{name}: frontend singles={passes.get("frontend")} fallback={passes.get("singleFallbacks")}', flush=True)
         from d3d9_inventory import summarize
         frames, calls, _ = summarize(text.splitlines())
         checks['frontend inventory'] = frames['frontend'] > 0 and not any(calls.values())

@@ -58,7 +58,7 @@ class MaterialSelector {
   const Draw& d;
   const float* clip;
   const fo2scene::MaterialRoutes& routes;
-  bool rt, bodies, race, sprites;
+  bool rt, bodies, race, sprites, rayOnly;
 
   // Consume the current pass in order. The guest binds a different light map
   // as lights switch on, brake or break. Never cache textures per car.
@@ -93,7 +93,9 @@ class MaterialSelector {
   fo2scene::Overlay sceneOverlay(fo2scene::Overlay candidate=fo2scene::Overlay::None) const {
       using O=fo2scene::Overlay;
       const auto vs=state.vertexProgram,ps=state.pixelProgram;
-      if (!vs || !ps || rt || d.raster.stencilOn) return O::None;
+      // Reflections change scene lighting, not the camera's screen pass.
+      // Geometry collected only for ray tracing must never produce a HUD.
+      if (!vs || !ps || rayOnly || d.raster.stencilOn) return O::None;
       const bool small=!d.depth && d.color->width==16 && d.color->height==16;
       // The host updates race visibility asynchronously. The offscreen mask
       // is identified by its own target and programs even between physics ticks.
@@ -193,9 +195,9 @@ class MaterialSelector {
 public:
   MaterialSelector(const DrawState& current,const fo2scene::MaterialBatch& group,
                    const Draw& draw,const float* projection,const fo2scene::MaterialRoutes& enabled,
-                   bool rayTracing,bool directBodies,bool raceActive,bool spriteSupport)
+                   bool rayTracing,bool directBodies,bool raceActive,bool spriteSupport,bool raysOnly)
       : state(current),batch(group),d(draw),clip(projection),routes(enabled),
-        rt(rayTracing),bodies(directBodies),race(raceActive),sprites(spriteSupport) {}
+        rt(rayTracing),bodies(directBodies),race(raceActive),sprites(spriteSupport),rayOnly(raysOnly) {}
 
   MaterialSelection identify() const {
     MaterialSelection id;

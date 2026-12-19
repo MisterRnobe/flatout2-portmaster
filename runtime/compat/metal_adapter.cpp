@@ -941,7 +941,7 @@ public:
   HRESULT reset(D3DPRESENT_PARAMETERS *p);
 #ifndef FO2_NATIVE_ONLY
   Draw prepare();
-  HRESULT draw(const DrawRange&);
+  HRESULT draw(const DrawRange&,bool tryFrontend=true);
   HRESULT drawInline(const DrawRange&,const void* vertices,const void* indices);
 #endif
   HRESULT presentFrame();
@@ -2282,7 +2282,7 @@ static bool drawFrontend(RenderContext& device,const DrawRange& range) {
 static HRESULT submitRange(RenderContext& context,const DrawRange& range) {
   const auto& state=context.state;
 #else
-HRESULT Device::draw(const DrawRange& range) {
+HRESULT Device::draw(const DrawRange& range,bool tryFrontend) {
 #endif
   const bool indexed=range.indexed;
   if (fo2scene::skip() == fo2scene::Skip::Adapter && fo2MetalRaceActive()) return D3D_OK;
@@ -2298,7 +2298,7 @@ HRESULT Device::draw(const DrawRange& range) {
   logRejectedDraw(state,"frontend-draw",0,indexed);
   return D3D_OK;
 #else
-  if (drawFrontend(*this,range)) return D3D_OK;
+  if (tryFrontend && drawFrontend(*this,range)) return D3D_OK;
   fo2scene::coverage::Timer coverageTimer(fo2scene::coverage::window.legacy);
   const auto start=range.start;
   AdapterTrace trace(state);
@@ -4269,15 +4269,6 @@ static void publishObject(State& state,const GroupPacket& group,const SceneObjec
     }
 }
 
-static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatch& batch) {
-    const auto range=materialRange(batch);
-#ifdef FO2_NATIVE_ONLY
-    submitRange(context,range);
-#else
-    static_cast<Device&>(context).draw(range);
-#endif
-}
-
 template<class Packet>
 static void drawObjects(RenderContext& context,const Packet& packet) {
     constexpr bool single=std::is_same_v<Packet,SinglePacket>;
@@ -4335,13 +4326,32 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
             }
             std::optional<AdapterTrace> capture;
             if (trace) capture.emplace(snapshot());
-            if (!drawMaterialBatch(*context.renderer,object,capture ? &*capture : nullptr)) {
-                if (single && packet.checks) ++packet.checks->singleFallbacks;
-                auto& staged=snapshot();
-                std::swap(context.state,staged);
-                try { unclassifiedDraw(context,item.range); }
-                catch (...) { std::swap(context.state,staged); throw; }
-                std::swap(context.state,staged);
+            const bool rayOnly=metalRayOnly || fo2OffcameraRayOnlyDraw();
+            const auto* diagnosticTrace=capture ? &*capture : nullptr;
+            const auto route=drawMaterialBatch(*context.renderer,object,diagnosticTrace,rayOnly);
+            if (single && packet.checks) {
+                packet.checks->hud+=route==MaterialRoute::Hud;
+                packet.checks->overlays+=route==MaterialRoute::Overlay;
+                packet.checks->visibility+=route==MaterialRoute::Visibility;
+            }
+            if (route==MaterialRoute::Unhandled) {
+                const auto range=materialRange(object.range);
+                // Keep scene selection first (including the small visibility target).
+                // Frontend geometry uses the same resolved inputs without a state swap.
+                if (!rayOnly && drawFrontend(*context.renderer,object.bindings,object.properties,range,diagnosticTrace)) {
+                    if (single && packet.checks) ++packet.checks->frontend;
+                } else {
+                    if (single && packet.checks) ++packet.checks->singleFallbacks;
+#ifdef FO2_NATIVE_ONLY
+                    logRejectedDraw(object.bindings,"frontend-draw",0,range.indexed);
+#else
+                    auto& staged=snapshot();
+                    std::swap(context.state,staged);
+                    try { static_cast<Device&>(context).draw(range,false); }
+                    catch (...) { std::swap(context.state,staged); throw; }
+                    std::swap(context.state,staged);
+#endif
+                }
             }
             // Drop borrowed geometry before the next upload can replace it.
             if (slot+1==inputs.size()) inputs.clear();

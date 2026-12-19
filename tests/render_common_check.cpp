@@ -63,7 +63,7 @@ int main() {
     MaterialBatch batch{};
     batch.program=GroupProgram::Texture;
     float clip[16]={};
-    MaterialSelector selector(state,batch,draw,clip,routes,false,true,true,true);
+    MaterialSelector selector(state,batch,draw,clip,routes,false,true,true,true,false);
     auto choice=selector.select();
     assert(choice.lit==LitMaterial::Texture && choice.inputs().sampled==1);
     assert(selector.identify().empty());
@@ -74,6 +74,36 @@ int main() {
     assert(selector.select().empty());
     batch.program=GroupProgram::Unknown;
     assert(selector.select().empty());
+    // Camera overlays are independent of reflection mode. A ray-only
+    // collection or a perspective object sharing the program is not HUD.
+    MaterialSelector rt(state,batch,draw,clip,routes,true,true,true,true,false);
+    MaterialSelector rays(state,batch,draw,clip,routes,true,true,true,true,true);
+    MaterialSelector menu(state,batch,draw,clip,routes,true,true,false,true,false);
+    batch.program=GroupProgram::DefaultStatic;
+    state.layout.fields={{0,0,Element::Float3,VertexSemantic::Position},
+                         {0,12,Element::Color,VertexSemantic::Color},
+                         {0,16,Element::Float2,VertexSemantic::TexCoord}};
+    state.vertexProgram={0xe539ac0c9672e9baull,84};
+    state.pixelProgram={0x12ac2783e5b09938ull,32};
+    draw.depth=std::make_shared<Image>();
+    clip[15]=1;
+    assert(selector.select().screen==Overlay::Modulate);
+    assert(rt.select().screen==Overlay::Modulate && rt.identify().screen==Overlay::Modulate);
+    assert(rays.select().empty() && rays.identify().empty() && menu.select().empty());
+    clip[14]=1;
+    assert(rt.select().empty());
+    clip[14]=0;
+    draw.raster.stencilOn=true;
+    assert(rt.select().empty());
+    draw.raster.stencilOn=false;
+    draw.depth.reset();
+    assert(rt.select().empty());
+    draw.color->width=draw.color->height=16;
+    batch.program=GroupProgram::Visibility;
+    state.vertexProgram={0x89c0c132d0ba3e6full,60};
+    state.pixelProgram={0x2840df38f6960ecaull,20};
+    assert(rt.select().screen==Overlay::Visibility && rt.identify().screen==Overlay::Visibility);
+    assert(menu.select().screen==Overlay::Visibility && rays.select().empty());
     assert(frontendMaterial(FrontendPass::Paint).pass==VehiclePass::FadedPaint);
     assert(frontendMaterial(FrontendPass::Glass).pass==VehiclePass::Glass);
     assert(frontendMaterial(FrontendPass::Color).inputs().sampled==0);
