@@ -299,6 +299,20 @@ def capture_complete(session):
     return bool(records)
 
 
+def check_throttle(text):
+    """Match the scripted key interval to full throttle on the human car."""
+    keys = re.findall(r'\[FO2 THROTTLE\] frame=(\d+) held=([01])', text)
+    if len(keys) != 2 or [held for _, held in keys] != ['1', '0']:
+        return False
+    down, up = (int(frame) for frame, _ in keys)
+    # The physics and host threads can observe the same Present counter.
+    # A pause or exit can stop physics before the key is released.
+    inputs = re.findall(r'\[FO2 THROTTLE INPUT\] frame=(\d+) tick=(\d+) human=([0-9a-f]{8}) '
+                        r'car=([0-9a-f]{8}) full=1\b', text)
+    return any(down <= int(frame) <= up and int(tick) and int(player, 16) and int(car, 16)
+               for frame, tick, player, car in inputs)
+
+
 def rocket_reset_checks(text):
     """Distinguish a manual reset from an automatic recovery or an unrelated fade."""
     keys = [(int(f), held) for f, held in re.findall(r'\[FO2 RESET\] frame=(\d+) held=([01])', text)]
@@ -894,7 +908,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                       particles=re.search(r'\[FO2 METAL PARTICLES\].*direct_sprites=[1-9]', text))
     elif name in ('derby', 'impact'):
         checks.update(grid=completed and result.get('scene_layout_verified'),
-                      throttle=re.search(r'\[FO2 SCENE INPUT\].*gas=1\.', text))
+                      throttle=check_throttle(text))
     elif name == 'stunt':
         if stunt_drive:
             checks['stunt captures'] = len(list(session.glob('frame-*.ppm'))) >= 3

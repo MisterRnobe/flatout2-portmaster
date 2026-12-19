@@ -898,7 +898,12 @@ int main(int argc, char** argv) {
                 const bool throttle = sinceReady >= 4 && sinceReady < gasEnd;
                 const bool brake = (resetRun || shortRun) ? sinceReady >= gasEnd && sinceReady < 8
                                                           : sinceReady >= 11 && sinceReady < 13;
-                if (throttle != benchmarkThrottle) padSetKey(gasScan, benchmarkThrottle = throttle);
+                if (throttle != benchmarkThrottle) {
+                    if (sceneMode)
+                        std::fprintf(stderr,"[FO2 THROTTLE] frame=%u held=%d\n",
+                                     unsigned(getD3D9PresentCount()),int(throttle));
+                    padSetKey(gasScan, benchmarkThrottle = throttle);
+                }
                 if (brake != benchmarkBrake) padSetKey(brakeScan, benchmarkBrake = brake);
             }
             if(update.cancelled){writeScenario("cancelled",getD3D9PresentCount(),seconds);scenarioExitCode=2;}

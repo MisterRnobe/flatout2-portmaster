@@ -359,7 +359,8 @@ against the original list length at 00596DBF. Every element above 1
 must correspond to an uploaded flare quad in the same camera. The
 existing request and accepted program checks still operate per batch.
 
-Only Derby accepts a dim skip. It requires a complete nonempty list,
+At 21.7 only Derby accepted a dim skip. See 21.9 for Rocket and Impact.
+The check requires a complete nonempty list,
 peak intensity at most 1, no bright elements, no flare upload and no
 accepted flare draw. A historical dim count without verification still
 fails. Disabled effects and empty lists remain failures in every case.
@@ -438,3 +439,48 @@ Activation followed input by one present and grouped fade followed
 activation by 30 presents. Each window ending at frame 1500 reported
 1,313 faded paint and 101 faded driver draws. These timings are
 observations, not required frame offsets.
+
+## 21.9 — Scripted throttle and stage 21 review
+
+The short Derby experiments in 21.7 held the gas key from 4.0 to 6.8
+seconds after readiness. The host clock and physics ticks have different
+origins. In the two misses the samples at ticks 500 and 1000 bracketed
+the intended press. The old logs cannot confirm what the car received
+between those samples.
+
+The isolated Derby and Impact checks now require both host edges and
+a full-throttle transition on the unique human car inside that interval.
+Ten short Derby repeats at 30–60 FPS passed. The old periodic sample
+also happened to catch these ten runs. Deleting the in-interval event
+in copies of their logs made all ten fail, even though later full-throttle
+events remained. A fixture covers a complete press between samples.
+No input timing, driving rules or rendering behavior changed.
+
+The initial normal FIFO Rocket run reported a dim flare at view 723.
+All 16 intensity bytes were tested, the peak was 1 and no quad was due.
+The other 1,199 views had 50 depth skips and 1,149 matching submissions.
+A second run caught the same boundary in Impact at view 731, with 16
+elements, peak 1, 918 depth skips and 41 matching submissions in 960 views.
+The same verification now applies across scenes. Rocket still requires
+visible flares and Stunt requires one per view. Removing verification or
+adding an unmatched skip fails each recorded trace.
+
+| Stage | Result |
+| --- | --- |
+| 21.1 · R9 | Routed reflection-only static windows through the native material path. |
+| 21.2, 21.7, 21.9 · R10 | Matched flare submissions to per-camera depth and intensity decisions. |
+| 21.3 · R11 | Accounted for paused minimap visibility. |
+| 21.4 · R12 | Traced manual Rocket reset from input through acceptance and fade. |
+| 21.5, 21.8 · R7 | Checked projected geometry in Impact and Derby. |
+| 21.6 · R6 | Captured visibility with the queued frame during HDR changes. |
+| 21.9 | Matched scripted acceleration to human car controls. |
+
+Final macOS production runs passed all eight combinations of Derby,
+Impact, Rocket and Stunt with default and 1,024-entry FIFOs. Across
+71 windows (8,520 audited views) there were no declined ranges, strict
+drops, HDR misses or group or single fallbacks. No dim views occurred
+in this final batch. The two earlier traces exercise that boundary.
+
+This closes the stage 21 scenario review. Separate follow-ups remain for
+R5 concurrent surface access, R1 process-wide leak checks and R2 token
+reuse. The production matrix does not cover developer RT (R8) or iOS.

@@ -61,12 +61,13 @@ class LoopAuditTest(unittest.TestCase):
                 self.assertFalse(check_standalone(broken, 'impact'))
             if count < 120:
                 dim = dict(deps, flareDepth=119-count, flareDim=1)
-                self.assertFalse(check_standalone(dict(report, dependencies=dim), 'derby'))
-                dim['flareDimVerified'] = 1
-                self.assertTrue(check_standalone(dict(report, dependencies=dim), 'derby'))
-                self.assertFalse(check_standalone(dict(report, dependencies=dim), 'impact'))
-                dim['flareMismatch'] = 1
-                self.assertFalse(check_standalone(dict(report, dependencies=dim), 'derby'))
+                for case in ('derby', 'impact', 'rocket'):
+                    self.assertFalse(check_standalone(dict(report, dependencies=dim), case))
+                    verified = dict(dim, flareDimVerified=1)
+                    self.assertEqual(check_standalone(dict(report, dependencies=verified), case),
+                                     case != 'rocket' or count > 0)
+                    verified['flareMismatch'] = 1
+                    self.assertFalse(check_standalone(dict(report, dependencies=verified), case))
             deps['flareInputs'] += 1
             self.assertFalse(check_standalone(report, 'impact'))
 

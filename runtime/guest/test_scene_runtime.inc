@@ -123,15 +123,18 @@ static void testSceneAiLifted(){
     }catch(...){restore();throw;}
 }
 #endif
+#if defined(NFS_D3D9_BACKEND)
+extern "C" uint32_t getD3D9PresentCount();
+#endif
 static void fo2SceneInputTick(){
     if(!fo2SceneMode())return;
     static const bool damage=std::getenv("FO2_SCENE_DAMAGE")!=nullptr;
     static unsigned ticks=0;
-    if(++ticks%(damage ? 25 : 500)||ticks>6000)return;
+    if(++ticks>6000)return;
     auto field=[](uint32_t p,uint32_t offset){return p&&p<=UINT32_MAX-offset-4&&memory->readable(p+offset,4)?read32(p+offset):0u;};
     const auto race=field(0x696dc8,0),begin=field(race,0x14),end=field(race,0x18);
     if(!begin||end<begin||end-begin!=32)return;
-    if(damage){
+    if(damage && ticks%25==0){
       // Sample the physics owner and parent pointer on the game thread.
       // No RT pass or extra draw submissions are needed.
       unsigned loose=0,released=0;
@@ -149,13 +152,37 @@ static void fo2SceneInputTick(){
         }
       }
       std::printf("[FO2 SCENE DAMAGE] tick=%u loose=%u released=%u\n",ticks,loose,released);
-      if(ticks%500)return;
     }
-    unsigned humans=0;for(unsigned i=0;i<8;++i){const auto player=field(begin,i*4);if(field(player,0x36c)!=1)continue;
-      ++humans;const auto car=field(player,0x33c);float controls[5]{};
-      if(car&&car<=UINT32_MAX-0x1e08&&memory->readable(car+0x1df4,20))std::memcpy(controls,ptr(car+0x1df4,20),20);
-      std::printf("[FO2 SCENE INPUT] tick=%u human=%08x car=%08x gas=%.3f brake=%.3f nitro=%.3f handbrake=%.3f steer=%.3f\n",ticks,player,car,controls[0],controls[1],controls[2],controls[3],controls[4]);}
-    if(humans!=1)std::printf("[FO2 SCENE INPUT] expected one human, found %u\n",humans);
+    // A short drive can fit entirely between two periodic telemetry samples.
+    // Check the human controls on every physics tick, logging only transitions.
+    uint32_t player=0;
+    unsigned humans=0;
+    for(unsigned i=0;i<8;++i){
+        const auto candidate=field(begin,i*4);
+        if(field(candidate,0x36c)!=1)continue;
+        ++humans;
+        player=candidate;
+    }
+    if(humans!=1){
+        if(ticks%500==0)std::printf("[FO2 SCENE INPUT] expected one human, found %u\n",humans);
+        return;
+    }
+    const auto car=field(player,0x33c);
+    float controls[5]{};
+    if(!car||car>UINT32_MAX-0x1e08||!memory->readable(car+0x1df4,sizeof controls))return;
+    std::memcpy(controls,ptr(car+0x1df4,sizeof controls),sizeof controls);
+#if defined(NFS_D3D9_BACKEND)
+    static bool full=false;
+    const bool now=controls[0]==1.0f;
+    if(now!=full){
+        full=now;
+        std::fprintf(stderr,"[FO2 THROTTLE INPUT] frame=%u tick=%u human=%08x car=%08x full=%u\n",
+                     getD3D9PresentCount(),ticks,player,car,unsigned(full));
+    }
+#endif
+    if(ticks%500==0)
+        std::printf("[FO2 SCENE INPUT] tick=%u human=%08x car=%08x gas=%.3f brake=%.3f nitro=%.3f handbrake=%.3f steer=%.3f\n",
+                    ticks,player,car,controls[0],controls[1],controls[2],controls[3],controls[4]);
 }
 static void fo2ScenePlacementTick(){
     if(!fo2SceneMode()||!fo2SceneScript)return;

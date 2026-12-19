@@ -1572,6 +1572,11 @@ the run. Check `[FO2 VIEWS]` separately for secondary and multi-view coverage.
 * Water Derby verifies the eight-car grid and throttle input. The impact
   case places two rows of four cars 38 metres apart on the same level.
   Compare the start and motion captures for contact and damage.
+  For both grids the host logs the gas key interval in `[FO2 THROTTLE]`.
+  The isolated scene checks the human car on each physics tick through
+  tick 6000. The test requires a transition to full gas in that interval
+  in `[FO2 THROTTLE INPUT]`. Periodic `[FO2 SCENE INPUT]` lines remain
+  useful for diagnostics but can miss a short press.
 * Stone Skipping keeps the track visible when the tutorial suspends
   physics with the same race manager. Input still follows physics.
   Slot 40 uses position and UV with an ordinary texture or a separate

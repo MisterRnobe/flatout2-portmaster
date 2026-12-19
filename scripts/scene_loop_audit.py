@@ -182,13 +182,13 @@ def check_standalone(report, case, *, pause=False):
         return False
     if deps.get('overlayRaw', 0) + deps.get('overlayRects', 0) != deps['overlayQuads']:
         return False
-    # Derby can pass depth but have no element above the game's byte
+    # A flare can pass depth with no element above the game's byte
     # threshold. Only credit complete lists checked against the upload.
     flares = deps.get('flareInputs')
     if uploads != deps.get('overlayInputs') or flares != overlays.get(13, 0):
         return False
     dim = deps.get('flareDim')
-    if dim is None or dim != deps.get('flareDimVerified', 0) or (dim and case != 'derby'):
+    if dim is None or dim != deps.get('flareDimVerified', 0):
         return False
     if (deps.get('flareMismatch') != 0 or deps.get('flareVisible') != flares
             or deps.get('flareDepth', -1) + dim + flares != report['frames']

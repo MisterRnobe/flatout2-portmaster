@@ -265,8 +265,8 @@ to the submitted Flare program. Since [21.2](renderer-defects.md#r10--rocket-fla
 each camera must also account for the original flare visibility decision.
 [21.7](renderer-defects.md#217--derby-flare-intensity-verified) also
 checks bright elements against uploaded flare quads in each view.
-Derby allows a dim skip only when every element was tested and the
-highest intensity byte was at most 1.
+Derby, Impact and Rocket allow a dim skip only when every element was
+tested and the highest intensity byte was at most 1.
 Rocket permits projected-depth skips with positive draw coverage.
 Stunt still requires one flare per view.
 
