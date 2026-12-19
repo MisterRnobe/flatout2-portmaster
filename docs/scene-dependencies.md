@@ -259,8 +259,10 @@ The audit compares input batches, native uploads and accepted scope 22
 ranges. Derby and Impact can omit flares. Before this change, the 19.5
 captures had 0 Flare ranges in 1,080 Derby frames and 34 in 960 Impact
 frames. The audit now compares the requested effect (renderer slot 23)
-to the submitted Flare program. Rocket and Stunt also retain the
-one-per-frame coverage requirement.
+to the submitted Flare program. Since [21.2](renderer-defects.md#r10--rocket-flare-count)
+each camera must also account for the original flare visibility decision.
+Rocket permits projected-depth skips with positive draw coverage.
+Stunt still requires one flare per view.
 
 Four parallel macOS player runs had zero declined ranges. Each batch
 count below matched both the upload and accepted range counts.

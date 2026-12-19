@@ -17,6 +17,28 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_flare_decisions(self):
+        from refresh_guest_hooks import flare_decisions
+        source = """void sub_00596980(void) {
+    RECOMP_ENTER(0x00596980u);
+L_00596BFF:
+L_00596C0D:
+L_00596DBF:
+L_00596E13:
+L_00597069:
+    return;
+L_00597074:
+    return;
+}
+"""
+        result = flare_decisions(source)
+        self.assertEqual(flare_decisions(result), result)
+        self.assertEqual(result.count('fo2_flare_decision(flare_stage);'), 2)
+        for stage in range(5):
+            self.assertEqual(result.count(f'flare_stage = {stage};'), 1)
+        with self.assertRaises(ValueError):
+            flare_decisions(source.replace('L_00596E13:', ''))
+
     def test_effect_passes(self):
         from refresh_guest_hooks import EFFECT_SITES, effect_passes
         sites = EFFECT_SITES['recomp_0010.c']

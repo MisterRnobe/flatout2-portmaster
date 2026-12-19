@@ -100,6 +100,9 @@ In 20.5.4 parallel Impact with SSR and a 1,024-entry FIFO produced
 and all 15,256 native groups. The isolated repeat passed with 8,640
 per program over 1,080 views. The threshold remains eight per view.
 
+In the first 21.2 matrix, Impact had 7,680 ShadowProjection and 7,622
+Modulate inputs in 960 views. The projection gate is unchanged.
+
 ## R8 — RT water mask in Derby
 
 Observed during [19.1](scene-dependencies.md) with the macOS developer
@@ -241,9 +244,44 @@ In 20.7 the normal FIFO had 953/1,080 and 1,090/1,200 flare requests
 per view count, with 977/1,080 in a layer capture. The short FIFO reached
 1,080/1,080. All requests matched submissions. Keep the threshold.
 
+### 21.2 — Camera-dependent flare coverage resolved
+
+A temporary stack trace at quad append identified 004CBBDA → 00596980
+→ 00597028 → 005AB4C0. The producer compares projected depth at
+00596BEE and can return at 00596BF9 before setting up the overlay.
+Further checks gate an enable field, a nonempty element list and the
+per-element intensity. The observer records the actual branches taken
+and leaves all x87 math and visibility decisions untouched.
+
+In the first instrumented Rocket run the depth branch skipped 5 views
+in window 6 and 64 in window 7 around reset (frames 1350–1371).
+The other 1,131 views each requested and queued a flare. In paired
+normal and 1,024-entry FIFO runs, each had 115 depth skips and 1,085
+accepted flares in 1,200 views. No other early exits or per-view
+mismatches occurred. Derby skipped all 960 at depth, Impact skipped
+902 of 960 and Stunt drew all 960.
+
+The audit requires exactly one producer decision per camera and
+matches it against the effect requested at upload and the accepted
+scope-22 program 13 in that camera. Only the depth branch accounts for
+a missing draw in these scenarios. Rocket must exercise visible flares
+and Stunt still requires one per view. A complete audit requires a
+rebuilt player with the decision counters. Earlier logs remain readable.
+
 ## R11 — Derby pause standalone count
 
 The additional production Derby run with `--pause --audit-loops`
 opened and resumed, but reported 962 standalone meshes over 960 race
 views. Check classification of the two boundary draws against the
 Present markers before changing the one-per-view assertion.
+
+## R12 — Rocket reset and fade coverage
+
+In 21.2 the parallel 1,024-entry FIFO run pressed reset at frame 1342
+and released it at 1363. The packed reset, driver pose and faded paint
+and driver coverage checks failed. The only flare depth skips occurred
+later, in windows 9 and 10 (95 and 120). All 985 requested flares
+were accepted. Earlier reset coverage misses are recorded under R10.
+Check whether the game accepted reset before investigating fade draws.
+Retain all three assertions.
+An isolated repeat on the same build and FIFO size passed all three over 1,200 views.

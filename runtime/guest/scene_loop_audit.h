@@ -45,11 +45,28 @@ struct SceneLoopAudit {
         unsigned overlayUploads=0,overlayQuads=0,overlayInputs=0,flareInputs=0,overlayRaw=0,overlayRects=0;
         unsigned meshInputs=0,meshBegins=0,meshEnds=0,meshDraws=0;
         unsigned plannedBegins=0,plannedEnds=0,plannedDraws=0;
+        std::array<unsigned,5> flareStages{};
+        unsigned flareMismatch=0;
     } dependencies;
+
+    // Compare each camera independently. A missing upload must not cancel
+    // out a duplicate in the next view of the same 120-frame window.
+    unsigned flareDecisions=0,flareVisible=0,previousFlareInputs=0,flareQueued=0;
+    void flareDecision(unsigned stage) {
+        ++flareDecisions;
+        if (stage<dependencies.flareStages.size()) ++dependencies.flareStages[stage];
+        else ++dependencies.flareMismatch;
+        if (stage==4) ++flareVisible;
+    }
 
     void boundary() {
         if (!active) return;
         active=false;
+        if (flareDecisions!=1 || flareVisible!=dependencies.flareInputs-previousFlareInputs ||
+            flareVisible!=flareQueued)
+            ++dependencies.flareMismatch;
+        previousFlareInputs=dependencies.flareInputs;
+        flareDecisions=flareVisible=flareQueued=0;
         if (++frames<120) return;
         unsigned calls=0,draws=0;
         for (auto& [key,count]:loops) {
@@ -76,15 +93,18 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
-        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u guestGroups=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u plannedBegins=%u plannedEnds=%u plannedDraws=%u\n",
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u guestGroups=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u plannedBegins=%u plannedEnds=%u plannedDraws=%u flareDepth=%u flareDisabled=%u flareEmpty=%u flareDim=%u flareVisible=%u flareMismatch=%u\n",
             window+1,dependencies.detail,dependencies.billboard,dependencies.detailRecords,
             dependencies.detailQuads,dependencies.detailBatches,
             dependencies.guestGroups,dependencies.rtNodes,dependencies.quads,dependencies.rtLists,dependencies.rtDraws,
             dependencies.overlayUploads,dependencies.overlayQuads,dependencies.overlayInputs,dependencies.flareInputs,
             dependencies.overlayRaw,dependencies.overlayRects,
             dependencies.meshInputs,dependencies.meshBegins,dependencies.meshEnds,dependencies.meshDraws,
-            dependencies.plannedBegins,dependencies.plannedEnds,dependencies.plannedDraws);
+            dependencies.plannedBegins,dependencies.plannedEnds,dependencies.plannedDraws,
+            dependencies.flareStages[0],dependencies.flareStages[1],dependencies.flareStages[2],
+            dependencies.flareStages[3],dependencies.flareStages[4],dependencies.flareMismatch);
         dependencies={};
+        previousFlareInputs=0;
         std::fprintf(stderr,"[FO2 LOOP WINDOW] id=%u frames=%u calls=%u ranges=%u\n",++window,frames,calls,draws);
         frames=0;
         loops.clear();

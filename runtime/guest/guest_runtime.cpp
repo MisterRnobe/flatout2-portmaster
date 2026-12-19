@@ -3079,6 +3079,7 @@ static uint32_t submitMaterialRange(uint32_t device,uint32_t indexed,uint32_t to
     const auto table=fo2QueueMaterialBatch(device,batch,palette);
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
         ++audit->ranges[{audit->slot,uint32_t(batch.program),table!=0}];
+        if (audit->slot==22 && batch.program==fo2scene::GroupProgram::Flare && table) ++audit->flareQueued;
 #if defined(FO2_METAL) && defined(__APPLE__)
         if (audit->slot==21) {
             // Lifted calls push a shared return sentinel. Recover the host

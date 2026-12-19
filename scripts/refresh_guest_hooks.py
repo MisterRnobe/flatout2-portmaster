@@ -1415,7 +1415,28 @@ def tree_passes(source):
     return source
 
 
+def flare_decisions(source):
+    """Observe the original branches without repeating x87 calculations."""
+    if 'void sub_00596980(void) {' not in source:
+        return source
+    # Fall through the depth, enable and nonempty-list checks. A quad
+    # reaches 596E13 only when its computed intensity exceeds one.
+    hooks = [('    RECOMP_ENTER(0x00596980u);',
+              '    extern void fo2_flare_decision(uint32_t);\n    uint32_t flare_stage = 0;')]
+    hooks += [(f'L_0059{pc}:', f'    flare_stage = {stage};')
+              for stage, pc in enumerate(('6BFF', '6C0D', '6DBF', '6E13'), 1)]
+    hooks += [(f'L_0059{pc}:', '    fo2_flare_decision(flare_stage);') for pc in ('7069', '7074')]
+    for label, code in hooks:
+        if source.count(label) != 1:
+            raise ValueError(f'Unexpected flare producer at {label}')
+        block = label + '\n#ifdef FO2_SPRITE_BATCHES\n' + code + '\n#endif'
+        if block not in source:
+            source = source.replace(label, block)
+    return source
+
+
 def standalone_draws(source):
+    source = flare_decisions(source)
     # Migrate both earlier hooks on already lifted units.
     source = source.replace("""#ifdef FO2_SPRITE_BATCHES
     extern int fo2_scene_overlay(uint32_t,uint32_t);

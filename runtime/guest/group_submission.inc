@@ -646,6 +646,12 @@ void handBackOverlay() {
 }
 }
 
+// Once per invocation of the game's flare producer, independent of batching.
+extern "C" void fo2_flare_decision(uint32_t stage) {
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
+        audit->flareDecision(stage);
+}
+
 extern "C" void fo2_overlay_flush() {
     if (!pendingOverlay.batch.flush(sendOverlay)) handBackOverlay();
 }

@@ -24,7 +24,9 @@ DEPENDENCIES = re.compile(
     r'(?: overlayInputs=(?P<overlayInputs>\d+) flareInputs=(?P<flareInputs>\d+))?'
     r'(?: overlayRaw=(?P<overlayRaw>\d+) overlayRects=(?P<overlayRects>\d+))?'
     r'(?: meshInputs=(?P<meshInputs>\d+) meshBegins=(?P<meshBegins>\d+) meshEnds=(?P<meshEnds>\d+) meshDraws=(?P<meshDraws>\d+))?'
-    r'(?: plannedBegins=(?P<plannedBegins>\d+) plannedEnds=(?P<plannedEnds>\d+) plannedDraws=(?P<plannedDraws>\d+))?\s*$')
+    r'(?: plannedBegins=(?P<plannedBegins>\d+) plannedEnds=(?P<plannedEnds>\d+) plannedDraws=(?P<plannedDraws>\d+))?'
+    r'(?: flareDepth=(?P<flareDepth>\d+) flareDisabled=(?P<flareDisabled>\d+) flareEmpty=(?P<flareEmpty>\d+)'
+    r' flareDim=(?P<flareDim>\d+) flareVisible=(?P<flareVisible>\d+) flareMismatch=(?P<flareMismatch>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
@@ -177,12 +179,16 @@ def check_standalone(report, case):
         return False
     if deps.get('overlayRaw', 0) + deps.get('overlayRects', 0) != deps['overlayQuads']:
         return False
-    # Flare visibility varies in Derby and Impact. Compare the effect selected
-    # before upload with the actual queued program, including zero-input runs.
+    # Each camera can skip the flare at the original projected-depth test.
+    # Require positive coverage on Rocket and full visibility on Stunt.
     flares = deps.get('flareInputs')
     if uploads != deps.get('overlayInputs') or flares != overlays.get(13, 0):
         return False
-    if case in ('rocket', 'stunt') and flares != report['frames']:
+    if (deps.get('flareMismatch') != 0 or deps.get('flareVisible') != flares
+            or deps.get('flareDepth', -1) + flares != report['frames']
+            or any(deps.get(k) != 0 for k in ('flareDisabled', 'flareEmpty', 'flareDim'))):
+        return False
+    if (case == 'rocket' and not flares) or (case == 'stunt' and flares != report['frames']):
         return False
     return (not report['declined'] and foliage > 0 and scopes.get(21) == {3: foliage}
             and overlays.get(10, 0) > 0

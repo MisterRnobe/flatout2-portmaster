@@ -16,7 +16,8 @@ class LoopAuditTest(unittest.TestCase):
         report = dict(frames=120, declined=0, programs_by_scope=scopes,
                       dependencies=dict(detailBatches=30, billboard=120, overlayUploads=520,
                                         overlayQuads=600, overlayRaw=100, overlayRects=500,
-                                        overlayInputs=520, flareInputs=120,
+                                        overlayInputs=520, flareInputs=120, flareVisible=120, flareDepth=0,
+                                        flareDisabled=0, flareEmpty=0, flareDim=0, flareMismatch=0,
                                         meshInputs=130, meshBegins=130, meshEnds=130, meshDraws=120,
                                         plannedBegins=130, plannedEnds=130, plannedDraws=120))
         self.assertTrue(check_standalone(report, 'stunt'))
@@ -45,11 +46,16 @@ class LoopAuditTest(unittest.TestCase):
             scopes = {21: {3: 240}, 22: overlays, 23: {12: 120}}
             deps = dict(billboard=120, overlayUploads=400+count, overlayQuads=600,
                         overlayRaw=100, overlayRects=500, overlayInputs=400+count, flareInputs=count,
+                        flareVisible=count, flareDepth=120-count, flareDisabled=0,
+                        flareEmpty=0, flareDim=0, flareMismatch=0,
                         meshInputs=60, meshBegins=60, meshEnds=60, meshDraws=120,
                         plannedBegins=60, plannedEnds=60, plannedDraws=120)
             report = dict(frames=120, declined=0, programs_by_scope=scopes, dependencies=deps)
             self.assertTrue(check_standalone(report, 'impact'))
-            self.assertEqual(check_standalone(report, 'rocket'), count == 120)
+            self.assertEqual(check_standalone(report, 'rocket'), count > 0)
+            for key in ('flareVisible', 'flareDepth', 'flareDisabled', 'flareEmpty', 'flareDim', 'flareMismatch'):
+                broken = dict(report, dependencies={**deps, key: deps[key]+1})
+                self.assertFalse(check_standalone(broken, 'impact'))
             deps['flareInputs'] += 1
             self.assertFalse(check_standalone(report, 'impact'))
 
@@ -167,6 +173,11 @@ int main() {
     for (unsigned i=0;i<241;++i) {
         audit.boundary(); // inactive
         audit.active=true;
+        audit.flareDecision(i%2 ? 0 : 4);
+        if (!(i%2)) {
+            ++audit.dependencies.flareInputs;
+            ++audit.flareQueued;
+        }
         ++audit.loops[{0x557060,7,10,7,7,"material"}];
         ++audit.loops[{0x557060,1,3,1,0,"culled"}];
         ++audit.loops[{0x557140,17,26,17,0,"queued"}];
@@ -184,12 +195,29 @@ int main() {
         ++audit.ranges[{audit.slot,6,false}];
         audit.boundary();
     }
+    assert(!audit.dependencies.flareMismatch);
+    // Same total inputs and draws, but shifted into the wrong camera.
+    audit.active=true;
+    audit.flareDecision(4);
+    audit.boundary();
+    audit.active=true;
+    audit.flareDecision(0);
+    ++audit.dependencies.flareInputs;
+    ++audit.flareQueued;
+    audit.boundary();
+    assert(audit.dependencies.flareMismatch==2);
+    audit.active=true;
+    audit.boundary();
+    assert(audit.dependencies.flareMismatch==3);
 }
 '''
             subprocess.run(['c++', '-std=c++17', '-I', ROOT, '-x', 'c++', '-', '-o', exe],
                            input=source, text=True, check=True)
             log = subprocess.run([exe], capture_output=True, check=True, text=True).stderr
         result = summarize(log)
+        self.assertEqual(result['dependencies']['flareVisible'], 120)
+        self.assertEqual(result['dependencies']['flareDepth'], 120)
+        self.assertEqual(result['dependencies']['flareMismatch'], 0)
         self.assertEqual(result['frames'], 240)
         self.assertEqual(result['entries'], 720)
         self.assertEqual(result['outcomes'], dict(guest=240, queued=240, culled=240))
