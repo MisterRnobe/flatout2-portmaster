@@ -2762,10 +2762,20 @@ extern "C" void nfsInstallCrashHandler(){
 }
 
 #if defined(__ANDROID__) || defined(NFS_D3D9_BACKEND)
+extern "C" uint32_t getD3D9PresentCount();
+extern "C" void fo2_reset_decision(uint32_t player,const char* stage) {
+    static const bool enabled=[] {
+        const auto* capture=std::getenv("FO2_SCENE_RESET_CAPTURE");
+        return capture && !std::strcmp(capture,"1");
+    }();
+    if (!enabled || read32(player+0x36c)!=1) return;
+    std::fprintf(stderr,"[FO2 RESET DECISION] frame=%u stage=%s player=%u mode=%u active=%u\n",
+                 getD3D9PresentCount(),stage,read32(player+0x368),read32(player+0x4a4),read32(player+0x4a8));
+}
+
 // Cacheable D3D9 COM entry: the method comes from the call's VA (nfs_icall_va), not from a lookup side
 // effect, so call sites can cache it (arm64_guest.h NFS_ICALL_RESOLVE).
 // Both cached and uncached guest calls share one queue attempt.
-extern "C" uint32_t getD3D9PresentCount();
 static void d3dDispatchFromCallVa(){
     const uint32_t token=nfs_icall_va;
     // NFSU2_D3D_GENERIC_STATS=1: which methods still take this generic path (logged every 600 frames)

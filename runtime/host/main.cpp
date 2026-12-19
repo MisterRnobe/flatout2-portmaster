@@ -893,8 +893,11 @@ int main(int argc, char** argv) {
                         ++resetShot;
                     }
                 }
-                const bool throttle = sinceReady >= 4 && sinceReady < (shortRun ? 6.0 : 10.0);
-                const bool brake = resetRun ? false : shortRun ? sinceReady >= 6 && sinceReady < 8 : sinceReady >= 11 && sinceReady < 13;
+                // Let Rocket slow down before Reset even if it missed the roadside obstacles.
+                const double gasEnd = resetRun ? 6.8 : shortRun ? 6.0 : 10.0;
+                const bool throttle = sinceReady >= 4 && sinceReady < gasEnd;
+                const bool brake = (resetRun || shortRun) ? sinceReady >= gasEnd && sinceReady < 8
+                                                          : sinceReady >= 11 && sinceReady < 13;
                 if (throttle != benchmarkThrottle) padSetKey(gasScan, benchmarkThrottle = throttle);
                 if (brake != benchmarkBrake) padSetKey(brakeScan, benchmarkBrake = brake);
             }

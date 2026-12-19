@@ -497,11 +497,15 @@ device dispatch.
 
 For a Timberlands run with `FO2_TEST_SCENARIO=auto-race`,
 `FO2_TEST_LEVEL=timberlands`, `FO2_TEST_ROCKET=1` and `FO2_SCENE_DRIVE=1`,
-set `FO2_SCENE_RESET_CAPTURE=1` to steer right after launch and tap Reset
-9.5 seconds after scenario readiness. This is timed input. Traffic or
-an automatic reset can change the outcome. With `FO2_SCENE_INVENTORY=1`
-the first blended body draw per 300 presents logs its frame and requests
-a screenshot in this test. Compare it with `[FO2 RESET]` input frames.
+set `FO2_SCENE_RESET_CAPTURE=1` to steer right after launch, release
+the throttle and brake from 6.8 to 8 seconds, then tap Reset at 9.5
+seconds after scenario readiness. In the macOS race check, compare
+`[FO2 RESET]` key frames with `[FO2 RESET DECISION]` for the same human
+player. The input and manual request must coincide, followed by reset
+timer activation by key release. With `FO2_SCENE_INVENTORY=1`, the first
+blended body draw per 300 presents logs its frame and requests a screenshot.
+The check requires a grouped draw after activation and nonzero paint
+and driver counts in that draw's reporting window.
 
 ### Vehicle glass and projected shadows
 

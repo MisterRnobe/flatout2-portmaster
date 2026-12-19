@@ -299,6 +299,27 @@ def capture_complete(session):
     return bool(records)
 
 
+def rocket_reset_checks(text):
+    """Distinguish a manual reset from an automatic recovery or an unrelated fade."""
+    keys = [(int(f), held) for f, held in re.findall(r'\[FO2 RESET\] frame=(\d+) held=([01])', text)]
+    decisions = re.findall(r'\[FO2 RESET DECISION\] frame=(\d+) stage=(\w+) player=(\d+) mode=\d+ active=(\d+)', text)
+    # stdout and stderr can arrive out of order. Use the present counters.
+    accepted = set()
+    if len(keys) == 2 and keys[0][1] == '1' and keys[1][1] == '0':
+        down, up = keys[0][0], keys[1][0]
+        events = {(int(f), stage, player, active) for f, stage, player, active in decisions}
+        for frame, stage, player, active in events:
+            if stage != 'requested' or active != '0' or not down <= frame <= up:
+                continue
+            if (frame, 'input', player, '0') in events:
+                accepted.update(f for f, kind, owner, state in events
+                                if kind == 'accepted' and owner == player and state == '1' and frame <= f <= up)
+    draws = [int(f) for f in re.findall(r'\[FO2 FADE\] frame=(\d+) grouped=1', text)]
+    windows = [int(f) for f in re.findall(r'\[FO2 LIT\] frame=(\d+).*faded_paint=[1-9].*faded_driver=[1-9]', text)]
+    fade = any(start <= draw < end <= draw + 300 for start in accepted for draw in draws for end in windows)
+    return dict(reset=bool(accepted), fade=fade)
+
+
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, audit_rt=False, buffers=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
@@ -860,8 +881,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['garage car draws'] = bool(cars) and '[FO2 SCENARIO] step 7/8: right' in text
         print(f'{name}: car windows={len(cars)} glass draws={sum(int(row[2]) for row in cars)}', flush=True)
     elif name == 'rocket':
-        checks.update(reset=re.search(r'\[FO2 RESET\].*held=1', text),
-                      fade=re.search(r'\[FO2 LIT\].*faded_paint=[1-9].*faded_driver=[1-9]', text),
+        checks.update(**rocket_reset_checks(text),
                       particles=re.search(r'\[FO2 METAL PARTICLES\].*direct_sprites=[1-9]', text))
     elif name in ('derby', 'impact'):
         checks.update(grid=completed and result.get('scene_layout_verified'),

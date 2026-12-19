@@ -1415,6 +1415,28 @@ def tree_passes(source):
     return source
 
 
+def reset_decisions(source):
+    """Observe the input edge and the actual start of the player's reset timers."""
+    for anchor, player, stage in (
+        ('L_0046C9F2:', 'ebp', 'input'),
+        ('L_0046CBC7:', 'ebp', 'requested'),
+        ('    MEM32(esi + 0x4A8) = 1; /* 0x0046ED51: mov dword ptr [esi + 0x4a8], 1 */',
+         'esi', 'accepted'),
+    ):
+        if source.count(anchor) != 1:
+            raise ValueError(f'Unexpected reset producer at {anchor}')
+        block = anchor + f"""
+#ifdef FO2_RESET_AUDIT
+    {{
+        extern void fo2_reset_decision(uint32_t,const char*);
+        fo2_reset_decision({player},"{stage}");
+    }}
+#endif"""
+        if block not in source:
+            source = source.replace(anchor, block)
+    return source
+
+
 def flare_decisions(source):
     """Observe the original branches without repeating x87 calculations."""
     if 'void sub_00596980(void) {' not in source:
@@ -1633,6 +1655,8 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         # A lifted block can appear in more than one dispatch entry.
         unhooked = updated.replace(hook + instruction, instruction)
         updated = unhooked.replace(instruction, hook + instruction)
+    if descriptors and path.name == 'recomp_0005.c':
+        updated = reset_decisions(updated)
     if path.name == 'recomp_0020.c':
         updated = tree_passes(updated)
     if path.name == 'recomp_0022.c':

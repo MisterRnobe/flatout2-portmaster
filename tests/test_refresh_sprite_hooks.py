@@ -17,6 +17,20 @@ def descriptor_helpers(header):
 
 
 class SpriteHooks(unittest.TestCase):
+    def test_reset_decisions(self):
+        from refresh_guest_hooks import reset_decisions
+        source = """L_0046C9F2:
+L_0046CBC7:
+    MEM32(esi + 0x4A8) = 1; /* 0x0046ED51: mov dword ptr [esi + 0x4a8], 1 */
+"""
+        hooked = reset_decisions(source)
+        self.assertEqual(hooked, reset_decisions(hooked))
+        self.assertIn('fo2_reset_decision(ebp,"input")', hooked)
+        self.assertIn('fo2_reset_decision(esi,"accepted")', hooked)
+        for invalid in (source + source, source.splitlines()[0]):
+            with self.assertRaises(ValueError):
+                reset_decisions(invalid)
+
     def test_flare_decisions(self):
         from refresh_guest_hooks import flare_decisions
         source = """void sub_00596980(void) {

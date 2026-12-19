@@ -308,3 +308,23 @@ were accepted. Earlier reset coverage misses are recorded under R10.
 Check whether the game accepted reset before investigating fade draws.
 Retain all three assertions.
 An isolated repeat on the same build and FIFO size passed all three over 1,200 views.
+
+### 21.4 — Manual Rocket reset coverage
+
+The old script held the throttle through Reset. In three diagnostic runs
+the game saw the key and rendered a fade without entering the manual
+request branch. An automatic recovery can therefore satisfy the old
+check. The historical miss has no decision trace to identify its cause.
+
+The Rocket test now brakes briefly before pressing Reset. Read-only
+macOS probes record the human input (46C9F2), manual request (46CBC7)
+and reset timer activation (46ED51). The race check correlates these
+with the key interval and subsequent grouped fade. Packed materials,
+driver pose and both blended draw counters remain required.
+
+Four concurrent production runs with loop and player graphics audits
+(two default and two 1,024-entry FIFOs) passed all ten windows each.
+Activation followed input by one present and grouped fade followed
+activation by 30 presents. Each window ending at frame 1500 reported
+1,313 faded paint and 101 faded driver draws. These timings are
+observations, not required frame offsets.

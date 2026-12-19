@@ -67,7 +67,7 @@ if reuse_guest:
     # Observer changes must also reach incremental builds.
     refreshed_units=list(refreshed_units)
     for unit in guest_sources:
-        if unit.stem in ('recomp_0010','recomp_0020','recomp_0021','recomp_0022','recomp_0023') and unit not in refreshed_units:
+        if unit.stem in ('recomp_0005','recomp_0010','recomp_0020','recomp_0021','recomp_0022','recomp_0023') and unit not in refreshed_units:
             refreshed_units.append(unit)
     # Recompile refreshed hooks and reuse the other guest objects.
     guest_objects=[guestobj/(p.stem+'.o') for p in guest_sources if p not in refreshed_units]
@@ -103,6 +103,8 @@ def compile_unit(unit):
     unitobj.mkdir(parents=True,exist_ok=True);dest=unitobj/(src.stem+'.o'); log=unitobj/(src.stem+'.log')
     if src.parent==gen and src.name in (STATE_UNITS | REFERENCE_UNITS | SURFACE_UNITS):
         flags=flags+['-DFO2_STATE_HOOKS=1']
+    if src.parent==gen and src.stem=='recomp_0005':
+        flags=flags+['-DFO2_RESET_AUDIT=1']
     if src.parent==gen and src.stem in ('recomp_0023','recomp_0024'):
         flags=flags+['-DFO2_SPRITE_BATCHES=1']
     if src.parent==gen and src.stem in ('recomp_0010','recomp_0020','recomp_0022','recomp_0023'):
