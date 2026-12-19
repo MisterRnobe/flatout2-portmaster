@@ -26,6 +26,14 @@ class ProducerAuditTest(unittest.TestCase):
         for key, bad in [('checked=9', 'checked=8'), ('MESH SYNC', 'missing'), ('MESH PASS', 'missing')]:
             with self.assertRaises(ValueError):
                 pass_inputs(audited.replace(key, bad))
+        projected = audited + '[FO2 PROJECTION ENTRY] frame=120 shadow=1 modulate=1\n'
+        complete = projected + '[FO2 PROJECTION PASS] frame=120 shadow=1 modulate=1\n'
+        self.assertEqual(pass_inputs(complete)['shadow'], 1)
+        self.assertEqual(pass_inputs(complete)['modulate'], 1)
+        for bad in (projected, complete.replace('shadow=1', 'shadow=0', 1),
+                    complete.replace('modulate=1', 'modulate=2')):
+            with self.assertRaises(ValueError):
+                pass_inputs(bad)
         partial = pass_inputs(log.replace('claims=120', 'claims=119'))
         self.assertEqual(partial['windows'], 0)
         self.assertEqual(partial['claims'], 119)

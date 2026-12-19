@@ -138,6 +138,8 @@ def pass_inputs(text):
     entries = rows('PASS ENTRY')
     checks = rows('MESH PASS')
     sync = rows('MESH SYNC')
+    projected = rows('PROJECTION ENTRY')
+    compared = rows('PROJECTION PASS')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -161,6 +163,13 @@ def pass_inputs(text):
                 raise ValueError(f'Inconsistent MeshScene coverage at {frame}')
             result['checked'] = result.get('checked', 0) + checks[i]['checked']
             result['queries'] = result.get('queries', 0) + sync[i]['queries']
+        if projected or compared:
+            if (i >= len(projected) or i >= len(compared) or projected[i].get('frame') != frame
+                    or projected[i] != compared[i] or not {'shadow', 'modulate'} <= projected[i].keys()
+                    or projected[i]['shadow'] + projected[i]['modulate'] > fifo[i].get('objects', 0)):
+                raise ValueError(f'Inconsistent projection coverage at {frame}')
+            for key in ('shadow', 'modulate'):
+                result[key] = result.get(key, 0) + projected[i][key]
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.
         for key in ('claims', 'seeds', 'misses'):

@@ -58,6 +58,7 @@ class GroupBuilder {
             current->gaps.clear();
             current->slices.clear();
             current->inputs=0;
+            current->projection=false;
         }
         return *current;
     }
@@ -182,6 +183,10 @@ public:
     }
     void append(const fo2scene::MaterialBatch& batch,const fo2render::MaterialSampling* sampling=nullptr) {
         ++packet().inputs;
+        using P=fo2scene::GroupProgram;
+        if (publishState && batch.triangles &&
+            (batch.program==P::ShadowProjection || batch.program==P::Modulate))
+            current->projection=true;
         snapshot(batch);
         current->objects.back().sampling=sampling;
     }

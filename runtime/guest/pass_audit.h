@@ -8,12 +8,15 @@ namespace fo2guest {
 // Count actual draws only. State-only snapshots still publish compatibility keys.
 struct PassInputs {
     unsigned draws=0, textures=0, clears=0, programs=0, layout=0, geometry=0;
+    unsigned shadow=0,modulate=0;
     unsigned raster=0, sampling=0, noSlices=0, unbinds=0;
 
     void add(const fo2render::GroupPacket& packet) {
         for (const auto& item:packet.objects) {
             if (!item.range.triangles) continue;
             ++draws;
+            if (item.range.program==fo2scene::GroupProgram::ShadowProjection) ++shadow;
+            if (item.range.program==fo2scene::GroupProgram::Modulate) ++modulate;
             const auto& m=packet.materials[item.material];
             const auto& p=m.pipeline;
             const auto* local=item.sampling;
@@ -62,6 +65,8 @@ struct PassAudit {
     unsigned meshes=0,scheduled=0,claims=0,seeds=0,misses=0;
     void submitted(unsigned long long frame) {
         std::fprintf(stderr,"[FO2 PASS ENTRY] frame=%llu meshes=%u\n",frame,meshes);
+        std::fprintf(stderr,"[FO2 PROJECTION ENTRY] frame=%llu shadow=%u modulate=%u\n",
+                     frame,groups.shadow,groups.modulate);
         groups.report("group",frame);
         singles.report("single",frame);
         groups={};

@@ -67,6 +67,7 @@ bool viewportKnown=false;
 fo2render::Scissor scissorShadow{};
 bool scissorKnown=false,scissorEnabledKnown=false,scissorEnabled=false;
 fo2render::RasterPassCache meshPasses;
+fo2render::ProjectionChecks projectionChecks;
 unsigned meshQueries=0,meshChecks=0; // Producer and consumer respectively.
 std::vector<SavedTargets> targetPins[2];
 void resetBindings() {
@@ -468,6 +469,13 @@ struct BlockUpload {
     std::shared_ptr<CompressedTexture> shadow;
     std::vector<std::vector<uint8_t>> levels,astc;
 };
+// Resolve inherited bindings once after the FIFO prefix, before any packet
+// upload or draw. All segments borrow this same immutable snapshot.
+bool executeObjects(fo2render::CommandContext* context,const fo2render::GroupPacket& group) {
+    if (!group.projection) return fo2DrawScene(context,fo2render::ObjectPacket{group,nullptr,nullptr});
+    const auto defaults=backendMaterialDefaults(context);
+    return fo2DrawScene(context,fo2render::ObjectPacket{group,&defaults,auditPasses ? &projectionChecks : nullptr});
+}
 void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
     if (c.materialCount) backendMaterialPass(c.context,{c.material,c.materialCount});
@@ -476,6 +484,9 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
         if (auditPasses && (presentsDone.load()+1)%120==0) {
             std::fprintf(stderr,"[FO2 MESH PASS] frame=%llu checked=%u\n",
                          (unsigned long long)presentsDone.load()+1,meshChecks);
+            std::fprintf(stderr,"[FO2 PROJECTION PASS] frame=%llu shadow=%u modulate=%u\n",
+                         (unsigned long long)presentsDone.load()+1,projectionChecks.shadow,projectionChecks.modulate);
+            projectionChecks={};
             meshChecks=0;
         }
         backendPresent(c.context);
@@ -510,11 +521,11 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
                 throw std::runtime_error("MeshScene raster inputs differ at FIFO execution");
             ++meshChecks;
         }
-        fo2render::ScenePacket scene=mesh
-            ? fo2render::ScenePacket{fo2render::MeshPacket{&mesh->submission,prepared,mesh->pass->inputs}}
-            : fo2render::ScenePacket{static_cast<const fo2render::GroupPacket*>(c.p0)};
         fo2scene::seededPost=false;
-        if (fo2DrawScene(c.context,scene)) {
+        const bool ok=mesh
+            ? fo2DrawScene(c.context,fo2render::MeshPacket{&mesh->submission,prepared,mesh->pass->inputs})
+            : executeObjects(c.context,*static_cast<const fo2render::GroupPacket*>(c.p0));
+        if (ok) {
             if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
         } else if (!fo2scene::unavailable.exchange(true))
             std::fprintf(stderr,"[FO2 NATIVE] Incompatible render target, restoring guest pass loop\n");

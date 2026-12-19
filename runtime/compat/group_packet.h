@@ -123,6 +123,7 @@ struct GroupPacket {
     std::vector<GroupUpload> uploads;
     std::vector<SceneObject> objects;
     unsigned inputs=0;
+    bool projection=false;
     bool publishState=true; // Captured single draws have no state side effects.
 };
 
@@ -164,7 +165,16 @@ struct MeshPacket {
     const fo2scene::PreparedGeometry* prepared;
     const RasterPass& pass;
 };
-using ScenePacket=std::variant<MeshPacket,const GroupPacket*>;
+struct ProjectionChecks {
+    unsigned shadow=0,modulate=0;
+};
+struct ObjectPacket {
+    const GroupPacket& group;
+    const MaterialDefaults* defaults;
+    ProjectionChecks* checks;
+};
+using ScenePacket=std::variant<MeshPacket,ObjectPacket>;
 }
 
+fo2render::MaterialDefaults backendMaterialDefaults(fo2render::CommandContext*);
 bool fo2DrawScene(fo2render::CommandContext*,const fo2render::ScenePacket&);

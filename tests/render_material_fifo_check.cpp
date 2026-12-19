@@ -1,5 +1,5 @@
 #include "../runtime/guest/material_sampling.h"
-#include "../runtime/render/resolved_object.h"
+#include "../runtime/render/material_parity.h"
 #include "../runtime/render/object_graph.h"
 #include "../runtime/compat/command_queue.h"
 #include "../runtime/guest/object_snapshot.h"
@@ -236,6 +236,7 @@ static void checkIndependentObjects() {
     fo2guest::GroupBuilder builder;
     fo2scene::MaterialBatch batch{};
     batch.triangles=1;
+    batch.program=fo2scene::GroupProgram::ShadowProjection;
     batch.indexed=true;
     float row[4]={1,2,3,4};
     builder.append(StateUpdate{F::Stream,0,8,24,&vb});
@@ -252,6 +253,8 @@ static void checkIndependentObjects() {
     builder.append(StateUpdate{F::VertexProgram,0,0,0,nullptr});
     builder.append(batch);
     const auto& g=*builder.seal();
+    assert(g.projection);
+    const MaterialDefaults captured{pass,defaults};
     // Resolve the second draw first, without executing any preceding writes.
     const auto b=resolveObject(pass,defaults,g,g.objects.at(1),Resources{});
     const auto a=resolveObject(pass,defaults,g,g.objects.at(0),Resources{});
@@ -271,10 +274,52 @@ static void checkIndependentObjects() {
     assert(a.range.start==0 && b.range.start==3);
     pass={};
     defaults={};
+    // Ambient state has changed, including the inherited row and texture.
+    const auto frozen=resolveObject(captured.bindings,captured.properties,g,g.objects[0],Resources{});
+    assert(!materialDifference(frozen,a.bindings,a.properties));
+    assert(materialDifference(frozen,pass,defaults));
+    auto changed=frozen;
+    changed.properties.taps[15]=3;
+    assert(materialDifference(frozen,changed.bindings,changed.properties));
+    changed=frozen;
+    changed.bindings.pipeline.samplers[1].lodBias=1;
+    assert(materialDifference(frozen,changed.bindings,changed.properties));
+    changed=frozen;
+    changed.bindings.sampled[14].image.reset();
+    assert(materialDifference(frozen,changed.bindings,changed.properties));
     row[0]=99;
     builder.reset();
     builder.append(batch);
-    assert(builder.seal()==&g);
+    assert(builder.seal()==&g && g.projection);
+    builder.reset();
+    batch.program=fo2scene::GroupProgram::Static2x;
+    builder.append(batch);
+    assert(!builder.seal()->projection);
+    builder.reset();
+    batch.program=fo2scene::GroupProgram::Modulate;
+    unsigned char versions[]={9,17};
+    for (unsigned i=0;i<19;++i) {
+        if (i==0 || i==17) builder.append(GroupUpload{&vb,&versions[i!=0],0,1,true});
+        batch.start=i;
+        builder.append(batch);
+    }
+    const auto& projected=*builder.seal();
+    assert(projected.projection);
+    auto entry=captured;
+    entry.bindings.vertices[0]={vb.data,true};
+    unsigned draws=0,commits=0;
+    ObjectGraph graph;
+    std::array<ResolvedObject,ObjectGraph::capacity> inputs;
+    graph.run(projected,[](const auto& upload){ upload.apply(); },
+        [&](unsigned slot,const auto& item) {
+            inputs[slot]=resolveObject(entry.bindings,entry.properties,projected,item,Resources{});
+        },[&](unsigned slot,const auto&) {
+            const auto& object=inputs[slot];
+            assert(object.range.start==draws && object.properties.clip()[0]==42);
+            assert(object.bindings.vertices[0].data->bytes[0]==versions[draws>=17]);
+            ++draws;
+        },[&](const auto&){ ++commits; });
+    assert(draws==19 && commits==1 && vb.discards==2);
     for (auto* object:{&a,&b}) {
         const auto& d=object->bindings;
         assert(d.viewport.width==640 && d.colorTarget && d.depthTarget);

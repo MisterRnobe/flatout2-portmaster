@@ -131,3 +131,11 @@ The input threshold remains unchanged.
 In the first 20.3 parallel run with 1,024 slots, Rocket issued 1,076
 flare requests in 1,200 views. All 1,076 were queued, and all 30,042
 overlay inputs matched uploads. The repeat reached 1,200 requests.
+
+In 20.4.1 parallel Rocket, 877 flare requests matched 877 submissions
+over 1,200 views. Reset input was held at frame 1342 and released at
+1362, but the packed reset and fade assertions also failed. All 9,552
+draws of each projection program matched in completed Present windows.
+The same binary passed in isolation, including 1,222 faded paint draws
+and 94 faded driver draws in the report at frame 1500. Whether the
+missing fade shares a cause with flare visibility remains unknown.

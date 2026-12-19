@@ -359,3 +359,42 @@ verified the shadow graph. See [R10](renderer-defects.md) for the earlier
 Rocket run. Both memory modes, the Metal check, the CPU pass fixture
 under ASan/UBSan and the dependency check passed. No device timing or
 iOS validation was performed.
+
+## 20.4.1 — projection material defaults
+
+The [group builder](../runtime/guest/group_builder.h) marks packets with
+ShadowProjection or Modulate draws. State-only packets and single draws
+stay on their prior routes. At FIFO execution, after the material prefix,
+[executeObjects](../runtime/guest/d3d9_render_thread.inc) captures one
+immutable [MaterialDefaults](../runtime/render/resolved_object.h) per
+marked packet. Its lifetime spans all graph segments, including splits at
+16 objects and intervening uploads. A barrier that seals a packet starts
+a new inheritance boundary. Capturing on the worker preserves command
+order without a synchronous producer query.
+
+The snapshot includes native bindings and material rows, including the
+driver palette. It excludes guest handles, numeric caches and adapter
+ownership tables. Resource identities are retained while buffer contents
+follow ordered uploads. Only the last cumulative state is published for
+compatibility. The source of inherited values is still the adapter at
+packet entry. The existing diagnostic and unclassified routes remain.
+
+FO2_AUDIT_LOOPS builds a reference on a private adapter copy before each
+projection draw. It applies the compatibility setters and local sampling,
+then [compares native inputs](../runtime/render/material_parity.h) before
+issuing the draw once. PROJECTION ENTRY and PROJECTION PASS must agree
+for each program in every completed Present window. These counts include
+transitions and are independent of the slot 4 camera coverage threshold.
+
+The CPU fixture covers changing ambient values, partial matrix overrides,
+omitted and cleared textures, packet reuse, 19 draws across a capacity
+split and two ordered uploads with one final publication. Explicit R3 and
+R4 guest preflight and state-block investigations remain open for 20.4.
+
+Seven passing muted macOS runs covered 44,703 ShadowProjection and 44,644
+Modulate comparisons with no differences, 566,487 mesh comparisons and
+7,456 HDR claims with zero misses. The four standard races used 1,024
+FIFO slots. Stunt SSR and developer RT Derby and Impact used the default
+size. Rocket totals use the isolated repeat. See [R10](renderer-defects.md)
+for the first run. The Metal check, dependency check, 43 unit tests and
+ASan/UBSan material FIFO fixture passed. No device or performance tests.

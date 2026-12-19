@@ -1,4 +1,5 @@
 #include "group_packet.h"
+#include "../render/material_parity.h"
 #include "../render/object_graph.h"
 #include "../d3d9_metal/material_draw.h"
 #include "../render/material_selector.h"
@@ -4277,9 +4278,11 @@ static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatc
 #endif
 }
 
-static void drawObjects(RenderContext& context,const GroupPacket& group) {
+static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
+    const auto& group=packet.group;
+    const DrawState& bindings=packet.defaults ? packet.defaults->bindings : context.state;
+    const auto& properties=packet.defaults ? packet.defaults->properties : context.state.properties;
     static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
-    const auto& pass=context.state;
     auto& inputs=context.resolved;
     if (inputs.capacity()<ObjectGraph::capacity) inputs.reserve(ObjectGraph::capacity);
     struct Release {
@@ -4290,19 +4293,27 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
         [](const GroupUpload& upload) { upload.apply(); },
         [&](unsigned slot,const SceneObject& item) {
             if (slot!=inputs.size()) throw std::logic_error("Unexpected material preparation order");
-            inputs.push_back(resolveObject(pass,pass.properties,group,item,ObjectResources{}));
+            inputs.push_back(resolveObject(bindings,properties,group,item,ObjectResources{}));
         },
         [&](unsigned slot,const SceneObject& item) {
             const auto& object=inputs.at(slot);
             std::unique_ptr<State> diagnostic;
             auto snapshot=[&]() -> State& {
                 if (!diagnostic) {
-                    diagnostic=std::make_unique<State>(pass);
+                    diagnostic=std::make_unique<State>(context.state);
                     publishObject(*diagnostic,group,item);
                     if (item.sampling) item.sampling->apply(*diagnostic,ObjectResources{});
                 }
                 return *diagnostic;
             };
+            if (packet.checks) {
+                const auto& reference=snapshot();
+                if (auto reason=materialDifference(object,reference,reference.properties))
+                    throw std::runtime_error(std::string("Projection input mismatch: ")+reason);
+                using P=fo2scene::GroupProgram;
+                if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
+                if (item.range.program==P::Modulate) ++packet.checks->modulate;
+            }
             std::optional<AdapterTrace> capture;
             if (trace) capture.emplace(snapshot());
             if (!drawMaterialBatch(*context.renderer,object,capture ? &*capture : nullptr)) {
@@ -4323,10 +4334,15 @@ static void drawObjects(RenderContext& context,const GroupPacket& group) {
 }
 }
 
+fo2render::MaterialDefaults backendMaterialDefaults(fo2render::CommandContext* raw) {
+    const auto& state=static_cast<fo2metal::RenderContext*>(raw)->state;
+    return {state,state.properties};
+}
+
 bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& packet) {
     if (!raw) return false;
     auto& context=*static_cast<fo2metal::RenderContext*>(raw);
     if (auto* mesh=std::get_if<fo2render::MeshPacket>(&packet)) return drawMeshes(raw,*mesh);
-    fo2metal::drawObjects(context,*std::get<const fo2render::GroupPacket*>(packet));
+    fo2metal::drawObjects(context,std::get<fo2render::ObjectPacket>(packet));
     return true;
 }
