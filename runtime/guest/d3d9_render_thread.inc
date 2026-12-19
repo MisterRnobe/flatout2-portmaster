@@ -534,17 +534,13 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     }
     case OpScene: {
         const SceneGroup* mesh=c.detail==MeshScene ? static_cast<const SceneGroup*>(c.p0) : nullptr;
-        if (mesh && auditPasses) {
-            if (!mesh->pass->inputs.sameInputs(backendRasterPass(c.context)))
-                throw std::runtime_error("MeshScene raster inputs differ at FIFO execution");
-            ++meshChecks;
-        }
         fo2scene::seededPost=false;
         const bool ok=mesh
             ? fo2DrawScene(c.context,fo2render::MeshPacket{&mesh->submission,prepared,mesh->pass->inputs})
             : fo2guest::executeObjects(c.context,*static_cast<const fo2render::GroupPacket*>(c.p0),
                                        auditPasses ? &materialChecks : nullptr);
         if (ok) {
+            if (mesh && auditPasses) ++meshChecks;
             if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
         } else if (!fo2scene::unavailable.exchange(true))
             std::fprintf(stderr,"[FO2 NATIVE] Incompatible render target, restoring guest pass loop\n");

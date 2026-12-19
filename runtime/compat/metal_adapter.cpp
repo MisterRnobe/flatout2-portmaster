@@ -1,6 +1,5 @@
 #include "group_packet.h"
-#include "../render/material_parity.h"
-#include "../render/object_graph.h"
+#include "../render/scene_consumer.h"
 #include "../d3d9_metal/material_draw.h"
 #include "../render/material_selector.h"
 #include "../scene/coverage.h"
@@ -896,11 +895,10 @@ public:
 };
 class Adapter;
 struct RenderContext : CommandContext, StateRecorder<State> {
-  ObjectGraph objectGraph;
-  struct : ObjectGraph::Stats {
-      unsigned groups=0,singles=0,published=0;
+  SceneConsumer<BackendPackets> consumer;
+  struct : SceneConsumer<BackendPackets>::Stats {
+      unsigned published=0;
   } objectStats;
-  std::vector<ResolvedObject> resolved;
   const bool auditObjects=[] {
       auto value=std::getenv("FO2_PASS_INVENTORY");
       return value && !std::strcmp(value,"1");
@@ -4173,15 +4171,9 @@ std::shared_ptr<fo2render::Image> backendSceneImage(GraphicsObject* object,bool 
     return data->image;
 }
 
-static bool meshFeedback(const fo2render::MeshPacket& mesh) {
-    // A previous color pass may be sampled once a different target is bound.
-    return mesh.submission->aliases(mesh.pass.color);
-}
-
-static bool drawMeshes(fo2render::CommandContext* raw,const fo2render::MeshPacket& mesh) {
+static bool drawMeshes(fo2metal::RenderContext& device,const fo2render::MeshPacket& mesh,const char* error) {
+    if (!mesh.submission) return false;
     const auto& packet=*mesh.submission;
-    auto device=static_cast<fo2metal::RenderContext*>(raw);
-    if (!device) return false;
     // A rejected packet normally disables native submission for future
     // groups. Strict mode drops just this packet and keeps testing the rest.
     auto reject=[&](const char* reason) {
@@ -4189,17 +4181,12 @@ static bool drawMeshes(fo2render::CommandContext* raw,const fo2render::MeshPacke
             std::fprintf(stderr,"[FO2 SCENE REJECT] reason=%s items=%zu\n",reason,packet.items.size());
             return false;
         }
-        fo2metal::logRejectedDraw(device->state,reason,0,false);
+        fo2metal::logRejectedDraw(device.state,reason,0,false);
         return true;
     };
-    if (device->recording) return reject("scene-recording");
-    const auto& color=mesh.pass.color;
-    const auto& depth=mesh.pass.depth;
-    const auto& vp=mesh.pass.viewport;
-    if (!color || !depth || vp.x || vp.y || vp.width!=color->width || vp.height!=color->height ||
-        depth->width!=color->width || depth->height!=color->height) return reject("scene-target");
-    if (meshFeedback(mesh)) return reject("scene-feedback");
-    return device->renderer->drawScene(packet,color,depth,mesh.prepared)
+    if (device.recording) return reject("scene-recording");
+    if (error) return reject(error);
+    return device.renderer->drawScene(packet,mesh.pass.color,mesh.pass.depth,mesh.prepared)
         || reject("scene-packet");
 }
 
@@ -4219,7 +4206,8 @@ bool fo2CheckMeshPass(fo2render::Renderer& renderer,const fo2scene::Submission& 
         !changed.sameInputs(backendRasterPass(&context))) return false;
     fo2scene::Submission feedback;
     feedback.images.base=color;
-    return meshFeedback({&feedback,nullptr,captured->inputs});
+    const auto* error=fo2render::meshPassError({&feedback,nullptr,captured->inputs});
+    return error && !std::strcmp(error,"scene-feedback");
 }
 
 namespace fo2metal {
@@ -4259,114 +4247,85 @@ static void objectGeometry(State& state,const ObjectGeometry& geometry) {
 }
 
 template<class Packet>
-static void drawObjects(RenderContext& context,const Packet& packet) {
+static void drawObject(RenderContext& context,const Packet& packet,const SceneObject& item,
+                       const ResolvedObject& object) {
     constexpr bool single=std::is_same_v<Packet,SinglePacket>;
     const auto& group=packet.group;
     static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
-    auto& inputs=context.resolved;
-    if (!single && inputs.capacity()<ObjectGraph::capacity) inputs.reserve(ObjectGraph::capacity);
-    struct Release {
-        std::vector<ResolvedObject>& inputs;
-        ~Release() { inputs.clear(); }
-    } release{inputs};
-    if (context.auditObjects) {
-        if constexpr (single) ++context.objectStats.singles;
-        else ++context.objectStats.groups;
+    std::unique_ptr<State> diagnostic;
+    auto snapshot=[&]() -> State& {
+        if (!diagnostic) {
+            diagnostic=std::make_unique<State>(context.state);
+            objectMaterial(*diagnostic,group.materials[item.material]);
+            objectGeometry(*diagnostic,item.geometry);
+            fo2guest::applyGroupValues(*diagnostic,group,item);
+            if (item.sampling) item.sampling->apply(*diagnostic,ObjectResources{});
+        }
+        return *diagnostic;
+    };
+    if (packet.checks) {
+        using T=fo2scene::MaterialTraversal;
+        if (group.traversal==T::Reverse) ++packet.checks->reverse;
+        if (group.traversal==T::Forward) ++packet.checks->forward;
+        using P=fo2scene::GroupProgram;
+        if (item.range.program==P::Driver) ++packet.checks->drivers;
+        if (item.range.program==P::DriverMask) ++packet.checks->masks;
+        if (item.pose) {
+            ++packet.checks->poses;
+            packet.checks->bones+=unsigned(group.poses.at(item.pose-1).bones.size()/16);
+        }
+        packet.checks->water+=item.range.program==P::Water;
+        packet.checks->candidates+=fo2scene::spriteCandidate(item.range.program);
+        if constexpr (single) ++packet.checks->singles;
+        else {
+            ++packet.checks->grouped;
+            if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
+            if (item.range.program==P::Modulate) ++packet.checks->modulate;
+        }
     }
-    context.objectGraph.run(group,
-        [](const GroupUpload& upload) { upload.apply(); },
-        [&](unsigned slot,const SceneObject& item) {
-            if (slot!=inputs.size()) throw std::logic_error("Unexpected material preparation order");
-            if constexpr (!single) {
-                inputs.push_back(resolveObject(packet.defaults.bindings,packet.defaults.properties,
-                                               group,item,ObjectResources{}));
-            }
-        },
-        [&](unsigned slot,const SceneObject& item) {
-            const auto& object=[&]() -> const ResolvedObject& {
-                if constexpr (single) return packet.object;
-                else return inputs.at(slot);
-            }();
-            std::unique_ptr<State> diagnostic;
-            auto snapshot=[&]() -> State& {
-                if (!diagnostic) {
-                    diagnostic=std::make_unique<State>(context.state);
-                    objectMaterial(*diagnostic,group.materials[item.material]);
-                    objectGeometry(*diagnostic,item.geometry);
-                    fo2guest::applyGroupValues(*diagnostic,group,item);
-                    if (item.sampling) item.sampling->apply(*diagnostic,ObjectResources{});
-                }
-                return *diagnostic;
-            };
+    std::optional<AdapterTrace> capture;
+    if (trace) capture.emplace(snapshot());
+    const bool rayOnly=metalRayOnly || fo2OffcameraRayOnlyDraw();
+    const auto* diagnosticTrace=capture ? &*capture : nullptr;
+    const auto route=drawMaterialBatch(*context.renderer,object,diagnosticTrace,rayOnly);
+    if (packet.checks && (route==MaterialRoute::Pool || route==MaterialRoute::PoolBasis)) {
+        ++packet.checks->pools;
+        packet.checks->bases+=route==MaterialRoute::PoolBasis;
+    }
+    if (packet.checks && route==MaterialRoute::Sprite) {
+        ++packet.checks->sprites;
+        const auto& r=object.bindings.pipeline.raster;
+        packet.checks->additive+=r.blendOn && r.blend==BlendOp::Add && r.dst==Blend::One;
+        packet.checks->alpha+=r.blendOn && r.blend==BlendOp::Add && r.dst==Blend::InvSrcAlpha;
+        packet.checks->strips+=object.range.strip && !object.range.indexed;
+    }
+    if (single && packet.checks) {
+        packet.checks->hud+=route==MaterialRoute::Hud;
+        packet.checks->overlays+=route==MaterialRoute::Overlay;
+        packet.checks->visibility+=route==MaterialRoute::Visibility;
+    }
+    if (route==MaterialRoute::Unhandled) {
+        const auto range=materialRange(object.range);
+        // Keep scene selection first (including the small visibility target).
+        // Frontend geometry uses the same resolved inputs without a state swap.
+        if (!rayOnly && drawFrontend(*context.renderer,object.bindings,object.properties,range,diagnosticTrace)) {
+            if (single && packet.checks) ++packet.checks->frontend;
+        } else {
             if (packet.checks) {
-                const auto& reference=snapshot();
-                if (auto reason=materialDifference(object,reference,reference.properties))
-                    throw std::runtime_error(std::string("Material input mismatch: ")+reason);
-                using T=fo2scene::MaterialTraversal;
-                if (group.traversal==T::Reverse) ++packet.checks->reverse;
-                if (group.traversal==T::Forward) ++packet.checks->forward;
-                using P=fo2scene::GroupProgram;
-                if (item.range.program==P::Driver) ++packet.checks->drivers;
-                if (item.range.program==P::DriverMask) ++packet.checks->masks;
-                if (item.pose) {
-                    ++packet.checks->poses;
-                    packet.checks->bones+=unsigned(group.poses.at(item.pose-1).bones.size()/16);
-                }
-                packet.checks->water+=item.range.program==P::Water;
-                packet.checks->candidates+=fo2scene::spriteCandidate(item.range.program);
-                if constexpr (single) ++packet.checks->singles;
-                else {
-                    ++packet.checks->grouped;
-                    if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
-                    if (item.range.program==P::Modulate) ++packet.checks->modulate;
-                }
+                if constexpr (single) ++packet.checks->singleFallbacks;
+                else ++packet.checks->groupFallbacks;
             }
-            std::optional<AdapterTrace> capture;
-            if (trace) capture.emplace(snapshot());
-            const bool rayOnly=metalRayOnly || fo2OffcameraRayOnlyDraw();
-            const auto* diagnosticTrace=capture ? &*capture : nullptr;
-            const auto route=drawMaterialBatch(*context.renderer,object,diagnosticTrace,rayOnly);
-            if (packet.checks && (route==MaterialRoute::Pool || route==MaterialRoute::PoolBasis)) {
-                ++packet.checks->pools;
-                packet.checks->bases+=route==MaterialRoute::PoolBasis;
-            }
-            if (packet.checks && route==MaterialRoute::Sprite) {
-                ++packet.checks->sprites;
-                const auto& r=object.bindings.pipeline.raster;
-                packet.checks->additive+=r.blendOn && r.blend==BlendOp::Add && r.dst==Blend::One;
-                packet.checks->alpha+=r.blendOn && r.blend==BlendOp::Add && r.dst==Blend::InvSrcAlpha;
-                packet.checks->strips+=object.range.strip && !object.range.indexed;
-            }
-            if (single && packet.checks) {
-                packet.checks->hud+=route==MaterialRoute::Hud;
-                packet.checks->overlays+=route==MaterialRoute::Overlay;
-                packet.checks->visibility+=route==MaterialRoute::Visibility;
-            }
-            if (route==MaterialRoute::Unhandled) {
-                const auto range=materialRange(object.range);
-                // Keep scene selection first (including the small visibility target).
-                // Frontend geometry uses the same resolved inputs without a state swap.
-                if (!rayOnly && drawFrontend(*context.renderer,object.bindings,object.properties,range,diagnosticTrace)) {
-                    if (single && packet.checks) ++packet.checks->frontend;
-                } else {
-                    if (packet.checks) {
-                        if constexpr (single) ++packet.checks->singleFallbacks;
-                        else ++packet.checks->groupFallbacks;
-                    }
 #ifdef FO2_NATIVE_ONLY
-                    logRejectedDraw(object.bindings,"frontend-draw",0,range.indexed);
+            logRejectedDraw(object.bindings,"frontend-draw",0,range.indexed);
 #else
-                    auto& staged=snapshot();
-                    std::swap(context.state,staged);
-                    try { static_cast<Device&>(context).draw(range,false); }
-                    catch (...) { std::swap(context.state,staged); throw; }
-                    std::swap(context.state,staged);
+            auto& staged=snapshot();
+            std::swap(context.state,staged);
+            try { static_cast<Device&>(context).draw(range,false); }
+            catch (...) { std::swap(context.state,staged); throw; }
+            std::swap(context.state,staged);
 #endif
-                }
-            }
-            // Drop borrowed geometry before the next upload can replace it.
-            if (slot+1==inputs.size()) inputs.clear();
-        },context.auditObjects ? &context.objectStats : nullptr);
+        }
+    }
 }
 }
 
@@ -4392,8 +4351,9 @@ fo2render::MaterialDefaults backendMaterialDefaults(fo2render::CommandContext* r
 bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& packet) {
     if (!raw) return false;
     auto& context=*static_cast<fo2metal::RenderContext*>(raw);
-    if (auto* mesh=std::get_if<fo2render::MeshPacket>(&packet)) return drawMeshes(raw,*mesh);
-    if (auto* single=std::get_if<fo2render::SinglePacket>(&packet)) fo2metal::drawObjects(context,*single);
-    else fo2metal::drawObjects(context,std::get<fo2render::ObjectPacket>(packet));
-    return true;
+    return context.consumer.submit(packet,fo2metal::ObjectResources{},
+        [&](const fo2render::MeshPacket& mesh,const char* error) { return drawMeshes(context,mesh,error); },
+        [&](const auto& source,const auto& item,const auto& object) {
+            fo2metal::drawObject(context,source,item,object);
+        },context.auditObjects ? &context.objectStats : nullptr);
 }

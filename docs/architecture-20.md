@@ -804,3 +804,43 @@ Impact passed with 16,952 grouped and 84,760 single fallbacks combined.
 Both builds, Metal and memory checks with both lock modes, 74 Python
 tests, ASan/UBSan group execution and material FIFO fixtures and renderer
 dependencies passed. No device or performance tests.
+
+## 20.6.3 — headless scene consumer
+
+[SceneConsumer](../runtime/render/scene_consumer.h) dispatches mesh,
+group and single packets for both Metal and the CPU fixture. It checks
+mesh attachment sizes and feedback, executes ordered uploads, resolves
+groups in segments of at most 16 objects and forwards resolved singles.
+Only the schedule cache and scratch capacity survive a call. The backend
+decides how to report mesh errors and how to issue each draw.
+
+[The C++ fixture](../tests/headless_scene_check.cpp) runs the same packets
+after two different previous passes. It varies the target, viewport,
+texture, sampler, projection and prior buffer contents. It compares visible
+triangle data, raster pass inputs, draw ranges, material state and copied
+stream bytes at draw time. A partial upload after draw 17 changes the
+last two grouped draws. Changing the explicit defaults changes the trace.
+The fixture also checks cleanup after a failed pose lookup, malformed
+singles, missing depth and feedback through a child view. It exercises
+packet semantics only. It does not rasterize or compare GPU pixels.
+
+The compiler checks project includes transitively. The shared consumer
+can depend on render and scene, and the fixture can also use tests.
+Run from the repository root without a game install or GPU.
+
+```sh
+python3 -m unittest discover -s tests -p test_renderer_boundary.py
+```
+
+The previous live raster lookup and per-draw reference state reconstruction
+have been removed from loop audits. MESH PASS, GROUP CHECK and SINGLE CHECK
+now measure consumption coverage. Input comparisons run in CPU tests.
+Explicit capture and the developer translator still use private snapshots.
+
+The four small-FIFO races and Stunt with pause and SSR passed on macOS.
+Completed windows contained 3,271,019 grouped draws, 420,636 singles,
+237,404 publications and zero production fallbacks. The SSR trace verified
+1,440 frame plans. Developer RT Derby and Impact passed with 16,905
+grouped and 84,525 single fallbacks combined. Both builds, both lock modes,
+Metal and memory checks, 75 Python tests, four ASan/UBSan fixtures and
+renderer dependencies passed. No device or performance tests.

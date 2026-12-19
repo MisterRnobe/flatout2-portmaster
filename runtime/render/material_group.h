@@ -127,6 +127,10 @@ struct MaterialGroup {
     std::vector<DriverPose> poses;
     fo2scene::MaterialTraversal traversal=fo2scene::MaterialTraversal::Ordinary;
     bool publishState=true; // Captured single draws have no state side effects.
+    bool validSingle() const {
+        return !publishState && objects.size()==1 && uploads.empty() &&
+               !objects.front().endUpload && objects.front().range.triangles;
+    }
 };
 
 // The builder stores cumulative overrides since the last packet boundary.
@@ -170,8 +174,7 @@ ResolvedObject resolveObject(const DrawState& bindings,const MaterialState& prop
 template<class Handles,class Item,class Resources>
 ResolvedObject resolveSingle(const DrawState& bindings,const MaterialState& properties,
                              const MaterialGroup<Handles,Item>& group,const Resources& resources) {
-    if (group.publishState || group.objects.size()!=1 || !group.uploads.empty() ||
-        group.objects.front().endUpload || !group.objects.front().range.triangles)
+    if (!group.validSingle())
         throw std::logic_error("Invalid single object packet");
     return resolveObject(bindings,properties,group,group.objects.front(),resources);
 }
