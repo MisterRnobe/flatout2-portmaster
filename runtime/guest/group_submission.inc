@@ -596,8 +596,10 @@ bool submitOverlay(uint32_t renderer,uint32_t material,const void* source,uint32
         ++audit->dependencies.overlayInputs;
         uint32_t effect=0,flare=0;
         if (material && material<=UINT32_MAX-19 && readSceneGuest(material+16,&effect,4) && effect &&
-            renderer<=UINT32_MAX-0x28b && readSceneGuest(renderer+0x22c+23*4,&flare,4) && effect==flare)
+            renderer<=UINT32_MAX-0x28b && readSceneGuest(renderer+0x22c+23*4,&flare,4) && effect==flare) {
             ++audit->dependencies.flareInputs;
+            audit->flareQuads+=quads;
+        }
     }
     PackedGroup group;
     if (group.prepareMaterial(material,false,1,true) || group.setup==0x5b1040) return 0;
@@ -654,9 +656,9 @@ void handBackOverlay() {
 }
 
 // Once per invocation of the game's flare producer, independent of batching.
-extern "C" void fo2_flare_decision(uint32_t stage) {
+extern "C" void fo2_flare_decision(uint32_t stage,uint32_t expected,uint32_t count,uint32_t peak,uint32_t bright) {
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active)
-        audit->flareDecision(stage);
+        audit->flareDecision(stage,expected,count,peak,bright);
 }
 
 extern "C" void fo2_overlay_flush() {

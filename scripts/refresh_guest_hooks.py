@@ -1463,13 +1463,23 @@ def flare_decisions(source):
     """Observe the original branches without repeating x87 calculations."""
     if 'void sub_00596980(void) {' not in source:
         return source
-    # Fall through the depth, enable and nonempty-list checks. A quad
-    # reaches 596E13 only when its computed intensity exceeds one.
+    # Remove the old stage-only hooks from incremental lifts.
+    for old in ('    extern void fo2_flare_decision(uint32_t);\n    uint32_t flare_stage = 0;',
+                '    fo2_flare_decision(flare_stage);', '    flare_stage = 3;'):
+        source = source.replace('#ifdef FO2_SPRITE_BATCHES\n' + old + '\n#endif\n', '')
+    # Read the byte after x87 conversion, before the original unsigned comparison.
     hooks = [('    RECOMP_ENTER(0x00596980u);',
-              '    extern void fo2_flare_decision(uint32_t);\n    uint32_t flare_stage = 0;')]
-    hooks += [(f'L_0059{pc}:', f'    flare_stage = {stage};')
-              for stage, pc in enumerate(('6BFF', '6C0D', '6DBF', '6E13'), 1)]
-    hooks += [(f'L_0059{pc}:', '    fo2_flare_decision(flare_stage);') for pc in ('7069', '7074')]
+              '    extern void fo2_flare_decision(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);\n'
+              '    uint32_t flare_stage = 0, flare_expected = 0, flare_count = 0, flare_peak = 0, flare_bright = 0;'),
+             ('L_00596BFF:', '    flare_stage = 1;'),
+             ('L_00596C0D:', '    flare_stage = 2;'),
+             ('L_00596DBF:', '    flare_stage = 3;\n    flare_expected = eax;'),
+             ('    SET_LO8(eax, MEM8(esp + 0x10)); /* 0x00596E07: mov al, byte ptr [esp + 0x10] */',
+              '    ++flare_count;\n    if (LO8(eax) > flare_peak) flare_peak = LO8(eax);\n'
+              '    flare_bright += LO8(eax) > 1;'),
+             ('L_00596E13:', '    flare_stage = 4;')]
+    hooks += [(f'L_0059{pc}:', '    fo2_flare_decision(flare_stage,flare_expected,flare_count,flare_peak,flare_bright);')
+              for pc in ('7069', '7074')]
     for label, code in hooks:
         if source.count(label) != 1:
             raise ValueError(f'Unexpected flare producer at {label}')

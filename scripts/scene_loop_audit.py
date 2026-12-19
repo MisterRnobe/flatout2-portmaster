@@ -27,6 +27,7 @@ DEPENDENCIES = re.compile(
     r'(?: plannedBegins=(?P<plannedBegins>\d+) plannedEnds=(?P<plannedEnds>\d+) plannedDraws=(?P<plannedDraws>\d+))?'
     r'(?: flareDepth=(?P<flareDepth>\d+) flareDisabled=(?P<flareDisabled>\d+) flareEmpty=(?P<flareEmpty>\d+)'
     r' flareDim=(?P<flareDim>\d+) flareVisible=(?P<flareVisible>\d+) flareMismatch=(?P<flareMismatch>\d+))?'
+    r'(?: flareDimVerified=(?P<flareDimVerified>\d+))?'
     r'(?: mapPaused=(?P<mapPaused>\d+) mapRequests=(?P<mapRequests>\d+) mapMismatch=(?P<mapMismatch>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
@@ -181,14 +182,17 @@ def check_standalone(report, case, *, pause=False):
         return False
     if deps.get('overlayRaw', 0) + deps.get('overlayRects', 0) != deps['overlayQuads']:
         return False
-    # Each camera can skip the flare at the original projected-depth test.
-    # Require positive coverage on Rocket and full visibility on Stunt.
+    # Derby can pass depth but have no element above the game's byte
+    # threshold. Only credit complete lists checked against the upload.
     flares = deps.get('flareInputs')
     if uploads != deps.get('overlayInputs') or flares != overlays.get(13, 0):
         return False
+    dim = deps.get('flareDim')
+    if dim is None or dim != deps.get('flareDimVerified', 0) or (dim and case != 'derby'):
+        return False
     if (deps.get('flareMismatch') != 0 or deps.get('flareVisible') != flares
-            or deps.get('flareDepth', -1) + flares != report['frames']
-            or any(deps.get(k) != 0 for k in ('flareDisabled', 'flareEmpty', 'flareDim'))):
+            or deps.get('flareDepth', -1) + dim + flares != report['frames']
+            or any(deps.get(k) != 0 for k in ('flareDisabled', 'flareEmpty'))):
         return False
     if (case == 'rocket' and not flares) or (case == 'stunt' and flares != report['frames']):
         return False

@@ -330,6 +330,34 @@ zero per-camera mismatches. HDR passed. The standalone draw audit still
 rejects non-depth skips. The isolated repeat passed with all 960 skips
 at depth. Recheck the intensity branch before changing the audit.
 
+### 21.7 — Derby flare intensity verified
+
+After x87 conversion the producer loads the low byte at 00596E07.
+The unsigned comparison at 00596E0B skips a quad for values 0 or 1.
+The audit reads the byte once per element and checks the number tested
+against the original list length at 00596DBF. Every element above 1
+must correspond to an uploaded flare quad in the same camera. The
+existing request and accepted program checks still operate per batch.
+
+Only Derby accepts a dim skip. It requires a complete nonempty list,
+peak intensity at most 1, no bright elements, no flare upload and no
+accepted flare draw. A historical dim count without verification still
+fails. Disabled effects and empty lists remain failures in every case.
+
+To exercise the boundary, use a temporary copy of the Derby puddle
+grid with all eight yaw values set to 120.2 degrees, the normal drive
+timeline and a 1,024-entry FIFO. One macOS run had 448 dim views and
+512 visible views out of 960. The five angles 120.2, 120.6, 121, 121.4
+and 121.8 all passed. A wider sweep added 28 dim views. All 476 dim
+views tested all 16 elements, peaked at 1 and emitted zero bright quads.
+The flare checks passed in all 25 Derby runs including five unmodified
+grids. No grid or gameplay changes are required for normal runs.
+
+Separate observations on modified grids only: at 116, 118 and 122
+degrees the Modulate projection inputs fell short by 8, 8 and 3.
+Two experiments with the shorter Rocket reset timeline missed the
+sampled throttle check. Neither assertion was changed.
+
 ## R11 — Derby pause standalone count
 
 ### 21.3 — Pause coverage resolved

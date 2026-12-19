@@ -51,6 +51,7 @@ L_0046CBC7:
 L_00596BFF:
 L_00596C0D:
 L_00596DBF:
+    SET_LO8(eax, MEM8(esp + 0x10)); /* 0x00596E07: mov al, byte ptr [esp + 0x10] */
 L_00596E13:
 L_00597069:
     return;
@@ -60,9 +61,15 @@ L_00597074:
 """
         result = flare_decisions(source)
         self.assertEqual(flare_decisions(result), result)
-        self.assertEqual(result.count('fo2_flare_decision(flare_stage);'), 2)
+        old = source.replace('L_00596DBF:', 'L_00596DBF:\n#ifdef FO2_SPRITE_BATCHES\n    flare_stage = 3;\n#endif')
+        self.assertEqual(flare_decisions(old), result)
+        with self.assertRaises(ValueError):
+            flare_decisions(source.replace('00596E07', '00000000'))
+        self.assertEqual(result.count('fo2_flare_decision(flare_stage,'), 2)
+        self.assertLess(result.index('0x00596E07'), result.index('++flare_count'))
+        self.assertLess(result.index('flare_bright +='), result.index('L_00596E13:'))
         for stage in range(5):
-            self.assertEqual(result.count(f'flare_stage = {stage};'), 1)
+            self.assertEqual(result.count(f'flare_stage = {stage}'), 1)
         with self.assertRaises(ValueError):
             flare_decisions(source.replace('L_00596E13:', ''))
 

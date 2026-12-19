@@ -263,6 +263,10 @@ captures had 0 Flare ranges in 1,080 Derby frames and 34 in 960 Impact
 frames. The audit now compares the requested effect (renderer slot 23)
 to the submitted Flare program. Since [21.2](renderer-defects.md#r10--rocket-flare-count)
 each camera must also account for the original flare visibility decision.
+[21.7](renderer-defects.md#217--derby-flare-intensity-verified) also
+checks bright elements against uploaded flare quads in each view.
+Derby allows a dim skip only when every element was tested and the
+highest intensity byte was at most 1.
 Rocket permits projected-depth skips with positive draw coverage.
 Stunt still requires one flare per view.
 

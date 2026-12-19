@@ -59,6 +59,14 @@ class LoopAuditTest(unittest.TestCase):
             for key in ('flareVisible', 'flareDepth', 'flareDisabled', 'flareEmpty', 'flareDim', 'flareMismatch'):
                 broken = dict(report, dependencies={**deps, key: deps[key]+1})
                 self.assertFalse(check_standalone(broken, 'impact'))
+            if count < 120:
+                dim = dict(deps, flareDepth=119-count, flareDim=1)
+                self.assertFalse(check_standalone(dict(report, dependencies=dim), 'derby'))
+                dim['flareDimVerified'] = 1
+                self.assertTrue(check_standalone(dict(report, dependencies=dim), 'derby'))
+                self.assertFalse(check_standalone(dict(report, dependencies=dim), 'impact'))
+                dim['flareMismatch'] = 1
+                self.assertFalse(check_standalone(dict(report, dependencies=dim), 'derby'))
             deps['flareInputs'] += 1
             self.assertFalse(check_standalone(report, 'impact'))
 
@@ -219,8 +227,10 @@ int main() {
         audit.active=true;
         audit.paused=i%120<26;
         if (!audit.paused || i==0) audit.mapInputs=audit.mapQueued=1;
-        audit.flareDecision(i%2 ? 0 : 4);
+        if (i%2) audit.flareDecision(0,0,0,0,0);
+        else audit.flareDecision(4,4,4,255,3);
         if (!(i%2)) {
+            audit.flareQuads=3;
             ++audit.dependencies.flareInputs;
             ++audit.flareQueued;
         }
@@ -247,11 +257,11 @@ int main() {
     audit.mapInputs=1;
     // Same total inputs and draws, but shifted into the wrong camera.
     audit.active=true;
-    audit.flareDecision(4);
+    audit.flareDecision(4,1,1,2,1);
     audit.boundary();
     audit.active=true;
     audit.mapQueued=1;
-    audit.flareDecision(0);
+    audit.flareDecision(0,0,0,0,0);
     ++audit.dependencies.flareInputs;
     ++audit.flareQueued;
     audit.boundary();
@@ -262,6 +272,25 @@ int main() {
     audit.boundary();
     assert(audit.dependencies.flareMismatch==3);
     assert(audit.dependencies.mapMismatch==3);
+
+    fo2guest::SceneLoopAudit dim;
+    dim.active=true;
+    dim.flareDecision(3,5,5,1,0);
+    dim.boundary();
+    assert(dim.dependencies.flareDimVerified==1 && !dim.dependencies.flareMismatch);
+    dim.active=true;
+    dim.flareDecision(3,5,4,0,0); // incomplete list
+    dim.boundary();
+    dim.active=true;
+    dim.flareDecision(3,5,5,2,0); // value 2 must pass
+    dim.boundary();
+    dim.active=true;
+    dim.flareDecision(4,5,5,2,2);
+    ++dim.dependencies.flareInputs;
+    ++dim.flareQueued;
+    dim.flareQuads=1; // accepted batch missing a visible quad
+    dim.boundary();
+    assert(dim.dependencies.flareDimVerified==1 && dim.dependencies.flareMismatch==3);
 }
 '''
             subprocess.run(['c++', '-std=c++17', '-I', ROOT, '-x', 'c++', '-', '-o', exe],

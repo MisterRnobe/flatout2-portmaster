@@ -46,18 +46,29 @@ struct SceneLoopAudit {
         unsigned meshInputs=0,meshBegins=0,meshEnds=0,meshDraws=0;
         unsigned plannedBegins=0,plannedEnds=0,plannedDraws=0;
         std::array<unsigned,5> flareStages{};
-        unsigned flareMismatch=0;
+        unsigned flareMismatch=0,flareDimVerified=0;
         unsigned mapPaused=0,mapRequests=0,mapMismatch=0;
     } dependencies;
 
     // Compare each camera independently. A missing upload must not cancel
     // out a duplicate in the next view of the same 120-frame window.
     unsigned flareDecisions=0,flareVisible=0,previousFlareInputs=0,flareQueued=0;
-    void flareDecision(unsigned stage) {
+    unsigned flareQuads=0,flareBright=0;
+    void flareDecision(unsigned stage,unsigned expected,unsigned count,unsigned peak,unsigned bright) {
         ++flareDecisions;
         if (stage<dependencies.flareStages.size()) ++dependencies.flareStages[stage];
         else ++dependencies.flareMismatch;
-        if (stage==4) ++flareVisible;
+        flareBright+=bright;
+        const bool complete=expected && count==expected;
+        if (stage==3) {
+            if (complete && peak<=1 && !bright) ++dependencies.flareDimVerified;
+            else ++dependencies.flareMismatch;
+            std::fprintf(stderr,"[FO2 FLARE DIM] view=%u expected=%u count=%u peak=%u bright=%u\n",
+                         window*120+frames+1,expected,count,peak,bright);
+        } else if (stage==4) {
+            ++flareVisible;
+            if (!complete || peak<=1 || !bright || bright>count) ++dependencies.flareMismatch;
+        } else if (expected || count || peak || bright) ++dependencies.flareMismatch;
     }
 
     const bool traceProjectors=std::getenv("FO2_AUDIT_PROJECTORS")!=nullptr;
@@ -79,10 +90,10 @@ struct SceneLoopAudit {
         if (mapInputs!=mapQueued || mapInputs>1) ++dependencies.mapMismatch;
         mapInputs=mapQueued=0;
         if (flareDecisions!=1 || flareVisible!=dependencies.flareInputs-previousFlareInputs ||
-            flareVisible!=flareQueued)
+            flareVisible!=flareQueued || flareBright!=flareQuads)
             ++dependencies.flareMismatch;
         previousFlareInputs=dependencies.flareInputs;
-        flareDecisions=flareVisible=flareQueued=0;
+        flareDecisions=flareVisible=flareQueued=flareBright=flareQuads=0;
         if (++frames<120) return;
         unsigned calls=0,draws=0;
         for (auto& [key,count]:loops) {
@@ -109,7 +120,7 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
-        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u guestGroups=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u plannedBegins=%u plannedEnds=%u plannedDraws=%u flareDepth=%u flareDisabled=%u flareEmpty=%u flareDim=%u flareVisible=%u flareMismatch=%u mapPaused=%u mapRequests=%u mapMismatch=%u\n",
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u guestGroups=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u plannedBegins=%u plannedEnds=%u plannedDraws=%u flareDepth=%u flareDisabled=%u flareEmpty=%u flareDim=%u flareVisible=%u flareMismatch=%u flareDimVerified=%u mapPaused=%u mapRequests=%u mapMismatch=%u\n",
             window+1,dependencies.detail,dependencies.billboard,dependencies.detailRecords,
             dependencies.detailQuads,dependencies.detailBatches,
             dependencies.guestGroups,dependencies.rtNodes,dependencies.quads,dependencies.rtLists,dependencies.rtDraws,
@@ -118,7 +129,7 @@ struct SceneLoopAudit {
             dependencies.meshInputs,dependencies.meshBegins,dependencies.meshEnds,dependencies.meshDraws,
             dependencies.plannedBegins,dependencies.plannedEnds,dependencies.plannedDraws,
             dependencies.flareStages[0],dependencies.flareStages[1],dependencies.flareStages[2],
-            dependencies.flareStages[3],dependencies.flareStages[4],dependencies.flareMismatch,
+            dependencies.flareStages[3],dependencies.flareStages[4],dependencies.flareMismatch,dependencies.flareDimVerified,
             dependencies.mapPaused,dependencies.mapRequests,dependencies.mapMismatch);
         dependencies={};
         previousFlareInputs=0;
