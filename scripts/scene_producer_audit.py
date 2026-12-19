@@ -9,7 +9,19 @@ from scene_loop_audit import summarize
 FUNCTION = re.compile(rb'^void sub_([0-9A-F]{8})\(void\) \{', re.M)
 INSTRUCTION = re.compile(rb'/\* 0x([0-9A-F]{8}): (.*?) \*/')
 CAPACITY = re.compile(rb'cmp (\w+), dword ptr \[(\w+) \+ 8\]')
-SORT = re.compile(r'\[FO2 SORT\] mode=native queues=(\d+) records=(\d+) declined=(\d+) direct=(\d+) fallback=(\d+)')
+SORT = re.compile(r'\[FO2 SORT\] mode=native queues=(\d+) records=(\d+) groups=(\d+) direct=(\d+)\b')
+
+
+def native_sorts(text):
+    rows = [tuple(map(int, row)) for row in SORT.findall(text)]
+    if not rows or len(rows) != text.count('[FO2 SORT]') or not rows[-1][0]:
+        return []
+    if any(not (queues <= groups == direct <= records) for queues, records, groups, direct in rows):
+        return []
+    return rows
+
+
+OLD_SORT = re.compile(r'\[FO2 SORT\] mode=native queues=(\d+) records=(\d+) declined=(\d+) direct=(\d+) fallback=(\d+)')
 VIEWS = re.compile(r'\[FO2 VIEWS\] primary=(\d+) secondary=(\d+) multi=(\d+) invalid=(\d+)')
 
 
@@ -113,13 +125,15 @@ def writers(source):
 
 def race(text):
     report = summarize(text)
-    samples = SORT.findall(text)
+    samples = SORT.findall(text) or OLD_SORT.findall(text)
     views = VIEWS.findall(text)
     if not report['frames'] or not samples or not views or '[FO2 SORT] mode=verify' in text:
         raise ValueError('Expected native race with loop, sort and view diagnostics')
     producers = producer_samples(text)
     aux = [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', line))
            for line in text.splitlines() if '[FO2 AUX]' in line]
+    fields = ('queues', 'records', 'groups', 'direct') if len(samples[-1]) == 4 else (
+        'queues', 'records', 'declined', 'direct', 'fallback')
     return dict(dependencies=report['dependencies'], last_aux=aux[-1] if aux else None,
                 last_producer=producers[-1] if producers else None,
                 frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
@@ -127,7 +141,7 @@ def race(text):
                 outside=sum(report['accepted_scopes'][slot] for slot in (21, 22, 23)),
                 other=report['accepted_scopes'][21], overlays=report['accepted_scopes'][22],
                 standalone_meshes=report['accepted_scopes'][23],
-                last_sort=dict(zip(('queues', 'records', 'declined', 'direct', 'fallback'), map(int, samples[-1]))),
+                last_sort=dict(zip(fields, map(int, samples[-1]))),
                 last_views=dict(zip(('primary', 'secondary', 'multi', 'invalid'), map(int, views[-1]))))
 
 

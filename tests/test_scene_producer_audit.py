@@ -54,6 +54,15 @@ class ProducerAuditTest(unittest.TestCase):
             self.assertFalse(check_producer(producer_samples(log.replace(old, old.split('=')[0]+'=0')), 'rocket'))
         self.assertFalse(check_producer(producer_samples(log+'\n'+log), 'rocket'))
 
+    def test_native_groups(self):
+        from scene_producer_audit import native_sorts
+        row = '[FO2 SORT] mode=native queues=2 records=11 groups=5 direct=5\n'
+        self.assertEqual(native_sorts(row), [(2, 11, 5, 5)])
+        for bad in ('direct=4', 'mode=verify', 'records=4', 'queues=6'):
+            key, value = bad.split('=')
+            old = next(field for field in row.split() if field.startswith(key + '='))
+            self.assertFalse(native_sorts(row.replace(old, bad) + row))
+
     def test_independent_ticks_and_fallback(self):
         log = """[FO2 VIEWS] primary=240 secondary=1 multi=0 invalid=0 views=1
 [FO2 SORT] mode=native queues=2 records=11 declined=0 direct=3 fallback=0

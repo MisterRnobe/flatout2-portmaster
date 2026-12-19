@@ -15,6 +15,15 @@ class MaterialGroupTest(unittest.TestCase):
 #include <cassert>
 #include <map>
 #include <cstring>
+// Reference sink for the pass-order test only.
+namespace fo2guest {
+template<bool TwoPass,class Read,class Write,class Invoke>
+bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Invoke invoke,uint32_t* cursor=nullptr) {
+    return withMaterialCallbacks<TwoPass>(read,invoke,[&](auto& callbacks) {
+        return visitMaterialGroup<TwoPass>(frame,queues,read,write,callbacks,cursor);
+    });
+}
+}
 int main() {
     uint32_t mesh[13]={0,77,0,0,24,4,2u<<16|6,8u<<16|6,7u<<16|3,2000,3000,0,0};
     uint32_t stream[10]={};

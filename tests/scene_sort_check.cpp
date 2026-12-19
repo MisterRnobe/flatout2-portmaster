@@ -24,8 +24,16 @@ int main() {
     add(2,1024,0x40000000,1,1);
     add(3,1024,0x40000000,1,2);
     add(4,1024,0x40000000,1,4);
+    BucketFixture fixture;
+    for (unsigned i=0;i<5;++i) {
+        SceneRecord r;
+        std::memcpy(&r,data+4+4*i,16);
+        fixture.add(r);
+    }
+    auto native=fixture.view();
+    auto assets=[&](uint32_t a,void* out,size_t n){assert(a>=256);return read(a,out,n);};
     auto check=[&](SortOrder mode,std::initializer_list<unsigned> order) {
-        assert(plan.prepare(read,16,96,mode));
+        assert(plan.prepare(assets,native,mode) && plan.entries.size()==5);
         size_t i=0;
         for (auto index:order) assert(plan.entries[i++].source==index);
     };
@@ -41,23 +49,8 @@ int main() {
     check(SortOrder::Material,{3,4,2,0,1});
     data[(1280+148)/4]=1;
     check(SortOrder::Material,{1,3,4,2,0});
-    assert(!plan.prepare(read,16,95,SortOrder::Depth));
-    BucketFixture fixture;
-    for (unsigned i=0;i<5;++i) {
-        SceneRecord r;
-        std::memcpy(&r,data+4+4*i,16);
-        fixture.add(r);
-    }
-    auto native=fixture.view();
-    auto assets=[&](uint32_t a,void* out,size_t n){assert(a>=256);return read(a,out,n);};
-    for (auto mode:{SortOrder::Depth,SortOrder::Material,SortOrder::TwoPass}) {
-        assert(plan.prepare(read,16,96,mode));
-        auto expected=plan.entries;
-        assert(plan.prepare(assets,native,mode) && plan.entries.size()==5);
-        for (size_t i=0;i<5;++i) assert(plan.entries[i].source==expected[i].source);
-    }
     native.clear();
     assert(!plan.prepare(assets,native,SortOrder::Material));
-    data[4]=UINT32_MAX;
-    assert(!plan.prepare(read,16,96,SortOrder::Material));
+    fixture.handles[0]=UINT32_MAX;
+    assert(!plan.prepare(assets,fixture.view(),SortOrder::Material));
 }

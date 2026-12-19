@@ -68,6 +68,9 @@ class LoopAuditTest(unittest.TestCase):
         self.assertEqual(summarize(detail)['dependencies'],
                          dict(detail=4, billboard=2, detailRecords=138, detailQuads=840,
                               detailBatches=6, methods=0, rtNodes=14, quads=26))
+        groups = summarize(detail.replace('methods=0', 'guestGroups=3'))['dependencies']
+        self.assertEqual(groups['guestGroups'], 6)
+        self.assertNotIn('methods', groups)
         rt = detail.replace('quads=13', 'quads=13 rtLists=120 rtDraws=300')
         self.assertEqual(summarize(rt)['dependencies']['rtLists'], 240)
         self.assertEqual(summarize(rt)['dependencies']['rtDraws'], 600)

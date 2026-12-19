@@ -18,7 +18,7 @@ DEPENDENCIES = re.compile(
     r'\[FO2 DEPENDENCIES\] window=(\d+) detail=(?P<detail>\d+) billboard=(?P<billboard>\d+) '
     r'(?:treeWords=(?P<treeWords>\d+)|detailRecords=(?P<detailRecords>\d+) '
     r'detailQuads=(?P<detailQuads>\d+) detailBatches=(?P<detailBatches>\d+)) '
-    r'methods=(?P<methods>\d+) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?'
+    r'(?:methods=(?P<methods>\d+)|guestGroups=(?P<guestGroups>\d+)) rtNodes=(?P<rtNodes>\d+)(?: quads=(?P<quads>\d+))?'
     r'(?: rtLists=(?P<rtLists>\d+) rtDraws=(?P<rtDraws>\d+))?'
     r'(?: overlayUploads=(?P<overlayUploads>\d+) overlayQuads=(?P<overlayQuads>\d+))?'
     r'(?: overlayInputs=(?P<overlayInputs>\d+) flareInputs=(?P<flareInputs>\d+))?'

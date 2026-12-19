@@ -89,12 +89,4 @@ bool withMaterialCallbacks(Read read,Invoke invoke,Visit visit) {
         (TwoPass && !method(0x68,callbacks.mode))) return false;
     return visit(callbacks);
 }
-
-// Compatibility path for unrecognized materials and register verification.
-template<bool TwoPass,class Read,class Write,class Invoke>
-bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Invoke invoke,uint32_t* cursor=nullptr) {
-    return withMaterialCallbacks<TwoPass>(read,invoke,[&](auto& callbacks) {
-        return visitMaterialGroup<TwoPass>(frame,queues,read,write,callbacks,cursor);
-    });
-}
 }

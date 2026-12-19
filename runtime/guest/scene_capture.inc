@@ -300,10 +300,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 trackAudit.primary.reportOwned();
             }
             if (audit && c.number && c.number%120==0)
-                std::fprintf(stderr,"[FO2 SORT] mode=native queues=%llu records=%llu declined=%llu direct=%llu fallback=%llu\n",
+                std::fprintf(stderr,"[FO2 SORT] mode=native queues=%llu records=%llu groups=%llu direct=%llu\n",
                     (unsigned long long)sorter.batches,
-                    (unsigned long long)sorter.records,(unsigned long long)sorter.declined,
-                    (unsigned long long)sorter.directGroups,(unsigned long long)sorter.guestGroups);
+                    (unsigned long long)sorter.records,(unsigned long long)sorter.groups,
+                    (unsigned long long)sorter.directGroups);
             if (c.queues && (c.number<=3 || c.number%120==0)) {
                 std::fprintf(stderr,"[FO2 SCENE] frame=%u groups=%zu instances=%zu rejected=%u\n",
                     c.number,c.frame.batches.size(),c.frame.instances.size(),c.rejected);
@@ -484,9 +484,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             }
             c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
 #if defined(FO2_METAL) && defined(NFS_R36S)
-            if (c.slot<20 && fo2scene::live() && !fo2scene::unavailable.load())
-                sceneSubmitted=sorter.submit(va,q,c.slot,startedGroup,
-                    trackAudit.primary.owned && nodeMirror.counted && nodeMirror.queues==q ? &trackAudit.primary : nullptr,
+            if (c.slot<20 && trackAudit.primary.owned && nodeMirror.counted && nodeMirror.queues==q &&
+                fo2scene::live() && !fo2scene::unavailable.load())
+                sceneSubmitted=sorter.submit(va,c.slot,trackAudit.primary,
                     [](uint32_t pass,fo2guest::SceneGroup batch) {
                     // Mirror NFS_RT_SCOPE without entering the recompiled pass.
                     struct Scope {
@@ -546,20 +546,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                     return;
                 }
 #endif
-                auto invoke=[&](uint32_t renderer,uint32_t method,const std::vector<uint32_t>& args) {
-                    startedGroup=true;
-                    const auto saved=g_ecx;
-                    g_ecx=renderer;
-                    if (audit && audit->active) ++audit->dependencies.methods;
-                    auto result=callGuest(method,args);
-                    g_ecx=saved;
-                    return result;
-                };
-                auto write=[&](uint32_t a,uint32_t v){startedGroup=true; write32(a,v);};
-                sceneSubmitted=twoPass
-                    ? fo2guest::runMaterialGroup<true>(groupFrame,c.queues,read,write,invoke,group.world)
-                    : fo2guest::runMaterialGroup<false>(groupFrame,c.queues,read,write,invoke,group.world);
-                if (sceneSubmitted) return;
+                return;
             }
             if (twoPass) return;
             if (direct || snapshot) {
@@ -765,10 +752,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
 }
 
 extern "C" void fo2_scene_observe(uint32_t va) {
-    if (originalScenePass && originalScenePass==va) {
-        originalScenePass=0;
-        sceneSubmitted=false;
-        return;
-    }
+    if (va==0x557060 || va==0x557320 || va==0x557140)
+        if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) ++audit->dependencies.guestGroups;
     observeScene(va,{});
 }

@@ -39,6 +39,9 @@ and 7,661. The final small-FIFO run passed with 7,680 each.
 The second parallel 19.2.1 test matched all 7,622 and 7,680 inputs
 (15,302 outputs). The first run had 7,680 of each over 960 views.
 
+The parallel 19.7 run received 7,603 and 7,633 inputs over 960 views.
+All 15,236 reached the native projection path and matched the outputs.
+
 Keep both input coverage and exact output checks. Trace scope 4 by vehicle
 and frame before culling and at submission, including pause and respawn.
 Determine whether fewer vehicles legitimately contribute or the producer

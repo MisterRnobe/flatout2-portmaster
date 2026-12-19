@@ -43,20 +43,18 @@ def rt_frames(text):
 
 
 def check_rt_raster(text, loops, case):
-    from scene_producer_audit import check_producer, check_visibility, producer_samples
+    from scene_producer_audit import check_producer, check_visibility, native_sorts, producer_samples
     from scene_loop_audit import check_standalone
     samples = producer_samples(text)
-    sorts = re.findall(r'\[FO2 SORT\] mode=(\w+).*? declined=(\d+) direct=(\d+) fallback=(\d+)', text)
     posts = re.findall(r'\[FO2 POST\] calls=(\d+) bypassed=(\d+) retained=(\d+)', text)
     sources = re.findall(r'\[FO2 RT POPULATION\] frame=.*? source=(\w+)', text)
     return {
         'RT native visibility': check_visibility(text, samples) and check_producer(samples, case),
         'RT native population source': bool(sources) and set(sources) == {'native'},
-        'RT native sort': bool(sorts) and all(mode == 'native' and bad == fallback == '0' and int(direct)
-                                             for mode, bad, direct, fallback in sorts),
+        'RT native sort': bool(native_sorts(text)),
         'RT native post': bool(posts) and all(total == skipped and retained == '0'
                                               for total, skipped, retained in posts),
-        'RT native passes': not loops['guest'] and (loops['dependencies'] or {}).get('methods') == 0 and
+        'RT native passes': not loops['guest'] and (loops['dependencies'] or {}).get('guestGroups') == 0 and
                             check_standalone(loops, case),
         'RT visible paint': bool(re.search(r'\[FO2 RT SCENE\].*?car_pixels=[1-9]', text)),
     }
@@ -565,7 +563,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         print(f"{name}: RT frames={loops['frames']} guest entries={sum(loops['guest'].values())} "
               f"dependencies={loops['dependencies']}", flush=True)
     if audit_loops:
-        from scene_producer_audit import check_producer, check_visibility, producer_samples
+        from scene_producer_audit import check_producer, check_visibility, native_sorts, producer_samples
         samples = producer_samples(text)
         checks["native visibility"] = check_visibility(text, samples)
         checks['native producer'] = check_producer(samples, name) and '[FO2 NODES]' not in text
@@ -574,7 +572,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         from scene_loop_audit import check_projections, native_storage, summarize as summarize_loops, two_pass_ranges
         loops = summarize_loops(text)
         dependencies = loops['dependencies']
-        checks['native material and car methods'] = bool(dependencies and not dependencies['methods']
+        checks['native material groups and cars'] = bool(dependencies and dependencies.get('guestGroups') == 0
                                                          and not dependencies['rtNodes']
                                                          and not dependencies.get('rtLists')
                                                          and not dependencies.get('rtDraws'))
@@ -591,15 +589,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         print(f"{name}: two-pass groups={two_pass.get('queued', 0)} "
               f"guest={two_pass.get('guest', 0)} ranges={sum(programs.values())}", flush=True)
         if audit_graphics == 'player':
-            sorts = re.findall(r'\[FO2 SORT\] mode=(\w+) queues=(\d+) records=(\d+) declined=(\d+)', text)
-            checks['scene sort'] = bool(sorts and int(sorts[-1][2]) and all(
-                actual == 'native' and declined == '0' for actual, _, _, declined in sorts))
+            sorts = native_sorts(text)
+            checks['scene sort and host groups'] = bool(sorts)
             if sorts:
-                actual, queues, records, declined = sorts[-1]
-                print(f'{name}: sort={actual} queues={queues} records={records} declined={declined}', flush=True)
-            groups = re.findall(r'\[FO2 SORT\].*? direct=(\d+) fallback=(\d+)', text)
-            checks['host groups'] = bool(groups and len(groups) == len(sorts) and
-                                         int(groups[-1][0]) and all(f == '0' for _, f in groups))
+                queues, records, groups, direct = sorts[-1]
+                print(f'{name}: queues={queues} records={records} groups={groups} direct={direct}', flush=True)
             storage = native_storage(text)
             checks['native resource ownership'] = storage is not None
             checks['direct startup uploads'] = check_direct_uploads(text, storage)

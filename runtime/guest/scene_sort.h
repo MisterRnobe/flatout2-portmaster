@@ -22,29 +22,15 @@ struct SceneSort {
     }
 
     template<class Read>
-    bool prepare(Read read,uint32_t begin,uint32_t end,SortOrder order) {
-        if (!begin || end<=begin || (end-begin)%16) return false;
-        return sort(read,(end-begin)/16,order,[&](uint32_t i,SceneRecord& record) {
-            return read(begin+i*16,record.data(),16);
-        });
-    }
-    template<class Read>
     bool prepare(Read read,const SceneBucket& bucket,SortOrder order) {
-        return sort(read,bucket.size(),order,[&](uint32_t i,SceneRecord& record) {
-            record=bucket[i];
-            return true;
-        });
-    }
-    template<class Read,class Fetch>
-    bool sort(Read read,size_t count,SortOrder order,Fetch fetch) {
+        const size_t count=bucket.size();
         entries.clear();
         keys.clear();
         if (!count || count>65536) return false;
         entries.reserve(count);
         for (uint32_t i=0;i<count;++i) {
-            SceneRecord record;
+            const auto record=bucket[i];
             uint32_t m=0,vb=0;
-            if (!fetch(i,record)) return false;
             if (!record[0] || record[0]>UINT32_MAX-0x27 ||
                 !read(record[0],&m,4) || !m || m>UINT32_MAX-0x97) return false;
             if (order==SortOrder::Material && !read(record[0]+0x24,&vb,4)) return false;

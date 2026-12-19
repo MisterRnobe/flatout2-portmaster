@@ -437,10 +437,31 @@ and the intermediate run with zero visible paint pixels both fail the
 new checks. Final trace samples had 3,050–3,620 car pixels each.
 The ordinary production player also passed Rocket, Stunt, Stunt SSR, Derby and Impact.
 
-### Remaining work in the original stage 19 plan
+## 19.7 — remove raster group replay
 
-* 19.7 (compatibility cleanup). The historical 19.7 and 19.8
-  overlay commits correspond to 19.6.2 and 19.6.3 above.
+The native sorter takes only primary buckets. It no longer reads guest
+ranges, allocates a temporary pointer list or re-enters a guest pass.
+A declined native group stops the view. Projection and two-pass materials
+cannot retry via renderer methods. The callback sink remains in use for
+extra ray-only vehicles. Views outside native ownership keep their original
+sorter and observers. The historical 19.7 and 19.8 overlay commits
+correspond to 19.6.2 and 19.6.3 above.
+
+The audit checks planned groups against successful dispatches and counts
+guest entries at 557060, 557140 and 557320 separately. Historical logs
+retain their original methods and fallback fields. The following macOS
+runs had zero guest group entries and zero declined draw ranges.
+
+| Run | Complete views | Planned and dispatched groups |
+| --- | ---: | ---: |
+| Rocket | 1,200 | 212,408 |
+| Stunt | 960 | 89,280 |
+| Stunt SSR | 960 | 89,280 |
+| Derby | 1,080 | 118,006 |
+| Impact (parallel, R7 input shortfall) | 960 | 66,074 |
+| Impact (isolated rerun, passed) | 960 | 74,057 |
+| Derby RT | 960 | 118,643 |
+| Impact RT | 960 | 76,244 |
 
 ## Other draw ranges before 19.6
 
