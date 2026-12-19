@@ -1,9 +1,40 @@
 #pragma once
 #include "../compat/group_packet.h"
 #include "../scene/post_gate.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace fo2guest {
+// Producer only. Published packet payload is throughput, not resident memory.
+// The byte arenas can roll over during loading before the next Present.
+struct FrameMemory {
+    size_t packetBytes=0,objects=0,packets=0;
+    size_t peak=0,pairPeak=0,rollovers=0;
+    void sample(size_t active,size_t previous) {
+        peak=std::max(peak,active);
+        pairPeak=std::max(pairPeak,active+previous);
+    }
+    void add(const fo2render::GroupPacket& g) {
+        auto bytes=[](const auto& v) { return v.size()*sizeof(v.front()); };
+        packetBytes+=sizeof(g)+bytes(g.materials)+bytes(g.objects)+bytes(g.slices)+bytes(g.uploads)
+                     +bytes(g.poses)+bytes(g.raster)+bytes(g.samplers)+bytes(g.gaps);
+        for (const auto& pose:g.poses) packetBytes+=bytes(pose.bones);
+        objects+=g.objects.size();
+        ++packets;
+    }
+    void report(unsigned long long frame,size_t reserved,size_t meshes,size_t passes) {
+        using namespace fo2render;
+        if (frame==1)
+            std::fprintf(stderr,"[FO2 PASS SIZES] raster=%zu ordered=%zu defaults=%zu object=%zu native=%zu resolved=%zu group=%zu material=%zu sampling=%zu\n",
+                         sizeof(RasterPass),sizeof(OrderedRasterPass),sizeof(MaterialDefaults),
+                         sizeof(SceneObject),sizeof(MaterialObject<BackendHandles>),sizeof(ResolvedObject),
+                         sizeof(GroupPacket),sizeof(ObjectMaterial),sizeof(MaterialSampling));
+        std::fprintf(stderr,"[FO2 FRAME MEMORY] frame=%llu arena=%zu pair=%zu reserved=%zu rollovers=%zu packets=%zu objects=%zu payload=%zu meshes=%zu passes=%zu\n",
+                     frame,peak,pairPeak,reserved,rollovers,packets,objects,packetBytes,meshes,passes);
+        *this={};
+    }
+};
+
 // Producer-side counts of omitted inputs, even when the pass default is null.
 // Count actual draws only. State-only snapshots still publish compatibility keys.
 struct PassInputs {

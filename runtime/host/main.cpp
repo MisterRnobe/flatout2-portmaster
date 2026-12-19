@@ -728,6 +728,9 @@ int main(int argc, char** argv) {
 #else
     const bool benchmark = (sceneMode || forestLevel || stuntScene) && std::getenv("FO2_SCENE_DRIVE") &&
         !std::strcmp(std::getenv("FO2_SCENE_DRIVE"),"1");
+    const char* transition=autoScenario.enabled() && sceneMode ? std::getenv("FO2_TEST_TRANSITION") : nullptr;
+    unsigned cameraScan=0x2e, testHeld=0, shot=0;
+    bool opened=false;
     if (benchmark) {
         fo2ios::KeyboardBindings keys;
         std::ifstream saved(std::filesystem::path(config.gameDir)/"Savegame"/"am00000000000000000000000000000000.dat",std::ios::binary);
@@ -736,6 +739,7 @@ int main(int argc, char** argv) {
             brakeScan=keys.scan(11,brakeScan);
             rightScan=keys.scan(13,rightScan);
             resetScan=keys.scan(5,resetScan);
+            cameraScan=keys.scan(3,cameraScan);
         }
     }
 #endif
@@ -828,6 +832,31 @@ int main(int argc, char** argv) {
             if (benchmarkReady >= 0) {
                 const double sinceReady = seconds - benchmarkReady;
 #ifndef FO2_IOS
+                // Derby test profiles only. Never navigate unless the pause menu actually opened.
+                if (transition) {
+                    auto pulse=[&](double t){return sinceReady>=t && sinceReady<t+.16;};
+                    unsigned key=pulse(2) ? cameraScan : pulse(5) ? 1 : 0;
+                    if (sinceReady>=5.6 && sinceReady<6 && fo2PauseMenuOpen()) opened=true;
+                    if (opened) {
+                        if (pulse(6) || pulse(6.6) || (pulse(7.2) && !std::strcmp(transition,"exit"))) key=0xcd;
+                        if (pulse(8.65)) key=0xc8; // Confirmation defaults to No.
+                        if (pulse(8) || pulse(9.4)) key=0x1c;
+                        // Retry returns to the start prompt with the scene visible.
+                        if (pulse(12) && !std::strcmp(transition,"restart") &&
+                            fo2RaceSceneVisible() && fo2PauseMenuOpen()) key=0x1c;
+                    }
+                    if (key!=testHeld) {
+                        if (testHeld) padSetKey(testHeld,false);
+                        if (key) padSetKey(key,true);
+                        testHeld=key;
+                    }
+                    constexpr double shots[]={3.5,5.8,7.8,8.9,10.5,14,16};
+                    if (shot<sizeof(shots)/sizeof(*shots) && sinceReady>=shots[shot]) {
+                        std::fprintf(stderr,"[FO2 TRANSITION] step=%u frame=%u menu=%d race=%d visible=%d\n",
+                            shot++,unsigned(getD3D9PresentCount()),int(fo2PauseMenuOpen()),int(fo2InRace()),int(fo2RaceSceneVisible()));
+                        requestD3D9Screenshot();
+                    }
+                }
                 // Stone Skipping starts at a tutorial prompt. Keep the normal
                 // stationary audit unchanged unless the drive script is enabled.
                 if (stuntScene) {

@@ -7,6 +7,43 @@ from scene_producer_audit import race, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
+    def test_recovery_pack(self):
+        from tempfile import TemporaryDirectory
+        from check_native_races import recovery_pack
+        from prepare_content import HEADER, ENTRY, HOT_DDS, MODEL_TABLES, digest, read_directory
+        payload = b'model'
+        sha = digest(payload)
+        directory = b''.join(ENTRY.pack(kind, 0, 0, 0, sha, sha, 48, len(payload))
+                             for kind in (HOT_DDS, MODEL_TABLES))
+        original = HEADER.pack(b'FAC1', 2, digest(directory)).ljust(48, b'\0') + payload + directory
+        with TemporaryDirectory() as root:
+            source, copy = Path(root)/'original', Path(root)/'recovery'
+            source.write_bytes(original)
+            recovery_pack(source, copy)
+            self.assertEqual(source.read_bytes(), original)
+            with copy.open('rb') as f:
+                self.assertEqual(read_directory(f), {(MODEL_TABLES, 0, 0, 0, sha): (48, len(payload), sha)})
+                f.seek(48)
+                self.assertEqual(f.read(len(payload)), payload)
+            self.assertRaises(ValueError, recovery_pack, copy, source)
+
+    def test_frame_memory(self):
+        from scene_producer_audit import frame_memory
+        log = """[FO2 PASS SIZES] object=112 group=208
+[FO2 FRAME MEMORY] frame=1 arena=800 pair=800 reserved=1000 rollovers=1 packets=0 objects=0 payload=0 meshes=0 passes=0
+[FO2 FRAME MEMORY] frame=2 arena=200 pair=950 reserved=2000 rollovers=0 packets=1 objects=2 payload=432 meshes=4 passes=3
+[FO2 D3D9] frame=2 race
+"""
+        data = frame_memory(log)
+        self.assertEqual(data['all']['peak']['arena'], 800)
+        self.assertEqual(data['race']['peak']['arena'], 200)
+        self.assertEqual(data['all']['rollovers'], 1)
+        self.assertEqual(data['race']['frames'], 1)
+        for key in ('pair=950', 'payload=432', 'frame=2'):
+            with self.assertRaises(ValueError):
+                frame_memory(log.replace(key, key.split('=')[0] + '=0'))
+        self.assertRaises(ValueError, frame_memory, log.replace('passes=3', 'passes=5'))
+
     def test_pool_graph(self):
         from check_native_races import check_pool_graph, POOL_EDGES, POOL_PASSES
         tags = dict.fromkeys(POOL_PASSES, 2)

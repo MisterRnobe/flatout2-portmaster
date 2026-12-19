@@ -49,6 +49,7 @@ std::vector<fo2scene::Snapshot> uploadPins[2];
 std::vector<std::shared_ptr<BackendTexture>> texturePins[2];
 fo2scene::PostGate postGates[2];
 fo2guest::PassAudit passAudit;
+fo2guest::FrameMemory frameMemory;
 const bool auditPasses=std::getenv("FO2_AUDIT_LOOPS")!=nullptr;
 unsigned long long uploadSequence=0;
 bool postFailed=false;
@@ -104,7 +105,13 @@ void* allocateData(size_t bytes){
         throw std::runtime_error("D3D9 command arena allocation overflow");
     size_t at=(a.used+15)&~size_t(15);
     // Full: let the render thread consume everything queued (both arenas), then reuse/grow this one.
-    if(at>a.buf.size()||bytes>a.buf.size()-at){drain();at=0;a.used=0;if(bytes>a.buf.size())a.buf.resize(bytes*2);}
+    if(at>a.buf.size()||bytes>a.buf.size()-at){
+        if (auditPasses) {
+            frameMemory.sample(a.used,arenas[arenaIndex^1].used);
+            ++frameMemory.rollovers;
+        }
+        drain();at=0;a.used=0;if(bytes>a.buf.size())a.buf.resize(bytes*2);
+    }
     a.used=at+bytes;return a.buf.data()+at;
 }
 const void* copyData(const void* src,size_t bytes){
@@ -154,7 +161,10 @@ void publish(const Cmd& c,bool urgent,uint8_t rayOnly,fo2render::MaterialRun pre
     if (c.op==OpScene && c.detail==ObjectScene) {
         const auto& group=*static_cast<const fo2render::GroupPacket*>(c.p0);
         uploadSequence+=group.uploads.size();
-        if (auditPasses) (group.publishState ? passAudit.groups : passAudit.singles).add(group);
+        if (auditPasses) {
+            (group.publishState ? passAudit.groups : passAudit.singles).add(group);
+            frameMemory.add(group);
+        }
     } else if (c.op==OpBufferUpdate || c.op==OpTexUpload || c.op==OpSurfaceUpload || c.op==OpBlockChain)
         ++uploadSequence;
     else if (auditPasses && c.op==OpScene) ++passAudit.meshes;
@@ -1851,6 +1861,17 @@ void queuePresent(bool direct) {
     Cmd c{};c.op=OpPresent;c.context=commandContext;
     static bool noted=false;if(!noted){noted=true;d3d9NoteGameThread();}
     uint64_t frame=presentsQueued.fetch_add(1)+1;push(c,true);
+    if (auditPasses) {
+        frameMemory.sample(arenas[arenaIndex].used,arenas[arenaIndex^1].used);
+        const auto& groups=sceneGroups[arenaIndex];
+        const fo2render::OrderedRasterPass* previous=nullptr;
+        size_t passes=0;
+        for (const auto& group:groups) {
+            passes+=group.pass.get()!=previous;
+            previous=group.pass.get();
+        }
+        frameMemory.report(frame,arenas[0].buf.capacity()+arenas[1].buf.capacity(),groups.size(),passes);
+    }
     if (auditPasses && frame%120==0) {
         passAudit.submitted(frame);
         std::fprintf(stderr,"[FO2 MESH SYNC] frame=%llu queries=%u\n",(unsigned long long)frame,meshQueries);

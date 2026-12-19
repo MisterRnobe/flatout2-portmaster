@@ -607,6 +607,16 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                     visit.reason="material";
                     direct=packet.material.baseColor!=0;
                     if (!direct && !snapshot) {
+                        if (c.slot==0 && group.entries && material<=UINT32_MAX-147) {
+                            uint32_t shader[2]{},blend=0,flags=0,wrappers[4]{};
+                            if (read(material+140,shader,sizeof shader) && read(material+20,&blend,4) &&
+                                read(material+104,&flags,4) &&
+                                read(material,wrappers,sizeof wrappers))
+                                std::fprintf(stderr,"[FO2 MESH MATERIAL] id=%08x shader=%u family=%u blend=%u flags=%08x wrappers=%08x,%08x,%08x,%08x handles=%08x,%08x,%08x,%08x\n",
+                                    material,shader[0],shader[1],blend,flags,wrappers[0],wrappers[1],wrappers[2],wrappers[3],
+                                    fo2guest::baseColor(read,material),fo2guest::baseColor(read,material+4),
+                                    fo2guest::baseColor(read,material+8),fo2guest::baseColor(read,material+12));
+                        }
 #if defined(__APPLE__)
                         if ((c.slot==1 || c.slot==2 || c.slot==5 || c.slot==7 || c.slot==8) &&
                             (group.world || (c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4))))

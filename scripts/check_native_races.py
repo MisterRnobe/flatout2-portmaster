@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -261,12 +262,49 @@ def geometry_windows(text, label="GEOMETRY"):
     return windows
 
 
+def recovery_pack(source, destination):
+    """Hide optional HotDDS entries in a private copy. Keep required model tables."""
+    from prepare_content import read_directory, HEADER, ENTRY, HOT_DDS, digest
+    with source.open('rb') as original:
+        entries = read_directory(original)
+        start = original.tell() - len(entries) * ENTRY.size
+    directory = b''.join(ENTRY.pack(*key, sha, offset, size)
+                         for key, (offset, size, sha) in entries.items() if key[0] != HOT_DDS)
+    count = len(directory) // ENTRY.size
+    if count == len(entries):
+        raise ValueError('Recovery requires optional HotDDS entries')
+    shutil.copyfile(source, destination)
+    with destination.open('r+b') as out:
+        out.seek(start)
+        out.write(directory)
+        out.truncate()
+        out.seek(0)
+        out.write(HEADER.pack(b'FAC1', count, digest(directory)))
+
+
+def capture_complete(session):
+    records = list(session.glob('ssr-inspect/slot-*/inspection.json'))
+    for path in records:
+        meta = json.loads(path.read_text())
+        pixels = meta['width'] * meta['height']
+        view = path.parent / 'motion-view.f32'
+        if not view.is_file() or view.stat().st_size != 128:
+            return False
+        if not (session / f"frame-{meta['frame']}.ppm").is_file():
+            return False
+        for layer, stride in [('scene-hdr.rgba16f', 8), ('motion.rg16f', 4), ('opaque-depth.f32', 4)]:
+            data = path.parent / layer
+            if not data.is_file() or data.stat().st_size != pixels * stride:
+                return False
+    return bool(records)
+
+
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, audit_rt=False, buffers=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
-             texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False):
+             texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False, recovery=False, capture_layers=False, transition=None):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
     session.mkdir()
@@ -287,6 +325,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if transition:
+            env['FO2_TEST_TRANSITION'] = transition
+        if recovery:
+            recovery_pack(player.with_name('fo2-content.bin'), root / 'recovery.bin')
+            env.update(FO2_CONTENT_PACK=str(root / 'recovery.bin'), FO2_CONTENT_TRACE='1')
+        if capture_layers:
+            env.update(FO2_CAPTURE_LAYERS='1', FO2_SCENE_MOTION='1')
         if frame_heap_baseline:
             env['FO2_FRAME_HEAP_BASELINE'] = '1'
         if post_heap_baseline:
@@ -430,6 +475,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text
                    and '[FO2 MODEL ERROR]' not in text,
     }
+    if transition:
+        steps = re.findall(r'\[FO2 TRANSITION\] step=(\d+) frame=(\d+) menu=(\d) race=(\d) visible=(\d)', text)
+        checks['menu sequence'] = (len(steps) == 7 and steps[0][2:] == ('0', '1', '1')
+                                   and all(step[2:] == ('1', '0', '1') for step in steps[1:4])
+                                   and steps[-1][2:] == (('1', '0', '0') if transition == 'exit' else ('0', '1', '1')))
+        print(f'{name}: {transition} samples={steps}', flush=True)
+    if recovery:
+        checks['BFS recovery'] = ('[FO2 HOT DDS]' not in text and
+                                  bool(re.search(r'\[FO2 BFS TEXTURE\].* compressed=1 ', text)))
+    if capture_layers:
+        checks['matched layer captures'] = capture_complete(session)
     if profile and completed:
         from frame_profile import summarize_frames
         report = summarize_frames(text, result['frame'], tuple(map(int, profile_size.split('x'))))
@@ -570,8 +626,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
     if completed and (audit_rt or (audit_loops and audit_graphics == 'player')):
-        from scene_producer_audit import pass_inputs
+        from scene_producer_audit import pass_inputs, frame_memory
         passes = pass_inputs(text)
+        memory = frame_memory(text)
+        (session / 'frame-memory.json').write_text(json.dumps(memory, indent=2) + '\n')
         checks['mesh pass'] = bool(passes.get('checked'))
         checks['group snapshots'] = bool(passes.get('groupChecks') and passes.get('publications'))
         checks['single objects'] = bool(passes.get('singleChecks') and passes['single']['draws'])
@@ -919,9 +977,12 @@ def main():
     parser.add_argument('--buffers', choices=('baseline', 'pooled'), help='Measure geometry uploads per race frame')
     parser.add_argument('--texture-memory', choices=('eager', 'lazy'), help='Report CPU texture mip storage')
     parser.add_argument('--stunt-drive', action='store_true', help='Confirm the Stunt tutorial, accelerate and capture the turbines')
+    parser.add_argument('--transition', choices=('restart', 'exit'), help='Capture camera change and Derby pause-menu navigation')
     parser.add_argument('--pause', action='store_true', help='Open and close the pause menu after race start')
     parser.add_argument('--intro', action='store_true', help='Keep startup movies and require decoded frames')
     parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
+    parser.add_argument('--recovery', action='store_true', help='Exercise BFS recovery on a private FAC1 copy without HotDDS records')
+    parser.add_argument('--capture-layers', action='store_true', help='Save SSR HDR and velocity with dedicated frame storage')
     parser.add_argument('--content-pack', type=Path, help='Use a separate cooked FAC1 pack')
     parser.add_argument('--require-astc', action='store_true', help='Require ASTC uploads during content verification')
     parser.add_argument('--quad-baseline', action='store_true', help='Keep original sprite vertex layout')
@@ -938,6 +999,8 @@ def main():
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
+    if args.transition and (args.case != ['derby'] or args.pause or args.audit_rt or args.profile):
+        parser.error('--transition requires a separate --case derby run')
     if args.stunt_drive and (args.case != ['stunt'] or args.pause):
         parser.error('--stunt-drive needs --case stunt without the separate pause script')
     if args.audit_rt and (not args.case or set(args.case) - {'derby', 'impact'} or args.audit_loops
@@ -969,6 +1032,12 @@ def main():
         parser.error('--static-baseline requires --buffers')
     if args.batch_baseline and not args.buffers:
         parser.error('--batch-baseline requires --buffers')
+    if args.recovery and (args.content_pack or args.verify_content or args.disable_bc):
+        parser.error('--recovery requires BC and the default FAC1 pack without --verify-content')
+    if args.capture_layers:
+        if args.pass_inventory != 'ssr' or (args.case and 'garage' in args.case):
+            parser.error('--capture-layers requires --pass-inventory ssr and race cases')
+        args.frame_heap_baseline = True
     if args.content_pack and not args.content_pack.is_file():
         parser.error('Content pack does not exist')
     if args.require_astc and not args.verify_content:
@@ -1004,7 +1073,8 @@ def main():
                         material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline,
                         small_fifo=args.small_fifo,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause, stunt_drive=args.stunt_drive,
-                        content_pack=args.content_pack, require_astc=args.require_astc)
+                        content_pack=args.content_pack, require_astc=args.require_astc,
+                        recovery=args.recovery, capture_layers=args.capture_layers, transition=args.transition)
 
     if args.jobs == 1:
         results = list(map(run, cases))

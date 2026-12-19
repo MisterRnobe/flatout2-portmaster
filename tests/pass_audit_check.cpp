@@ -32,6 +32,16 @@ int main() {
     assert(b.programs==1 && b.geometry==1 && b.unbinds==2);
     assert(b.raster==8 && b.sampling==42);
 
+    fo2guest::FrameMemory memory;
+    memory.add(packet);
+    assert(memory.objects==2 && memory.packets==1);
+    assert(memory.packetBytes==sizeof(packet)+sizeof(m)+2*sizeof(item));
+    memory.sample(90,30);
+    memory.sample(30,110);
+    assert(memory.peak==90 && memory.pairPeak==140);
+    memory.report(1,160,1,1);
+    assert(!memory.peak && !memory.pairPeak && !memory.packetBytes && !memory.objects);
+
     fo2scene::PostGate gate;
     gate.scheduled=true;
     assert(gate.claim(true));

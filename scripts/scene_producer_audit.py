@@ -128,6 +128,32 @@ def writers(source):
                     break
 
 
+def frame_memory(text):
+    """Match producer high-water marks with the consumer's frame IDs."""
+    def rows(label):
+        for line in re.findall(r'\[FO2 ' + label + r'\] ([^\n]+)\n', text):
+            yield {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+
+    sizes = list(rows('PASS SIZES'))
+    frames = list(rows('FRAME MEMORY'))
+    if len(sizes) != 1 or not frames:
+        raise ValueError('Missing frame memory audit')
+    racing = {int(f) for f in re.findall(r'\[FO2 D3D9\] frame=(\d+) race\b', text)}
+    for number, row in enumerate(frames, 1):
+        if (row['frame'] != number or not row['arena'] <= row['pair'] <= row['reserved']
+                or row['passes'] > row['meshes'] or row['packets'] > row['objects']
+                or row['payload'] < sizes[0]['group']*row['packets'] + sizes[0]['object']*row['objects']):
+            raise ValueError(f'Inconsistent memory sample at {number}')
+
+    def summarize(samples):
+        peaks = {key: max(row[key] for row in samples)
+                 for key in ('arena', 'pair', 'reserved', 'payload', 'objects', 'passes', 'meshes')}
+        return dict(frames=len(samples), peak=peaks, rollovers=sum(r['rollovers'] for r in samples))
+
+    race = [row for row in frames if row['frame'] in racing]
+    return dict(sizes=sizes[0], all=summarize(frames), race=summarize(race) if race else None)
+
+
 def pass_inputs(text):
     """Match producer windows to the prior arena after its Present fence."""
     def rows(label):
@@ -282,7 +308,8 @@ def race(text):
            for line in text.splitlines() if '[FO2 AUX]' in line]
     fields = ('queues', 'records', 'groups', 'direct') if len(samples[-1]) == 4 else (
         'queues', 'records', 'declined', 'direct', 'fallback')
-    return dict(pass_inputs=pass_inputs(text) if '[FO2 HDR WINDOW]' in text and '[FO2 SCENE FIFO]' in text else None,
+    return dict(memory=frame_memory(text) if '[FO2 FRAME MEMORY]' in text else None,
+                pass_inputs=pass_inputs(text) if '[FO2 HDR WINDOW]' in text and '[FO2 SCENE FIFO]' in text else None,
                 dependencies=report['dependencies'], last_aux=aux[-1] if aux else None,
                 last_producer=producers[-1] if producers else None,
                 frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),

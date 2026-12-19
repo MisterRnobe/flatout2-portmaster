@@ -2459,6 +2459,39 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
       std::memcpy(d.psConstants.data(),c,sizeof c);
     }
     save("opaque-scene.ppm",read(impl->debugScene),impl->width,impl->height);
+    // The preceding synchronous read has completed the scene. Only inspect
+    // dedicated textures here. Shared HDR storage may already hold post FX.
+    if (std::getenv("FO2_CAPTURE_LAYERS")) {
+      std::filesystem::remove(folder/"motion-view.f32"); // Invalidate any previous slot contents.
+      if (impl->reuseFrameImages || !impl->motionDone) throw error("Missing dedicated inspection layers");
+      auto saveHalf=[&](id<MTLTexture> texture,MTLPixelFormat format,size_t channels,const char* name) {
+        if (!texture || texture.pixelFormat!=format || texture.width!=impl->width ||
+            texture.height!=impl->height || texture.heap) throw error("Invalid inspection layer");
+        const size_t bytes=texture.width*channels*2, row=(bytes+255)&~size_t(255);
+        auto output=[impl->device newBufferWithLength:row*texture.height options:MTLResourceStorageModeShared];
+        auto cmd=[impl->queue commandBuffer];
+        auto blit=[cmd blitCommandEncoder];
+        if (!output || !blit) throw error("Inspection readback unavailable");
+        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(texture.width,texture.height,1) toBuffer:output destinationOffset:0
+                   destinationBytesPerRow:row destinationBytesPerImage:row*texture.height];
+        [blit endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status!=MTLCommandBufferStatusCompleted) throw error("Inspection readback failed");
+        std::ofstream file(folder/name,std::ios::binary);
+        file.exceptions(std::ios::badbit|std::ios::failbit);
+        for (size_t y=0;y<texture.height;++y)
+          file.write(static_cast<const char*>(output.contents)+y*row,bytes);
+      };
+      saveHalf(impl->hdrLayer,MTLPixelFormatRGBA16Float,4,"scene-hdr.rgba16f");
+      saveHalf(impl->velocity,MTLPixelFormatRG16Float,2,"motion.rg16f");
+      const auto& view=impl->history.current;
+      std::ofstream matrices(folder/"motion-view.f32",std::ios::binary);
+      matrices.exceptions(std::ios::badbit|std::ios::failbit);
+      for (const auto* matrix:{&view.camera,&view.projection})
+        matrices.write(reinterpret_cast<const char*>(matrix->data()),matrix->size()*sizeof(float));
+    }
     if(!impl->inspectionDepthPS){
       impl->inspectionDepthPS=std::make_shared<Shader>();auto& shader=*impl->inspectionDepthPS;
       shader.entry="inspectionDepthPS";shader.samplerMask=1;

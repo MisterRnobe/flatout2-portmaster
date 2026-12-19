@@ -844,3 +844,80 @@ Completed windows contained 3,271,019 grouped draws, 420,636 singles,
 grouped and 84,525 single fallbacks combined. Both builds, both lock modes,
 Metal and memory checks, 75 Python tests, four ASan/UBSan fixtures and
 renderer dependencies passed. No device or performance tests.
+
+### 20.7 — Coverage and memory audit
+
+Muted macOS arm64, 960×540. The production loop audit writes
+`frame-memory.json` when combined with `--audit-graphics player`.
+Developer RT includes the whole session and can lack race markers.
+Peaks below use only production frames marked as racing. Values in
+each column are independent maxima in bytes from the first matrix.
+
+| Race | Active arena | Arena pair | Packet payload | Active, 1,024 slots | Pair, 1,024 slots |
+|---|---:|---:|---:|---:|---:|
+| Rocket | 961264 | 1700240 | 292140 | 948816 | 1668064 |
+| Stunt | 657392 | 1314704 | 421076 | 649712 | 1299344 |
+| Derby | 348576 | 696864 | 146828 | 326320 | 631824 |
+| Impact | 385952 | 751088 | 145436 | 354624 | 689280 |
+
+The two byte arenas reserved 16 MiB together. The producer samples used
+bytes before each rollover and Present. Rocket reached 8,366,652 bytes
+in one arena during loading, with one rollover at each FIFO size.
+No race frame rolled over. Payload measures published group structures
+and occupied vector elements including bones. It excludes spare capacity,
+referenced assets and external upload data. Do not add it to arena usage
+or interpret either metric as process RSS or Metal allocation size.
+
+On this ABI RasterPass occupies 80 bytes, OrderedRasterPass 88 and shared
+MaterialDefaults 6,016. SceneObject occupies 112 bytes and its native
+MaterialObject form 104. A resolved scratch object occupies 6,048 bytes
+(94.5 KiB for 16). GroupPacket occupies 208 bytes, ObjectMaterial 600
+and MaterialSampling 392. These are separate representations. The
+pass counter measures consecutive runs of mesh pass references.
+
+Repeat the [muted commands](scene-dependencies.md) with and without
+`--small-fifo`. Additional independent checks use these arguments to
+`scripts/check_native_races.py` with dummy audio.
+
+* `--case stunt --pause --pass-inventory ssr --capture-layers --audit-loops --audit-graphics player`
+  requests dedicated frame storage for synchronous readback. Match
+  inspection frame IDs to final PPMs within each run. Compare the
+  32 float camera/projection values before comparing across runs.
+  Stunt slot 1, frames 1118 and 1109, had a maximum view matrix delta
+  of 0.000031. Mean absolute component differences were 1.92e-6 for
+  depth, 2.07e-6 for velocity, 0.00434 for HDR and 0.920 levels for
+  final RGB. These are near-matched views with animation and overlays.
+  Moving captures were inspected visually for Rocket fade, turbine
+  flames, damage, water and HUD. They lack deterministic paired replay.
+* `--case derby --recovery` hides HotDDS in a private FAC1 copy.
+  Derby used 140 compressed BFS reads and no HotDDS. Removing all
+  FAC1 data stops the required model constructor at 0058d20a.
+  Prepared Derby and reference Impact passed content verification.
+  `--case stunt --disable-bc --verify-content` passed with 1,121
+  uploads and three models.
+* Run `--case derby --transition restart` and `--case derby --transition exit`
+  separately. Camera distance changed, pause opened, Retry returned
+  to the start prompt and physics resumed after confirmation. Quit
+  returned to Single Player with race visibility cleared. The menu
+  flag stays set in the frontend. Garage also passed. The separate
+  paused Derby count discrepancy is tracked as R11.
+
+Production reported zero group and single input fallbacks in completed
+windows of the four races at both FIFO sizes. The small FIFO passed all
+four. Default FIFO Rocket first missed the flare threshold. A separate
+repeat hit R9. The final isolated run passed with 1,200 requests and
+1,200 submissions over 1,200 views. Stunt SSR passed at both sizes with
+pause, including identical
+projection matrices in the sample above. Developer RT Derby and Impact
+passed, each with 8,488 group and 42,440 single fallbacks at default
+size and 8,480 and 42,400 at minimum size. See [R8–R11](renderer-defects.md)
+for the separate water mask result, intermittent Rocket refusal, flare
+coverage and Derby pause exception. No thresholds changed.
+
+Both players built. Production dependency checks, 90 Python tests,
+ten ASan/UBSan fixtures and Metal and resource checks with both lock
+modes passed. Host tests cover auxiliary overflow, camera discontinuity,
+lifetime and activity changes. Split-screen remains excluded by the
+single-view capture guard. Device lifecycle and memory are unverified.
+The developer RT collector, auxiliary guest readers, further content
+conversion, other backends and performance work remain separate.

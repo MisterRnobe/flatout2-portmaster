@@ -112,6 +112,13 @@ only. Check a camera with confirmed visible water, compare the inspection
 mask with the actual receiver mask and inspect the composite before
 attributing this to a rendering bug. Retest when migrating the RT collector.
 
+In 20.7 Derby the opaque cue was still empty. The visible receiver
+counter, however, was nonzero. At frame 947 the normal and short FIFO
+had 4,710 and 4,742 receiver pixels, with 146 and 179 water changes of
+at least three levels in RT versus SSR. Frames 411 and 408 had 61,111
+and 61,051 receivers but zero such changes. A zero opaque cue alone
+cannot establish that the water composite failed.
+
 ## R9 — Rocket native group refusal
 
 The first parallel 19.2.1 production run with the four 19.1 cases stopped
@@ -143,6 +150,12 @@ refusal outside the slot 17 driver path. It does not establish that the
 older failure had the same cause. Next capture the shader IDs, blend,
 flags and texture handles at this branch to separate an unrecognized
 material from a missing texture. Keep the strict refusal.
+
+A 20.7 production repeat stopped after marker 1326 at view 726,
+pass 00557060, slot 0, material 11f9f160, mesh route, upload 75183,
+started=0, reason=material. This predates the new slot-0 diagnostic
+for shader, blend, flags, texture wrappers and handles. Capture those
+on the next refusal before changing material acceptance.
 
 ## R10 — Rocket flare count
 
@@ -196,3 +209,14 @@ In 20.6.1 parallel Rocket requested 1,034 flares over 1,080 views and
 queued all 1,034. Only the standalone draw threshold failed. An isolated
 repeat with the same binary and 1,024-entry FIFO requested and queued
 1,200 over 1,200 views. The threshold is unchanged.
+
+In 20.7 the normal FIFO had 953/1,080 and 1,090/1,200 flare requests
+per view count, with 977/1,080 in a layer capture. The short FIFO reached
+1,080/1,080. All requests matched submissions. Keep the threshold.
+
+## R11 — Derby pause standalone count
+
+The additional production Derby run with `--pause --audit-loops`
+opened and resumed, but reported 962 standalone meshes over 960 race
+views. Check classification of the two boundary draws against the
+Present markers before changing the one-per-view assertion.
