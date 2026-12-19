@@ -639,16 +639,80 @@ void fo2SetMaterialTexture(std::shared_ptr<BackendTexture>& current,uint32_t han
     current=backendRetain(storage);
 }
 
+uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args);
+
+// Drive the guest lock selector with a live worker, including a command
+// submitted between lock and unlock. A mapped surface must reject that
+// command. A shadow lock leaves the previous committed pixels readable.
+static void checkGuestSurfaceOrdering(const fo2render::PixelTarget& target,bool child) {
+    static uint32_t guest[4096],next;
+    next=16;
+    guestBase=guest;
+    allocateGuest=[](uint32_t bytes){
+        auto at=next;
+        next+=bytes;
+        if(next>sizeof guest)throw std::runtime_error("Surface test guest allocator exceeded");
+        return at;
+    };
+    freeGuest=[](uint32_t){};
+    struct Restore { ~Restore(){guestBase=nullptr;allocateGuest=nullptr;freeGuest=nullptr;} } restore;
+    auto texture=std::static_pointer_cast<BackendTexture>(target.storage);
+    const auto parent=child ? publishTexture(texture) : 0;
+    const auto handle=publishSurface(backendMip(texture.get(),0,0));
+    if (child) attachTextureSurface(parent,handle);
+    const auto out=allocateGuest(8);
+    const uint32_t args[]={handle,out,0,0};
+    const auto* setting=std::getenv("FO2_ASYNC_SURFACE_LOCKS");
+    const bool shadow=child && !(setting && setting[0]=='0');
+    uint32_t previous=0;
+    rt::submitFunction([&]{
+        uint32_t data[16]{};
+        if (!target.read(data,sizeof data,16)) throw std::runtime_error("Missing surface baseline");
+        previous=data[0];
+    },false);
+    for (unsigned i=1;i<=64;++i) {
+        if (fo2SubmitSurface(13,args)!=(uint64_t(16)<<32) || guest[out/4]!=16 ||
+            bool(rt::surfaceShadows.count(handle))!=shadow)
+            throw std::runtime_error("Guest surface lock route failed");
+        write(guest[out/4+1],i);
+        rt::SyncSlot probe;
+        bool readable=false;
+        uint32_t before[16]{};
+        probe.fn=[&]{readable=target.read(before,sizeof before,16);};
+        rt::Cmd cmd{};
+        cmd.op=rt::OpFunction;
+        cmd.sync=&probe;
+        rt::push(cmd,true);
+        const auto result=fo2SubmitSurface(14,args);
+        rt::waitDone([&]{return probe.done.load(std::memory_order_acquire);});
+        if (probe.error) std::rethrow_exception(probe.error);
+        if (result!=(uint64_t(4)<<32) || readable!=shadow || (shadow && before[0]!=previous))
+            throw std::runtime_error("Guest surface unlock overtook queued read");
+        rt::submitFunction([&]{
+            uint32_t data[16]{};
+            if (!target.read(data,sizeof data,16) || data[0]!=i)
+                throw std::runtime_error("Guest surface write lost");
+        },false);
+        previous=i;
+    }
+    if (parent) releaseGuest(parent);
+    if (releaseGuest(handle) || !resourceLocks.empty()) throw std::runtime_error("Guest surface retained");
+    rt::sweepSurfaceShadows();
+    std::printf("[Metal check] Guest surface ordering passed child=%d shadow=%d\n",child,shadow);
+}
+
 // Exercise actual FIFO ownership with a CPU-backed 4x4 RGBA level. Expected
 // failures run inside a sync slot so the normal fatal stop policy stays intact.
 void fo2CheckPixelOrderingCPU(fo2render::PixelTarget target) {
-    if (rt::running || rt::queue || rt::enabled) throw std::runtime_error("Expected idle render FIFO");
+    if (rt::running || rt::queue || rt::enabled || guestBase || !objects.empty() || !resourceLocks.empty())
+        throw std::runtime_error("Expected idle guest and render FIFO");
     std::weak_ptr<fo2render::PixelStorage> owner=target.storage;
     uint8_t bytes[64]={},out[64]={};
     const fo2render::PixelUpload pixels{bytes,sizeof bytes,16,4,16};
     for (unsigned round=0;round<2;++round) {
         rt::start();
         struct Stop { ~Stop(){rt::stop();} } stop;
+        checkGuestSurfaceOrdering(target,round!=0);
         for (unsigned i=1;i<=128;++i) {
             bytes[0]=uint8_t(i);
             rt::Cmd cmd{};
@@ -1532,9 +1596,8 @@ int fo2CheckMetalBridgeResetCPU(){
                 auto* temporary=new CounterObject(retired);
                 const auto h=wrap(temporary,kind);
                 const auto table=objects.at(h).descriptor;
-                if (kind==Kind::Surface) rt::plainSurfaces[h]=temporary;
                 if (fo2ResourceRef(h,true)!=(uint64_t(table)<<32) || rt::cachedObject(h) ||
-                    rt::plainSurfaces.count(h) || retired.load()!=before || rt::head.load()!=1)
+                    retired.load()!=before || rt::head.load()!=1)
                     throw std::runtime_error("Resource retirement did not preserve the queued owner");
                 rt::exec(rt::queue[0]);rt::head=0;rt::tail=0;freed.clear();
                 if (retired.load()!=before+1) throw std::runtime_error("Resource not released exactly once");
@@ -2123,7 +2186,6 @@ uint32_t finishGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* words
     fo2guest::inventory::record(fo2guest::inventory::Route::sync,kind,method);
     if (method==2) {
         *words=1;
-        if (kind==5) rt::plainSurfaces.erase(args[0]);
         if (kind==11) rt::blockViewports.erase(args[0]);
         return orderedResource([&]{return releaseGuest(args[0]);});
     }

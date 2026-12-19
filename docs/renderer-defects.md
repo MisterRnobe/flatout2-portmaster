@@ -9,7 +9,7 @@ hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
 | R2 | Conditional. guest/graphics_descriptor.h encodes 20 serial bits. Reuse needs the same guest address and kind after a multiple of 2^20 publications, and a stale consumer. | Force the serial gap in a fixture, recycle the address, then exercise fo2MatchesDescriptor and the long-lived caches. Verify stale IDs cannot redirect a command. Distinguish the wire token from full serial checks. |
 | R3 | Guarded in [20.4.4](architecture-20.md#2044--packed-group-preflight-and-viewport-checks). The old preparation could accept a handle of the wrong kind or an unsupported projection. No spontaneous failure observed. | Packed groups check bindings, uploads and pending transforms before traversal. Keep the queue guards and the no-replay rule for late failures. |
 | R4 | Not reproduced in [20.4.4](architecture-20.md#2044--packed-group-preflight-and-viewport-checks). Both entry paths agree. | Keep the Metal fixture comparing producer reads and actual viewport after recording, target reset, capture, apply and block retirement. |
-| R5 | Unconfirmed. TextureData::mappings uses ordinary counters. Establish whether conflicting operations on one face and mip can overlap across threads. | Run mixed lock, upload, readback and release tests under TSan with asynchronous surface locks on and off. Verify FIFO ownership or synchronize the entire conflicting operation if a race is observed. |
+| R5 | Confirmed and fixed in [22.1](#221--plain-surface-unlock-ordering). Guest unlock raced a queued pixel read. | Keep direct mappings on the FIFO. Check mapped rejection, shadow visibility and committed pixels in both lock modes. |
 
 ## Stage 20.2.2 checks
 
@@ -27,8 +27,7 @@ hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
 * R5. The FIFO mapping fixture passed targeted ASan and TSan checks with
   both settings of FO2_ASYNC_SURFACE_LOCKS. It checks ordered mapped
   access, rejection, readback and release. The fixture bypasses guest
-  lock selection. Cross-thread behavior of all guest lock paths remains
-  an open question, particularly the plain surface unlock shortcut.
+  lock selection. The plain surface shortcut was subsequently tested in 22.1.
 
 ## R6 — intermittent HDR handoff in Impact
 
@@ -484,3 +483,54 @@ in this final batch. The two earlier traces exercise that boundary.
 This closes the stage 21 scenario review. Separate follow-ups remain for
 R5 concurrent surface access, R1 process-wide leak checks and R2 token
 reuse. The production matrix does not cover developer RT (R8) or iOS.
+
+## 22.1 — Plain surface unlock ordering
+
+The guest lock selector previously dispatched plain surface locks to
+the render worker but finished the mapping on the guest thread. With
+asynchronous locks enabled, the CPU fixture caught the unlock passing a
+queued read. TSan reported a four-byte race between TextureData::readLevel
+and PixelMapping::finish on the same mapping counter. The object table
+mutex did not protect the worker's pixel access. This was a controlled
+reproduction with a queued read during a lock. No specific gameplay
+failure has been attributed to it.
+
+Removed the plain surface registry and shortcut. The existing ordered
+resource path now covers copy-back, mapping completion and guest buffer
+release together. This adds a synchronous wait on plain surface unlock.
+Eligible texture levels still use a guest shadow and FIFO upload.
+
+The memory check sends lock and unlock through fo2SubmitSurface for a
+4×4 standalone view and a texture child, 64 times each. A read queued
+inside the interval must be rejected for a direct mapping or see the
+previous committed value for a shadow. A read queued after unlock must
+see the new value. The fixture also checks retirement across worker
+restarts. The existing upload rejection and cleanup tests run alongside it.
+
+The [memory commands](architecture-20.md#2022--bridge-resource-lifetime-checks)
+passed with both lock modes in production and with separate TSan and ASan
+instrumentation of d3d9_bridge.cpp and metal_adapter.cpp. The race runs
+use uninstrumented production binaries. The harness clears inherited
+FO2 variables, so use the explicit switch to disable shadows.
+
+```sh
+python3 scripts/check_native_races.py --jobs 4 --small-fifo --audit-loops --audit-graphics player
+python3 scripts/check_native_races.py --jobs 4 --small-fifo --sync-surface-locks --audit-loops --audit-graphics player
+```
+
+Both four-case matrices passed on macOS with 1,024 FIFO entries. The
+default run and the synchronous rerun each covered 4,320 audited views
+with zero declined ranges, strict drops, HDR misses or fallback draws.
+
+## R13 — Intermittent Stunt automation readiness
+
+The first parallel run with --sync-surface-locks entered the Stunt scene
+at frame 371 but timed out after 180 seconds. The capture at frame 10,110
+shows the Stone Skipping tutorial waiting for Continue or Skip. The
+race-rendering assertion also requires readiness and failed with it.
+The isolated repeat passed (ready at 390) and so did the parallel repeat
+(ready at 400). No link to surface ordering has been established.
+A visible Stunt scene can outlive active physics during tutorials.
+Trace physics timestamps and pause flags alongside RaceScenario::tick.
+Check when the tutorial appears relative to the half-second readiness
+window before automating confirmation. Preserve the active-play check.

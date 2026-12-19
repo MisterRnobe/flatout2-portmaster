@@ -90,7 +90,6 @@ void forgetShadow(){
     std::memset(s.vscValid,0,sizeof s.vscValid);std::memset(s.pscValid,0,sizeof s.pscValid);
 }
 uint64_t filtered=0;
-std::unordered_map<uint32_t,const void*> plainSurfaces;   // CreateOffscreenPlainSurface handle -> native (surfaceLockAsync)
 // State blocks and the viewport: which blocks hold one (CreateStateBlock(ALL), or a SetViewport recorded
 // between Begin/EndStateBlock) and the value their Capture took, so Apply keeps the shadow known.
 struct BlockViewport {bool has=false,known=false;D3DVIEWPORT9 value{};};
@@ -1044,24 +1043,12 @@ void sweepSurfaceShadows(){
         else ++it;
     }
 }
-// Surfaces from CreateOffscreenPlainSurface: CPU pixels only, so their UnlockRect (the copy of the guest's
-// pixels back into the native surface) runs on this thread; their LockRect stays synchronous, since it
-// must see a queued GetRenderTargetData. A handle reused by another object leaves the set (sweep).
+// Only guest-owned shadows may bypass the worker. Plain surfaces and other
+// native mappings must finish in FIFO order with reads and transfers, even
+// for CPU-only pixels. The object table mutex does not protect pixel access.
 bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
     static const bool on=[]{const char* e=std::getenv("FO2_ASYNC_SURFACE_LOCKS");return !(e&&e[0]=='0');}();
     if(!on)return false;
-    if(method==14){
-        auto plain=plainSurfaces.find(args[0]);
-        if(plain!=plainSurfaces.end()){
-            Object* o=cachedObject(args[0]);
-            if(o && o->kind==Kind::Surface && o->identity()==plain->second){
-                std::lock_guard<std::recursive_mutex> lock(objectsMutex);
-                *count=1;*result=guestImageLock(Kind::Surface,method,args);
-                return true;
-            }
-            plainSurfaces.erase(plain);
-        }
-    }
     Object* self=cachedObject(args[0]);
     auto found=surfaceShadows.find(args[0]);
     // the handle now names another object: the copy is not its pixels
@@ -1804,7 +1791,6 @@ bool queueSurfaceDevice(uint32_t method,const uint32_t* args,uint32_t* count,uin
             if (!obj || obj->kind!=Kind::Device) return false;
             std::lock_guard<std::recursive_mutex> lock(objectsMutex);
             *count=7;*result=createPlainSurface(static_cast<DeviceHandle*>(obj->native),args);
-            if(*result==D3D_OK&&args[5]){const uint32_t h=*static_cast<const uint32_t*>(pointer(args[5]));if(Object* o=cachedObject(h))plainSurfaces[h]=o->identity();}
             return true;}
         return queueSurfaceTransfer(method,args,count,result);
     }
@@ -1984,7 +1970,6 @@ bool queueLastRelease(uint32_t handle,Object& object) {
     case Kind::Surface: case Kind::Texture: case Kind::Cube:
     case Kind::VertexBuffer: case Kind::IndexBuffer:
         if (!asyncBuffersOn()) return false;
-        if (object.kind==Kind::Surface) plainSurfaces.erase(handle);
         break;
     default: return false;
     }

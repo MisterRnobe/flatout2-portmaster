@@ -338,7 +338,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
-             gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
+             gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False, sync_surface_locks=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False, recovery=False, capture_layers=False, transition=None):
     from scene_loop_audit import PROJECTOR_CASES
     level, settings = ('', {}) if name == 'garage' else CASES[name]
@@ -397,6 +397,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.update(FO2_SKIP_LOGO='0', FO2_SKIP_INTRO='0')
         if sort_opaque:
             env['FO2_SORT_OPAQUE'] = '1'
+        if sync_surface_locks:
+            env['FO2_ASYNC_SURFACE_LOCKS'] = '0'
         if small_fifo:
             env['FO2_QUEUE_BITS'] = '10'
         if fifo_baseline:
@@ -1040,6 +1042,7 @@ def main():
     parser.add_argument('--gather-baseline', action='store_true', help='Scan all track surfaces and shadow geometry')
     parser.add_argument('--material-baseline', action='store_true', help='Disable material classification, state and constant reuse')
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
+    parser.add_argument('--sync-surface-locks', action='store_true', help='Disable guest surface shadows and order locks through the render FIFO')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
     if args.transition and (args.case != ['derby'] or args.pause or args.audit_rt or args.profile):
@@ -1114,7 +1117,7 @@ def main():
                         index_baseline=args.index_baseline,
                         static_baseline=args.static_baseline, gather_baseline=args.gather_baseline,
                         material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline,
-                        small_fifo=args.small_fifo,
+                        small_fifo=args.small_fifo, sync_surface_locks=args.sync_surface_locks,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause, stunt_drive=args.stunt_drive,
                         content_pack=args.content_pack, require_astc=args.require_astc,
                         recovery=args.recovery, capture_layers=args.capture_layers, transition=args.transition)
