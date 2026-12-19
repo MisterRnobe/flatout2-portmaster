@@ -412,10 +412,12 @@ struct DecodeJob {
     // Unlike the native wrapper, the guest handle may retire before execution.
     std::shared_ptr<CompressedTexture> shadow;
     bool submitted=false;
+    std::exception_ptr error;
 };
 class DecodePool {
     std::mutex mutex;std::condition_variable workAvailable,jobFinished;
     std::deque<DecodeJob*> queued;std::vector<std::thread> workers;
+    bool stopping=false;
     static void decode(DecodeJob& job){
         job.pixels=texturePixels(job.mode,job.width,job.height,job.raw,job.size);
     }
@@ -423,17 +425,35 @@ class DecodePool {
         pthread_setname_np(pthread_self(),"dxt-decode");
         std::unique_lock<std::mutex> lock(mutex);
         for(;;){
-            workAvailable.wait(lock,[&]{return !queued.empty();});
+            workAvailable.wait(lock,[&]{return stopping || !queued.empty();});
+            if(queued.empty())return;
             DecodeJob* job=queued.front();queued.pop_front();job->started=true;
-            lock.unlock();decode(*job);lock.lock();
+            lock.unlock();
+            try { decode(*job); }
+            catch (...) { job->error=std::current_exception(); }
+            lock.lock();
             job->done=true;jobFinished.notify_all();
         }
     }
 public:
+    ~DecodePool(){stop();}
+    // The render worker has already consumed every submitted job at stop.
+    void stop(){
+        if(workers.empty())return;
+        {std::lock_guard<std::mutex> lock(mutex);stopping=true;}
+        workAvailable.notify_all();
+        for(auto& worker:workers)worker.join();
+        workers.clear();
+        stopping=false;
+    }
+    bool idle(){
+        std::lock_guard<std::mutex> lock(mutex);
+        return workers.empty() && queued.empty();
+    }
     bool enabled(){
         static const unsigned threads=[]{const char* e=std::getenv("NFSU2_DECODE_THREADS");return e?unsigned(std::atoi(e)):2u;}();
-        if(threads&&workers.empty()){for(unsigned i=0;i<threads&&i<4;++i)workers.emplace_back([this]{work();});
-            for(auto& w:workers)w.detach();}
+        if(workers.empty())
+            for(unsigned i=0;i<threads&&i<4;++i)workers.emplace_back([this]{work();});
         return threads!=0;
     }
     void submit(DecodeJob* job){{std::lock_guard<std::mutex> lock(mutex);queued.push_back(job);}workAvailable.notify_one();}
@@ -445,6 +465,7 @@ public:
             lock.unlock();decode(*job);lock.lock();job->done=true;
         }
         jobFinished.wait(lock,[&]{return job->done;});
+        if(job->error)std::rethrow_exception(job->error);
     }
 };
 DecodePool decodePool;
@@ -725,6 +746,7 @@ void stop(){
     if(!running.load())return;
     drain();running=false;{std::lock_guard<std::mutex> l(wakeMutex);wakeCv.notify_all();}
     if(worker.joinable())worker.join();
+    decodePool.stop();
     delete[] queue;
     queue=nullptr;
     enabled=false;
@@ -904,15 +926,24 @@ std::unique_ptr<DecodeJob> prepareDecode(const Cmd& c,fo2render::PixelTarget tar
     if(bytes!=c.a[1])throw std::runtime_error("Incomplete DXT level upload");
     return std::unique_ptr<DecodeJob>(new DecodeJob{compressed->mode(),compressed->mipWidth(level),compressed->mipHeight(level),
                             static_cast<const uint8_t*>(c.p0),bytes,{},std::move(target),false,false,
-                            std::move(compressed),threaded});
+                            std::move(compressed),threaded,{}});
 }
 // Flush earlier work while the producer still owns the payload. Launch a
 // decoder only when no fallible packet construction remains before publication.
-template<class T> void pushUpload(Cmd c,std::unique_ptr<T> payload) {
+template<class T> void pushUpload(Cmd c,std::unique_ptr<T> payload,uint32_t pinnedGuest=0) {
     groupBarrier();
     const auto rayOnly=uint8_t(fo2OffcameraRayOnlyDraw());
+    // Reserve the retirement record after any arena rollover, before a
+    // worker borrows guest bytes. Publication cannot allocate another slot.
+    if (pinnedGuest) pendingMips.push_back({head.load(std::memory_order_relaxed)+1,pinnedGuest,c.a[1]});
     if constexpr (std::is_same_v<T,DecodeJob>) {
-        if (payload->submitted) decodePool.submit(payload.get());
+        if (payload->submitted) {
+            try { decodePool.submit(payload.get()); }
+            catch (...) {
+                if (pinnedGuest) pendingMips.pop_back();
+                throw;
+            }
+        }
         c.obj2=payload.release();
     } else {
         c.obj=payload.release();
@@ -982,6 +1013,10 @@ bool endMipWrite(uint32_t handle,uint32_t level) {
     if(it==texLocks.end())return false;
     const auto L=it->second;
     texLocks.erase(it);
+    struct GuestSpan {
+        uint32_t address;
+        ~GuestSpan(){if(address)freeGuest(address);}
+    } span{L.guest};
     auto* o=cachedObject(handle);
     if(o && o->kind==Kind::Texture){
         Cmd c{};c.op=OpTexUpload;
@@ -990,10 +1025,11 @@ bool endMipWrite(uint32_t handle,uint32_t level) {
         // Keep the guest heap bounded even if the consumer stalls.
         const bool pin=L.size<=(8u<<20)-pendingMipBytes;
         c.p0=pin ? pointer(L.guest) : copyData(pointer(L.guest),L.size);
-        if(o->compressed.texture) pushUpload(c,prepareDecode(c,o->pixels,o->compressed.texture,decodePool.enabled()));
-        else pushUpload(c,std::make_unique<fo2render::PixelTarget>(fo2render::PixelTarget{o->pixels.storage,0,level}));
+        const auto pinnedGuest=pin ? L.guest : 0;
+        if(o->compressed.texture) pushUpload(c,prepareDecode(c,o->pixels,o->compressed.texture,decodePool.enabled()),pinnedGuest);
+        else pushUpload(c,std::make_unique<fo2render::PixelTarget>(fo2render::PixelTarget{o->pixels.storage,0,level}),pinnedGuest);
         if (pin) {
-            pendingMips.push_back({head.load(std::memory_order_relaxed),L.guest,L.size});
+            span.address=0;
             pendingMipBytes+=L.size;
             ++resourceStats.pinnedMips;
             resourceStats.pinnedBytes+=L.size;
@@ -1001,7 +1037,6 @@ bool endMipWrite(uint32_t handle,uint32_t level) {
         }
         ++resourceStats.copiedMips;
     }
-    freeGuest(L.guest);
     return true;
 }
 bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint32_t* result){
@@ -1027,6 +1062,12 @@ std::unordered_map<uint32_t,SurfaceShadow> surfaceShadows;
 // Both allocators can reuse their addresses; object serial distinguishes lifetimes.
 bool surfaceShadowMatches(const SurfaceShadow& shadow,const Object* object){
     return object&&object->kind==Kind::Surface&&shadow.native==object->identity()&&shadow.serial==object->serial;
+}
+// Called after guest threads have joined. Even a locked shadow is now
+// abandoned and its guest allocation must not survive the guest heap.
+void releaseSurfaceShadows(){
+    for(auto& entry:surfaceShadows)freeGuest(entry.second.guest);
+    surfaceShadows.clear();
 }
 void dropSurfaceShadows(uint32_t parent=0){   // 0: all of them
     for(auto it=surfaceShadows.begin();it!=surfaceShadows.end();){

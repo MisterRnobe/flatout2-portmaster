@@ -5,7 +5,7 @@ hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
 
 | ID | Status and risk | Reproduction and acceptance |
 | --- | --- | --- |
-| R1 | Unconfirmed. Queued pixel uploads might keep resources after an error. In guest/d3d9_render_thread.inc the executing command takes ownership with unique_ptr and stop() drains the FIFO. | Inject an error immediately before and inside OpTexUpload and OpSurfaceUpload. Stop with a small FIFO, check DecodeJob completion and weak storage references under ASan/LSan, then restart. Check the Cmd array lifetime separately. |
+| R1 | [22.2](#222--upload-ownership-and-shutdown) fixed guest spans on failed publication, retained shadows and decoder shutdown. No retained queued payload reproduced. | Run the memory check with and without decode workers and asynchronous locks. Keep the independent MetalFX observation separate. |
 | R2 | Conditional. guest/graphics_descriptor.h encodes 20 serial bits. Reuse needs the same guest address and kind after a multiple of 2^20 publications, and a stale consumer. | Force the serial gap in a fixture, recycle the address, then exercise fo2MatchesDescriptor and the long-lived caches. Verify stale IDs cannot redirect a command. Distinguish the wire token from full serial checks. |
 | R3 | Guarded in [20.4.4](architecture-20.md#2044--packed-group-preflight-and-viewport-checks). The old preparation could accept a handle of the wrong kind or an unsupported projection. No spontaneous failure observed. | Packed groups check bindings, uploads and pending transforms before traversal. Keep the queue guards and the no-replay rule for late failures. |
 | R4 | Not reproduced in [20.4.4](architecture-20.md#2044--packed-group-preflight-and-viewport-checks). Both entry paths agree. | Keep the Metal fixture comparing producer reads and actual viewport after recording, target reset, capture, apply and block retirement. |
@@ -534,3 +534,63 @@ A visible Stunt scene can outlive active physics during tutorials.
 Trace physics timestamps and pause flags alongside RaceScenario::tick.
 Check when the tutorial appears relative to the half-second readiness
 window before automating confirmation. Preserve the active-play check.
+
+## 22.2 — Upload ownership and shutdown
+
+A failed endMipWrite could erase the lock before validating the DXT
+level, leaving no owner for the guest bytes. A scope guard now owns the
+span until publication. Reserve the retirement record after flushing
+earlier work and before submitting a decoder. Roll back the reservation
+if submission fails. The FIFO head after publication fences reclamation.
+
+The bridge clears surface shadows at shutdown, including locked ones
+abandoned when guest threads exit. The decoder pool now joins its workers
+after the render queue drains. Worker exceptions propagate through finish
+so the render command releases its payload on failure.
+
+The CPU fixture covers a malformed mip before publication, mapped raw
+and decoded upload failures, worker decode failure, shutdown with a live
+mapping or shadow, and two cycles of 128 queued DXT uploads followed by
+stop without an explicit consumer fence. It checks guest allocations,
+pins, storage ownership, compressed shadows and pool shutdown. Targeted
+ASan and TSan runs instrumented d3d9_bridge.cpp and metal_adapter.cpp.
+
+Run macOS process checks after a production build. These inspect the
+test executables at exit. They do not measure a whole gameplay session
+or GPU residency. Reachable caches also need the ownership assertions.
+
+```sh
+for n in 0 1 4; do
+  for locks in 0 1; do
+    SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 NFSU2_DECODE_THREADS=$n \
+      FO2_ASYNC_SURFACE_LOCKS=$locks leaks --atExit -- work/production/fo2 --metal-check-memory || exit 1
+  done
+done
+SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 MallocStackLogging=1 \
+  leaks --atExit -- work/production/fo2 --metal-check
+```
+
+All six memory checks reported zero leaked bytes. The GPU check passed
+its functional assertions and reported the two MetalFX allocations below.
+Derby, Impact, Rocket and Stunt passed on the 1,024-entry FIFO. Across
+4,200 audited views, there were no declined ranges, strict drops, HDR
+misses or fallback draws.
+
+## R14 — MetalFX temporal scaler allocation
+
+On this Mac the Metal test creates a scaler for each of two resolutions.
+Both 640-byte leak stacks lead to the MetalFX temporal scaler initializer. The
+[standalone control](../tests/metalfx_lifetime_check.mm) links only Apple
+frameworks and verifies weak references clear after each autorelease pool.
+Creating zero, one and four scalers produced 0, 640 and 2,560 leaked bytes
+respectively. This scales with scaler creation. The renderer reuses the
+scaler while input and output dimensions and depth format stay unchanged.
+Keep resize coverage and recheck when changing the OS or MetalFX path.
+
+```sh
+clang++ -std=c++17 -fobjc-arc tests/metalfx_lifetime_check.mm \
+  -framework Foundation -framework Metal -framework MetalFX -o work/production/check-fx
+for n in 0 1 4; do
+  MallocStackLogging=1 leaks --atExit -- work/production/check-fx "$n"
+done
+```

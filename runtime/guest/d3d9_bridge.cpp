@@ -288,7 +288,7 @@ void configureD3D9Bridge(void* base,uint32_t (*allocator)(uint32_t),void (*deall
     guestBase=base;allocateGuest=allocator;freeGuest=deallocator;
 }
 #if defined(NFS_R36S)
-namespace rt {void stop();void runOnRenderThread(std::function<void()> fn);}
+namespace rt {void releaseSurfaceShadows();void stop();void runOnRenderThread(std::function<void()> fn);}
 #endif
 static void shutdownD3D9BridgeNow();
 void shutdownD3D9Bridge(){
@@ -300,6 +300,9 @@ void shutdownD3D9Bridge(){
 static void shutdownD3D9BridgeNow(){
     std::lock_guard<std::recursive_mutex> lock(objectsMutex);
     fo2scene::resources.clear();
+#if defined(NFS_R36S)
+    rt::releaseSurfaceShadows();
+#endif
     for(auto& lock:resourceLocks)freeGuest(lock.second.guest);resourceLocks.clear();
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
@@ -645,16 +648,17 @@ uint64_t fo2SubmitSurface(uint32_t method,const uint32_t* args);
 // submitted between lock and unlock. A mapped surface must reject that
 // command. A shadow lock leaves the previous committed pixels readable.
 static void checkGuestSurfaceOrdering(const fo2render::PixelTarget& target,bool child) {
-    static uint32_t guest[4096],next;
-    next=16;
+    static uint32_t guest[4096],next,live;
+    next=16;live=0;
     guestBase=guest;
     allocateGuest=[](uint32_t bytes){
         auto at=next;
         next+=bytes;
         if(next>sizeof guest)throw std::runtime_error("Surface test guest allocator exceeded");
+        ++live;
         return at;
     };
-    freeGuest=[](uint32_t){};
+    freeGuest=[](uint32_t){--live;};
     struct Restore { ~Restore(){guestBase=nullptr;allocateGuest=nullptr;freeGuest=nullptr;} } restore;
     auto texture=std::static_pointer_cast<BackendTexture>(target.storage);
     const auto parent=child ? publishTexture(texture) : 0;
@@ -695,9 +699,32 @@ static void checkGuestSurfaceOrdering(const fo2render::PixelTarget& target,bool 
         },false);
         previous=i;
     }
-    if (parent) releaseGuest(parent);
-    if (releaseGuest(handle) || !resourceLocks.empty()) throw std::runtime_error("Guest surface retained");
-    rt::sweepSurfaceShadows();
+    if (parent) {
+        // Abort with a live shadow or a native mapping and no further Present.
+        if (fo2SubmitSurface(13,args)!=(uint64_t(16)<<32))
+            throw std::runtime_error("Missing final surface lock");
+        rt::runOnRenderThread(shutdownD3D9BridgeNow);
+    } else if (releaseGuest(handle)) throw std::runtime_error("Guest surface retained");
+    if (live!=1 || !resourceLocks.empty() || !rt::surfaceShadows.empty() || !objects.empty())
+        throw std::runtime_error("Guest shutdown retained surface storage");
+
+    // A malformed mip fails before publication, after the guest lock has
+    // been removed. Neither a FIFO pin nor a guest allocation may remain.
+    const auto image=publishTexture(texture);
+    objects.at(image).compressed.texture=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
+    const auto key=lockKey(image,0);
+    rt::texLocks[key]={allocateGuest(4),4,4,1,4};
+    const auto head=rt::head.load();
+    try {
+        rt::endMipWrite(image,0);
+        throw std::runtime_error("Truncated mip accepted");
+    } catch (const std::runtime_error& error) {
+        if (std::strcmp(error.what(),"Incomplete DXT level upload")) throw;
+    }
+    releaseGuest(image);
+    freeGuest(out);
+    if (live || rt::texLocks.count(key) || !rt::pendingMips.empty() || rt::pendingMipBytes || head!=rt::head.load())
+        throw std::runtime_error("Rejected mip retained guest memory or published a command");
     std::printf("[Metal check] Guest surface ordering passed child=%d shadow=%d\n",child,shadow);
 }
 
@@ -760,6 +787,44 @@ void fo2CheckPixelOrderingCPU(fo2render::PixelTarget target) {
             }
         },false);
         if (target.storage.use_count()!=1) throw std::runtime_error("Upload retained its target");
+
+        // Stop without an intervening fence. The queue owns every shadow
+        // until its decoder and upload have both finished.
+        const bool threaded=rt::decodePool.enabled();
+        std::weak_ptr<CompressedTexture> pending;
+        for (unsigned i=0;i<128;++i) {
+            rt::Cmd cmd{};
+            cmd.op=rt::OpTexUpload;
+            cmd.p0=bytes;
+            cmd.a[1]=8;
+            auto shadow=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
+            pending=shadow;
+            rt::pushUpload(cmd,rt::prepareDecode(cmd,target,std::move(shadow),threaded));
+        }
+        rt::stop();
+        if (!pending.expired() || target.storage.use_count()!=1 || !rt::decodePool.idle())
+            throw std::runtime_error("Stop retained decoder threads or uploads");
+        if (threaded) {
+            // Join before finish so the worker must decode this invalid job
+            // instead of letting the caller steal it from the queue.
+            rt::Cmd cmd{};
+            cmd.a[1]=8;
+            cmd.p0=bytes;
+            auto shadow=std::make_shared<CompressedTexture>(D3DFMT_DXT1,4,4,1,1);
+            auto job=rt::prepareDecode(cmd,target,std::move(shadow),true);
+            job->size=4;
+            rt::DecodePool pool;
+            pool.enabled();
+            pool.submit(job.get());
+            pool.stop();
+            try {
+                pool.finish(job.get());
+                throw std::runtime_error("Worker accepted truncated blocks");
+            } catch (const std::invalid_argument& error) {
+                if (std::strcmp(error.what(),"Invalid DXT dimensions or truncated blocks")) throw;
+            }
+        }
+        std::printf("[Metal check] Drained 128 DXT uploads, threaded=%d, worker pool stopped\n",threaded);
     }
     target={};
     if (!owner.expired() || rt::queue || rt::enabled || rt::worker.joinable())
