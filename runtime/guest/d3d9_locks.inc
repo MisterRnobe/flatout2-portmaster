@@ -1,6 +1,20 @@
 struct ResourceLock {void* native;uint32_t guest,size,pitch,rowBytes,rows,flags;CompressedView compressed{};RECT rectangle{};uint32_t nativePitch{};std::unique_ptr<GuestPixelMapping> mapping;};
 std::map<uint64_t,ResourceLock> resourceLocks;
 uint64_t lockKey(uint32_t object,uint32_t subresource){return (uint64_t(object)<<32)|subresource;}
+// A final release with an open mapping must go through the render
+// worker. Abandon the mapping there before the guest address can recur.
+bool hasGuestMapping(uint32_t address) {
+    if (resourceLocks.empty()) return false;
+    auto it=resourceLocks.lower_bound(lockKey(address,0));
+    return it!=resourceLocks.end() && (it->first>>32)==address;
+}
+void abandonGuestMappings(uint32_t address) {
+    auto it=resourceLocks.lower_bound(lockKey(address,0));
+    while (it!=resourceLocks.end() && (it->first>>32)==address) {
+        freeGuest(it->second.guest);
+        it=resourceLocks.erase(it);
+    }
+}
 uint32_t rowBytes(D3DFORMAT format,uint32_t width){
     switch(format){
     case D3DFMT_DXT1:return ((width+3)/4)*8;

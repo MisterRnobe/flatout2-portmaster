@@ -6,7 +6,7 @@ hypotheses until reproduced. Track fixes separately from the 16.2 extraction.
 | ID | Status and risk | Reproduction and acceptance |
 | --- | --- | --- |
 | R1 | [22.2](#222--upload-ownership-and-shutdown) fixed guest spans on failed publication, retained shadows and decoder shutdown. No retained queued payload reproduced. | Run the memory check with and without decode workers and asynchronous locks. Keep the independent MetalFX observation separate. |
-| R2 | Conditional. guest/graphics_descriptor.h encodes 20 serial bits. Reuse needs the same guest address and kind after a multiple of 2^20 publications, and a stale consumer. | Force the serial gap in a fixture, recycle the address, then exercise fo2MatchesDescriptor and the long-lived caches. Verify stale IDs cannot redirect a command. Distinguish the wire token from full serial checks. |
+| R2 | [22.3](#223--descriptor-reuse) fixed a forced collision after 2²⁰ publications. No spontaneous stale call observed. | Recycle a state block through all generations at one address. Check the stale descriptor before indirect dispatch and release the exhausted slot at shutdown. |
 | R3 | Guarded in [20.4.4](architecture-20.md#2044--packed-group-preflight-and-viewport-checks). The old preparation could accept a handle of the wrong kind or an unsupported projection. No spontaneous failure observed. | Packed groups check bindings, uploads and pending transforms before traversal. Keep the queue guards and the no-replay rule for late failures. |
 | R4 | Not reproduced in [20.4.4](architecture-20.md#2044--packed-group-preflight-and-viewport-checks). Both entry paths agree. | Keep the Metal fixture comparing producer reads and actual viewport after recording, target reset, capture, apply and block retirement. |
 | R5 | Confirmed and fixed in [22.1](#221--plain-surface-unlock-ordering). Guest unlock raced a queued pixel read. | Keep direct mappings on the FIFO. Check mapped rejection, shadow visibility and committed pixels in both lock modes. |
@@ -594,3 +594,45 @@ for n in 0 1 4; do
   MallocStackLogging=1 leaks --atExit -- work/production/check-fx "$n"
 done
 ```
+
+## 22.3 — Descriptor reuse
+
+The 20.2.2 fixture showed that a global publication count could give a
+replacement at the same address exactly the old descriptor. A cached
+address and descriptor could then pass the state-block check. This was
+a forced collision. No gameplay failure has been attributed to it.
+
+The four-byte guest ABI and method numbering are unchanged. Each guest
+address has a 20-bit generation sequence shared across kinds. Reacquiring
+a live object keeps its descriptor. The bridge tracks one counter per
+distinct graphics address until guest shutdown. After the last generation
+retires, the bridge clears the guest word and reserves that allocation
+until shutdown. Other addresses continue to work. All publication and
+retirement changes use the existing object table mutex.
+
+The setup, surface, resource, device and state hooks validate a declined
+graphics call before converting the descriptor to a kind-only indirect
+method. A stale pair stops the invalid call before it can reach the
+replacement. Raw addresses alone carry no generation, so this cannot
+detect an old pointer whose caller already reloaded the new descriptor.
+Queued work still uses native resource ownership.
+
+Device and surface caches retain a 64-bit creation serial. Stale surface
+shadows are discarded even if still marked locked. A final guest release
+with an outstanding native pixel mapping takes the ordered path so the
+render worker can discard it before returning the address to the heap.
+
+The [CPU memory check](../runtime/guest/d3d9_bridge.cpp) forces the
+original global serial gap, attempts a stale Apply, checks FIFO and
+reference counts, and exercises every generation at the same address.
+It checks the last allocation is freed at teardown, a locked shadow
+cannot survive a 2³² serial gap, and a replacement surface cannot unlock
+the previous mapping.
+
+The macOS production memory check passed with both lock modes and
+1,024 FIFO entries. Each process reported zero leaked bytes at exit.
+Targeted bridge and adapter ASan and TSan runs passed both modes.
+The Metal functional check passed. Derby, Impact, Rocket and Stunt
+passed with the default settings and with --small-fifo --sync-surface-locks.
+Across 8,640 audited views there were no stale descriptor errors, declined
+ranges, strict drops, HDR misses or fallback draws.

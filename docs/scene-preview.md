@@ -1181,10 +1181,11 @@ Four of them were confirmed in the normal and control runs.
 
 #### Graphics descriptors (8.2)
 
-The guest handle still points to a four-byte object. Its first word now
-encodes the interface kind and the low 20 bits of the creation serial.
-The host retains the complete serial for caches. The short serial wraps
-and cannot establish identity by itself. No guest method array is allocated
+The guest handle points to a four-byte object. Since
+[22.3](renderer-defects.md#223--descriptor-reuse), its first word encodes
+the interface kind and a 20-bit generation assigned per guest address.
+Use the address and descriptor together. Native caches use a separate
+64-bit creation serial. No guest method array is allocated
 or freed. This removes 119 words per device and 22 per 2D texture.
 
 The refresh pass rewrites aligned register-relative indirect call operands

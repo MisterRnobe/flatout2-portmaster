@@ -1057,7 +1057,7 @@ bool textureLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
 // (UpdateSurface ... ColorFill), Reset, and a lock of the owning texture. A copy belongs to one native surface:
 // a handle reused by another object is caught there (the campaign creates and frees textures by the thousand,
 // so a global epoch would refill every copy every frame). FO2_ASYNC_SURFACE_LOCKS=0: the synchronous path.
-struct SurfaceShadow {uint32_t guest=0,pitch=0,rows=0,rowBytes=0,bpp=0,flags=0,parent=0,serial=0;const void* native=nullptr;bool locked=false,stale=false;fo2render::PixelTarget pixels;};
+struct SurfaceShadow {uint32_t guest=0,pitch=0,rows=0,rowBytes=0,bpp=0,flags=0,parent=0;uint64_t serial=0;const void* native=nullptr;bool locked=false,stale=false;fo2render::PixelTarget pixels;};
 std::unordered_map<uint32_t,SurfaceShadow> surfaceShadows;
 // Both allocators can reuse their addresses; object serial distinguishes lifetimes.
 bool surfaceShadowMatches(const SurfaceShadow& shadow,const Object* object){
@@ -1080,7 +1080,7 @@ void dropSurfaceShadows(uint32_t parent=0){   // 0: all of them
 void sweepSurfaceShadows(){
     for(auto it=surfaceShadows.begin();it!=surfaceShadows.end();){
         Object* o=cachedObject(it->first);
-        if(!it->second.locked&&!surfaceShadowMatches(it->second,o)){freeGuest(it->second.guest);it=surfaceShadows.erase(it);}
+        if(!surfaceShadowMatches(it->second,o)){freeGuest(it->second.guest);it=surfaceShadows.erase(it);}
         else ++it;
     }
 }
@@ -1093,7 +1093,7 @@ bool surfaceLockAsync(uint32_t method,const uint32_t* args,uint32_t* count,uint3
     Object* self=cachedObject(args[0]);
     auto found=surfaceShadows.find(args[0]);
     // the handle now names another object: the copy is not its pixels
-    if(found!=surfaceShadows.end()&&!found->second.locked&&!surfaceShadowMatches(found->second,self)){
+    if(found!=surfaceShadows.end()&&!surfaceShadowMatches(found->second,self)){
         freeGuest(found->second.guest);surfaceShadows.erase(found);found=surfaceShadows.end();
     }
     if(method==14){  // UnlockRect
@@ -1182,7 +1182,8 @@ bool createTextureAsync(GraphicsObject* deviceObject,const uint32_t* args,uint32
 }
 // The game's device (one): its guest handle and native object, valid while handlesRetiredEpoch is unchanged.
 // Preserve the lifted ECX/EDX value without looking up a guest method per mesh.
-uint32_t deviceDescriptor=0,deviceSerial=0;
+uint32_t deviceDescriptor=0;
+uint64_t deviceSerial=0;
 fo2render::CommandContext* commandContext=nullptr;
 uint32_t deviceHandle=0;GraphicsObject* deviceNative=nullptr;uint64_t deviceHandleEpoch=~0ull;
 // ---- Render target and depth surface queries without waiting (FlatOut 2) ----
@@ -2009,6 +2010,8 @@ bool queueLastRelease(uint32_t handle,Object& object) {
     case Kind::VertexShader: case Kind::PixelShader:
     case Kind::Declaration: case Kind::D3D9:break;
     case Kind::Surface: case Kind::Texture: case Kind::Cube:
+        if (hasGuestMapping(handle)) return false;
+        [[fallthrough]];
     case Kind::VertexBuffer: case Kind::IndexBuffer:
         if (!asyncBuffersOn()) return false;
         break;

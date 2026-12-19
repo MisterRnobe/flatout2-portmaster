@@ -2841,14 +2841,24 @@ extern "C" uint32_t fo2_present_frame(uint32_t device) {
     return table;
 }
 
+bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor);
+// An indirect call reduces the descriptor to kind and method. A stale
+// descriptor must fail before that conversion can target a replacement.
+// Shared non-graphics call sites still use their original vtables.
+static uint32_t checkedGraphicsFallback(uint32_t table,uint32_t stack,const uint32_t* values=nullptr) {
+    if (fo2_descriptor_kind(table) && !fo2MatchesDescriptor(values ? values[0] : read32(stack),table))
+        throw std::runtime_error("Stale graphics descriptor");
+    return 0;
+}
+
 uint32_t fo2SetupWords(uint32_t handle,uint32_t table,uint32_t method);
 uint32_t fo2SubmitSetup(uint32_t method,const uint32_t* args);
 extern "C" uint64_t fo2_setup_call(uint32_t table,uint32_t method,uint32_t stack) {
-    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return checkedGraphicsFallback(table,stack);
     uint32_t args[7]{};
     std::memcpy(args,ptr(stack,4),4);
     const auto words=fo2SetupWords(args[0],table,method);
-    if (!words || words>7) return 0;
+    if (!words || words>7) return checkedGraphicsFallback(table,stack);
     if (words>1) std::memcpy(args+1,ptr(stack+4,4*(words-1)),4*(words-1));
     const auto status=fo2SubmitSetup(method,args);
     qpcStreak=0;
@@ -2919,15 +2929,16 @@ extern "C" uint32_t fo2_upload_mip(uint32_t stack,const uint32_t* local) {
 #endif
 
 extern "C" uint64_t fo2_surface_call(uint32_t table,uint32_t method,uint32_t stack) {
-    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
+    if (!directStateEnabled() || !nfsD3dShortcutsEnabled()) return checkedGraphicsFallback(table,stack);
     uint32_t args[12]{};
     std::memcpy(args,ptr(stack,4),4);
     // GetSurfaceLevel and GetCubeMapSurface share a slot but differ in arity.
     const auto words=fo2SurfaceWords(args[0],table,method);
-    if (!words || words>12) return 0;
+    if (!words || words>12) return checkedGraphicsFallback(table,stack);
     if (words>1) std::memcpy(args+1,ptr(stack+4,4*(words-1)),4*(words-1));
     const auto result=fo2SubmitSurface(method,args);
-    if (result) qpcStreak=0;
+    if (!result) return checkedGraphicsFallback(table,stack);
+    qpcStreak=0;
     return result;
 }
 
@@ -2935,14 +2946,15 @@ uint64_t fo2SubmitResource(uint32_t table,uint32_t method,const uint32_t* args,b
 extern "C" uint64_t fo2_resource_call(uint32_t table,uint32_t method,uint32_t stack,
                                       const uint32_t* values,uint32_t words) {
     const auto expected=fo2guest::resourceWords(method);
-    if (!expected || !directStateEnabled() || !nfsD3dShortcutsEnabled()) return 0;
-    if (values ? (words!=expected || (method!=11 && method!=12)) : !table) return 0;
+    if (!expected || !directStateEnabled() || !nfsD3dShortcutsEnabled()) return checkedGraphicsFallback(table,stack,values);
+    if (values ? (words!=expected || (method!=11 && method!=12)) : !table) return checkedGraphicsFallback(table,stack,values);
     // Keep the padding expected by synchronous dispatch, even for Unlock.
     uint32_t args[12]{};
     const auto bytes=expected*sizeof(uint32_t);
     std::memcpy(args,values ? values : ptr(stack,bytes),bytes);
     const auto result=fo2SubmitResource(table,method,args,values!=nullptr);
-    if (result) qpcStreak=0;
+    if (!result) return checkedGraphicsFallback(table,stack,values);
+    qpcStreak=0;
     return result;
 }
 
@@ -2960,20 +2972,21 @@ uint32_t fo2DeviceDescriptor();
 uint32_t fo2SubmitDevice(uint32_t method,const uint32_t* values,int direct);
 extern "C" uint32_t fo2_submit_device(uint32_t table,uint32_t method,uint32_t words,
                                       uint32_t stack,const uint32_t* values,int direct) {
-    if (!directStateEnabled()) return 0;
+    if (!directStateEnabled()) return checkedGraphicsFallback(table,stack,values);
     // A split setup can be an unrelated interface. Check its table before
     // touching the stack. fo2QueueState also verifies the live device handle.
     const auto current=fo2DeviceDescriptor();
     if (!current || (!direct && table!=current) ||
-        !words || words!=fo2guest::stateMethod(method).words) return 0;
+        !words || words!=fo2guest::stateMethod(method).words) return checkedGraphicsFallback(table,stack,values);
     uint32_t args[5]{};
     if (!values) {
-        if (direct || words>5) return 0;
+        if (direct || words>5) return checkedGraphicsFallback(table,stack,values);
         std::memcpy(args,ptr(stack,words*4),words*4);
         values=args;
     }
     const auto result=fo2SubmitDevice(method,values,direct);
-    if (result) qpcStreak=0;
+    if (!result) return checkedGraphicsFallback(table,stack,values);
+    qpcStreak=0;
     return result;
 }
 
@@ -3029,23 +3042,23 @@ static uint32_t submitGameRegisters(uint32_t stack,bool stunt) {
 extern "C" uint32_t fo2_stunt_registers(uint32_t stack) { return submitGameRegisters(stack,true); }
 extern "C" uint32_t fo2_effect_registers(uint32_t stack) { return submitGameRegisters(stack,false); }
 
-bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor);
 extern "C" unsigned fo2_submit_state(uint32_t descriptor,uint32_t method,uint32_t words,
                                       uint32_t stack,const uint32_t* values) {
     // Slot numbers overlap with unrelated game interfaces.
     const auto kind=fo2_descriptor_kind(descriptor);
     const bool block=kind==11 && (method==4 || method==5);
     const bool recording=kind==2 && method>=59 && method<=61;
-    if (!block && kind!=2) return 0;
+    if (!block && kind!=2) return checkedGraphicsFallback(descriptor,stack,values);
     const auto expected=block ? 1u : recording ? (method==59 ? 3u : method==60 ? 1u : 2u)
                                                : fo2guest::stateMethod(method).words;
-    if (!words || words!=expected || words>5 || !directStateEnabled()) return 0;
+    if (!words || words!=expected || words>5 || !directStateEnabled())
+        return checkedGraphicsFallback(descriptor,stack,values);
     uint32_t args[5]{};
     if (!values) {
         std::memcpy(args,ptr(stack,words*4),words*4);
         values=args;
     }
-    if (!fo2MatchesDescriptor(values[0],descriptor)) return 0;
+    if (!fo2MatchesDescriptor(values[0],descriptor)) throw std::runtime_error("Stale graphics descriptor");
     if (!((block || recording) ? fo2QueueBlock(method,values) : fo2QueueState(method,values))) return 0;
     qpcStreak=0;
     return words*4;

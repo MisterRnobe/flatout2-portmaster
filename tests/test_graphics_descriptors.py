@@ -146,6 +146,8 @@ int main(void) {
     uint32_t device=fo2_descriptor(2,42), block=fo2_descriptor(11,42);
     assert(device && device!=block && device!=fo2_descriptor(2,43));
     assert(!fo2_descriptor(0,1) && !fo2_descriptor(16,1));
+    assert(fo2_descriptor(11,0xfffffu)==0x7ebfffffu);
+    assert(!fo2_descriptor(11,1u<<20) && !fo2_descriptor(11,UINT32_MAX));
     assert(!fo2_descriptor_kind(0x7e002390u) && !fo2_descriptor_kind(0x7f000000u));
     assert(fo2_method(device,118)==0x7e002760u && !fo2_method(device,119));
     assert(fo2_method(block,5)==0x7e00b050u && !fo2_method(block,6));

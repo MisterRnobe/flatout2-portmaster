@@ -84,7 +84,7 @@ struct Object {GraphicsObject* native;Kind kind;uint32_t references=1;Compressed
         return native;
     }
     uint32_t descriptor=0;
-    uint32_t serial=0;  // unique per created guest object: a handle reused by a new object gets a new serial
+    uint64_t serial=0;  // unique per created guest object: a handle reused by a new object gets a new serial
 };
 std::recursive_mutex objectsMutex;
 std::unordered_map<uint32_t,Object> objects;
@@ -92,7 +92,7 @@ std::unordered_map<uint32_t,Object> objects;
 // redundant-call filter, HUD recording) name something else. Creating objects does not invalidate anything (the
 // game creates and releases dynamic buffers every frame; each bump used to empty every cache).
 std::atomic<uint64_t> handlesRetiredEpoch{0};
-uint32_t nextObjectSerial=1;            // under objectsMutex
+uint64_t nextObjectSerial=1;            // under objectsMutex
 std::map<const void*,uint32_t> addresses;
 // Updated under objectsMutex. The player audit counts newly published handles,
 // including reacquisition of still-bound resources after a previous release.
@@ -114,6 +114,20 @@ void (*freeGuest)(uint32_t);
 std::atomic<ANativeWindow*> hostWindow{nullptr};
 void* pointer(uint32_t address){return address?static_cast<uint8_t*>(guestBase)+address:nullptr;}
 void write(uint32_t address,uint32_t value){if(!address)throw std::runtime_error("Null D3D9 output");std::memcpy(pointer(address),&value,4);}
+// Guest heap reuse is independent of the global publication order. Keep
+// the count across releases, including changes of kind. At most one four-byte
+// allocation per million publications stays reserved until guest shutdown.
+constexpr uint32_t descriptorLimit=1u<<20;
+std::unordered_map<uint32_t,uint32_t> descriptorUses; // under objectsMutex
+static void releaseDescriptor(uint32_t address) {
+    if (descriptorUses.at(address)==descriptorLimit) write(address,0);
+    else freeGuest(address);
+}
+static void resetDescriptors() {
+    for (const auto& entry:descriptorUses)
+        if (entry.second==descriptorLimit && !objects.count(entry.first)) freeGuest(entry.first);
+    descriptorUses.clear();
+}
 static uint32_t publish(Object object) {
     auto* native=object.native;
     const auto kind=object.kind;
@@ -134,9 +148,14 @@ static uint32_t publish(Object object) {
         if (native) native->release();
         throw std::bad_alloc();
     }
+    auto& uses=descriptorUses[guestObject];
+    if (uses>=descriptorLimit) throw std::logic_error("Reissued exhausted graphics address");
+    // Spread first-use values across addresses. Addition modulo 2^20
+    // permutes the generations at any one address without repetition.
+    const auto generation=((guestObject>>2)*0x9e3779b1u + uses++) & (descriptorLimit-1);
     Object& created=objects.emplace(guestObject,std::move(object)).first->second;
     created.serial=nextObjectSerial++;
-    created.descriptor=fo2_descriptor(uint32_t(kind),created.serial);
+    created.descriptor=fo2_descriptor(uint32_t(kind),generation);
     write(guestObject,created.descriptor);
     if (created.texture) {
         created.compressed.texture=created.texture->guestDXT;
@@ -215,7 +234,7 @@ template<class Release> void retireGuestObject(uint32_t address,Release release)
         found->second.kind==Kind::VertexBuffer || found->second.kind==Kind::IndexBuffer)
         fo2scene::resources.retire(address);
     if(found->second.staging.guest)freeGuest(found->second.staging.guest);
-    freeGuest(address);
+    releaseDescriptor(address);
     addresses.erase(identity);
     objects.erase(found);
     handlesRetiredEpoch.fetch_add(1,std::memory_order_release);
@@ -304,6 +323,7 @@ static void shutdownD3D9BridgeNow(){
     rt::releaseSurfaceShadows();
 #endif
     for(auto& lock:resourceLocks)freeGuest(lock.second.guest);resourceLocks.clear();
+    resetDescriptors();
     for(uint32_t kind=15;kind;--kind)for(auto it=objects.begin();it!=objects.end();){
         if(static_cast<uint32_t>(it->second.kind)!=kind){++it;continue;}
         auto& object=it->second;
@@ -488,7 +508,10 @@ static uint32_t releaseGuest(uint32_t handle) {
         throw std::runtime_error("Release without owned guest reference");
     }
     const auto remaining=--object.references;
-    if (!remaining) retireGuestObject(handle,[](GraphicsObject* p,auto){if (p) p->release();});
+    if (!remaining) {
+        if (!resourceLocks.empty()) abandonGuestMappings(handle);
+        retireGuestObject(handle,[](GraphicsObject* p,auto){if (p) p->release();});
+    }
     return remaining;
 }
 
@@ -704,7 +727,23 @@ static void checkGuestSurfaceOrdering(const fo2render::PixelTarget& target,bool 
         if (fo2SubmitSurface(13,args)!=(uint64_t(16)<<32))
             throw std::runtime_error("Missing final surface lock");
         rt::runOnRenderThread(shutdownD3D9BridgeNow);
-    } else if (releaseGuest(handle)) throw std::runtime_error("Guest surface retained");
+    } else {
+        const auto token=objects.at(handle).descriptor;
+        if (fo2SubmitSurface(13,args)!=(uint64_t(16)<<32) || !hasGuestMapping(handle) ||
+            fo2ResourceRef(handle,true))
+            throw std::runtime_error("Mapped final release bypassed worker");
+        rt::runOnRenderThread([&]{releaseGuest(handle);});
+        // Recreate exactly the same view at the same guest address.
+        const auto resume=next;
+        next=handle;
+        const auto recycled=publishSurface(backendMip(texture.get(),0,0));
+        next=resume;
+        if (recycled!=handle || objects.at(handle).descriptor==token ||
+            uint32_t(fo2SubmitSurface(14,args))!=uint32_t(D3DERR_INVALIDCALL) ||
+            fo2SubmitSurface(13,args)!=(uint64_t(16)<<32) || fo2SubmitSurface(14,args)!=(uint64_t(4)<<32) ||
+            releaseGuest(handle))
+            throw std::runtime_error("Recycled surface inherited a mapping");
+    }
     if (live!=1 || !resourceLocks.empty() || !rt::surfaceShadows.empty() || !objects.empty())
         throw std::runtime_error("Guest shutdown retained surface storage");
 
@@ -1604,6 +1643,7 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
 // Exercise ordered parent and child retirement without creating a device.
 // The mock models a surface owned by a binding and by its texture container.
 bool fo2MatchesDescriptor(uint32_t handle,uint32_t descriptor);
+extern "C" unsigned fo2_submit_state(uint32_t,uint32_t,uint32_t,uint32_t,const uint32_t*);
 int fo2CheckMetalBridgeResetCPU(){
     if(!objects.empty()||rt::running.load())
         throw std::runtime_error("Reset bridge CPU test requires an idle bridge");
@@ -1758,8 +1798,8 @@ int fo2CheckMetalBridgeResetCPU(){
         }
         rt::head=0;rt::tail=0;freed.clear();
         std::puts("[Metal check] CPU geometry: direct references and queued copies survive guest retirement");
-        // A 20-bit wire token repeats. Recycle a real address, priming the
-        // lookup cache before retirement. The full serial must still change.
+        // Force a global 20-bit wrap and reuse the exact same guest address.
+        // Prime the lookup cache before retirement and reject the stale pair.
         const auto block=wrap(new CounterObject(retired),Kind::StateBlock);
         const auto serial=objects.at(block).serial;
         const auto token=objects.at(block).descriptor;
@@ -1771,19 +1811,51 @@ int fo2CheckMetalBridgeResetCPU(){
         nextObjectSerial=serial+(1u<<20);
         const auto recycled=wrap(new CounterObject(retired),Kind::StateBlock);
         nextObjectSerial=resume;
-        if (recycled!=block || !fo2MatchesDescriptor(block,token) ||
-            rt::cachedObject(block)->serial==serial)
-            throw std::runtime_error("Descriptor wrap fixture did not recycle the token");
+        const auto replacement=objects.at(recycled).descriptor;
+        if (recycled!=block || fo2MatchesDescriptor(block,token) ||
+            !fo2MatchesDescriptor(block,replacement) || rt::cachedObject(block)->serial==serial)
+            throw std::runtime_error("Old descriptor reached recycled state block");
+        const auto before=rt::head.load();
+        try {
+            fo2_submit_state(token,5,1,0,&block);
+            throw std::runtime_error("Stale state call allowed indirect dispatch");
+        } catch (const std::runtime_error& error) {
+            if (std::strcmp(error.what(),"Stale graphics descriptor")) throw;
+        }
+        if (rt::head.load()!=before || objects.at(block).references!=1)
+            throw std::runtime_error("Stale call mutated recycled block");
         releaseGuest(recycled);
-        freed.clear();
+        // Exercise every generation through publication and retirement,
+        // keeping the allocator fixed on this slot until its last use.
+        std::vector<bool> seen(descriptorLimit);
+        seen[token & (descriptorLimit-1)]=seen[replacement & (descriptorLimit-1)]=true;
+        for (uint32_t i=2;i<descriptorLimit;++i) {
+            next=block;
+            const auto h=wrap(new CounterObject(retired),Kind::StateBlock);
+            const auto current=objects.at(h).descriptor;
+            const auto generation=current & (descriptorLimit-1);
+            if (h!=block || fo2_descriptor_kind(current)!=11 || seen[generation] ||
+                !fo2MatchesDescriptor(block,current))
+                throw std::runtime_error("Repeated or invalid graphics descriptor");
+            seen[generation]=true;
+            freed.clear();
+            releaseGuest(h);
+            if (i+1<descriptorLimit) {
+                if (freed.size()!=1 || freed.front()!=h)
+                    throw std::runtime_error("Graphics address retired early");
+            } else if (!freed.empty() || fo2MatchesDescriptor(h,current) ||
+                       *static_cast<const uint32_t*>(pointer(h)))
+                throw std::runtime_error("Exhausted graphics address was recycled");
+        }
+        std::puts("[Metal check] CPU descriptors: 1048576 distinct generations, stale call rejected and slot retired");
         // Same guest handle AND same native address can denote a new object.
         // A video-sized shadow must not survive into a reused small cube face.
         rt::SurfaceShadow stale;
-        stale.guest=allocateGuest(64);stale.native=surface;stale.serial=objects.at(surfaceHandle).serial;
+        stale.locked=true;stale.guest=allocateGuest(64);stale.native=surface;stale.serial=objects.at(surfaceHandle).serial;
         rt::surfaceShadows.emplace(surfaceHandle,stale);
         rt::sweepSurfaceShadows();
         if(rt::surfaceShadows.size()!=1)throw std::runtime_error("Live surface shadow was discarded");
-        objects.at(surfaceHandle).serial+=1u<<20;
+        objects.at(surfaceHandle).serial+=uint64_t(1)<<32;
         rt::sweepSurfaceShadows();
         if(!rt::surfaceShadows.empty()||freed.size()!=1||freed.back()!=stale.guest)
             throw std::runtime_error("Reused surface address retained stale upload layout");
@@ -1798,6 +1870,10 @@ int fo2CheckMetalBridgeResetCPU(){
         rt::exec(rt::queue[0]);rt::tail=1;
         rt::exec(rt::queue[1]);rt::tail=2;
         if(destroyed.load())throw std::runtime_error("Queued release destroyed a still-bound surface");
+        freed.clear();
+        resetDescriptors();
+        if (freed.size()!=1 || freed.front()!=block || !descriptorUses.empty())
+            throw std::runtime_error("Guest teardown retained exhausted descriptor");
         binding=false;surface->release();
         if(destroyed.load()!=2)throw std::runtime_error("Reset binding/parent ownership did not retire cleanly");
         cleanup();
