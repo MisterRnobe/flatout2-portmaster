@@ -525,3 +525,40 @@ On macOS, Rocket, Stunt, Derby and Impact passed 34 audit windows with
 frame plans. Both developer RT scenarios passed. The Metal check,
 both surface lock modes, 43 unit tests, ASan/UBSan material FIFO fixture
 and renderer dependency check passed. No device or timing runs.
+
+## 20.5.1 — standalone material objects
+
+After the FIFO material prefix, resolveSingle combines the ordered native
+state with the producer snapshot, local sampling and optional pose. It
+rejects publishing packets, embedded uploads and anything other than one
+nonempty draw. SinglePacket borrows the resulting ResolvedObject for the
+synchronous scene call. The graph keeps its ordering and statistics. The
+classified single draw uses the complete object without consulting live
+adapter fields or publishing overrides. Buffer contents still follow FIFO
+uploads. The adapter supplies the inherited inputs at command entry.
+
+FO2_AUDIT_LOOPS builds an independent reference with compatibility setters
+before each draw. SINGLE CHECK counts comparisons and calls to the
+unclassified path. The reader matches checks against FIFO singles per
+120 Presents, including transitions. The non-RT race check requires zero
+such calls in full HDR windows. Strict rejections remain separate checks.
+The CPU fixture changes live state and recycles the producer page while
+retaining geometry, inherited rows, explicit clears and partial updates.
+
+| macOS run | Full HDR windows | Single draws | Unclassified |
+| --- | ---: | ---: | ---: |
+| Rocket, Stunt, Derby, Impact with 1,024 FIFO entries | 33 | 314,453 | 0 |
+| Stunt SSR | 7 | 57,120 | 0 |
+| Developer RT Derby and Impact | 14 | 130,954 | 108,960 |
+
+All 580,620 comparisons across completed windows, including mixed
+frontend and race windows, agreed. The native frontend still enters
+through unclassifiedDraw. Developer RT explicitly excludes lighting,
+vehicle passes and overlays in [MaterialSelector](../runtime/render/material_selector.h).
+These paths still need adapter state. Preserve the RT result separately
+when converting overlays and effects. The counter measures dispatch,
+not visible pixels or the cost of the fallback.
+
+The SSR audit verified 1,439 frame plans. Both builds, Metal checks,
+both surface lock modes, 43 unit tests, the ASan/UBSan material FIFO
+fixture and renderer dependency checks passed. No device or timing runs.

@@ -4278,13 +4278,13 @@ static void unclassifiedDraw(RenderContext& context,const fo2scene::MaterialBatc
 #endif
 }
 
-static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
+template<class Packet>
+static void drawObjects(RenderContext& context,const Packet& packet) {
+    constexpr bool single=std::is_same_v<Packet,SinglePacket>;
     const auto& group=packet.group;
-    const DrawState& bindings=packet.defaults ? packet.defaults->bindings : context.state;
-    const auto& properties=packet.defaults ? packet.defaults->properties : context.state.properties;
     static const bool trace=std::getenv("FO2_HUD_TRACE") || std::getenv("FO2_PARTICLE_CAPTURE");
     auto& inputs=context.resolved;
-    if (inputs.capacity()<ObjectGraph::capacity) inputs.reserve(ObjectGraph::capacity);
+    if (!single && inputs.capacity()<ObjectGraph::capacity) inputs.reserve(ObjectGraph::capacity);
     struct Release {
         std::vector<ResolvedObject>& inputs;
         ~Release() { inputs.clear(); }
@@ -4293,10 +4293,17 @@ static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
         [](const GroupUpload& upload) { upload.apply(); },
         [&](unsigned slot,const SceneObject& item) {
             if (slot!=inputs.size()) throw std::logic_error("Unexpected material preparation order");
-            inputs.push_back(resolveObject(bindings,properties,group,item,ObjectResources{}));
+            if constexpr (!single) {
+                const DrawState& bindings=packet.defaults ? packet.defaults->bindings : context.state;
+                const auto& properties=packet.defaults ? packet.defaults->properties : context.state.properties;
+                inputs.push_back(resolveObject(bindings,properties,group,item,ObjectResources{}));
+            }
         },
         [&](unsigned slot,const SceneObject& item) {
-            const auto& object=inputs.at(slot);
+            const auto& object=[&]() -> const ResolvedObject& {
+                if constexpr (single) return packet.object;
+                else return inputs.at(slot);
+            }();
             std::unique_ptr<State> diagnostic;
             auto snapshot=[&]() -> State& {
                 if (!diagnostic) {
@@ -4320,12 +4327,16 @@ static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
                     ++packet.checks->poses;
                     packet.checks->bones+=unsigned(group.poses.at(item.pose-1).bones.size()/16);
                 }
-                if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
-                if (item.range.program==P::Modulate) ++packet.checks->modulate;
+                if constexpr (single) ++packet.checks->singles;
+                else {
+                    if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
+                    if (item.range.program==P::Modulate) ++packet.checks->modulate;
+                }
             }
             std::optional<AdapterTrace> capture;
             if (trace) capture.emplace(snapshot());
             if (!drawMaterialBatch(*context.renderer,object,capture ? &*capture : nullptr)) {
+                if (single && packet.checks) ++packet.checks->singleFallbacks;
                 auto& staged=snapshot();
                 std::swap(context.state,staged);
                 try { unclassifiedDraw(context,item.range); }
@@ -4343,6 +4354,11 @@ static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
 }
 }
 
+fo2render::ResolvedObject backendResolveSingle(fo2render::CommandContext* raw,const fo2render::GroupPacket& group) {
+    const auto& state=static_cast<fo2metal::RenderContext*>(raw)->state;
+    return fo2render::resolveSingle(state,state.properties,group,fo2metal::ObjectResources{});
+}
+
 fo2render::MaterialDefaults backendMaterialDefaults(fo2render::CommandContext* raw) {
     const auto& state=static_cast<fo2metal::RenderContext*>(raw)->state;
     return {state,state.properties};
@@ -4352,6 +4368,7 @@ bool fo2DrawScene(fo2render::CommandContext* raw,const fo2render::ScenePacket& p
     if (!raw) return false;
     auto& context=*static_cast<fo2metal::RenderContext*>(raw);
     if (auto* mesh=std::get_if<fo2render::MeshPacket>(&packet)) return drawMeshes(raw,*mesh);
-    fo2metal::drawObjects(context,std::get<fo2render::ObjectPacket>(packet));
+    if (auto* single=std::get_if<fo2render::SinglePacket>(&packet)) fo2metal::drawObjects(context,*single);
+    else fo2metal::drawObjects(context,std::get<fo2render::ObjectPacket>(packet));
     return true;
 }

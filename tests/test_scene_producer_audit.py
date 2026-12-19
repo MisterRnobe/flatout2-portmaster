@@ -41,6 +41,18 @@ class ProducerAuditTest(unittest.TestCase):
                     draws.replace('reverse=1', 'reverse=0'), draws.replace('TWO PASS ENTRY', 'missing')):
             with self.assertRaises(ValueError):
                 pass_inputs(bad)
+        single = audited + '[FO2 SINGLE CHECK] frame=120 checked=1 fallback=0\n'
+        self.assertEqual(pass_inputs(single)['singleChecks'], 1)
+        self.assertEqual(pass_inputs(single)['singleFallbacks'], 0)
+        fallback = single.replace('fallback=0', 'fallback=1')
+        self.assertEqual(pass_inputs(fallback)['raceSingleFallbacks'], 1)
+        transition = pass_inputs(fallback.replace('claims=120', 'claims=119'))
+        self.assertEqual(transition['singleFallbacks'], 1)
+        self.assertNotIn('raceSingleFallbacks', transition)
+        for bad in ('frame=120 checked=0 fallback=0', 'frame=120 checked=1 fallback=2',
+                    'frame=240 checked=1 fallback=0', 'frame=120 checked=1'):
+            with self.assertRaises(ValueError):
+                pass_inputs(audited + f'[FO2 SINGLE CHECK] {bad}\n')
         driver = 'frame=120 drivers=1 masks=1 poses=1 bones=54'
         entry = audited + f'[FO2 DRIVER ENTRY] {driver}\n'
         checked = entry + f'[FO2 DRIVER CHECK] {driver}\n'

@@ -144,6 +144,7 @@ def pass_inputs(text):
     resolved = rows('TWO PASS CHECK')
     drivers = rows('DRIVER ENTRY')
     skin = rows('DRIVER CHECK')
+    singles = rows('SINGLE CHECK')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -191,6 +192,15 @@ def pass_inputs(text):
                 raise ValueError(f'Inconsistent driver coverage at {frame}')
             for key in keys:
                 result[key] = result.get(key, 0) + skin[i][key]
+        if singles:
+            if (i >= len(singles) or singles[i].get('frame') != frame
+                    or 'checked' not in singles[i] or singles[i]['checked'] != fifo[i].get('singles')
+                    or not 0 <= singles[i].get('fallback', -1) <= singles[i]['checked']):
+                raise ValueError(f'Inconsistent single coverage at {frame}')
+            for field, key in (('checked', 'singleChecks'), ('fallback', 'singleFallbacks')):
+                result[key] = result.get(key, 0) + singles[i][field]
+            if gate['claims'] == 120:
+                result['raceSingleFallbacks'] = result.get('raceSingleFallbacks', 0) + singles[i]['fallback']
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.
         for key in ('claims', 'seeds', 'misses'):

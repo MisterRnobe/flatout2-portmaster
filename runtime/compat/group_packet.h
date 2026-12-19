@@ -170,6 +170,17 @@ ResolvedObject resolveObject(const DrawState& bindings,const MaterialState& prop
     return out;
 }
 
+// Only the ordered FIFO boundary may merge a single with inherited state.
+// A single cannot contain an upload or publish compatibility state.
+template<class Resources>
+ResolvedObject resolveSingle(const DrawState& bindings,const MaterialState& properties,
+                             const GroupPacket& group,const Resources& resources) {
+    if (group.publishState || group.objects.size()!=1 || !group.uploads.empty() ||
+        group.objects.front().endUpload || !group.objects.front().range.triangles)
+        throw std::logic_error("Invalid single object packet");
+    return resolveObject(bindings,properties,group,group.objects.front(),resources);
+}
+
 // Both mesh submissions and material objects reach the same scene endpoint.
 // Frame storage owns the payloads until the Present fence.
 struct MeshPacket {
@@ -178,6 +189,7 @@ struct MeshPacket {
     const RasterPass& pass;
 };
 struct MaterialChecks {
+    unsigned singles=0,singleFallbacks=0;
     unsigned shadow=0,modulate=0,reverse=0,forward=0;
     unsigned drivers=0,masks=0,poses=0,bones=0;
 };
@@ -186,8 +198,14 @@ struct ObjectPacket {
     const MaterialDefaults* defaults;
     MaterialChecks* checks;
 };
-using ScenePacket=std::variant<MeshPacket,ObjectPacket>;
+struct SinglePacket {
+    const GroupPacket& group; // Graph ordering and compatibility diagnostics only.
+    const ResolvedObject& object;
+    MaterialChecks* checks;
+};
+using ScenePacket=std::variant<MeshPacket,ObjectPacket,SinglePacket>;
 }
 
+fo2render::ResolvedObject backendResolveSingle(fo2render::CommandContext*,const fo2render::GroupPacket&);
 fo2render::MaterialDefaults backendMaterialDefaults(fo2render::CommandContext*);
 bool fo2DrawScene(fo2render::CommandContext*,const fo2render::ScenePacket&);

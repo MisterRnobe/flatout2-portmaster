@@ -478,6 +478,10 @@ struct BlockUpload {
 // Resolve inherited bindings once after the FIFO prefix, before any packet
 // upload or draw. All segments borrow this same immutable snapshot.
 bool executeObjects(fo2render::CommandContext* context,const fo2render::GroupPacket& group) {
+    if (!group.publishState) {
+        const auto object=backendResolveSingle(context,group);
+        return fo2DrawScene(context,fo2render::SinglePacket{group,object,auditPasses ? &materialChecks : nullptr});
+    }
     if (!group.capturesDefaults()) return fo2DrawScene(context,fo2render::ObjectPacket{group,nullptr,nullptr});
     const auto defaults=backendMaterialDefaults(context);
     return fo2DrawScene(context,fo2render::ObjectPacket{group,&defaults,auditPasses ? &materialChecks : nullptr});
@@ -497,6 +501,8 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
             std::fprintf(stderr,"[FO2 DRIVER CHECK] frame=%llu drivers=%u masks=%u poses=%u bones=%u\n",
                          (unsigned long long)presentsDone.load()+1,materialChecks.drivers,materialChecks.masks,
                          materialChecks.poses,materialChecks.bones);
+            std::fprintf(stderr,"[FO2 SINGLE CHECK] frame=%llu checked=%u fallback=%u\n",
+                         (unsigned long long)presentsDone.load()+1,materialChecks.singles,materialChecks.singleFallbacks);
             materialChecks={};
             meshChecks=0;
         }

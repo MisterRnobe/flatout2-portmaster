@@ -393,7 +393,7 @@ static void checkIndependentObjects() {
     sh.ssValid[0][D3DSAMP_MINFILTER]=true;
     sh.ss[0][D3DSAMP_MINFILTER]=D3DTEXF_LINEAR;
     auto* one=singles.capture(sh,batch,&local);
-    auto single=resolveObject(pass,defaults,*one,one->objects.front(),Resources{});
+    auto single=resolveSingle(pass,defaults,*one,Resources{});
     assert(!single.bindings.pipeline.samplers[0].minLinear && !single.bindings.sampled[0].image);
     assert(pass.pipeline.samplers[0].minLinear && pass.sampled[0].image);
     assert(a.bindings.pipeline.raster.depthWrite && !b.bindings.pipeline.raster.depthWrite);
@@ -497,10 +497,47 @@ static void checkSingleSnapshots() {
     for (auto& slice:first->slices) slice.apply(values);
     assert(values.clip()[0]==42 && values.clip()[4]==13 && values.clip()[9]==7);
     assert(values.visibility[2]==3);
+    // Inherit once at FIFO entry. Changing the live adapter or retiring
+    // producer storage must not affect the native draw, even for sparse rows.
+    DrawState live{};
+    live.sampled[0].image=live.sampled[1].image=std::make_shared<Image>();
+    live.vertexProgram={17,8};
+    live.viewport.width=800;
+    MaterialState inherited{};
+    inherited.projectionMatrix[4]=13;
+    const auto frozen=resolveSingle(live,inherited,*first,TestResources{});
+    const auto reference=resolveObject(live,inherited,*first,item,TestResources{});
+    assert(!materialDifference(frozen,reference.bindings,reference.properties));
+    assert(live.sampled[0].image && !frozen.bindings.sampled[0].image);
+    assert(frozen.bindings.sampled[1].image==live.sampled[1].image);
+    live={};
+    inherited={};
+    assert(materialDifference(frozen,live,inherited));
+    auto invalid=[&](GroupPacket packet) {
+        try {
+            resolveSingle(live,inherited,packet,TestResources{});
+            assert(false);
+        } catch (const std::logic_error&) {}
+    };
+    auto bad=*first;
+    bad.publishState=true;
+    invalid(bad);
+    bad=*first;
+    bad.uploads.push_back({});
+    invalid(bad);
+    bad=*first;
+    bad.objects.push_back(item);
+    invalid(bad);
+    bad.objects.clear();
+    invalid(bad);
     pages.reset();
     assert(vertex.expired());
     const auto* reused=pages.capture(sh,batch);
     assert(reused==first && !reused->publishState && reused->slices.empty());
+    assert(frozen.bindings.vertices[0].data && frozen.bindings.indexBuffer);
+    assert(frozen.bindings.vertexProgram.hash==17 && frozen.bindings.viewport.width==800);
+    assert(frozen.properties.clip()[0]==42 && frozen.properties.clip()[4]==13);
+    assert(frozen.properties.clip()[9]==7 && frozen.properties.visibility[2]==3);
 }
 
 int main() {

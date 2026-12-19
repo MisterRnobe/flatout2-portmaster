@@ -558,6 +558,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         from scene_producer_audit import pass_inputs
         passes = pass_inputs(text)
         checks['mesh pass'] = bool(passes.get('checked'))
+        checks['single objects'] = bool(passes.get('singleChecks') and passes['single']['draws'])
+        # RT explicitly excludes lighting, overlays and vehicle passes in MaterialSelector.
+        if not audit_rt:
+            checks['native singles'] = passes.get('raceSingleFallbacks') == 0
         checks['driver defaults'] = 'poses' in passes and (name != 'rocket' or passes['poses'] > 0)
         checks['two-pass defaults'] = bool(passes.get('pairs'))
         checks['projection pass'] = bool(passes.get('shadow') and passes.get('modulate'))
