@@ -1339,8 +1339,7 @@ inline bool redundantBinding(const fo2render::StateUpdate& u) {
     }
 }
 
-inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
-                          fo2render::CommandContext* device,bool queued) {
+inline bool resolveBinding(fo2render::StateUpdate& u,uint32_t handle) {
     using F=fo2render::StateField;
     if (handle) {
         auto* object=cachedObject(handle);
@@ -1353,6 +1352,13 @@ inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
             u.resource=object->pipeline;
         }
     }
+    return true;
+}
+
+inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
+                          fo2render::CommandContext* device,bool queued) {
+    using F=fo2render::StateField;
+    if (!resolveBinding(u,handle)) return false;
     if (queued && !recordingBlock && materialScope.accepts(u)) {
         materialScope.write(u,backendRetain(static_cast<BackendTexture*>(u.resource)));
         return true;
@@ -1369,13 +1375,18 @@ inline bool submitBinding(fo2render::StateUpdate u,uint32_t handle,
     return publishState(u,device);
 }
 
+inline Object* geometryBinding(bool index,uint32_t handle) {
+    auto* entry=cachedObject(handle);
+    return entry && entry->geometry && entry->kind==(index ? Kind::IndexBuffer : Kind::VertexBuffer)
+        ? entry : nullptr;
+}
+
 inline bool submitGeometry(bool index,uint32_t slot,uint32_t handle,uint32_t offset,uint32_t stride,
                            fo2render::CommandContext* device,bool direct) {
     auto& bindings=shadow->buffers;
     if (slot>=bindings.streams.size()) return false;
-    auto* entry=cachedObject(handle);
-    if (handle && (!entry || !entry->geometry ||
-        entry->kind!=(index ? Kind::IndexBuffer : Kind::VertexBuffer))) return false;
+    auto* entry=geometryBinding(index,handle);
+    if (handle && !entry) return false;
     auto storage=entry ? std::static_pointer_cast<BackendGeometry>(entry->owner) : nullptr;
     if (!recordingBlock && (index ? bindings.redundantIndices(storage)
                                  : bindings.redundantStream(slot,storage,offset,stride))) {

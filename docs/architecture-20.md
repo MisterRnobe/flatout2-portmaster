@@ -479,3 +479,49 @@ including Rocket reset with both FIFO sizes. The full-image Metal check,
 both memory modes, 43 unit tests, ASan/UBSan FIFO fixture and renderer
 dependency check passed. No device or performance tests. R3 and R4
 still need dedicated guest-side coverage.
+
+## 20.4.4 — packed group preflight and viewport checks
+
+PackedGroup validates the batch bounds, active device, declaration, sampled
+textures, vertex and index handles and upload ranges before setting
+startedGroup. The bridge shares resource resolution, writable range checks
+and draw eligibility with submission. Static bindings only need a matching
+resource kind. Streaming buffers must cover the ring and allow writes.
+
+Use the current clip W until a dirty transform or a world change would
+replace it. Preview those changes in first traversal order, including the
+reverse start of buckets 6 and 19. This repeats transform work on the CPU.
+The queue still checks the actual constants. A late exception stops the
+group without replay. There is no rollback of commands already published.
+
+The Metal check feeds a vertex buffer as an index buffer, declaration
+and sampled texture, checks an ignored slot and an overrun, and compares
+orthographic refusal with queue submission. The FIFO head stays fixed.
+The traversal fixture also throws on draw two of the reverse pass and
+checks that the first draw stays unique and the forward pass never starts.
+
+For the negative Derby run, use the first-view rejection check above with
+the following settings in place of the driver switch and check the first
+group failure for slot 4, route packed and `started=0 reason=geometry`.
+
+```python
+races.CASES['derby'][1].update(
+    FO2_SCENE_LIT_MATERIALS='0', FO2_SCENE_DIRECT_GLASS='0', FO2_SCENE_HUD='0',
+    FO2_SCENE_CAR_SHADOWS='0', FO2_SCENE_SPRITES='0')
+```
+
+With only the first three switches disabled, the strict audit reported
+draw failures outside the packed path and no group refusal. Disabling all
+five reached the intended refusal on view 1.
+
+The viewport fixture drives both deferred calls and direct hooks with
+normal deferred dispatch during recording. It drains the FIFO explicitly
+and checks producer reads against the live adapter for recorded, pixel,
+vertex and full blocks. Target 0 resets the live viewport during recording.
+Capture, apply and release all agreed. No viewport behavior change needed.
+
+On macOS, Rocket, Stunt, Derby and Impact passed 34 audit windows with
+1,024 FIFO entries. Stunt with SSR passed eight more windows and 1,396
+frame plans. Both developer RT scenarios passed. The Metal check,
+both surface lock modes, 43 unit tests, ASan/UBSan material FIFO fixture
+and renderer dependency check passed. No device or timing runs.

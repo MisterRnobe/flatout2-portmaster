@@ -5,19 +5,28 @@
 #include <stdexcept>
 
 namespace fo2guest {
-// One traversal for packed materials and reference callbacks. Never replay
-// a partially submitted pass.
-template<bool TwoPass,class Read,class Write,class Sink>
-bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Sink& sink,uint32_t* cursor=nullptr) {
+template<class Read>
+bool groupStart(const fo2scene::Frame& frame,uint32_t queues,bool twoPass,Read read,
+                const uint32_t* cursor,uint32_t& world) {
     if (frame.batches.empty() || (!cursor && (!queues || queues>UINT32_MAX-0x14f))) return false;
     const auto batch=frame.batches.back();
-    if ((TwoPass ? (batch.bucket!=6 && batch.bucket!=19) :
+    if ((twoPass ? (batch.bucket!=6 && batch.bucket!=19) :
          (batch.bucket!=1 && batch.bucket!=2 && batch.bucket!=4 && batch.bucket!=5 &&
           batch.bucket!=7 && batch.bucket!=8 && batch.bucket!=17)) ||
         !batch.count || batch.first>frame.instances.size() ||
         batch.count>frame.instances.size()-batch.first) return false;
-    uint32_t world=cursor ? *cursor : 0;
+    world=cursor ? *cursor : 0;
     if (!cursor && batch.bucket!=17 && !read(queues+0x14c,&world,4)) return false;
+    return true;
+}
+
+// One traversal for packed materials and reference callbacks. Never replay
+// a partially submitted pass.
+template<bool TwoPass,class Read,class Write,class Sink>
+bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Write write,Sink& sink,uint32_t* cursor=nullptr) {
+    uint32_t world;
+    if (!groupStart(frame,queues,TwoPass,read,cursor,world)) return false;
+    const auto batch=frame.batches.back();
     auto publish=[&] {
         if (cursor) *cursor=world;
         else write(queues+0x14c,world);

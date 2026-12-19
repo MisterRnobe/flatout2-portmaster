@@ -25,6 +25,22 @@ bool runMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,Wri
 }
 }
 int main() {
+    const float ortho[]={0,0,0,1},perspective[]={0,0,-1,0};
+    const fo2scene::MaterialRoutes lit{false,true,false,false};
+    const fo2scene::MaterialRoutes disabled{};
+    const fo2scene::MaterialRoutes overlay{false,false,false,false,true};
+    const fo2scene::MaterialRoutes shadow{false,false,false,true};
+    fo2scene::MaterialBatch range{0,0,0,1};
+    assert(!fo2guest::acceptsRange(range,32,perspective,disabled));
+    assert(!fo2guest::acceptsRange(range,32,ortho,lit));
+    assert(fo2guest::acceptsRange(range,32,perspective,lit));
+    assert(fo2guest::acceptsRange(range,32,nullptr,lit));
+    assert(fo2guest::acceptsRange(range,28,ortho,overlay));
+    assert(fo2guest::acceptsRange(range,36,ortho,shadow));
+    assert(fo2guest::acceptsRange(range,12,ortho,shadow));
+    range.program=fo2scene::GroupProgram::Water;
+    assert(fo2guest::acceptsRange(range,16,perspective,disabled));
+    assert(!fo2guest::acceptsRange(range,32,perspective,lit));
     uint32_t mesh[13]={0,77,0,0,24,4,2u<<16|6,8u<<16|6,7u<<16|3,2000,3000,0,0};
     uint32_t stream[10]={};
     stream[7]=24;
@@ -202,6 +218,23 @@ int main() {
         }
         void end() { ++ends; }
     };
+    {
+        struct FailSecond : Traversals {
+            void draw(unsigned index,const fo2scene::Instance& item) {
+                if (draws==1) throw std::runtime_error("draw refused");
+                Traversals::draw(index,item);
+            }
+        } sink;
+        auto saved=memory;
+        try {
+            fo2guest::visitMaterialGroup<true>(frame,0x1000,read,
+                [&](unsigned a,unsigned value){memory[a]=value;},sink);
+            assert(false);
+        } catch (const std::runtime_error&) {
+            assert(sink.draws==1 && !sink.ends && sink.order==Order::Reverse);
+        }
+        memory=saved;
+    }
     for (unsigned missing:{0x2014,0x2018,0x2068}) {
         auto saved=memory;
         memory.erase(missing);

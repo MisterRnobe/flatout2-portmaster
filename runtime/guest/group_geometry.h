@@ -1,7 +1,28 @@
 #pragma once
 #include "../scene/material_batch.h"
 
+#include <cmath>
+
+bool fo2GroupBindings(uint32_t device,uint32_t declaration,uint32_t mask,const uint32_t* textures,
+                      const float*& clipW);
+bool fo2GroupBuffer(uint32_t handle,bool index,uint32_t offset,uint32_t bytes);
+
 namespace fo2guest {
+// The producer checks the pending transform during preparation and the actual
+// register at submission. Missing constants leave the decision to the consumer.
+inline bool acceptsRange(const fo2scene::MaterialBatch& batch,unsigned stride,const float* w,
+                         const fo2scene::MaterialRoutes& routes=fo2scene::materialRoutes()) {
+    if (batch.program==fo2scene::GroupProgram::Water ? stride!=16 : !routes.accepts(stride)) return false;
+    if (w && stride!=12 && !(stride==36 && routes.shadows) &&
+        !(routes.overlays && (stride==24 || stride==28)) &&
+        std::fabs(w[0])+std::fabs(w[1])+std::fabs(w[2])<1e-6f) return false;
+    if (stride==24 && !batch.indexed && batch.strip) {
+        auto sparks=std::getenv("FO2_SPARKS");
+        if (sparks && *sparks=='0') return false;
+    }
+    return true;
+}
+
 // The renderer shares two upload rings with other producers. A stride
 // change rounds the vertex cursor up before testing the remaining space.
 struct GroupRing {

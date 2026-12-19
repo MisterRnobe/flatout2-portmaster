@@ -45,6 +45,7 @@ struct PackedGroup : PackedBinding {
         return ring && ring<=UINT32_MAX-(size-1) && memory->writable(ring,size) &&
                read32(ring)==(index ? 0x67dad8u : 0x67dae8u) &&
                read32(ring+(index ? 28 : 36)) && bytes<=read32(ring+size-12) &&
+               read32(ring+8)<=read32(ring+size-12) &&
                !read32(ring+size-16) && (read32(ring+size-24)&0x200);
     }
     void upload(uint32_t ring,bool index,const void* data,uint32_t bytes,uint32_t stride,
@@ -128,18 +129,56 @@ struct PackedGroup : PackedBinding {
         }
         return nullptr;
     }
-    const char* prepare(const fo2scene::Frame& frame) {
+    const char* prepare(const fo2scene::Frame& frame,uint32_t q,bool twoPass,const uint32_t* cursor) {
+        uint32_t world;
+        if (!parallelGuest || !fo2scene::live() || offcameraFrame.busy ||
+            !fo2guest::groupStart(frame,q,twoPass,readSceneGuest,cursor,world)) return "group";
+
         const auto batch=frame.batches.back();
         const auto m=batch.material;
         if (auto reason=prepareMaterial(m,batch.bucket==17,batch.count)) return reason;
+        const auto& material=gameMaterials.at(proxy);
+        const float* clipW=nullptr;
+        if (!fo2GroupBindings(device,read32(wrapper+0x84),material.textures,textures,clipW))
+            return "bindings";
+        // Preview the first traversal in submission order. The return pass
+        // starts at the same end key and reuses the same object transforms.
+        bool identity=read32(0x69be14)!=0;
+        bool dirty=setup==0x5b1040 || read32(0x8e5df4);
+        uint32_t matrix=0x8e5e80;
+        fo2guest::EffectRegisters bank;
         geometry.resize(batch.count);
-        for (unsigned i=0;i<batch.count;++i) {
+        for (unsigned n=0;n<batch.count;++n) {
+            const unsigned i=twoPass ? batch.count-1-n : n;
             auto& g=geometry[i];
             if (!g.prepare(frame.instances[batch.first+i].object,readSceneGuest)) return "geometry";
             if (batch.bucket==17 && (read32(g.object)!=m || !memory->writable(g.object+4,4) ||
                 !palettes[i].prepare(frame.instances[batch.first+i].transformKey,readSceneGuest))) return "pose";
             if (auto reason=prepareBuffers(g)) return reason;
             if (setup==0x5b1040 && g.tint && !memory->readable(g.tint,16)) return "tint";
+            if (!fo2GroupBuffer(g.stream ? g.stream : read32(vertexRing+36),false,g.updateOffset,
+                                g.stream ? g.vertexBytes : read32(vertexRing+52))) return "vertex binding";
+            if (g.range.indexed && !fo2GroupBuffer(g.indices ? g.indices : read32(indexRing+28),true,0,
+                                                  g.indices ? 0 : read32(indexRing+44))) return "index binding";
+            const auto key=frame.instances[batch.first+i].transformKey;
+            if (batch.bucket!=17 && world!=key) {
+                world=key;
+                if (key || !identity) {
+                    identity=!key;
+                    matrix=key ? key : 0x8e5e40;
+                    dirty=true;
+                }
+            }
+            if (dirty) {
+                if (!bank.prepareTransforms([&](uint32_t address,void* out,size_t size) {
+                    return readSceneGuest(address==0x8e5e80 ? matrix : address,out,size);
+                })) return "transform";
+                clipW=bank.data.data()+12;
+                dirty=false;
+            }
+            auto range=g.range;
+            range.program=material.program;
+            if (!fo2guest::acceptsRange(range,g.stride,clipW)) return "range";
         }
         return nullptr;
     }
@@ -260,7 +299,7 @@ static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPa
     failure="disabled";
     if (!directStateEnabled() || effectEvalMode()!=1 || !nfsD3dShortcutsEnabled()) return false;
     static thread_local PackedGroup group;
-    const auto reason=group.prepare(frame);
+    const auto reason=group.prepare(frame,q,twoPass,cursor);
     failure=reason ? reason : "group";
     auto* audit=fo2guest::sceneAudit();
     if (reason) {

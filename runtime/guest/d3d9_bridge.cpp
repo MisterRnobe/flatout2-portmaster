@@ -13,6 +13,7 @@
 #include "../scene/model_upload.h"
 #include "../scene/submission.h"
 #include "../scene/material_batch.h"
+#include "group_geometry.h"
 #include "../scene/post_gate.h"
 #include "../render/reflection_mode.h"
 #include "../scene/coverage.h"
@@ -584,17 +585,26 @@ void d3d9QueueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
 }
 #endif
 #ifdef FO2_METAL
+static bool writableGeometry(uint32_t handle,const Object& obj,uint32_t offset,uint32_t bytes) {
+    if (obj.staging.guest || offset>obj.geometry->size || bytes>obj.geometry->size-offset) return false;
+    const auto it=rt::bufferShadows.find(handle);
+    return it==rt::bufferShadows.end() || (!it->second.locked && !it->second.temp);
+}
+
+bool fo2GroupBuffer(uint32_t handle,bool index,uint32_t offset,uint32_t bytes) {
+    auto* obj=rt::geometryBinding(index,handle);
+    return obj && (!bytes || writableGeometry(handle,*obj,offset,bytes));
+}
+
 // A complete producer write needs no mapped guest pointer. Keep any existing
 // mapping coherent for later reads, and let the FIFO own the submitted bytes.
 bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,uint32_t bytes,bool discard) {
     if (!rt::enabled || rt::recordingBlock || !source || !bytes) return false;
     auto* obj=rt::cachedObject(handle);
-    if (!obj || !obj->geometry || obj->staging.guest ||
+    if (!obj || !obj->geometry || !writableGeometry(handle,*obj,offset,bytes) ||
         (obj->kind!=Kind::VertexBuffer && obj->kind!=Kind::IndexBuffer)) return false;
     auto* storage=obj->geometry;
-    if (offset>storage->size || bytes>storage->size-offset) return false;
     auto& mirror=rt::bufferShadows[handle];
-    if (mirror.locked || mirror.temp) return false;
     mirror.size=storage->size;
     mirror.touched=true;
     if (mirror.guest) {
@@ -706,6 +716,10 @@ void fo2CheckMetalDXTUploadCPU(fo2render::PixelTarget target){
     rt::exec(upload);
     if(!lifetime.expired())throw std::runtime_error("DXT shadow retained after upload");
 }
+uint32_t fo2QueueBufferBinding(uint32_t,bool,uint32_t,uint32_t);
+uint32_t fo2QueueMaterialBatch(uint32_t,const fo2scene::MaterialBatch&,const fo2guest::DriverPalette*);
+bool fo2QueueState(uint32_t,const uint32_t*);
+bool fo2QueueBlock(uint32_t,const uint32_t*);
 // Drive the producer and consumer separately to guarantee that the guest
 // retires its blocks before any of the recorded commands are consumed.
 void fo2CheckMetalBridgeState(DeviceHandle* device){
@@ -834,6 +848,32 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         std::puts("[Metal check] Material payload lifetime, prefix order and recording barrier passed");
     }
     auto vb=createGeometryHandle(false,64,D3DUSAGE_DYNAMIC,0);
+    {
+        const auto before=rt::head.load();
+        const uint32_t textures[]={vb,0,0,0};
+        const float* w=nullptr;
+        auto& shadow=*rt::shadow;
+        const auto stride=shadow.buffers.streams[0].stride;
+        const auto valid=shadow.vscValid[3];
+        float saved[4];
+        std::memcpy(saved,shadow.vsc[3],sizeof saved);
+        shadow.buffers.streams[0].stride=32;
+        shadow.vscValid[3]=true;
+        std::memset(shadow.vsc[3],0,sizeof saved);
+        rt::enabled=true;
+        const fo2scene::MaterialBatch batch{0,0,0,1};
+        const bool ok=fo2GroupBindings(handle,0,2,textures,w) && w &&
+            !fo2GroupBindings(handle,vb,0,textures,w) && !fo2GroupBindings(handle,0,1,textures,w) &&
+            fo2GroupBuffer(vb,false,60,4) && !fo2GroupBuffer(vb,false,61,4) &&
+            !fo2GroupBuffer(vb,true,0,0) && !fo2QueueBufferBinding(handle,true,vb,0) &&
+            !fo2guest::acceptsRange(batch,32,w) && !fo2QueueMaterialBatch(handle,batch,nullptr);
+        rt::enabled=false;
+        shadow.buffers.streams[0].stride=stride;
+        shadow.vscValid[3]=valid;
+        std::memcpy(shadow.vsc[3],saved,sizeof saved);
+        if (!ok || before!=rt::head.load()) throw std::runtime_error("Group preflight disagrees with queue");
+        std::puts("[Metal check] Group bindings, upload bounds and orthographic refusal passed");
+    }
     {
         auto& object=objects.at(vb);
         uint32_t args[]={vb,4,4,out,D3DLOCK_DISCARD};
@@ -1185,6 +1225,65 @@ void fo2CheckMetalBridgeState(DeviceHandle* device){
         auto* depthStorage=objects.at(depthHandle).surface;
         std::weak_ptr<fo2render::Image> colorView=colorStorage->view,depthView=depthStorage->view;
         cube->release();
+        // Drain explicitly so a synchronous read cannot hide stale producer state.
+        const auto input=allocateGuest(sizeof(D3DVIEWPORT9));
+        const auto output=allocateGuest(sizeof(D3DVIEWPORT9));
+        const D3DVIEWPORT9 a{1,2,4,3,.1f,.8f},b{2,1,3,5,.2f,.9f},full{0,0,8,8,0,1};
+        auto verify=[&](const D3DVIEWPORT9& expected) {
+            consume();
+            D3DVIEWPORT9 live{};
+            if (!rt::viewportKnown || call(2,48,handle,output) ||
+                !backendReadState(rt::commandContext,{fo2render::StateField::Viewport},&live) ||
+                std::memcmp(&live,&expected,sizeof live) || std::memcmp(pointer(output),&live,sizeof live))
+                throw std::runtime_error("Viewport mirror differs from active state");
+        };
+        for (bool direct:{false,true}) {
+            auto send=[&](uint32_t method,uint32_t self,uint32_t x=0,uint32_t y=0) {
+                uint32_t args[]={self,x,y};
+                if (direct) {
+                    rt::enabled=true;
+                    const bool queued=(method==37 || method==47) ? fo2QueueState(method,args)
+                                                                : fo2QueueBlock(method,args);
+                    rt::enabled=false;
+                    if (queued) return;
+                    if (!rt::recordingBlock || (method!=37 && method!=47))
+                        throw std::runtime_error("Unexpected direct viewport dispatch refusal");
+                }
+                if (call(method<=5 ? 11 : 2,method,self,x,y))
+                    throw std::runtime_error("Deferred viewport dispatch failed");
+            };
+            auto set=[&](const D3DVIEWPORT9& v) {
+                std::memcpy(pointer(input),&v,sizeof v);
+                send(47,handle,input);
+                std::memset(pointer(input),0,sizeof v);
+            };
+            for (unsigned scope:{0u,D3DSBT_PIXELSTATE,D3DSBT_VERTEXSTATE,D3DSBT_ALL}) {
+                set(a);
+                verify(a);
+                if (!scope) {
+                    send(60,handle);
+                    set(b);
+                    verify(a);
+                    send(37,handle,0,colorHandle);
+                    verify(full);
+                    send(61,handle,out);
+                } else send(59,handle,scope,out);
+                const auto block=guest[out/4];
+                send(37,handle,0,colorHandle);
+                verify(full);
+                send(5,block);
+                verify(!scope ? b : scope==D3DSBT_PIXELSTATE ? full : a);
+                set(b);
+                send(4,block);
+                set(a);
+                verify(a);
+                send(5,block);
+                call(11,2,block);
+                verify(scope==D3DSBT_PIXELSTATE ? a : b);
+                if (rt::blockViewports.count(block)) throw std::runtime_error("Viewport block survived retirement");
+            }
+        }
+        std::puts("[Metal check] Direct and deferred viewport recording, target reset, capture and apply passed");
         call(2,37,handle,0,colorHandle);
         call(2,39,handle,depthHandle);
         if (!rt::viewportKnown || rt::viewportShadow.Width!=8 || rt::viewportShadow.Height!=8 ||
@@ -1598,6 +1697,20 @@ static bool sceneDeviceCurrent(uint32_t handle,bool allowRecording=false) {
     if (rt::deviceHandleEpoch==handlesRetiredEpoch.load(std::memory_order_acquire)) return true;
     auto device=rt::cachedObject(handle);
     return device && device->kind==Kind::Device && device->native==rt::deviceNative && device->serial==rt::deviceSerial;
+}
+
+bool fo2GroupBindings(uint32_t device,uint32_t declaration,uint32_t mask,const uint32_t* textures,
+                      const float*& clipW) {
+    if (!rt::deviceDescriptor || !sceneDeviceCurrent(device)) return false;
+    using F=fo2render::StateField;
+    fo2render::StateUpdate decl{F::Declaration};
+    if (!rt::resolveBinding(decl,declaration)) return false;
+    for (unsigned i=0;i<4;++i) {
+        fo2render::StateUpdate texture{F::Texture,i};
+        if ((mask&(1u<<i)) && !rt::resolveBinding(texture,textures[i])) return false;
+    }
+    clipW=rt::shadow->vscValid[3] ? rt::shadow->vsc[3] : nullptr;
+    return true;
 }
 
 extern "C" int fo2_bind_mip_target(uint32_t device,uint32_t texture,uint32_t cube,uint32_t face) {
@@ -2295,21 +2408,7 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
                                const fo2guest::DriverPalette* palette) {
     if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
     const auto stride=rt::shadow->buffers.streams[0].stride;
-    if (batch.program==fo2scene::GroupProgram::Water) {
-        if (stride!=16) return 0;
-    } else if (!fo2scene::materialRoutes().accepts(stride)) return 0;
-    // Silhouettes and overlays may be orthographic. The render thread
-    // verifies program IDs, declaration and bound targets in queue order.
-    if (stride!=12 && !(stride==36 && fo2scene::materialRoutes().shadows) &&
-        !(fo2scene::materialRoutes().overlays && (stride==24 || stride==28)) &&
-        rt::shadow->vscValid[3]) {
-        auto w=rt::shadow->vsc[3];
-        if (std::fabs(w[0])+std::fabs(w[1])+std::fabs(w[2])<1e-6f) return 0;
-    }
-    if (stride==24 && !batch.indexed && batch.strip) {
-        auto sparks=std::getenv("FO2_SPARKS");
-        if (sparks && *sparks=='0') return 0;
-    }
+    if (!fo2guest::acceptsRange(batch,stride,rt::shadow->vscValid[3] ? rt::shadow->vsc[3] : nullptr)) return 0;
     if (rt::materialScope.active()) ++rt::passStats.localDraws;
     if (rt::appendGroup(rt::commandContext,rt::MaterialDraw{batch,palette})) {
         ++rt::groupStats.draws;
