@@ -133,7 +133,7 @@ def summarize(text, resolve=None):
             programs[program] += count
             scopes[scope] += count
             by_scope.setdefault(scope, Counter())[program] += count
-    projectors = impact_projectors(text, frames) if '[FO2 PROJECTOR]' in text else None
+    projectors = paired_projectors(text, frames) if '[FO2 PROJECTOR]' in text else None
     return dict(projectors=projectors, dependencies=dict(dependencies) if measured else None, projections=projections, group_routes=routes, callers=dict(callers.most_common()), frames=frames, entries=sum(loops.values()), outcomes=outcomes, loops=by_loop,
                 guest=dict(guest.most_common()), ranges=sum(ranges.values()),
                 declined=sum(n for (_, _, accepted), n in ranges.items() if not accepted),
@@ -210,17 +210,18 @@ def check_standalone(report, case, *, pause=False):
             and overlays.get(10, 0) > 0)
 
 
+PROJECTOR_CASES = ('impact', 'derby')
 PROJECTOR = re.compile(
     r'\[FO2 PROJECTOR\] view=(\d+) node=([0-9a-f]{8}) queries=(-?\d+),(-?\d+) '
     r'filtered=(-?\d+) vertices=(\d+),(\d+) blend=(\d+),(\d+) paused=[01]')
 PROJECTOR_DRAWS = re.compile(r'\[FO2 PROJECTOR DRAWS\] view=(\d+) shadow=(\d+) modulate=(\d+)')
 
 
-def impact_projectors(text, frames):
+def paired_projectors(text, frames):
     """Match the eight paired projectors to accepted draws in each complete view."""
     fleet = set()
-    # Impact parks the AI. Only one projector has been observed to lose
-    # contact, and its two surface queries can go empty independently.
+    # Both Derby Bowl grids park the AI. Allow empty surface queries for
+    # at most one projector across the run, independently for each part.
     intermittent = set()
     seen = set()
     view = 1
@@ -277,7 +278,7 @@ def check_projections(report, case):
     # their actual inputs, retaining the baseline for each traversal.
     expected = report['projections']
     baseline = report['frames'] * (1 if case == 'stunt' else 8)
-    covered = (report.get('projectors') == expected if case == 'impact'
+    covered = (report.get('projectors') == expected if case in PROJECTOR_CASES
                else min(expected[1], expected[2]) >= baseline)
     return (covered and
             sum(expected.values()) == report['group_routes']['4/native'] and

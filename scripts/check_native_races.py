@@ -326,6 +326,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
              texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False, recovery=False, capture_layers=False, transition=None):
+    from scene_loop_audit import PROJECTOR_CASES
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
     session.mkdir()
@@ -420,7 +421,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             env.pop('FO2_VERIFY_MATERIALS', None)
         if audit_loops or audit_rt or (name == 'garage' and audit_graphics == 'player'):
             env['FO2_AUDIT_LOOPS'] = '1'
-        if audit_loops and name == 'impact':
+        if audit_loops and name in PROJECTOR_CASES:
             env['FO2_AUDIT_PROJECTORS'] = '1'
         if audit_graphics:
             env['FO2_D3D9_INVENTORY'] = '1'
@@ -730,8 +731,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             checks['packed two-pass groups'] = (routes['6/native'] + routes['19/native'] ==
                                                  two_pass.get('queued', 0))
             checks['packed projection groups'] = check_projections(loops, name)
-            if name == 'impact':
-                print(f"impact: views={loops['frames']} projector geometry={loops['projectors']} "
+            if name in PROJECTOR_CASES:
+                print(f"{name}: views={loops['frames']} projector geometry={loops['projectors']} "
                       f"inputs={loops['projections']} accepted={loops['programs_by_scope'].get(4)}", flush=True)
             from scene_loop_audit import check_standalone
             checks['standalone scene draws'] = check_standalone(loops, name, pause=pause)

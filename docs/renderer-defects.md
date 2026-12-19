@@ -155,6 +155,26 @@ All 33,516 ShadowProjection and 33,283 Modulate inputs reached submission.
 The 84 and 317 empty results account for the difference from 33,600
 per program. No geometry, physics or rendering behavior was changed.
 
+### 21.8 — Derby projection accounting
+
+Derby and Impact now share the per-camera check from 21.5. Run
+`scripts/check_native_races.py --case derby --audit-loops --audit-graphics player`.
+Archived Derby logs without projector evidence cannot certify the new check.
+
+Four production runs on the original Derby grid covered both FIFO sizes,
+with and without pause. Seventeen additional runs varied yaw, frame cap
+or the order of the eight starting positions on isolated grids. Across
+20,280 complete camera views, 162,240 ShadowProjection and 162,187
+Modulate inputs matched the native routes and accepted submissions.
+
+The 116-degree grid with the spawn list rotated left by two places
+produced seven Modulate draws in views 616–668. The same projector
+returned zero triangles for that part in all 53 views. All eight shadows
+remained present. Starting position varies between runs, and the 21.7
+logs lack query evidence to classify their exact misses. A modified copy
+of the new trace failed on a positive query with zero vertices, a missing
+draw and an extra draw. The five 21.5 Impact traces still pass.
+
 ## R8 — RT water mask in Derby
 
 Observed during [19.1](scene-dependencies.md) with the macOS developer

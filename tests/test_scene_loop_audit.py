@@ -150,30 +150,45 @@ class LoopAuditTest(unittest.TestCase):
         self.assertFalse(check_direct_uploads(trace, dict(storage, surfaces=1)))
         self.assertFalse(check_direct_uploads(trace+trace.replace('upload=mip', 'upload=surface'), storage))
 
-    def test_impact_geometry_and_draws(self):
-        from scene_loop_audit import impact_projectors
-        lines = []
-        for view in (1, 2):
+    def test_derby_and_impact_geometry_and_draws(self):
+        from scene_loop_audit import paired_projectors
+        def camera(view, empty_shadow=None):
+            lines = []
             for node in range(8):
-                data = ('0,2 filtered=-1 vertices=0,6' if view == 2 and not node
+                data = ('0,2 filtered=-1 vertices=0,6' if node == empty_shadow
                         else '1,2 filtered=3 vertices=9,6')
                 lines.append(f'[FO2 PROJECTOR] view={view} node={node+1:08x} queries={data} blend=5,6 paused=0')
-            lines.append(f'[FO2 PROJECTOR DRAWS] view={view} shadow={9-view} modulate=8')
-        log = '\n'.join(lines)
-        counts = impact_projectors(log, 2)
+            shadows = 8 if empty_shadow is None else 7
+            lines.append(f'[FO2 PROJECTOR DRAWS] view={view} shadow={shadows} modulate=8')
+            return '\n'.join(lines) + '\n'
+
+        log = camera(1) + camera(2, empty_shadow=0)
+        counts = paired_projectors(log, 2)
         self.assertEqual(counts, {1: 16, 2: 15})
         report = dict(frames=2, projectors=counts, projections=counts, group_routes={'4/native': 31},
                       programs_by_scope={4: dict(counts)})
-        self.assertTrue(check_projections(report, 'impact'))
-        self.assertFalse(check_projections(report, 'derby'))
-        self.assertFalse(check_projections(dict(report, projectors=None), 'impact'))
-        self.assertFalse(check_projections(dict(report, group_routes={'4/native': 30}), 'impact'))
+        for case in ('impact', 'derby'):
+            with self.subTest(case=case):
+                self.assertTrue(check_projections(report, case))
+                self.assertFalse(check_projections(dict(report, projectors=None), case))
+                self.assertFalse(check_projections(dict(report, group_routes={'4/native': 30}), case))
+                self.assertFalse(check_projections(dict(report, programs_by_scope={4: {1: 15, 2: 16}}), case))
+        self.assertFalse(check_projections(report, 'rocket'))
+        # Derby can have a valid shadow while the Modulate query returns no triangles.
+        modulate = log.replace('0,2 filtered=-1 vertices=0,6', '1,0 filtered=3 vertices=9,0').replace(
+            'shadow=7 modulate=8', 'shadow=8 modulate=7')
+        self.assertEqual(paired_projectors(modulate, 2), {1: 15, 2: 16})
+        self.assertIsNone(paired_projectors(modulate.replace('1,0 filtered', '1,2 filtered'), 2))
+        self.assertIsNone(paired_projectors(modulate.replace('1,0 filtered', '1,-1 filtered'), 2))
+        self.assertIsNone(paired_projectors(modulate.replace('shadow=8 modulate=7', 'shadow=8 modulate=8'), 2))
         for before, after in [('queries=0', 'queries=-1'), ('queries=0', 'queries=1'),
                               ('vertices=9', 'vertices=0'), ('shadow=7', 'shadow=8'),
                               ('node=00000002', 'node=00000001'), ('modulate=8', 'modulate=7')]:
             with self.subTest(before=before):
-                self.assertIsNone(impact_projectors(log.replace(before, after, 1), 2))
-        self.assertIsNone(impact_projectors(log, 3))
+                self.assertIsNone(paired_projectors(log.replace(before, after, 1), 2))
+        # Zero triangles on a second car must fail even with matching draw totals.
+        self.assertIsNone(paired_projectors(log + camera(3, empty_shadow=1), 3))
+        self.assertIsNone(paired_projectors(log, 3))
 
     def test_extra_projection_is_counted(self):
         log = """[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1000
