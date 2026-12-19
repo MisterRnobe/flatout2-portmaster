@@ -69,7 +69,7 @@ int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parame
 #if defined(FO2_METAL) && defined(NFS_R36S)
     auto& a=auxiliaryView;
     auto& v=visibility;
-    if (!SceneQueues::nativeRace() || fo2_rt_scene_enabled || !fo2RaceSceneVisible()) return 0;
+    if (!SceneQueues::nativeRace() || !fo2RaceSceneVisible()) return 0;
     if (partition && world && world<=UINT32_MAX-0x17b && !read32(world+0x13c)) {
         if (a.active) throw GuestStop("Nested auxiliary query");
         ++a.empty;
@@ -381,7 +381,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
 #endif
                 c.lighting.ground=c.track.ground;
 #if defined(FO2_METAL) && defined(NFS_R36S)
-                trackAudit.primary.owned=SceneQueues::nativeRace() && !fo2_rt_scene_enabled &&
+                trackAudit.primary.owned=SceneQueues::nativeRace() &&
                     !fo2scene::unavailable.load() && fo2scene::directBodies() && fo2guest::nativeTrees() && c.track.owner;
 #endif
             }
@@ -393,7 +393,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 return (!flag || std::strcmp(flag,"0")) && (!normals || std::strcmp(normals,"1"));
             }();
             if (!drivers || !c.queues || (!group.entries && g_ecx!=c.queues) || !c.lighting.valid ||
-                !fo2scene::live() || !fo2scene::directBodies() || fo2_rt_scene_enabled ||
+                !fo2scene::live() || !fo2scene::directBodies() ||
                 fo2scene::unavailable.load()) return;
             fo2scene::Packet packet;
             packet.camera=c.frame.camera;
@@ -421,7 +421,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         } else if (va==0x00555A60u || va==0x00555B60u) {
             const uint32_t slot=g_ecx,q=c.queues;
             visit.slot=slot; if (audit) visit.material=arg(4);
-            if (!fo2scene::live() || fo2_rt_scene_enabled || !q || g_eax!=q ||
+            if (!fo2scene::live() || !q || g_eax!=q ||
                 q>UINT32_MAX-0x14f || (va==0x00555A60u ? slot!=10 : slot!=11 && slot!=12)) return;
             visit.reason="tree";
             uint32_t range[3]{},list=0;
@@ -477,10 +477,14 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (!visibility.prepared ||
                     !trackAudit.produce(read,c.context,g_fpu_cw,c.track,nodeMirror,visibility.camera.projection))
                     throw GuestStop("Native primary queue assembly failed");
+                // Collect before the first sort consumes any native records.
+                if (fo2_rt_scene_enabled && offcameraFrame.context==c.context &&
+                    offcameraFrame.camera==c.camera && offcameraFrame.buckets==q)
+                    submitOffcamera(read,&trackAudit.primary.records,&visibility.tree.visible);
             }
             c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
 #if defined(FO2_METAL) && defined(NFS_R36S)
-            if (c.slot<20 && fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load())
+            if (c.slot<20 && fo2scene::live() && !fo2scene::unavailable.load())
                 sceneSubmitted=sorter.submit(va,q,c.slot,startedGroup,
                     trackAudit.primary.owned && nodeMirror.counted && nodeMirror.queues==q ? &trackAudit.primary : nullptr,
                     [](uint32_t pass,fo2guest::SceneGroup batch) {
@@ -526,7 +530,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
 #if defined(FO2_METAL) && defined(NFS_R36S)
             if (!twoPass) sceneGroupProgram=fo2guest::groupProgram(read,c.slot,material);
             const bool snapshot=preview && *preview && c.number==59;
-            bool direct=fo2scene::live() && !fo2_rt_scene_enabled && !fo2scene::unavailable.load();
+            bool direct=fo2scene::live() && !fo2scene::unavailable.load();
             visit.reason="policy";
             const bool projection=c.slot==4 &&
                 (sceneGroupProgram==fo2scene::GroupProgram::ShadowProjection ||

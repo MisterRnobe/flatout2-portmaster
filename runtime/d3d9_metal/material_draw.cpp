@@ -31,7 +31,7 @@ bool debugMaterials(){static const bool enabled=!(std::getenv("FO2_SSR_MATERIALS
 bool spriteSupport() {
   static const bool enabled=[] {
     auto flag=std::getenv("FO2_SCENE_SPRITES");
-    return (!flag || std::strcmp(flag,"0")) && reflectionMode()!=ReflectionMode::RT;
+    return (!flag || std::strcmp(flag,"0"));
   }();
   return enabled && fo2scene::live();
 }
@@ -240,6 +240,8 @@ bool drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,const Dra
   }
   fo2scene::coverage::Timer timer(fo2scene::coverage::window.native);
   d.captureMaterial=!mask && screen==O::None;
+  d.nativeTraceClip=d.captureMaterial && !water && pass!=Pass::ShadowProjection &&
+                    lit!=fo2scene::LitMaterial::Sheared && lit!=fo2scene::LitMaterial::Scaled;
   d.origin=Draw::Origin::Scene;
   d.streamKind=screen!=O::None ? Draw::StreamKind::Overlay :
       sprite!=fo2scene::Sprite::None ? Draw::StreamKind::Sprites : Draw::StreamKind::Other;

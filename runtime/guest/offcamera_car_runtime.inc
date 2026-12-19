@@ -1,7 +1,7 @@
 #include "offcamera_draws.h"
 #include "scene_loop_audit.h"
-// The ordinary queues are read only for duplicate exclusion. The extra
-// meshes use live renderer callbacks with their own material traversal.
+// Visible objects and pending world transforms belong to the primary view.
+// Only the additional ray-only meshes use the live material callbacks.
 extern "C" {
 int fo2_rt_scene_enabled=[]{
 #if defined(FO2_METAL) && !defined(FO2_IOS)
@@ -20,6 +20,9 @@ struct OffcameraFrame {
 static thread_local OffcameraFrame offcameraFrame;
 extern "C" int fo2OffcameraRayOnlyDraw(){return int(offcameraFrame.provenance.kind());}
 extern "C" void fo2_rt_scene_leave(uint32_t){offcameraFrame.provenance.leave();}
+template<class Read>
+static void submitOffcamera(Read read,const fo2guest::SceneRecords* pending=nullptr,
+        const std::vector<fo2scene::ViewTraversal::Pair>* primary=nullptr);
 extern "C" void fo2_rt_scene_enter(uint32_t va){
     auto& f=offcameraFrame;
     if(va==0x004C9DC0u){++f.frame;f.context=f.camera=f.buckets=0;f.submitted=false;f.provenance.reset();return;}
@@ -39,9 +42,18 @@ extern "C" void fo2_rt_scene_enter(uint32_t va){
     }
     if(!f.context||!f.camera)return;
     if(va!=0x00553CA0u||f.submitted||!f.buckets||arg(4)!=f.buckets)return;
+    submitOffcamera(read);
+}
+
+template<class Read>
+static void submitOffcamera(Read read,const fo2guest::SceneRecords* pending,
+        const std::vector<fo2scene::ViewTraversal::Pair>* primary){
+    auto& f=offcameraFrame;
+    if(f.disabled||f.submitted||f.busy)return;
+    if(pending)f.provenance.enter();
     f.submitted=true;f.busy=true;State saved;saved.save();auto started=std::chrono::steady_clock::now();
     try{
-        auto selection=fo2offcamera::select(f.context,f.camera,read,f.buckets);
+        auto selection=fo2offcamera::select(f.context,f.camera,read,f.buckets,nullptr,pending,primary);
         static thread_local fo2offcamera::Draws draws;
         draws.build(selection,f.camera,read);
         for(const auto& node:selection.nodes) f.provenance.add(node.world,node.partState?2:1);
@@ -71,9 +83,9 @@ extern "C" void fo2_rt_scene_enter(uint32_t va){
             static thread_local unsigned early=0;
             if(f.frame%300==0||early++<3){
                 double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
-                std::printf("[FO2 RT POPULATION] frame=%llu cars=%u visited=%u visible=%u ray-only-nodes=%zu native-draws=%u hidden=%u distant=%u unsupported=%u parts=%u loose=%u released=%u covered-parts=%u part-meshes=%u prepare=%.3f ms\n",
+                std::printf("[FO2 RT POPULATION] frame=%llu cars=%u visited=%u visible=%u ray-only-nodes=%zu native-draws=%u hidden=%u distant=%u unsupported=%u parts=%u loose=%u released=%u covered-parts=%u part-meshes=%u prepare=%.3f ms source=%s\n",
                     (unsigned long long)f.frame,selection.cars,selection.visited,selection.visible,selection.nodes.size(),submitted,selection.hidden,selection.distant,selection.unsupported,
-                    selection.parts,selection.looseRoots,selection.releasedRoots,selection.coveredParts,selection.partMeshes,ms);
+                    selection.parts,selection.looseRoots,selection.releasedRoots,selection.coveredParts,selection.partMeshes,ms,pending?"native":"guest");
             }
         }
     }catch(const std::exception& e){f.disabled=true;

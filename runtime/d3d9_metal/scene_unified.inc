@@ -9,7 +9,7 @@ bool unifiedEnabled() const {
         auto flag=std::getenv("FO2_SCENE_UNIFIED");
         return !flag || std::strcmp(flag,"0");
     }();
-    return enabled && reflectionMode()!=ReflectionMode::RT;
+    return enabled;
 }
 bool seedScene(id<MTLTexture> output) {
     if (!seedPipeline) {

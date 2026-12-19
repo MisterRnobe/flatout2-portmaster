@@ -42,6 +42,26 @@ def rt_frames(text):
         r'secondary=[1-9]\d* hit=[1-9]\d* ', text)]
 
 
+def check_rt_raster(text, loops, case):
+    from scene_producer_audit import check_producer, check_visibility, producer_samples
+    from scene_loop_audit import check_standalone
+    samples = producer_samples(text)
+    sorts = re.findall(r'\[FO2 SORT\] mode=(\w+).*? declined=(\d+) direct=(\d+) fallback=(\d+)', text)
+    posts = re.findall(r'\[FO2 POST\] calls=(\d+) bypassed=(\d+) retained=(\d+)', text)
+    sources = re.findall(r'\[FO2 RT POPULATION\] frame=.*? source=(\w+)', text)
+    return {
+        'RT native visibility': check_visibility(text, samples) and check_producer(samples, case),
+        'RT native population source': bool(sources) and set(sources) == {'native'},
+        'RT native sort': bool(sorts) and all(mode == 'native' and bad == fallback == '0' and int(direct)
+                                             for mode, bad, direct, fallback in sorts),
+        'RT native post': bool(posts) and all(total == skipped and retained == '0'
+                                              for total, skipped, retained in posts),
+        'RT native passes': not loops['guest'] and (loops['dependencies'] or {}).get('methods') == 0 and
+                            check_standalone(loops, case),
+        'RT visible paint': bool(re.search(r'\[FO2 RT SCENE\].*?car_pixels=[1-9]', text)),
+    }
+
+
 def check_submissions(text):
     return {
         'strict draws': '[FO2 STRICT DROP]' not in text and not re.search(r'\[FO2 STRICT\].*?dropped=[1-9]', text),
@@ -534,6 +554,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
     if audit_rt and completed:
         from scene_loop_audit import summarize
         loops = summarize(text)
+        checks.update(check_rt_raster(text, loops, name))
         checks['RT population'] = ('[FO2 RT POPULATION] frame=' in text and
                                    'Further collection disabled' not in text)
         rt = loops['dependencies'] or {}

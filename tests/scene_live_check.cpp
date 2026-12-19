@@ -17,7 +17,8 @@ int main() {
     Mesh m{3,1,12,0,0,0,1,2,0,identity};
     assert(bodyModeSupported("standard","off"));
     assert(bodyModeSupported(nullptr,nullptr) && bodyModeSupported("standard",""));
-    assert(bodyModeSupported("ssr",nullptr) && !bodyModeSupported("rt",nullptr));
+    assert(bodyModeSupported("ssr",nullptr) && bodyModeSupported("rt",nullptr));
+    assert(bodyModeSupported("rt","ssr") && !bodyModeSupported("unknown",nullptr));
     assert(bodyModeSupported("ssr","ssr-mask") && !bodyModeSupported("standard","depth"));
     auto body=m;
     body.stride=36; body.uvOffset=28;

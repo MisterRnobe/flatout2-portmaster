@@ -5,6 +5,8 @@ are from macOS at 960×540. A guest function here means recompiled original
 game logic executing on ARM. These counts do not measure API calls, time
 or FPS. The iOS and multi-view paths were not exercised.
 
+For the current RT path see [the 19.4 follow-up](#194-follow-up--shared-raster-producer-for-experimental-rt).
+
 ## Main race path
 
 The producer selects the camera, traverses the scene, builds the 20 queues
@@ -156,7 +158,7 @@ using the current hierarchy, camera, LOD and hidden flags. It groups by
 material with a private transform cursor. Submission still uses the
 renderer material callbacks for live buffers, textures and deformations.
 The per-node 0054CD20 call remains only in the lifted regression fixture.
-The RT branch still uses the original raster producer.
+At this stage the RT branch still used the original raster producer.
 
 A temporary comparison matched 175,747 records against the old append
 path (88,000 in slot 1, 61,318 in slot 2 and 26,429 in slot 7). The
@@ -396,10 +398,48 @@ isolated repeat passed but had no mixed objects. The first SSR run did
 not report scenario readiness. The repeat passed, as did both developer
 RT runs (960 views and four trace samples each).
 
+## 19.4 follow-up — shared raster producer for experimental RT
+
+The macOS developer configuration with FO2_NATIVE_SCENE=1 and
+FO2_REFLECTION_MODE=rt now uses the same primary and auxiliary producers,
+material groups, standalone passes, unified HDR and post gate as the
+player. Earlier statements about RT using guest raster queues describe
+the baseline at the time of those measurements.
+
+[Scene capture](../runtime/guest/scene_capture.inc) invokes the off-camera
+collector after primary assembly and before sorting consumes any bucket.
+It excludes visible nodes and pending transforms from the native view.
+The extra ray-only population still uses material callbacks to capture
+live resources. Those draws never write the raster targets. Non-owned
+views retain the compatibility route.
+
+[LiveTraceScene](../runtime/render/live_trace_scene.h) snapshots current
+packet vertices, indices and UVs, retaining the unjittered nativeVS
+transform. Packed materials provide clip rows directly. Both sources
+share the target, projection and geometry budgets. A native paint hit
+shader uses current damage, normals, lighting and cube maps. Secondary
+shading approximates the visible paint without local probes or cascaded
+shadows. The existing 64-material limit applies across visible and
+ray-only vehicles. Less important surfaces may keep only base color.
+This is experimental coverage. Cutouts, windshields and unlit packets
+are excluded from packet capture. The [R8](renderer-defects.md#r8--rt-water-mask-in-derby)
+water mask still requires a separate visual check.
+
+| Final macOS RT run | Views / lists | Native sorted records | Ray-only draws | Guest loop entries | Declined ranges | Trace samples |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Derby | 600 | 255,321 | 41,387 | 0 | 0 | 3 |
+| Impact | 720 | 199,158 | 98,432 | 0 | 0 | 3 |
+
+The audit checks native visibility, sort, population source, pass
+coverage, post bypass and visible paint pixels as well as actual
+secondary hits. The early geometry-only run with zero secondary hits
+and the intermediate run with zero visible paint pixels both fail the
+new checks. Final trace samples had 3,050–3,620 car pixels each.
+The ordinary production player also passed Rocket, Stunt, Stunt SSR, Derby and Impact.
+
 ### Remaining work in the original stage 19 plan
 
-* Revisit 19.4 (RT raster path)
-  before 19.7 (compatibility cleanup). The historical 19.7 and 19.8
+* 19.7 (compatibility cleanup). The historical 19.7 and 19.8
   overlay commits correspond to 19.6.2 and 19.6.3 above.
 
 ## Other draw ranges before 19.6
@@ -416,8 +456,8 @@ that each range requires a separate renderer rewrite. In particular,
 ## Experimental RT baseline before 19.4
 
 The [production selector](../runtime/render/reflection_mode.h) accepts
-standard and SSR only. The macOS developer player has a distinct rendering
-path. The [collector](../runtime/guest/offcamera_car_runtime.inc) enters
+standard and SSR only. The macOS developer player previously used a distinct
+raster path. The [collector](../runtime/guest/offcamera_car_runtime.inc) enters
 at 00553CA0 and previously called 0054CD20 once per selected extra node. During Derby
 it made 122,880 calls over 960 views (128 per view). The five monitored
 loops recorded 89,912 guest entries. Native tree bridge counts were zero

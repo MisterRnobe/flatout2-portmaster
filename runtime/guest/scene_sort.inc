@@ -12,9 +12,15 @@ static thread_local uint32_t originalScenePass=0;
 struct SceneQueues {
     fo2guest::SceneSort plan;
     uint64_t batches=0,records=0,declined=0,directGroups=0,guestGroups=0;
-    static constexpr bool nativeRace() {
+    static bool nativeRace() {
 #if defined(FO2_NATIVE_ONLY) && defined(FO2_METAL) && defined(NFS_R36S)
         return true;
+#elif defined(FO2_METAL) && defined(NFS_R36S)
+        static const bool rt=[] {
+            const char* mode=std::getenv("FO2_REFLECTION_MODE");
+            return mode && !std::strcmp(mode,"rt");
+        }();
+        return rt && fo2scene::live();
 #else
         return false;
 #endif

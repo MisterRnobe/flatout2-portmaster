@@ -2783,7 +2783,7 @@ static bool directStateEnabled() {
         const auto* flag=std::getenv("FO2_DIRECT_STATE");
         return !flag || std::strcmp(flag,"0");
     }();
-    return enabled && parallelGuest && fo2scene::live() && !fo2_rt_scene_enabled;
+    return enabled && parallelGuest && fo2scene::live() && !offcameraFrame.busy;
 }
 #endif
 #if defined(NFS_R36S)
@@ -3041,7 +3041,7 @@ extern "C" unsigned fo2_submit_state(uint32_t descriptor,uint32_t method,uint32_
 
 uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t buffer,uint32_t stride);
 extern "C" uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t buffer,uint32_t stride) {
-    if (!parallelGuest || !fo2scene::live() || fo2_rt_scene_enabled) return 0;
+    if (!parallelGuest || !fo2scene::live() || offcameraFrame.busy) return 0;
     const auto table=fo2QueueBufferBinding(device,indices,buffer,stride);
     if (table) qpcStreak=0;
     return table;
@@ -3051,7 +3051,7 @@ uintptr_t fo2AuditColorTarget();
 uint32_t fo2QueueMaterialBatch(uint32_t device,const fo2scene::MaterialBatch& batch);
 extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
                               uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices) {
-    if (!parallelGuest || !fo2scene::live() || fo2_rt_scene_enabled) return 0;
+    if (!parallelGuest || !fo2scene::live() || offcameraFrame.busy) return 0;
     fo2scene::MaterialBatch batch{};
     if (!fo2scene::materialBatch(indexed,topology,start,triangles,int32_t(base),minimum,vertices,batch)) return 0;
     batch.program=sceneGroupProgram;

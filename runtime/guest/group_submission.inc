@@ -410,7 +410,7 @@ struct StandaloneAudit {
 };
 static bool standaloneSceneDraw() {
     return SceneQueues::nativeRace() && trackAudit.primary.owned && parallelGuest &&
-           fo2scene::live() && !fo2_rt_scene_enabled && directStateEnabled() &&
+           fo2scene::live() && directStateEnabled() &&
            effectEvalMode()==1 && nfsD3dShortcutsEnabled();
 }
 

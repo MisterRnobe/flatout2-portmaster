@@ -28,7 +28,6 @@
 #include "guest_runtime.h"
 #include "../render/ray_only_scope.h"
 extern "C" int fo2OffcameraRayOnlyDraw();
-extern "C" int fo2_rt_scene_enabled;
 #endif
 #include "runtime_log.h"
 #include "dxt_shadow.h"
@@ -2233,10 +2232,10 @@ extern void fo2MetalSetRaceActive(bool);
 extern "C" int fo2_skip_guest_post() {
     static const bool enabled=fo2scene::postEnabled(std::getenv("FO2_SCENE_DIRECT_POST"),
         std::getenv("FO2_SCENE_HDR"),std::getenv("FO2_SCENE_UNIFIED"),std::getenv("FO2_SCENE_SHADOWS"));
-    if (!enabled || !rt::enabled || !fo2scene::live() || fo2_rt_scene_enabled ||
+    if (!enabled || !rt::enabled || !fo2scene::live() ||
         rt::recordingBlock || fo2scene::unavailable.load()) return 0;
     const bool bypass=rt::postGates[rt::arenaIndex].claim(!rt::postFailed && fo2MetalRaceActive() &&
-        fo2RaceSceneVisible() && !fo2render::reflectionRTEnabled());
+        fo2RaceSceneVisible());
     if (fo2scene::coverage::enabled()) {
         static unsigned attempts=0,skipped=0;
         skipped+=bypass;

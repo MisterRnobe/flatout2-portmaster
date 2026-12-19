@@ -8,6 +8,7 @@ namespace fo2render {
 // No guessed skinning, material classification or previous-frame geometry.
 inline constexpr uint64_t traceCarVS=2238934220545660713ull,traceCarPS=17901388520841627836ull;
 struct TraceCarMaterial {
+  bool nativePaint=false;
   std::shared_ptr<Shader> vs,ps;
   Bytes vsConstants,psConstants;
   // Four float4 vertex inputs in the normalizer's compact vertex order.
@@ -67,6 +68,78 @@ inline std::shared_ptr<const TraceCarMaterial> prepareTraceCarMaterial(const Dra
   m->effects[62]=d.rayOnly?1.f:0.f;m->effects[63]=d.colorSrgb?1.f:0.f;m->srgbMask=d.textureSrgbMask;
   return m;
 }
+// Inputs for the native layered body use the current deformed position,
+// normal, damage byte and UV. Shading shares the RT hit worklist.
+template<class Packet,class Item>
+inline std::shared_ptr<const TraceCarMaterial> nativeTracePaint(const Packet& packet,const Item& item,float distance){
+  const auto& mesh=item.mesh;
+  if(mesh.stride!=36||mesh.uvOffset!=28||!item.validRanges()||mesh.vertices>16384)return {};
+  auto m=std::make_shared<TraceCarMaterial>();
+  m->nativePaint=true;
+  const auto& maps=packet.images.body;
+  m->textures={packet.images.base,maps[1],maps[0],maps[2]};
+  for(unsigned i=0;i<4;++i){
+    const auto& t=m->textures[i];
+    if(!t||t->faces!=(i%2?6u:1u)||t->depth||t->parent)return {};
+    m->versions[i]=t->version;
+  }
+  float transform[20]{};
+  std::memcpy(transform,mesh.world.data(),64);
+  std::memcpy(transform+16,packet.camera.data()+12,12);
+  float lighting[8]{};
+  std::memcpy(lighting,packet.lighting.ambient.data(),12);
+  std::memcpy(lighting+4,packet.lighting.sun.data(),12);
+  m->vsConstants.resize(sizeof transform);
+  m->psConstants.resize(sizeof lighting);
+  std::memcpy(m->vsConstants.data(),transform,sizeof transform);
+  std::memcpy(m->psConstants.data(),lighting,sizeof lighting);
+  m->cameraDistance=distance;
+  m->effects[60]=distance<=8;
+  m->inputs.resize(mesh.vertices);
+  for(unsigned i=0;i<mesh.vertices;++i){
+    const auto* v=item.vertices().data()+size_t(item.first()+i)*36;
+    auto& a=m->inputs[i];
+    std::memcpy(&a[0],v,12);
+    std::memcpy(&a[4],v+12,12);
+    a[8]=v[27]/255.f;
+    std::memcpy(&a[12],v+28,8);
+    for(float f:a)if(!std::isfinite(f))return {};
+  }
+  return m;
+}
+
+inline std::string nativeTracePaintSource(){
+  return R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct fo2_vertex_Uniforms {float4x4 world;float4 eye;};
+struct fo2_fragment_Uniforms {float4 ambient,sun;};
+struct fo2_vertex_Input {float4 v0,v1,v2,v3;};
+struct PaintVaryings {float4 oT0,oT1,oT2,oT3,oD0,oD1;};
+struct fo2_fragment_Input {float4 t0,t1,t2,t3,v0,v1;};
+struct PaintResult {float4 oC0;};
+PaintVaryings fo2_vertex(constant fo2_vertex_Uniforms& u,fo2_vertex_Input i,constant float*){
+  float3 n=(u.world*float4(i.v1.xyz,0)).xyz;
+  float3 eye=u.eye.xyz-(u.world*float4(i.v0.xyz,1)).xyz;
+  return {float4(i.v3.xy,i.v2.x,0),float4(n,0),float4(eye,0),float4(0),float4(0),float4(0)};
+}
+PaintResult fo2_fragment(texture2d<float> paint,sampler a,texturecube<float> env,sampler b,
+ texture2d<float> damage,sampler c,texturecube<float> sky,sampler d,
+ constant fo2_fragment_Uniforms& u,fo2_fragment_Input i,constant float*,float4){
+  float4 base=mix(paint.sample(a,i.t0.xy,level(0.f)),damage.sample(c,i.t0.xy,level(0.f)),saturate(i.t0.z));
+  float3 n=i.t1.xyz*rsqrt(max(dot(i.t1.xyz,i.t1.xyz),1e-8f));
+  float3 eye=i.t2.xyz*rsqrt(max(dot(i.t2.xyz,i.t2.xyz),1e-8f));
+  float4 reflection=env.sample(b,reflect(-eye,n),level(0.f));
+  float irradiance=sky.sample(d,n,level(0.f)).a;
+  float coat=base.a*(.025f+.75f*powr(saturate(1-abs(dot(n,eye))),5.f));
+  float3 ambient=u.ambient.rgb*(.65f+.35f*saturate(n.y));
+  float3 lit=base.rgb*base.rgb*(ambient+u.sun.rgb*irradiance)*(1-coat)
+            +u.sun.rgb*reflection.a*reflection.a*base.a*.55f+reflection.rgb*reflection.rgb*coat;
+  return {float4(sqrt(saturate(lit)),1)};
+}
+)MSL";
+}
+inline std::string traceCarKernels();
 inline std::string traceCarMaterialSource(const Shader& vs,const Shader& ps){
   if(vs.hash!=traceCarVS||ps.hash!=traceCarPS||shaderHash(vs.source.data(),vs.source.size())!=traceCarVS||
      shaderHash(ps.source.data(),ps.source.size())!=traceCarPS)throw std::runtime_error("Unverified RT car program");
@@ -83,7 +156,10 @@ inline std::string traceCarMaterialSource(const Shader& vs,const Shader& ps){
       auto pos=s.find(text);if(pos!=std::string::npos)s.insert(pos+std::strlen(text)-1,"{}");}
     return s;
   };
-  return plain(v,"vertex")+plain(p,"fragment")+R"MSL(
+  return plain(v,"vertex")+plain(p,"fragment")+traceCarKernels();
+}
+inline std::string traceCarKernels(){
+  return R"MSL(
 struct CarVaryings {float4 t0,t1,t2,t3,v0,v1;};
 struct CarHit {float4 baryConfidence;uint4 identity;};
 kernel void traceCarVertices(constant fo2_vertex_Uniforms& vu [[buffer(0)]],

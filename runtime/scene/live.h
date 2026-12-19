@@ -21,9 +21,9 @@ inline bool vehicleFinishEnabled() {
     }();
     return enabled;
 }
-// RT still records draws through the translated mesh collector.
+// RT adds a ray-only population to the same visible scene.
 inline bool bodyModeSupported(const char* mode,const char* debug) {
-    return (!mode || !std::strcmp(mode,"standard") || !std::strcmp(mode,"ssr")) &&
+    return (!mode || !std::strcmp(mode,"standard") || !std::strcmp(mode,"ssr") || !std::strcmp(mode,"rt")) &&
            (!debug || !*debug || !std::strcmp(debug,"off") || !std::strcmp(debug,"ssr") || !std::strcmp(debug,"ssr-mask"));
 }
 inline bool directBodies() {

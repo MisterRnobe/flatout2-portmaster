@@ -43,8 +43,7 @@ bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_pt
         impl->passDepth==impl->sceneDepth(z) && impl->hdrProjection==packet.projection;
     const bool hdr=enableHDR && (texture || joinUntextured) && packet.lighting.valid && debugSun==1;
     const bool masks=texture && debugSun==1 && impl->debugEnabled && impl->debugCaptureMaterials &&
-        target.width==impl->width && target.height==impl->height && fo2MetalRaceActive() &&
-        reflectionMode()!=ReflectionMode::RT;
+        target.width==impl->width && target.height==impl->height && fo2MetalRaceActive();
     const uint64_t key=(uint64_t(packet.material.part)<<40)|(uint64_t(puddle)<<39)|(uint64_t(masks)<<38)|(uint64_t(body)<<37)|(uint64_t(hdr)<<36)|(uint64_t(terrain)<<35)|(uint64_t(useShadow)<<34)|(uint64_t(texture!=nil)<<33)|uint64_t(target.pixelFormat)|(uint64_t(z.pixelFormat)<<16)|
                        (uint64_t(depth->stencil)<<32);
     auto& pipeline=impl->nativePipelines[key];
@@ -618,6 +617,9 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
               if (motion && item.motionKey) impl->history.record(item,baseColor);
               continue;
           }
+          if (impl->waterTraceScene.collecting() && !windshield && !packet.material.unlit &&
+              !packet.material.cutout && target.width==impl->width && target.height==impl->height)
+              impl->waterTraceScene.recordScene(packet,item,color,depth);
           Impl::SceneParams params{m.world,packet.camera,packet.projection,m.stride/4,m.minimum,texture ? m.uvOffset/4 : 0,
                    part ? 1u : puddle ? 17u : body ? (9u | (uint32_t(item.vehicle)<<8)) : terrain ? (m.uvOffset==12 ? 4u : 5u) :
                    texture && (packet.lighting.valid || packet.material.tree) ?
