@@ -191,3 +191,8 @@ In the last small FIFO run only windows 6 and 7 had fewer requests
 (53 and 60), around the turn and reset at frame 1351. A standard FIFO
 repeat reached 1,200. The earlier 1,183 result also used the standard
 FIFO. The association with camera visibility is still unconfirmed.
+
+In 20.6.1 parallel Rocket requested 1,034 flares over 1,080 views and
+queued all 1,034. Only the standalone draw threshold failed. An isolated
+repeat with the same binary and 1,024-entry FIFO requested and queued
+1,200 over 1,200 views. The threshold is unchanged.

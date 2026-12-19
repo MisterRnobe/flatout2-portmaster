@@ -12,7 +12,8 @@ namespace fo2render {
 struct CommandContext {};
 struct StateSnapshot {};
 struct MaterialBindings;
-struct MaterialSampling;
+template<class Texture> struct SamplingOverrides;
+using MaterialSampling=SamplingOverrides<BackendTexture>;
 inline constexpr unsigned materialSamplerKeys=12;
 
 }

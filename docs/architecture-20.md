@@ -741,3 +741,34 @@ fallbacks. Earlier single-only counts cannot establish a change in those
 groups. Both macOS builds, Metal and memory checks with both lock modes,
 71 unit tests, ASan/UBSan material FIFO and renderer dependencies passed.
 No device or performance measurements.
+
+## 20.6.1 — shared material and scene packets
+
+[MaterialGroup](../runtime/render/material_group.h) owns the typed
+overrides, geometry upload descriptions, property slices, poses and draw
+order. Resource types and their lookup operations are compile-time
+parameters. All consumers use the same resolveObject and resolveSingle.
+[ScenePackets](../runtime/render/scene_packet.h) describes the synchronous
+mesh, group and single calls. References to defaults and resolved singles
+expire when the call returns. FIFO resource retirement rules are unchanged.
+
+The game specializes these types in [group_packet.h](../runtime/compat/group_packet.h).
+Only that layer describes numeric query keys, unmapped row ranges and
+the diagnostic counters. The extension adds two range indices per object.
+On macOS arm64 the native object is 104 bytes and the extended object
+remains 112 bytes. Publication still happens in the adapter until 20.6.2.
+
+The boundary test compiles each header alone and checks transitive project
+includes against runtime/render and runtime/scene. A local C++ resource
+fixture exercises explicit clears, inherited textures, sampling overrides,
+stream uploads, indices, programs and all three packet variants without
+linking the adapter. Both macOS builds, Metal and memory checks with both
+lock modes, 74 Python tests, four ASan/UBSan fixtures and the production
+dependency check passed.
+
+Derby, Impact, Stunt and the Rocket repeat used a 1,024-entry FIFO.
+Completed windows contained 1,843,998 grouped draws, 366,550 singles and
+205,987 publications with zero fallbacks. The initial parallel Rocket
+run hit [R10](renderer-defects.md#r10--rocket-flare-count) and is excluded
+from these totals. Developer RT Derby and Impact both passed, each with
+8,472 grouped and 42,360 single fallbacks. No device or performance tests.

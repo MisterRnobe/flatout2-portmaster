@@ -11,15 +11,28 @@ METAL = Path('runtime/d3d9_metal')
 
 class RendererBoundary(unittest.TestCase):
     def dependencies(self, source, *flags):
-        command = ['c++', '-std=c++17', *flags, '-MM', str(METAL / source)]
+        command = ['c++', '-std=c++17', *flags, '-MM', str(source)]
         output = subprocess.check_output(command, cwd=ROOT, text=True)
         headers = {(ROOT / item).resolve() for item in shlex.split(output.replace('\\\n', ' '))[1:]}
         for folder in ('runtime/guest', 'runtime/compat', 'runtime/sdk', 'third_party/mojoshader'):
             self.assertFalse([str(h) for h in headers if ROOT / folder in h.parents])
         return headers
 
+    def test_scene_packets(self):
+        allowed = {ROOT / 'runtime/render', ROOT / 'runtime/scene'}
+        for name in ('material_group.h', 'scene_packet.h'):
+            source = Path('runtime/render') / name
+            with self.subTest(header=name):
+                headers = self.dependencies(source, '-x', 'c++')
+                self.assertIn(ROOT / source, headers)
+                for header in headers:
+                    if ROOT in header.parents:
+                        self.assertTrue(allowed.intersection(header.parents), str(header))
+                subprocess.run(['c++', '-std=c++17', '-fsyntax-only', '-x', 'c++', '-'],
+                               input=f'#include "{source}"\n', text=True, cwd=ROOT, check=True)
+
     def test_material_draw(self):
-        headers = self.dependencies('material_draw.cpp')
+        headers = self.dependencies(METAL / 'material_draw.cpp')
         self.assertIn(ROOT / 'runtime/render/resolved_object.h', headers)
         subprocess.run(['c++', '-std=c++17', '-fsyntax-only', str(METAL / 'material_draw.cpp')],
                        cwd=ROOT, check=True)
@@ -28,6 +41,6 @@ class RendererBoundary(unittest.TestCase):
     def test_metal_renderer(self):
         for prefix in ('/opt/homebrew/include', '/usr/local/include'):
             if (Path(prefix) / 'SDL2/SDL.h').exists():
-                self.dependencies('renderer.mm', '-fobjc-arc', '-I' + prefix)
+                self.dependencies(METAL / 'renderer.mm', '-fobjc-arc', '-I' + prefix)
                 return
         self.skipTest('SDL2 headers unavailable')

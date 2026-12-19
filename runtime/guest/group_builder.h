@@ -156,9 +156,9 @@ class GroupBuilder {
                         p.gaps.push_back({span.vertex,offset,count,src});
                     });
         }
-        p.objects.push_back({range,geometry,unsigned(p.materials.size()-1),firstGap,
-                             unsigned(p.gaps.size()),firstSlice,unsigned(p.slices.size()),
-                             unsigned(p.uploads.size()),{}});
+        p.objects.push_back({{range,geometry,unsigned(p.materials.size()-1),firstSlice,
+                              unsigned(p.slices.size()),unsigned(p.uploads.size())},
+                             firstGap,unsigned(p.gaps.size())});
         dirty=styleChanged=rowsChanged=false;
     }
     void nextPass() {
