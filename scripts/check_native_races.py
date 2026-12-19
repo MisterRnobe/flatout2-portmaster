@@ -558,6 +558,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         from scene_producer_audit import pass_inputs
         passes = pass_inputs(text)
         checks['mesh pass'] = bool(passes.get('checked'))
+        checks['driver defaults'] = 'poses' in passes and (name != 'rocket' or passes['poses'] > 0)
         checks['two-pass defaults'] = bool(passes.get('pairs'))
         checks['projection pass'] = bool(passes.get('shadow') and passes.get('modulate'))
         checks['pass inputs'] = bool(passes['windows'] and passes['meshes'] and

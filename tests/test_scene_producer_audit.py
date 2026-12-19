@@ -41,6 +41,14 @@ class ProducerAuditTest(unittest.TestCase):
                     draws.replace('reverse=1', 'reverse=0'), draws.replace('TWO PASS ENTRY', 'missing')):
             with self.assertRaises(ValueError):
                 pass_inputs(bad)
+        driver = 'frame=120 drivers=1 masks=1 poses=1 bones=54'
+        entry = audited + f'[FO2 DRIVER ENTRY] {driver}\n'
+        checked = entry + f'[FO2 DRIVER CHECK] {driver}\n'
+        self.assertEqual(pass_inputs(checked)['bones'], 54)
+        for bad in (entry, checked.replace('bones=54', 'bones=55'),
+                    checked.replace('poses=1', 'poses=0', 1), checked.replace('drivers=1', 'drivers=0', 1)):
+            with self.assertRaises(ValueError):
+                pass_inputs(bad)
         partial = pass_inputs(log.replace('claims=120', 'claims=119'))
         self.assertEqual(partial['windows'], 0)
         self.assertEqual(partial['claims'], 119)

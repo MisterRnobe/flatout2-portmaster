@@ -4314,6 +4314,12 @@ static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
                 if (group.traversal==T::Reverse) ++packet.checks->reverse;
                 if (group.traversal==T::Forward) ++packet.checks->forward;
                 using P=fo2scene::GroupProgram;
+                if (item.range.program==P::Driver) ++packet.checks->drivers;
+                if (item.range.program==P::DriverMask) ++packet.checks->masks;
+                if (item.pose) {
+                    ++packet.checks->poses;
+                    packet.checks->bones+=unsigned(group.poses.at(item.pose-1).bones.size()/16);
+                }
                 if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
                 if (item.range.program==P::Modulate) ++packet.checks->modulate;
             }

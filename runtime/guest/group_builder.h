@@ -1,6 +1,7 @@
 #pragma once
 #include "../compat/group_packet.h"
 #include "graphics_state.h"
+#include "driver_palette.h"
 #include <deque>
 
 namespace fo2guest {
@@ -58,7 +59,8 @@ class GroupBuilder {
             current->gaps.clear();
             current->slices.clear();
             current->inputs=0;
-            current->projection=false;
+            current->projection=current->driver=false;
+            current->poses.clear();
         }
         return *current;
     }
@@ -181,13 +183,21 @@ public:
         current->uploads.push_back(upload);
         dirty=true;
     }
-    void append(const fo2scene::MaterialBatch& batch,const fo2render::MaterialSampling* sampling=nullptr) {
+    void append(const fo2scene::MaterialBatch& batch,const fo2render::MaterialSampling* sampling=nullptr,
+                const DriverPalette* palette=nullptr) {
         ++packet().inputs;
         using P=fo2scene::GroupProgram;
         if (publishState && batch.triangles &&
             (batch.program==P::ShadowProjection || batch.program==P::Modulate))
             current->projection=true;
+        if (batch.program==P::Driver || batch.program==P::DriverMask) current->driver=true;
         snapshot(batch);
+        if (palette) {
+            if (batch.program!=P::Driver && batch.program!=P::DriverMask)
+                throw std::logic_error("Driver palette on unrelated material");
+            current->poses.push_back(palette->snapshot());
+            current->objects.back().pose=unsigned(current->poses.size());
+        }
         current->objects.back().sampling=sampling;
     }
     const Packet* seal(fo2scene::MaterialTraversal traversal=fo2scene::MaterialTraversal::Ordinary) {

@@ -3049,9 +3049,10 @@ extern "C" uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t bu
     return table;
 }
 
-uint32_t fo2QueueMaterialBatch(uint32_t device,const fo2scene::MaterialBatch& batch);
-extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
-                              uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices) {
+uint32_t fo2QueueMaterialBatch(uint32_t device,const fo2scene::MaterialBatch& batch,const fo2guest::DriverPalette*);
+static uint32_t submitMaterialRange(uint32_t device,uint32_t indexed,uint32_t topology,
+                                    uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,
+                                    uint32_t vertices,const fo2guest::DriverPalette* palette) {
     if (!parallelGuest || !fo2scene::live() || offcameraFrame.busy) return 0;
     fo2scene::MaterialBatch batch{};
     if (!fo2scene::materialBatch(indexed,topology,start,triangles,int32_t(base),minimum,vertices,batch)) return 0;
@@ -3075,7 +3076,7 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
 #endif
     if (batch.program==fo2scene::GroupProgram::Unknown)
         batch.program=fo2guest::activeProgram(readSceneGuest);
-    const auto table=fo2QueueMaterialBatch(device,batch);
+    const auto table=fo2QueueMaterialBatch(device,batch,palette);
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
         ++audit->ranges[{audit->slot,uint32_t(batch.program),table!=0}];
 #if defined(FO2_METAL) && defined(__APPLE__)
@@ -3093,6 +3094,10 @@ extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t top
     }
     if (table) qpcStreak=0;
     return table;
+}
+extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
+                                  uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices) {
+    return submitMaterialRange(device,indexed,topology,start,triangles,base,minimum,vertices,nullptr);
 }
 #if defined(__APPLE__)
 #include "group_submission.inc"

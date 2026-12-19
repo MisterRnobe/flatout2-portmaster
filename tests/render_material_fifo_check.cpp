@@ -219,6 +219,72 @@ struct TestResources {
     }
 };
 
+static void checkDriverDefaults() {
+    using P=fo2scene::GroupProgram;
+    fo2guest::GroupBuilder builder;
+    fo2scene::MaterialBatch batch{};
+    batch.triangles=1;
+    batch.program=P::Driver;
+    fo2guest::DriverPalette pose;
+    // Keep an independent compatibility payload, as on the producer.
+    std::array<fo2guest::DriverPalette,18> rows{};
+    for (unsigned i=0;i<rows.size();++i) {
+        pose.count=5+4*(i ? 1 : fo2guest::DriverPalette::maxBones);
+        std::fill_n(pose.rows.begin(),pose.count*4,float(i+1));
+        rows[i]=pose;
+        builder.append(StateUpdate{StateField::VertexFloat,32,0,pose.count,nullptr,rows[i].rows.data()});
+        builder.append(batch,nullptr,&pose);
+    }
+    const auto& group=*builder.seal();
+    pose={};
+    assert(group.capturesDefaults() && group.poses.size()==rows.size());
+    MaterialDefaults entry{};
+    entry.properties.ambient[0]=23;
+    entry.properties.bones.back()=71;
+    ObjectGraph graph;
+    unsigned issued=0,commits=0;
+    std::array<ResolvedObject,ObjectGraph::capacity> inputs;
+    graph.run(group,[](const auto&){ assert(false); },
+        [&](unsigned slot,const auto& item) {
+            inputs[slot]=resolveObject(entry.bindings,entry.properties,group,item,TestResources{});
+        },[&](unsigned slot,const auto& item) {
+            const auto& object=inputs[slot];
+            const auto& m=object.properties;
+            auto expected=entry.properties;
+            for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(expected);
+            assert(!materialDifference(object,entry.bindings,expected));
+            const auto params=m.driver();
+            assert(params.boneScale[0]==issued+1 && params.clip[2][3]==issued+1);
+            assert(params.bones[3][3]==issued+1 && params.ambient[0][0]==23);
+            // A shorter upload preserves the untouched register tail and
+            // aliases used for readback. Only active matrices are attached.
+            assert(params.bones[215][3]==1 && m.bones.back()==71 && m.intensity[0]==1);
+            assert(group.poses.at(item.pose-1).bones.size()==(issued ? 16 : 54*16));
+            ++issued;
+        },[&](const auto&){++commits;});
+    assert(issued==18 && commits==1);
+    // A filtered update may have no corresponding register slice at all.
+    builder.reset();
+    builder.append(batch,nullptr,&rows[1]);
+    const auto& filtered=*builder.seal();
+    assert(filtered.slices.empty() && filtered.poses.size()==1);
+    auto frozen=resolveObject(entry.bindings,entry.properties,filtered,filtered.objects.front(),TestResources{});
+    rows[1]={};
+    assert(frozen.properties.driver().bones[0][0]==2);
+    builder.reset();
+    batch.program=P::Static2x;
+    builder.append(batch);
+    assert(!builder.seal()->capturesDefaults());
+    fo2guest::SingleObjects singles;
+    fo2guest::Shadow shadow{};
+    batch.program=P::DriverMask;
+    auto* mask=singles.capture(shadow,batch,nullptr,&rows[2]);
+    assert(mask->capturesDefaults() && !mask->publishState);
+    rows[2]={};
+    auto result=resolveObject(entry.bindings,entry.properties,*mask,mask->objects.front(),TestResources{});
+    assert(result.properties.driver().bones[0][0]==3);
+}
+
 static void checkTwoPassDefaults() {
     using namespace fo2guest::gfx;
     using T=fo2scene::MaterialTraversal;
@@ -439,6 +505,7 @@ static void checkSingleSnapshots() {
 
 int main() {
     checkSingleSnapshots();
+    checkDriverDefaults();
     checkTwoPassDefaults();
     checkIndependentObjects();
     checkPipelineOverrides();

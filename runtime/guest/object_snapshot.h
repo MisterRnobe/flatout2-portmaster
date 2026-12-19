@@ -52,7 +52,8 @@ class SingleObjects {
 
 public:
     const fo2render::GroupPacket* capture(const Shadow& sh,const fo2scene::MaterialBatch& batch,
-                                         const fo2render::MaterialSampling* sampling=nullptr) {
+                                         const fo2render::MaterialSampling* sampling=nullptr,
+                                         const DriverPalette* palette=nullptr) {
         using namespace gfx;
         using F=fo2render::StateField;
         using U=fo2render::StateUpdate;
@@ -98,7 +99,7 @@ public:
         };
         constants(F::VertexFloat,sh.vsc,sh.vscValid);
         constants(F::PixelFloat,sh.psc,sh.pscValid);
-        builder.append(batch,sampling);
+        builder.append(batch,sampling,palette);
         return builder.seal();
     }
     void reset() {

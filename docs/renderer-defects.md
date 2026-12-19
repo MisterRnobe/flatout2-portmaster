@@ -91,6 +91,10 @@ and 7,610 matching inputs and outputs. The next two runs, with 1,024
 and default queue sizes, each passed with 7,680 per program. The cause
 remains open and the thresholds are unchanged.
 
+In 20.4.3 the first parallel Impact run had 7,663 and 7,602 inputs in
+960 camera views. The two submitted totals matched exactly. The repeat
+passed at 7,680 each. No threshold change.
+
 ## R8 — RT water mask in Derby
 
 Observed during [19.1](scene-dependencies.md) with the macOS developer
@@ -117,6 +121,23 @@ and fade with the same binary. Stage 20.1 now logs the refusal before the sorter
 The [injected driver refusal](architecture-20.md#first-view-rejection-check)
 confirmed first-view reporting. Keep the strict failure and retain the
 next spontaneous Rocket diagnostic for investigation.
+
+Stage 20.4.3 captured a spontaneous refusal during a 1,024-slot Rocket
+repeat. Reset was pressed at frame 1353. The last completed camera
+window had 720 views, 395,757 sorted and consumed records and no declines.
+The game stopped after frame marker 1369 with the following diagnostic.
+
+```text
+[FO2 GROUP FAILURE] view=770 pass=00557060 slot=0 material=372f1980 route=mesh target=781f23f678 upload=78660 started=0 reason=material
+```
+
+In [scene capture](../runtime/guest/scene_capture.inc), slot 0 reached
+material selection but had no resolved base color. Slot 0 has no packed
+alternative here. No packed group had started. This identifies a mesh
+refusal outside the slot 17 driver path. It does not establish that the
+older failure had the same cause. Next capture the shader IDs, blend,
+flags and texture handles at this branch to separate an unrecognized
+material from a missing texture. Keep the strict refusal.
 
 ## R10 — Rocket flare count
 
@@ -149,3 +170,12 @@ draws of each projection program matched in completed Present windows.
 The same binary passed in isolation, including 1,222 faded paint draws
 and 94 faded driver draws in the report at frame 1500. Whether the
 missing fade shares a cause with flare visibility remains unknown.
+
+In 20.4.3 the initial Rocket run requested and queued 1,181 flares over
+1,200 views. It exercised 101 faded driver poses. The second run requested
+and queued 875 flares and did not exercise the packed reset or fade.
+The new pose coverage check failed as intended. It did exercise 372
+driver mask draws. All available driver inputs matched in both runs.
+A third Rocket run had 1,085 matching requests and submissions and 101
+faded poses. Subsequent completed runs at both FIFO sizes passed the
+unchanged thresholds. A separate interrupted run is recorded under R9.

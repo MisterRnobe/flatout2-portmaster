@@ -209,7 +209,7 @@ struct PackedGroup : PackedBinding {
             }
         }
         applyMeshState();
-        submitGeometry(g);
+        submitGeometry(g,setup==0x5b1610 ? &palettes[index] : nullptr);
     }
     void applyMeshState() {
         if (read32(0x8e5df4)) {
@@ -233,7 +233,7 @@ struct PackedGroup : PackedBinding {
             write32(0x8da7c0,g.indices);
         }
     }
-    uint32_t submitGeometry(fo2guest::GroupGeometry& g) {
+    uint32_t submitGeometry(fo2guest::GroupGeometry& g,const fo2guest::DriverPalette* palette=nullptr) {
         auto r=g.range;
         if (g.update) updateVertices(g);
         else if (g.vertexData) {
@@ -245,7 +245,7 @@ struct PackedGroup : PackedBinding {
         }
         if (g.indexData) upload(indexRing,true,ptr(g.indexData,g.indexBytes),g.indexBytes,2,0,g.indices,r.start);
         bindGeometry(g);
-        const auto table=fo2_draw_range(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices);
+        const auto table=submitMaterialRange(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices,palette);
         if (!table) throw GuestStop("Group range rejected");
         return table;
     }

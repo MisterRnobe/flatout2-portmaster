@@ -142,6 +142,8 @@ def pass_inputs(text):
     compared = rows('PROJECTION PASS')
     traversals = rows('TWO PASS ENTRY')
     resolved = rows('TWO PASS CHECK')
+    drivers = rows('DRIVER ENTRY')
+    skin = rows('DRIVER CHECK')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -179,6 +181,16 @@ def pass_inputs(text):
                     or 2 * traversals[i]['reverse'] > fifo[i].get('objects', 0)):
                 raise ValueError(f'Inconsistent two-pass coverage at {frame}')
             result['pairs'] = result.get('pairs', 0) + resolved[i]['reverse']
+        if drivers or skin:
+            keys = ('drivers', 'masks', 'poses', 'bones')
+            if (i >= len(drivers) or i >= len(skin) or drivers[i].get('frame') != frame
+                    or drivers[i] != skin[i] or not set(keys) <= skin[i].keys()
+                    or not skin[i]['poses'] <= skin[i]['bones'] <= 54 * skin[i]['poses']
+                    or not skin[i]['poses'] <= skin[i]['drivers'] + skin[i]['masks']
+                    <= fifo[i].get('objects', 0) + fifo[i].get('singles', 0)):
+                raise ValueError(f'Inconsistent driver coverage at {frame}')
+            for key in keys:
+                result[key] = result.get(key, 0) + skin[i][key]
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.
         for key in ('claims', 'seeds', 'misses'):

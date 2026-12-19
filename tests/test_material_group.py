@@ -93,6 +93,12 @@ int main() {
     };
     assert(palette.prepare(64,readPose) && palette.count==13 && palette.rows[39]==42 &&
            palette.rows[4]==1 && palette.rows[19]==1 && palette.rows[23]==0);
+    auto snapshot=palette.snapshot();
+    assert(snapshot.bones.size()==32 && snapshot.bones[19]==42 && snapshot.clip[0]==1);
+    bone[12]=NAN;
+    assert(!palette.prepare(64,readPose) && !palette.count);
+    assert(snapshot.bones[19]==42);
+    try { palette.snapshot(); assert(false); } catch (const std::logic_error&) {}
     descriptor[0]=55;
     assert(!palette.prepare(64,readPose));
     descriptor[0]=0;

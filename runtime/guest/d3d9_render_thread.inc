@@ -260,8 +260,12 @@ void sealGroup() {
     if (fo2scene::coverage::inventory())
         for (const auto& object:packet->objects) groupStats.objects+=object.range.triangles!=0;
 }
-void addGroupStep(const fo2scene::MaterialBatch& batch) {
-    groupPages[arenaIndex].append(batch,materialScope.publish(arenaIndex));
+struct MaterialDraw {
+    const fo2scene::MaterialBatch& batch;
+    const fo2guest::DriverPalette* palette;
+};
+void addGroupStep(const MaterialDraw& draw) {
+    groupPages[arenaIndex].append(draw.batch,materialScope.publish(arenaIndex),draw.palette);
 }
 template<class T> void addGroupStep(const T& step) {
     auto& pages=groupPages[arenaIndex];
@@ -490,6 +494,9 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
                          (unsigned long long)presentsDone.load()+1,materialChecks.shadow,materialChecks.modulate);
             std::fprintf(stderr,"[FO2 TWO PASS CHECK] frame=%llu reverse=%u forward=%u\n",
                          (unsigned long long)presentsDone.load()+1,materialChecks.reverse,materialChecks.forward);
+            std::fprintf(stderr,"[FO2 DRIVER CHECK] frame=%llu drivers=%u masks=%u poses=%u bones=%u\n",
+                         (unsigned long long)presentsDone.load()+1,materialChecks.drivers,materialChecks.masks,
+                         materialChecks.poses,materialChecks.bones);
             materialChecks={};
             meshChecks=0;
         }

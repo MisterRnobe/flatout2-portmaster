@@ -1,6 +1,7 @@
 #pragma once
 #include "backend.h"
 #include "../render/material_state.h"
+#include "../render/driver_pose.h"
 #include "../render/resolved_object.h"
 #include "../scene/material_batch.h"
 #include "../render/geometry_metrics.h"
@@ -111,6 +112,7 @@ struct SceneObject {
     ObjectGeometry geometry;
     unsigned material,firstGap,endGap,firstSlice,endSlice,endUpload;
     const MaterialSampling* sampling=nullptr;
+    unsigned pose=0; // One-based index into the owning packet.
 };
 struct GroupPacket {
     std::vector<ObjectMaterial> materials;
@@ -122,11 +124,12 @@ struct GroupPacket {
     std::vector<MaterialSlice> slices;
     std::vector<GroupUpload> uploads;
     std::vector<SceneObject> objects;
+    std::vector<DriverPose> poses;
     unsigned inputs=0;
     fo2scene::MaterialTraversal traversal=fo2scene::MaterialTraversal::Ordinary;
-    bool projection=false;
+    bool projection=false,driver=false;
     bool capturesDefaults() const {
-        return projection || traversal!=fo2scene::MaterialTraversal::Ordinary;
+        return projection || driver || traversal!=fo2scene::MaterialTraversal::Ordinary;
     }
     bool publishState=true; // Captured single draws have no state side effects.
 };
@@ -158,7 +161,12 @@ ResolvedObject resolveObject(const DrawState& bindings,const MaterialState& prop
         b.indexBuffer=std::move(index.first);
         b.indexBytes=index.second;
     }
-    for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(out.properties);
+    const auto* pose=item.pose ? &group.poses.at(item.pose-1) : nullptr;
+    for (auto i=item.firstSlice;i<item.endSlice;++i) {
+        const auto& slice=group.slices[i];
+        if (!pose || !pose->covers(slice.offset,slice.bytes)) slice.apply(out.properties);
+    }
+    if (pose) pose->apply(out.properties);
     return out;
 }
 
@@ -171,6 +179,7 @@ struct MeshPacket {
 };
 struct MaterialChecks {
     unsigned shadow=0,modulate=0,reverse=0,forward=0;
+    unsigned drivers=0,masks=0,poses=0,bones=0;
 };
 struct ObjectPacket {
     const GroupPacket& group;

@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/frame.h"
+#include "../render/driver_pose.h"
 #include <cmath>
 
 namespace fo2guest {
@@ -10,8 +11,19 @@ struct DriverPalette {
     std::array<float,20+16*maxBones> rows{};
     uint32_t count=0;
 
+    fo2render::DriverPose snapshot() const {
+        if (count<9 || count>5+4*maxBones || (count-5)%4)
+            throw std::logic_error("Invalid prepared driver palette");
+        fo2render::DriverPose pose;
+        std::copy_n(rows.begin(),4,pose.scale.begin());
+        std::copy_n(rows.begin()+4,16,pose.clip.begin());
+        pose.bones.assign(rows.begin()+20,rows.begin()+4*count);
+        return pose;
+    }
+
     template<class Read>
     bool prepare(uint32_t descriptor,Read read) {
+        count=0;
         uint32_t pose[2];
         fo2scene::Matrix view,projection;
         if (!descriptor || descriptor>UINT32_MAX-7 || !read(descriptor,pose,8) ||
@@ -31,8 +43,9 @@ struct DriverPalette {
             for (unsigned i=0;i<4;++i) for (unsigned j=0;j<4;++j)
                 rows[20+b*16+j*4+i]=bone[i*4+j];
         }
-        count=5+4*pose[0];
-        for (unsigned i=0;i<count*4;++i) if (!std::isfinite(rows[i])) return false;
+        const auto size=5+4*pose[0];
+        for (unsigned i=0;i<size*4;++i) if (!std::isfinite(rows[i])) return false;
+        count=size;
         return true;
     }
 };

@@ -2135,9 +2135,14 @@ extern "C" void fo2_verify_material_registers(uint32_t cx,uint32_t dx,uint32_t a
     p={};
 }
 
-#include "driver_palette.h"
 bool fo2QueueDriverPalette(uint32_t device,const fo2guest::DriverPalette& palette) {
-    return sceneDeviceCurrent(device) && rt::queueParameters(true,32,palette.count,palette.rows.data(),rt::commandContext);
+    if (!sceneDeviceCurrent(device) || !palette.count) return false;
+    if (rt::auditPasses) {
+        ++rt::passAudit.poses;
+        rt::passAudit.bones+=(palette.count-5)/4;
+    }
+    // Preserve readback and aliases shared with non-driver materials.
+    return rt::queueParameters(true,32,palette.count,palette.rows.data(),rt::commandContext);
 }
 
 uint32_t fo2SubmitRegisters(uint32_t device,const fo2guest::EffectRegisters& bank,bool verify) {
@@ -2286,7 +2291,8 @@ unsigned long long fo2AuditUploadSequence() { return rt::uploadSequence; }
 uintptr_t fo2AuditColorTarget() {
     return rt::colorBinding.known ? uintptr_t(rt::colorBinding.storage.get()) : 0;
 }
-uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& batch) {
+uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& batch,
+                               const fo2guest::DriverPalette* palette) {
     if (!rt::deviceDescriptor || !sceneDeviceCurrent(handle)) return 0;
     const auto stride=rt::shadow->buffers.streams[0].stride;
     if (batch.program==fo2scene::GroupProgram::Water) {
@@ -2305,7 +2311,7 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
         if (sparks && *sparks=='0') return 0;
     }
     if (rt::materialScope.active()) ++rt::passStats.localDraws;
-    if (rt::appendGroup(rt::commandContext,batch)) {
+    if (rt::appendGroup(rt::commandContext,rt::MaterialDraw{batch,palette})) {
         ++rt::groupStats.draws;
         return rt::deviceDescriptor;
     }
@@ -2313,7 +2319,7 @@ uint32_t fo2QueueMaterialBatch(uint32_t handle,const fo2scene::MaterialBatch& ba
     cmd.op=rt::OpScene;
     cmd.detail=rt::ObjectScene;
     cmd.context=rt::commandContext;
-    const auto* packet=rt::singlePages[rt::arenaIndex].capture(*rt::shadow,batch,rt::materialScope.publish(rt::arenaIndex));
+    const auto* packet=rt::singlePages[rt::arenaIndex].capture(*rt::shadow,batch,rt::materialScope.publish(rt::arenaIndex),palette);
     cmd.p0=packet;
     ++rt::groupStats.singles;
     const auto& geometry=packet->objects.front().geometry;

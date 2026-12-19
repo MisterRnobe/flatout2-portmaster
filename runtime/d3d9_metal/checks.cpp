@@ -18,6 +18,8 @@
 #include "vehicle_pass.h"
 #include "scene_program.h"
 #include "../guest/material_parameters.h"
+#include "../guest/driver_palette.h"
+#include "material_draw.h"
 #include "overlay.h"
 #include "debug_views.h"
 #include "car_probe.h"
@@ -1082,6 +1084,21 @@ static void checkBlendedVehicles(Renderer& renderer) {
     auto mask=render();
     nearPixel(mask,8,8,{0,0,0,0},"Driver mask weighted translation");
     nearPixel(mask,13,8,{128,0,0,255},"Driver mask intensity");
+    // Retire the scratch palette before either native consumer runs.
+    fo2guest::DriverPalette source;
+    source.count=5+4*2;
+    std::copy_n(vs+32*4,4*source.count,source.rows.begin());
+    const auto pose=source.snapshot();
+    source={};
+    MaterialState native{};
+    native.lightingScale[2]=1;
+    for (unsigned i=0;i<3;++i) native.ambient[4*i+3]=1;
+    native.intensity={.5f,0,0,1};
+    native.light=fo2guest::litPixelParameters(ps);
+    pose.apply(native);
+    d=passGeometry(v,sizeof v,36);
+    vehiclePass::driverMask(d,native.driver(),native.driverIntensity());
+    require(render()==mask,"Captured driver mask differs from register fixture");
     d=passGeometry(v,sizeof v,36);
     d.textures[0]=image(1,1);
     d.textures[0]->rgba[0]={100,60,20,128};
@@ -1092,6 +1109,11 @@ static void checkBlendedVehicles(Renderer& renderer) {
     auto driver=render();
     nearPixel(driver,8,8,{0,0,0,0},"Driver follows mask pose");
     nearPixel(driver,13,8,{100,60,20,128},"Lit driver with two bone weights");
+    auto textures=d.textures;
+    d=passGeometry(v,sizeof v,36);
+    d.textures=textures;
+    fo2metal::bindDriver(d,native.driver(),native.modulation());
+    require(render()==driver,"Captured lit driver differs from register fixture");
     d.textures[2]=image(1,1);
     d.textures[2]->rgba[0]={20,100,60,64};
     d.textures[3]=d.textures[1];

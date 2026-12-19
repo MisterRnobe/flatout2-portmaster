@@ -438,3 +438,44 @@ ASan/UBSan FIFO fixture and renderer dependency checks passed. The
 traversal fixture also rejects missing blend, threshold or flag inputs
 before material writes. Full packed binding refusal and state-block
 coverage remain open under R3 and R4. No iOS or timing runs.
+
+## 20.4.3 — driver palettes
+
+Opaque slot 17 drivers already use [native skinning](../runtime/guest/scene_pose.h)
+and MeshScene. During a reset, the faded driver instead uses the packed
+material path. The validated [palette](../runtime/guest/driver_palette.h)
+now travels with that specific draw, independently of register deduplication
+and intervening FIFO barriers. A failed palette read clears the valid count.
+The external draw ABI is unchanged.
+
+[DriverPose](../runtime/render/driver_pose.h) owns the scale, transposed
+view-projection and 1 to 54 complete bone matrices. The group stores poses
+by index so later allocations and reuse of producer scratch cannot change
+a queued object. Lighting stays independent. The native resolver skips
+slices covered by the pose and applies the active matrices directly.
+Compatibility storage still receives the original rows for readback,
+aliased material properties and the untouched tail of shorter uploads.
+This temporarily duplicates active data. No performance gain is assumed.
+
+Both Driver and DriverMask select ordered defaults, including single
+packets. A mask issued without a slot 17 descriptor uses the captured
+material rows. DRIVER ENTRY counts prepared uploads separately from draws.
+DRIVER CHECK counts comparisons before drawing. The race reader matches
+both streams by Present window and requires actual pose coverage in Rocket.
+
+The CPU fixture resolves 18 objects across the graph split, changes
+from 54 bones to one, tests a filtered upload with no slices, retires
+scratch storage, and checks packet reuse and a standalone mask. Invalid
+descriptors and non-finite transforms cannot reuse an old valid count.
+The Metal fixture compares the complete mask and lit driver outputs of a
+two-bone snapshot against the register fixture after clearing the source.
+
+Across 12 completed muted macOS runs, the audit matched 404 faded driver
+poses with 4,444 matrices and 372 driver masks. All 12,844 HDR claims
+were seeded. Totals include completed runs with R7 or R10 failures.
+One additional Rocket run stopped on [R9](renderer-defects.md) before
+completion and is excluded. All seven scenarios passed at least once,
+including Rocket reset with both FIFO sizes. The full-image Metal check,
+both memory modes, 43 unit tests, ASan/UBSan FIFO fixture and renderer
+dependency check passed. No device or performance tests. R3 and R4
+still need dedicated guest-side coverage.
