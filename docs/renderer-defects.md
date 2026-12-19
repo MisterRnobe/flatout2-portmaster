@@ -179,3 +179,10 @@ driver mask draws. All available driver inputs matched in both runs.
 A third Rocket run had 1,085 matching requests and submissions and 101
 faded poses. Subsequent completed runs at both FIFO sizes passed the
 unchanged thresholds. A separate interrupted run is recorded under R9.
+
+In 20.5.3, Rocket requested 1,085, 1,074, 1,183 and 1,073 flares in
+four runs of 1,200 views. Each count matched the queued flare program.
+In the last small FIFO run only windows 6 and 7 had fewer requests
+(53 and 60), around the turn and reset at frame 1351. A standard FIFO
+repeat reached 1,200. The earlier 1,183 result also used the standard
+FIFO. The association with camera visibility is still unconfirmed.

@@ -274,6 +274,11 @@ static void checkDriverDefaults() {
     builder.reset();
     batch.program=P::Static2x;
     builder.append(batch);
+    const auto* spritePacket=builder.seal();
+    assert(spritePacket->capturesDefaults() && spritePacket->sprites && !spritePacket->driver);
+    builder.reset();
+    batch.program=fo2scene::GroupProgram::Diffuse;
+    builder.append(batch);
     assert(!builder.seal()->capturesDefaults());
     fo2guest::SingleObjects singles;
     fo2guest::Shadow shadow{};
@@ -340,6 +345,11 @@ static void checkTwoPassDefaults() {
     }
     assert(draws==34 && commits==2 && !live.bindings.sampled[0].image);
     builder.reset();
+    builder.append(batch);
+    const auto* spritePacket=builder.seal();
+    assert(spritePacket->capturesDefaults() && spritePacket->sprites && !spritePacket->driver);
+    builder.reset();
+    batch.program=fo2scene::GroupProgram::Diffuse;
     builder.append(batch);
     assert(!builder.seal()->capturesDefaults());
 }

@@ -146,6 +146,8 @@ def pass_inputs(text):
     skin = rows('DRIVER CHECK')
     singles = rows('SINGLE CHECK')
     screens = rows('SCREEN CHECK')
+    sprite_entries = rows('SPRITE ENTRY')
+    sprite_checks = rows('SPRITE CHECK')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -210,6 +212,19 @@ def pass_inputs(text):
                 raise ValueError(f'Inconsistent screen coverage at {frame}')
             for key in keys:
                 result[key] = result.get(key, 0) + screens[i][key]
+        if sprite_entries or sprite_checks:
+            keys = ('candidates', 'sprites', 'additive', 'alpha', 'strips')
+            if i >= len(sprite_entries) or i >= len(sprite_checks):
+                raise ValueError(f'Missing sprite coverage at {frame}')
+            entry, seen = sprite_entries[i], sprite_checks[i]
+            total = fifo[i].get('objects', 0) + fifo[i].get('singles', 0)
+            if (entry.get('frame') != frame or seen.get('frame') != frame
+                    or not set(keys) <= seen.keys() or seen['candidates'] != entry.get('candidates')
+                    or max(seen['candidates'], seen['sprites']) > total
+                    or max(seen['additive'] + seen['alpha'], seen['strips']) > seen['sprites']):
+                raise ValueError(f'Inconsistent sprite coverage at {frame}')
+            for key in keys:
+                result[key] = result.get(key, 0) + seen[key]
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.
         for key in ('claims', 'seeds', 'misses'):

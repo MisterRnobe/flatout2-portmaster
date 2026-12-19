@@ -253,7 +253,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False,
-             texture_memory=None, intro=False, disable_bc=False, pause=False, content_pack=None, require_astc=False):
+             texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False):
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
     session.mkdir()
@@ -295,6 +295,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             if profile_cap > 60:
                 env['FO2_PROFILE_NO_VSYNC'] = '1'
             env.pop('FO2_VERIFY_MATERIALS', None)
+        if stunt_drive and name == 'stunt':
+            env.update(FO2_SCENE_DRIVE='1', FO2_SCENE_BRAKE_CAPTURE='1')
         if pause:
             env['FO2_TEST_PAUSE'] = '1'
         if intro:
@@ -559,6 +561,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         passes = pass_inputs(text)
         checks['mesh pass'] = bool(passes.get('checked'))
         checks['single objects'] = bool(passes.get('singleChecks') and passes['single']['draws'])
+        checks['sprite inputs'] = bool(passes.get('candidates') and passes.get('sprites'))
+        if name in ('rocket', 'stunt'):
+            checks['sprite blend coverage'] = all(passes.get(k) for k in ('alpha', 'additive', 'strips'))
         checks['native screen'] = bool(passes.get('hud') and passes.get('overlays'))
         # RT still excludes lighting and vehicle passes in MaterialSelector.
         if not audit_rt:
@@ -637,8 +642,13 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                          not two_pass.get('guest') and bool(programs))
             if name == 'stunt':
                 # The stationary start camera has a stable 15.2 reference.
-                checks['two-pass Stunt programs'] = programs == {
-                    key: n * loops['frames'] for key, n in ((3, 776), (6, 474), (25, 192))}
+                stationary = {key: n * loops['frames'] for key, n in ((3, 776), (6, 474), (25, 192))}
+                if stunt_drive:
+                    # Moving changes visibility, but both passes must still pair up.
+                    checks['moving Stunt programs'] = (programs != stationary and programs.keys() == stationary.keys()
+                                                       and all(n > 0 and n % 2 == 0 for n in programs.values()))
+                else:
+                    checks['two-pass Stunt programs'] = programs == stationary
 
         print(f"{name}: {loops['frames']} camera frames, loops={loops['entries']} "
               f"queued={loops['outcomes']['queued']} culled={loops['outcomes']['culled']} "
@@ -781,6 +791,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks.update(grid=completed and result.get('scene_layout_verified'),
                       throttle=re.search(r'\[FO2 SCENE INPUT\].*gas=1\.', text))
     elif name == 'stunt':
+        if stunt_drive:
+            checks['stunt captures'] = len(list(session.glob('frame-*.ppm'))) >= 3
         rows = re.findall(r'\[FO2 SCENE\] attempted=(\d+) queued=(\d+) .*enqueue_fail=(\d+)', text)
         checks['scene queue'] = bool(rows) and all(a == q and failed == '0' for a, q, failed in rows)
         checks['unlit scene'] = bool(re.search(r'\[FO2 SCENE\] unlit_draws=[1-9]', text))
@@ -889,6 +901,7 @@ def main():
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
     parser.add_argument('--buffers', choices=('baseline', 'pooled'), help='Measure geometry uploads per race frame')
     parser.add_argument('--texture-memory', choices=('eager', 'lazy'), help='Report CPU texture mip storage')
+    parser.add_argument('--stunt-drive', action='store_true', help='Confirm the Stunt tutorial, accelerate and capture the turbines')
     parser.add_argument('--pause', action='store_true', help='Open and close the pause menu after race start')
     parser.add_argument('--intro', action='store_true', help='Keep startup movies and require decoded frames')
     parser.add_argument('--disable-bc', action='store_true', help='Disable BC to test ASTC or RGBA on Mac')
@@ -908,6 +921,8 @@ def main():
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
     args = parser.parse_args()
+    if args.stunt_drive and (args.case != ['stunt'] or args.pause):
+        parser.error('--stunt-drive needs --case stunt without the separate pause script')
     if args.audit_rt and (not args.case or set(args.case) - {'derby', 'impact'} or args.audit_loops
                           or args.audit_graphics or args.pass_inventory or args.verify_content):
         parser.error('--audit-rt requires a separate --case derby or --case impact run')
@@ -971,7 +986,7 @@ def main():
                         static_baseline=args.static_baseline, gather_baseline=args.gather_baseline,
                         material_baseline=args.material_baseline, fifo_baseline=args.fifo_baseline,
                         small_fifo=args.small_fifo,
-                        texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause,
+                        texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause, stunt_drive=args.stunt_drive,
                         content_pack=args.content_pack, require_astc=args.require_astc)
 
     if args.jobs == 1:

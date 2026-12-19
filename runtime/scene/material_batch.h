@@ -14,6 +14,13 @@ enum class GroupProgram : uint32_t {
     ShadowMask, DriverMask, Window, FadedPaint, Driver, Scaled, Tinted2x, LitWindow, Texture, Water
 };
 
+// DefaultStatic also covers orthographic overlays. Final selection uses
+// the ordered clip matrix, so capture its defaults before either route.
+inline bool spriteCandidate(GroupProgram p) {
+    return p==GroupProgram::Static2x || p==GroupProgram::Tinted2x ||
+           p==GroupProgram::Modulate || p==GroupProgram::DefaultStatic;
+}
+
 struct MaterialRoutes {
     bool sprites,lit,glass,shadows;
     bool overlays=false;

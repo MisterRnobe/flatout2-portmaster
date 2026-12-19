@@ -59,7 +59,7 @@ class GroupBuilder {
             current->gaps.clear();
             current->slices.clear();
             current->inputs=0;
-            current->projection=current->driver=false;
+            current->projection=current->driver=current->sprites=false;
             current->poses.clear();
         }
         return *current;
@@ -187,6 +187,7 @@ public:
                 const DriverPalette* palette=nullptr) {
         ++packet().inputs;
         using P=fo2scene::GroupProgram;
+        if (publishState && batch.triangles && fo2scene::spriteCandidate(batch.program)) current->sprites=true;
         if (publishState && batch.triangles &&
             (batch.program==P::ShadowProjection || batch.program==P::Modulate))
             current->projection=true;

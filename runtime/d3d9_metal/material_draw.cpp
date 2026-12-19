@@ -3,7 +3,8 @@
 #include "../render/effect_graph.h"
 #include "../render/geometry_metrics.h"
 #include "../render/hud_boundary.h"
-#include "../render/particle_strip.h"
+#include "../render/sprite_draw.h"
+#include <optional>
 #include "../render/water.h"
 #include "../render/water_replacement.h"
 #include "../scene/coverage.h"
@@ -68,62 +69,38 @@ void identifyHud(const DrawState& state,Draw& d,const float* clip,bool orthograp
   }
 }
 
-std::shared_ptr<Buffer> particleStream(const DrawState& state,const MaterialState& params,
-                                               const DrawTrace* diagnostic,bool strip,
-                                               uint32_t start,uint32_t count,bool indexed) {
-  std::shared_ptr<Buffer> particleSnapshot;
-  if (state.vertexProgram && state.strides[0] == 24) {
-    const auto& vb=state.vertices[0];
-    if (vb.data && vb.dynamic && vb.data->bytes.size() >= (512u << 10)) {
-      ++particleCounters.candidates;
-      if (indexed) ++particleCounters.indexed;
-      auto c = params.clip() + 12;
-      if (std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) < 1e-6f)
-        ++particleCounters.flat;
-    }
-  }
-  static const bool repair = [] {
-    auto e = std::getenv("FO2_PARTICLE_FIX");
-    return !(e && e[0] == '0');
+static std::shared_ptr<Buffer> prepareSprite(const SpriteDraw& input,const DrawTrace* diagnostic) {
+  if (!input.candidate()) return {};
+  ++particleCounters.candidates;
+  if (input.indexed) ++particleCounters.indexed;
+  if (input.perspective()<1e-6f) ++particleCounters.flat;
+  static const bool repair=[] {
+    auto e=std::getenv("FO2_PARTICLE_FIX");
+    return !(e && e[0]=='0');
   }();
-  if (repair && !indexed && strip && state.vertexProgram &&
-      state.strides[0] == 24) {
-    const auto& vb=state.vertices[0];
-    auto c = params.clip() + 12;
-    if (vb.data && vb.dynamic &&
-        vb.data->bytes.size() >= (512u << 10) &&
-        std::fabs(c[0]) + std::fabs(c[1]) + std::fabs(c[2]) >= 1e-6f) {
-      size_t offset = uint64_t(state.offsets[0]) + uint64_t(start) * 24,
-             bytes = uint64_t(count) * 24;
-      if (offset <= vb.data->bytes.size() &&
-          bytes <= vb.data->bytes.size() - offset) {
-        static const float jump = [] {
-          auto e = std::getenv("FO2_PARTICLE_JUMP");
-          return e ? std::atof(e) : 4.0;
-        }();
-        const auto* original=vb.data->bytes.data()+offset;
-        auto snapshot=[&] {
-          particleSnapshot=std::make_shared<Buffer>();
-          particleSnapshot->transient=true;
-          particleSnapshot->bytes.assign(original,original+bytes);
-          return particleSnapshot->bytes.data();
-        };
-        ++particleCounters.strips;
-        const size_t changed=repairParticleStrip(original,bytes/24,jump,snapshot);
-        if (changed) { ++particleCounters.corrected; particleCounters.vertices += changed; }
-        static const bool capture=std::getenv("FO2_PARTICLE_CAPTURE")!=nullptr;
-        if (capture && diagnostic) {
-          if (!particleSnapshot) snapshot();
-          diagnostic->particles(original,particleSnapshot->bytes,changed);
-        }
-        if (auto* stats=geometryMetrics()) {
-          stats->strip+=bytes;
-          if (particleSnapshot) stats->repair+=bytes;
-        }
-      }
+  if (!repair) return {};
+  static const float jump=[] {
+    auto e=std::getenv("FO2_PARTICLE_JUMP");
+    return e ? std::atof(e) : 4.0;
+  }();
+  static const bool capture=std::getenv("FO2_PARTICLE_CAPTURE")!=nullptr;
+  return input.repair(jump,capture && diagnostic,[&](const uint8_t* source,size_t bytes,
+                                                   const Buffer* copy,size_t changed) {
+    ++particleCounters.strips;
+    if (changed) { ++particleCounters.corrected; particleCounters.vertices+=changed; }
+    if (capture && diagnostic) diagnostic->particles(source,copy->bytes,changed);
+    if (auto* stats=geometryMetrics()) {
+      stats->strip+=bytes;
+      if (copy) stats->repair+=bytes;
     }
-  }
-  return particleSnapshot;
+  });
+}
+
+// Raw developer draws have no typed scene program.
+std::shared_ptr<Buffer> particleStream(const DrawState& state,const MaterialState& params,
+                                      const DrawTrace* diagnostic,bool strip,
+                                      uint32_t start,uint32_t count,bool indexed) {
+  return prepareSprite({fo2scene::Sprite::None,state,params,strip,start,count,indexed},diagnostic);
 }
 
 void logRejectedDraw(const DrawState& state,const char* reason,unsigned group,bool indexed) {
@@ -140,7 +117,6 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   using Pass=fo2scene::VehiclePass;
   using O=fo2scene::Overlay;
   using Sprite=fo2scene::Sprite;
-  const auto sprite=selected.sprite;
   const auto lit=selected.lit;
   const auto pass=selected.pass;
   const auto screen=selected.screen;
@@ -169,10 +145,7 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   else if (lit!=fo2scene::LitMaterial::None) {
     d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
     bindLighting(d,lit,params);
-  } else {
-    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
-    bindSprite(d,sprite,params.sprite(sprite));
-  }
+  } else throw std::logic_error("Missing native material program");
 }
 
 static EffectGraph::Depth effectDepth(bool attached,const Raster& r) {
@@ -245,7 +218,9 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
   d.origin=Draw::Origin::Scene;
   d.streamKind=screen!=O::None ? Draw::StreamKind::Overlay :
       sprite!=fo2scene::Sprite::None ? Draw::StreamKind::Sprites : Draw::StreamKind::Other;
-  auto geometry=state.materialGeometry(batch.indexed);
+  std::optional<SpriteDraw> spriteDraw;
+  if (sprite!=Sprite::None) spriteDraw.emplace(sprite,object);
+  auto geometry=spriteDraw ? spriteDraw->geometry : state.materialGeometry(batch.indexed);
   if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
   bool rebased=false;
   using Graph=EffectGraph;
@@ -254,7 +229,7 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
   auto execute=[&](Step step) {
     switch (step) {
     case Step::PrepareSprite:
-      if (auto repaired=particleStream(state,params,diagnostic,batch.strip,batch.start,batch.count(),batch.indexed)) {
+      if (auto repaired=prepareSprite(*spriteDraw,diagnostic)) {
         geometry.vertices=std::move(repaired);
         geometry.offset=0;
         rebased=true;
@@ -264,7 +239,10 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
       if (!geometry.bind(d,batch,rebased)) failure="geometry-range";
       break;
     case Step::Program:
-      bindSelectedProgram(d,selected,params);
+      if (spriteDraw) {
+        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+        bindSprite(d,spriteDraw->kind,spriteDraw->parameters);
+      } else bindSelectedProgram(d,selected,params);
       if (screen==O::Modulate) identifyHud(state,d,params.clip(),true);
       if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) failure="sampler-mask";
       if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
@@ -330,6 +308,7 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
   else if (lit==fo2scene::LitMaterial::Lamp) ++particleCounters.lamps;
   else if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.directStatic;
   else ++particleCounters.directSprites;
+  if (spriteDraw) return MaterialRoute::Sprite;
   if (d.hudBoundary) return MaterialRoute::Hud;
   if (screen==O::Visibility || screen==O::AlphaVisibility || screen==O::Filter) return MaterialRoute::Visibility;
   return screen!=O::None ? MaterialRoute::Overlay : MaterialRoute::Consumed;

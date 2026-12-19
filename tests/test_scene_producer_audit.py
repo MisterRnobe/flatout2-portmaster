@@ -59,6 +59,14 @@ class ProducerAuditTest(unittest.TestCase):
                     single + screen.replace('visibility=0', ''), single + screen.replace('frontend=0', 'frontend=1')):
             with self.assertRaises(ValueError):
                 pass_inputs(bad)
+        candidates = audited + '[FO2 SPRITE ENTRY] frame=120 candidates=3\n'
+        sprites = candidates + '[FO2 SPRITE CHECK] frame=120 candidates=3 sprites=2 additive=1 alpha=1 strips=1\n'
+        self.assertEqual(pass_inputs(sprites)['sprites'], 2)
+        for bad in (candidates, sprites.replace('candidates=3', 'candidates=2', 1),
+                    sprites.replace('alpha=1', 'alpha=2'), sprites.replace('strips=1', 'strips=3'),
+                    sprites.replace('sprites=2', 'sprites=4'), sprites.replace('SPRITE ENTRY', 'missing')):
+            with self.assertRaises(ValueError):
+                pass_inputs(bad)
         driver = 'frame=120 drivers=1 masks=1 poses=1 bones=54'
         entry = audited + f'[FO2 DRIVER ENTRY] {driver}\n'
         checked = entry + f'[FO2 DRIVER CHECK] {driver}\n'

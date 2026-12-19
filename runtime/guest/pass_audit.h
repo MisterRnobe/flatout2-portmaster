@@ -8,13 +8,14 @@ namespace fo2guest {
 // Count actual draws only. State-only snapshots still publish compatibility keys.
 struct PassInputs {
     unsigned draws=0, textures=0, clears=0, programs=0, layout=0, geometry=0;
-    unsigned shadow=0,modulate=0,drivers=0,masks=0;
+    unsigned shadow=0,modulate=0,drivers=0,masks=0,candidates=0;
     unsigned raster=0, sampling=0, noSlices=0, unbinds=0;
 
     void add(const fo2render::GroupPacket& packet) {
         for (const auto& item:packet.objects) {
             if (!item.range.triangles) continue;
             ++draws;
+            candidates+=fo2scene::spriteCandidate(item.range.program);
             if (item.range.program==fo2scene::GroupProgram::Driver) ++drivers;
             if (item.range.program==fo2scene::GroupProgram::DriverMask) ++masks;
             if (item.range.program==fo2scene::GroupProgram::ShadowProjection) ++shadow;
@@ -73,6 +74,8 @@ struct PassAudit {
         std::fprintf(stderr,"[FO2 TWO PASS ENTRY] frame=%llu reverse=%u forward=%u\n",frame,reverse,forward);
         std::fprintf(stderr,"[FO2 DRIVER ENTRY] frame=%llu drivers=%u masks=%u poses=%u bones=%u\n",
                      frame,groups.drivers+singles.drivers,groups.masks+singles.masks,poses,bones);
+        std::fprintf(stderr,"[FO2 SPRITE ENTRY] frame=%llu candidates=%u\n",
+                     frame,groups.candidates+singles.candidates);
         poses=bones=0;
         reverse=forward=0;
         groups.report("group",frame);

@@ -506,6 +506,9 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
             std::fprintf(stderr,"[FO2 SCREEN CHECK] frame=%llu frontend=%u hud=%u overlays=%u visibility=%u\n",
                          (unsigned long long)presentsDone.load()+1,materialChecks.frontend,materialChecks.hud,
                          materialChecks.overlays,materialChecks.visibility);
+            std::fprintf(stderr,"[FO2 SPRITE CHECK] frame=%llu candidates=%u sprites=%u additive=%u alpha=%u strips=%u\n",
+                         (unsigned long long)presentsDone.load()+1,materialChecks.candidates,materialChecks.sprites,
+                         materialChecks.additive,materialChecks.alpha,materialChecks.strips);
             materialChecks={};
             meshChecks=0;
         }

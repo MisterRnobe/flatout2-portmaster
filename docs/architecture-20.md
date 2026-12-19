@@ -611,3 +611,57 @@ The RT Derby capture showed the HUD and minimap. Both builds, Metal
 checks, both surface lock modes, 43 unit tests, ASan/UBSan common,
 frontend and material FIFO fixtures and the dependency check passed.
 No iOS or performance measurements.
+
+## 20.5.3 — sprites and particle streams
+
+[SpriteDraw](../runtime/render/sprite_draw.h) holds the selected sprite
+kind, clip rows, tint, draw range and geometry for the effect graph.
+The ordered pass supplies textures and blend state. Packets with Static2x,
+Tinted2x, Modulate or DefaultStatic capture defaults before graph execution.
+DefaultStatic can also be HUD. The selector still checks projection, layout,
+texture and pipeline before dispatch. The raw developer route shares the
+same strip repair helper.
+
+Read bytes at PrepareSprite so intervening uploads retain their FIFO order.
+Check stream offset, first vertex and byte count in 64 bits before accessing
+the buffer. A damaged strip owns a local rebased copy. Clean strips only
+copy for diagnostic capture. Fixtures exercise nonzero offsets, a late
+upload, clip and tint lifetime, indexed and orthographic exclusions, invalid
+ranges, untouched sources, page reuse and doubled strip connectors.
+
+SPRITE ENTRY and SPRITE CHECK compare candidate counts every 120 Presents.
+Only actual sprite dispatches contribute to the blend and strip columns.
+Additive and alpha here mean additive blend operation with destination One
+and InvSrcAlpha respectively. Strips count non-indexed strips, including
+ones that do not need repair. These counters cannot identify individual
+emitters. They include static meshes sharing sprite materials.
+
+| macOS run | Sprites | Additive | Alpha | Strips |
+| --- | ---: | ---: | ---: | ---: |
+| Rocket, standard FIFO | 110,229 | 2,012 | 62,019 | 1,991 |
+| Stunt, stationary | 844,446 | 1,069 | 422,191 | 1,069 |
+| Stunt, driving | 648,014 | 995 | 323,513 | 1,053 |
+| Stunt, SSR with pause | 749,583 | 949 | 374,728 | 949 |
+| Derby | 38,070 | 42 | 22,083 | 1,184 |
+| Impact | 40,319 | 228 | 23,053 | 1,421 |
+| Developer RT Derby and Impact | 63,491 | 197 | 36,929 | 2,425 |
+
+Run the moving case separately from the stationary visibility baseline.
+
+```sh
+python3 scripts/check_native_races.py --case stunt --stunt-drive --audit-loops --audit-graphics player
+```
+
+The moving test confirms the tutorial, accelerates and brakes. It checks
+paired visits for the same three programs and requires changed visibility
+and three captures. The original fixed-camera counts remain mandatory for
+stationary Stunt. The first moving trial failed that stationary count and
+reached the next tutorial prompt before capture. Earlier captures at
+5.6 and 6.5 seconds showed both turbine glows, sparks and smoke. Rocket
+showed flames from both exhausts, impact sparks and the reset fade.
+
+The first four Rocket runs hit [R10](renderer-defects.md#r10--rocket-flare-count).
+All requested flares were submitted. The standard FIFO repeat passed the
+unchanged threshold. Both macOS builds, both lock modes, Metal checks,
+43 unit tests, ASan/UBSan common, geometry, sprite quad and FIFO fixtures
+and the renderer dependency check passed. No device or performance tests.

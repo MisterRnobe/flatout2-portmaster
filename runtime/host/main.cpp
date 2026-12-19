@@ -726,7 +726,7 @@ int main(int argc, char** argv) {
 #ifdef FO2_IOS
     const bool benchmark = std::getenv("FO2_IOS_BENCHMARK") != nullptr;
 #else
-    const bool benchmark = (sceneMode || forestLevel) && std::getenv("FO2_SCENE_DRIVE") &&
+    const bool benchmark = (sceneMode || forestLevel || stuntScene) && std::getenv("FO2_SCENE_DRIVE") &&
         !std::strcmp(std::getenv("FO2_SCENE_DRIVE"),"1");
     if (benchmark) {
         fo2ios::KeyboardBindings keys;
@@ -744,6 +744,9 @@ int main(int argc, char** argv) {
     const char* resetTest=std::getenv("FO2_SCENE_RESET_CAPTURE");
     const bool resetRun=benchmark && resetTest && !std::strcmp(resetTest,"1");
     bool turning=false,resetHeld=false;
+#ifndef FO2_IOS
+    bool stuntConfirm=false;
+#endif
     unsigned resetShot=0;
     const bool shortRun=benchmark && !resetRun && brakeTest && !std::strcmp(brakeTest,"1");
     bool benchmarkBrakeCapture=shortRun;
@@ -824,6 +827,14 @@ int main(int argc, char** argv) {
             }
             if (benchmarkReady >= 0) {
                 const double sinceReady = seconds - benchmarkReady;
+#ifndef FO2_IOS
+                // Stone Skipping starts at a tutorial prompt. Keep the normal
+                // stationary audit unchanged unless the drive script is enabled.
+                if (stuntScene) {
+                    const bool confirm=(sinceReady>=1 && sinceReady<1.2) || (sinceReady>=2 && sinceReady<2.2);
+                    if (confirm!=stuntConfirm) padSetKey(0x1c,stuntConfirm=confirm);
+                }
+#endif
                 if (benchmarkMotionCapture && sinceReady >= (shortRun ? 5.6 : 9.0)) {
                     requestD3D9Screenshot();
                     benchmarkMotionCapture = false;
