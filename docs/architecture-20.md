@@ -698,3 +698,46 @@ The parallel Impact projection check hit [R7](renderer-defects.md#r7--impact-pro
 and passed on isolated repeat. Both macOS builds, Metal and memory checks
 with both lock modes, six ASan/UBSan fixtures and renderer dependencies
 passed. No device or performance measurements.
+
+## 20.5.5 — remaining material groups and final state publication
+
+Every ObjectPacket borrows one immutable MaterialDefaults captured at the
+FIFO boundary after prefix commands. The four program flags and nullable
+defaults are gone. This includes ordinary effect groups, unknown programs
+and packets containing only restores or uploads. Buffer revisions still
+follow upload order. Producer storage is valid through the Present fence.
+
+ObjectGraph now orders publication after the last target write. A failed
+draw cannot commit the tail ahead of later draws in the same segment.
+The adapter's publishGroup applies the cumulative tail and final numeric
+raster and sampler keys once, including a trailing restore with no draw.
+Local sampling and pose overrides stay local. Singles never publish.
+The compatibility state still supplies the initial snapshot and game
+queries. Diagnostic comparisons and the developer translator still read
+the adapter. Moving publication outside the Metal consumer belongs to 20.6.
+
+GROUP CHECK compares resolved objects against the compatibility reference
+and matches publications to FIFO packets, including state-only packets.
+Counts cover complete 120-Present windows including transitions.
+
+| macOS run | Group draws | Publications | Group fallbacks | Single fallbacks |
+| --- | ---: | ---: | ---: | ---: |
+| Derby, small FIFO | 30,572 | 24,168 | 0 | 0 |
+| Impact, small FIFO | 32,584 | 24,306 | 0 | 0 |
+| Rocket, small FIFO | 224,408 | 85,851 | 0 | 0 |
+| Stunt, small FIFO | 1,397,877 | 41,756 | 0 | 0 |
+| Stunt, SSR with pause | 1,577,583 | 47,124 | 0 | 0 |
+| Stunt, startup movies | 1,518,663 | 45,364 | 0 | 0 |
+| Garage | 0 | 0 | 0 | 0 |
+| Developer RT Derby | 31,800 | 25,440 | 8,480 | 42,400 |
+| Developer RT Impact | 34,080 | 24,110 | 8,488 | 42,440 |
+
+The seven production runs checked 4,781,687 grouped and 578,483 single
+draws. The 268,569 packet publications wrote 599,574 raster keys and
+66,748 sampler keys. Stunt decoded at least 3,900 movie frames before
+entering the race. Garage reached 65,885 native frontend draws. Stunt with pause verified
+1,444 frame plans. The developer RT counts include newly measured grouped
+fallbacks. Earlier single-only counts cannot establish a change in those
+groups. Both macOS builds, Metal and memory checks with both lock modes,
+71 unit tests, ASan/UBSan material FIFO and renderer dependencies passed.
+No device or performance measurements.

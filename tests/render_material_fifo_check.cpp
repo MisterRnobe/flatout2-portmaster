@@ -77,6 +77,17 @@ static void checkObjectGraph() {
     graph.run(*single.seal(),[](auto&){assert(false);},[](unsigned slot,auto&){assert(!slot);},
               [](unsigned slot,auto&){assert(!slot);},[](auto&){assert(false);},&stats);
     assert(stats.singles==1 && stats.issued==75 && stats.published==2);
+    // A throwing final draw must leave compatibility queries untouched.
+    fo2guest::GroupBuilder ordinary;
+    for (unsigned i=0;i<19;++i) ordinary.append(batch);
+    const auto& draws=*ordinary.seal();
+    unsigned finished=0;
+    try {
+        graph.run(draws,[](auto&){assert(false);},[](unsigned,auto&){},
+                  [&](unsigned,auto&){if (++finished==19) throw std::runtime_error("draw");},
+                  [](auto&){assert(false);});
+        assert(false);
+    } catch (const std::runtime_error&) { assert(finished==19); }
     unsigned issued=0;
     try {
         graph.run(group,[](auto& u){if (u.offset==2) throw std::runtime_error("upload");},
@@ -237,7 +248,7 @@ static void checkDriverDefaults() {
     }
     const auto& group=*builder.seal();
     pose={};
-    assert(group.capturesDefaults() && group.poses.size()==rows.size());
+    assert(group.poses.size()==rows.size());
     MaterialDefaults entry{};
     entry.properties.ambient[0]=23;
     entry.properties.bones.back()=71;
@@ -275,16 +286,16 @@ static void checkDriverDefaults() {
     batch.program=P::Static2x;
     builder.append(batch);
     const auto* spritePacket=builder.seal();
-    assert(spritePacket->capturesDefaults() && spritePacket->sprites && !spritePacket->driver);
+    assert(spritePacket->poses.empty() && spritePacket->traversal==fo2scene::MaterialTraversal::Ordinary);
     builder.reset();
     batch.program=fo2scene::GroupProgram::Diffuse;
     builder.append(batch);
-    assert(!builder.seal()->capturesDefaults());
+    assert(builder.seal()->objects.front().range.program==batch.program);
     fo2guest::SingleObjects singles;
     fo2guest::Shadow shadow{};
     batch.program=P::DriverMask;
     auto* mask=singles.capture(shadow,batch,nullptr,&rows[2]);
-    assert(mask->capturesDefaults() && !mask->publishState);
+    assert(!mask->publishState);
     rows[2]={};
     auto result=resolveObject(entry.bindings,entry.properties,*mask,mask->objects.front(),TestResources{});
     assert(result.properties.driver().bones[0][0]==3);
@@ -315,8 +326,7 @@ static void checkTwoPassDefaults() {
         builder.append(batch);
     }
     const auto& forward=*builder.seal(T::Forward);
-    assert(reverse.capturesDefaults() && forward.capturesDefaults());
-    assert(!reverse.projection && !forward.projection);
+    assert(reverse.traversal==T::Reverse && forward.traversal==T::Forward);
     MaterialDefaults live{};
     live.properties.projectionMatrix[0]=42;
     live.bindings.sampled[0].image=std::make_shared<Image>();
@@ -347,11 +357,11 @@ static void checkTwoPassDefaults() {
     builder.reset();
     builder.append(batch);
     const auto* spritePacket=builder.seal();
-    assert(spritePacket->capturesDefaults() && spritePacket->sprites && !spritePacket->driver);
+    assert(spritePacket->poses.empty() && spritePacket->traversal==fo2scene::MaterialTraversal::Ordinary);
     builder.reset();
     batch.program=fo2scene::GroupProgram::Diffuse;
     builder.append(batch);
-    assert(!builder.seal()->capturesDefaults());
+    assert(builder.seal()->objects.front().range.program==batch.program);
 }
 
 static void checkIndependentObjects() {
@@ -390,7 +400,6 @@ static void checkIndependentObjects() {
     builder.append(StateUpdate{F::VertexProgram,0,0,0,nullptr});
     builder.append(batch);
     const auto& g=*builder.seal();
-    assert(g.projection);
     const MaterialDefaults captured{pass,defaults};
     // Resolve the second draw first, without executing any preceding writes.
     const auto b=resolveObject(pass,defaults,g,g.objects.at(1),Resources{});
@@ -427,21 +436,19 @@ static void checkIndependentObjects() {
     row[0]=99;
     builder.reset();
     builder.append(batch);
-    assert(builder.seal()==&g && g.projection);
+    assert(builder.seal()==&g);
     builder.reset();
-    batch.program=fo2scene::GroupProgram::Static2x;
-    builder.append(batch);
-    assert(!builder.seal()->projection);
-    builder.reset();
-    batch.program=fo2scene::GroupProgram::Water;
-    builder.append(batch);
-    const auto* pool=builder.seal();
-    assert(pool->water && pool->capturesDefaults() && !pool->sprites);
-    builder.reset();
-    batch.program=fo2scene::GroupProgram::Diffuse;
-    builder.append(batch);
-    assert(!builder.seal()->water);
-    builder.reset();
+    for (auto program:{fo2scene::GroupProgram::Static2x,fo2scene::GroupProgram::Water,
+                       fo2scene::GroupProgram::Diffuse,fo2scene::GroupProgram::Unknown}) {
+        batch.program=program;
+        builder.append(batch);
+        const ObjectPacket packet{*builder.seal(),captured,nullptr};
+        const auto obj=resolveObject(packet.defaults.bindings,packet.defaults.properties,
+                                     packet.group,packet.group.objects.front(),Resources{});
+        assert(obj.range.program==program && obj.properties.clip()[0]==42);
+        assert(obj.bindings.sampled[14].image && !pass.sampled[14].image);
+        builder.reset();
+    }
     batch.program=fo2scene::GroupProgram::Modulate;
     unsigned char versions[]={9,17};
     for (unsigned i=0;i<19;++i) {
@@ -450,7 +457,6 @@ static void checkIndependentObjects() {
         builder.append(batch);
     }
     const auto& projected=*builder.seal();
-    assert(projected.projection);
     auto entry=captured;
     entry.bindings.vertices[0]={vb.data,true};
     unsigned draws=0,commits=0;

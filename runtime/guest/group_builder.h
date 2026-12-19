@@ -59,7 +59,6 @@ class GroupBuilder {
             current->gaps.clear();
             current->slices.clear();
             current->inputs=0;
-            current->projection=current->driver=current->sprites=current->water=false;
             current->poses.clear();
         }
         return *current;
@@ -187,12 +186,6 @@ public:
                 const DriverPalette* palette=nullptr) {
         ++packet().inputs;
         using P=fo2scene::GroupProgram;
-        if (publishState && batch.triangles && batch.program==P::Water) current->water=true;
-        if (publishState && batch.triangles && fo2scene::spriteCandidate(batch.program)) current->sprites=true;
-        if (publishState && batch.triangles &&
-            (batch.program==P::ShadowProjection || batch.program==P::Modulate))
-            current->projection=true;
-        if (batch.program==P::Driver || batch.program==P::DriverMask) current->driver=true;
         snapshot(batch);
         if (palette) {
             if (batch.program!=P::Driver && batch.program!=P::DriverMask)

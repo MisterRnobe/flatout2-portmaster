@@ -4259,13 +4259,26 @@ static void objectGeometry(State& state,const ObjectGeometry& geometry) {
 
 // Only material fields and the few unmapped rows are needed for diagnostics.
 // Numeric query keys are committed once after the whole packet.
-static void publishObject(State& state,const GroupPacket& group,const SceneObject& item) {
+static void applyObjectState(State& state,const GroupPacket& group,const SceneObject& item) {
     objectMaterial(state,group.materials[item.material]);
     objectGeometry(state,item.geometry);
     for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(state.properties);
     for (auto i=item.firstGap;i<item.endGap;++i) {
         const auto& gap=group.gaps[i];
         state.unmapped.store(gap.vertex,gap.offset,gap.rows,gap.count);
+    }
+}
+
+// Commit the cumulative packet tail only. Per-draw sampling overrides
+// and driver poses never become defaults for the next packet.
+static void publishGroup(State& state,const GroupPacket& group,MaterialChecks* checks) {
+    applyObjectState(state,group,group.objects.back());
+    for (auto k:group.raster) state.rs[k.key]=k.value;
+    for (auto k:group.samplers) state.ss[k.slot][k.key]=k.value;
+    if (checks) {
+        ++checks->publications;
+        checks->rasterKeys+=unsigned(group.raster.size());
+        checks->samplerKeys+=unsigned(group.samplers.size());
     }
 }
 
@@ -4285,9 +4298,8 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
         [&](unsigned slot,const SceneObject& item) {
             if (slot!=inputs.size()) throw std::logic_error("Unexpected material preparation order");
             if constexpr (!single) {
-                const DrawState& bindings=packet.defaults ? packet.defaults->bindings : context.state;
-                const auto& properties=packet.defaults ? packet.defaults->properties : context.state.properties;
-                inputs.push_back(resolveObject(bindings,properties,group,item,ObjectResources{}));
+                inputs.push_back(resolveObject(packet.defaults.bindings,packet.defaults.properties,
+                                               group,item,ObjectResources{}));
             }
         },
         [&](unsigned slot,const SceneObject& item) {
@@ -4299,7 +4311,7 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
             auto snapshot=[&]() -> State& {
                 if (!diagnostic) {
                     diagnostic=std::make_unique<State>(context.state);
-                    publishObject(*diagnostic,group,item);
+                    applyObjectState(*diagnostic,group,item);
                     if (item.sampling) item.sampling->apply(*diagnostic,ObjectResources{});
                 }
                 return *diagnostic;
@@ -4322,6 +4334,7 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
                 packet.checks->candidates+=fo2scene::spriteCandidate(item.range.program);
                 if constexpr (single) ++packet.checks->singles;
                 else {
+                    ++packet.checks->grouped;
                     if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
                     if (item.range.program==P::Modulate) ++packet.checks->modulate;
                 }
@@ -4354,7 +4367,10 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
                 if (!rayOnly && drawFrontend(*context.renderer,object.bindings,object.properties,range,diagnosticTrace)) {
                     if (single && packet.checks) ++packet.checks->frontend;
                 } else {
-                    if (single && packet.checks) ++packet.checks->singleFallbacks;
+                    if (packet.checks) {
+                        if constexpr (single) ++packet.checks->singleFallbacks;
+                        else ++packet.checks->groupFallbacks;
+                    }
 #ifdef FO2_NATIVE_ONLY
                     logRejectedDraw(object.bindings,"frontend-draw",0,range.indexed);
 #else
@@ -4369,10 +4385,8 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
             // Drop borrowed geometry before the next upload can replace it.
             if (slot+1==inputs.size()) inputs.clear();
         },
-        [&](const SceneObject& last) {
-            publishObject(context.state,group,last);
-            for (auto k:group.raster) context.state.rs[k.key]=k.value;
-            for (auto k:group.samplers) context.state.ss[k.slot][k.key]=k.value;
+        [&](const SceneObject&) {
+            if constexpr (!single) publishGroup(context.state,group,packet.checks);
         },context.auditObjects ? &context.objectStats : nullptr);
 }
 }

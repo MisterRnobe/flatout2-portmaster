@@ -482,9 +482,8 @@ bool executeObjects(fo2render::CommandContext* context,const fo2render::GroupPac
         const auto object=backendResolveSingle(context,group);
         return fo2DrawScene(context,fo2render::SinglePacket{group,object,auditPasses ? &materialChecks : nullptr});
     }
-    if (!group.capturesDefaults()) return fo2DrawScene(context,fo2render::ObjectPacket{group,nullptr,nullptr});
     const auto defaults=backendMaterialDefaults(context);
-    return fo2DrawScene(context,fo2render::ObjectPacket{group,&defaults,auditPasses ? &materialChecks : nullptr});
+    return fo2DrawScene(context,fo2render::ObjectPacket{group,defaults,auditPasses ? &materialChecks : nullptr});
 }
 void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
@@ -501,6 +500,9 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
             std::fprintf(stderr,"[FO2 DRIVER CHECK] frame=%llu drivers=%u masks=%u poses=%u bones=%u\n",
                          (unsigned long long)presentsDone.load()+1,materialChecks.drivers,materialChecks.masks,
                          materialChecks.poses,materialChecks.bones);
+            std::fprintf(stderr,"[FO2 GROUP CHECK] frame=%llu checked=%u fallback=%u published=%u rasterKeys=%u samplerKeys=%u\n",
+                         (unsigned long long)presentsDone.load()+1,materialChecks.grouped,materialChecks.groupFallbacks,
+                         materialChecks.publications,materialChecks.rasterKeys,materialChecks.samplerKeys);
             std::fprintf(stderr,"[FO2 SINGLE CHECK] frame=%llu checked=%u fallback=%u\n",
                          (unsigned long long)presentsDone.load()+1,materialChecks.singles,materialChecks.singleFallbacks);
             std::fprintf(stderr,"[FO2 SCREEN CHECK] frame=%llu frontend=%u hud=%u overlays=%u visibility=%u\n",

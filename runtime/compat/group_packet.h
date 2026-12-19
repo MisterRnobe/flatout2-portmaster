@@ -127,10 +127,6 @@ struct GroupPacket {
     std::vector<DriverPose> poses;
     unsigned inputs=0;
     fo2scene::MaterialTraversal traversal=fo2scene::MaterialTraversal::Ordinary;
-    bool projection=false,driver=false,sprites=false,water=false;
-    bool capturesDefaults() const {
-        return projection || driver || sprites || water || traversal!=fo2scene::MaterialTraversal::Ordinary;
-    }
     bool publishState=true; // Captured single draws have no state side effects.
 };
 
@@ -189,6 +185,7 @@ struct MeshPacket {
     const RasterPass& pass;
 };
 struct MaterialChecks {
+    unsigned grouped=0,groupFallbacks=0,publications=0,rasterKeys=0,samplerKeys=0;
     unsigned singles=0,singleFallbacks=0;
     unsigned water=0,pools=0,bases=0;
     unsigned candidates=0,sprites=0,additive=0,alpha=0,strips=0;
@@ -198,7 +195,7 @@ struct MaterialChecks {
 };
 struct ObjectPacket {
     const GroupPacket& group;
-    const MaterialDefaults* defaults;
+    const MaterialDefaults& defaults;
     MaterialChecks* checks;
 };
 struct SinglePacket {

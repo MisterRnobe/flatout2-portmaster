@@ -41,7 +41,9 @@ private:
             steps.push_back({Op::Draw,i});
         }
         if (publish) {
-            plan.append({"group state",Action::Compute,true,{state,geometry},{},{state}});
+            // Publication must follow the last draw, even if the scheduler
+            // can otherwise run it alongside the first draw.
+            plan.append({"group state",Action::Compute,true,{state,geometry,target},{},{state}});
             steps.push_back({Op::Publish});
         }
         auto schedule=FrameSchedule::build(plan);

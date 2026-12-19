@@ -32,6 +32,14 @@ class ProducerAuditTest(unittest.TestCase):
         self.assertEqual(data['windows'], 1)
         self.assertEqual(data['group']['draws'], 2)
         self.assertEqual(data['single']['raster'], 1)
+        groups = log + ('[FO2 GROUP FIFO] groups=1 groupPackets=3\n'
+                        '[FO2 GROUP CHECK] frame=120 checked=2 fallback=1 published=3 rasterKeys=4 samplerKeys=5\n')
+        counts = pass_inputs(groups)
+        self.assertEqual([counts[k] for k in ('groupChecks', 'groupFallbacks', 'publications',
+                                              'rasterKeys', 'samplerKeys')], [2, 1, 3, 4, 5])
+        for bad in ('checked=2', 'fallback=1', 'published=3', 'samplerKeys=5', 'GROUP FIFO'):
+            with self.assertRaises(ValueError):
+                pass_inputs(groups.replace(bad, 'missing'))
         audited = log + '[FO2 MESH PASS] frame=120 checked=9\n[FO2 MESH SYNC] frame=120 queries=1\n'
         self.assertEqual(pass_inputs(audited)['checked'], 9)
         self.assertEqual(pass_inputs(audited)['queries'], 1)

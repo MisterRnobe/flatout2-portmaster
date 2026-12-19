@@ -144,6 +144,8 @@ def pass_inputs(text):
     resolved = rows('TWO PASS CHECK')
     drivers = rows('DRIVER ENTRY')
     skin = rows('DRIVER CHECK')
+    groups = rows('GROUP CHECK')
+    packets = rows('GROUP FIFO')
     singles = rows('SINGLE CHECK')
     screens = rows('SCREEN CHECK')
     sprite_entries = rows('SPRITE ENTRY')
@@ -197,6 +199,17 @@ def pass_inputs(text):
                 raise ValueError(f'Inconsistent driver coverage at {frame}')
             for key in keys:
                 result[key] = result.get(key, 0) + skin[i][key]
+        if groups:
+            if (i >= len(groups) or i >= len(packets) or groups[i].get('frame') != frame
+                    or groups[i].get('checked') != fifo[i].get('objects')
+                    or not 0 <= groups[i].get('fallback', -1) <= groups[i]['checked']
+                    or 'published' not in groups[i] or groups[i]['published'] != packets[i].get('groupPackets')
+                    or not {'rasterKeys', 'samplerKeys'} <= groups[i].keys()):
+                raise ValueError(f'Inconsistent group coverage at {frame}')
+            for field, key in (('checked', 'groupChecks'), ('fallback', 'groupFallbacks'),
+                               ('published', 'publications'), ('rasterKeys', 'rasterKeys'),
+                               ('samplerKeys', 'samplerKeys')):
+                result[key] = result.get(key, 0) + groups[i][field]
         if singles:
             if (i >= len(singles) or singles[i].get('frame') != frame
                     or 'checked' not in singles[i] or singles[i]['checked'] != fifo[i].get('singles')

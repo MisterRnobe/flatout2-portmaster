@@ -573,6 +573,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         from scene_producer_audit import pass_inputs
         passes = pass_inputs(text)
         checks['mesh pass'] = bool(passes.get('checked'))
+        checks['group snapshots'] = bool(passes.get('groupChecks') and passes.get('publications'))
         checks['single objects'] = bool(passes.get('singleChecks') and passes['single']['draws'])
         checks['sprite inputs'] = bool(passes.get('candidates') and passes.get('sprites'))
         if name in ('rocket', 'stunt'):
@@ -583,6 +584,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['native screen'] = bool(passes.get('hud') and passes.get('overlays'))
         # RT still excludes lighting and vehicle passes in MaterialSelector.
         if not audit_rt:
+            checks['native groups'] = passes.get('groupFallbacks') == 0
             checks['native singles'] = passes.get('singleFallbacks') == 0
         checks['driver defaults'] = 'poses' in passes and (name != 'rocket' or passes['poses'] > 0)
         checks['two-pass defaults'] = bool(passes.get('pairs'))
