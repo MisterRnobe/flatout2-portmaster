@@ -268,12 +268,22 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         return v;
     };
     // Account for early returns before the existing direct-packet counters.
+    bool startedGroup=false;
     struct Visit {
         fo2guest::SceneLoopAudit* audit;
-        uint32_t va,slot=20,material=0;
+        uint32_t va,view,slot,material;
+        bool owned;
+        const bool& started;
+        const char* failure=nullptr;
         const char* reason="context";
         bool culled=false;
         ~Visit() {
+#if defined(FO2_METAL) && defined(NFS_R36S)
+            if (owned && !sceneSubmitted)
+                fo2guest::reportGroupFailure(view,va,slot,material,
+                    failure ? "packed" : va==0x557140 ? "driver" : va==0x557320 ? "two-pass" : "mesh",
+                    failure ? failure : reason,fo2AuditColorTarget(),fo2AuditUploadSequence(),started);
+#endif
             if (!audit || !audit->active || (va!=0x00557060u && va!=0x00557320u && va!=0x00557140u &&
                 va!=0x00555A60u && va!=0x00555B60u)) return;
             uint32_t ids[2]={UINT32_MAX,UINT32_MAX},blend=UINT32_MAX;
@@ -284,8 +294,8 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             auto result=sceneSubmitted ? (culled ? "culled" : "queued") : reason;
             ++audit->loops[{va,slot,ids[0],ids[1],blend,result}];
         }
-    } visit{audit,va};
-    bool startedGroup=false;
+    } visit{audit,va,c.number+1,group.entries ? group.slotIndex : 20u,
+            group.entries ? material : 0u,group.entries!=nullptr,startedGroup};
     try {
         if (va==0x004C9DC0u) {
             if (!c.queues) c.track={};
@@ -294,9 +304,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 (audit || std::getenv("FO2_SCENE_STATS"))) {
                 visibility.report();
                 const auto& aux=auxiliaryView;
-                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u completed=%u pairs=%llu depths=%llu objects=%llu records=%llu\n",
+                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u completed=%u pairs=%llu depths=%llu objects=%llu records=%llu attempted=%llu dropped=%llu\n",
                     aux.mixed,aux.partitions,aux.empty,aux.completed,aux.pairs,aux.depths,
-                    auxiliaryQueues.objects,auxiliaryQueues.submitted);
+                    auxiliaryQueues.objects,auxiliaryQueues.submitted,auxiliaryQueues.attempted,auxiliaryQueues.dropped);
                 trackAudit.primary.reportOwned();
             }
             if (audit && c.number && c.number%120==0)
@@ -392,9 +402,14 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 auto flag=std::getenv("FO2_SCENE_DRIVERS"),normals=std::getenv("FO2_SCENE_NORMALS");
                 return (!flag || std::strcmp(flag,"0")) && (!normals || std::strcmp(normals,"1"));
             }();
-            if (!drivers || !c.queues || (!group.entries && g_ecx!=c.queues) || !c.lighting.valid ||
-                !fo2scene::live() || !fo2scene::directBodies() ||
-                fo2scene::unavailable.load()) return;
+            if (!drivers) { visit.reason="drivers-disabled"; return; }
+            if (!c.queues || (!group.entries && g_ecx!=c.queues)) return;
+            if (!c.lighting.valid) { visit.reason="lighting"; return; }
+            if (!fo2scene::live() || !fo2scene::directBodies() || fo2scene::unavailable.load()) {
+                visit.reason="policy";
+                return;
+            }
+            visit.reason="projection";
             fo2scene::Packet packet;
             packet.camera=c.frame.camera;
             packet.lighting=c.lighting;
@@ -410,7 +425,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (!fo2guest::appendGroup(faded,read,c.queues,17,material,group)) return;
                 const auto saved=fo2_exchange_material(0);
                 if (audit) audit->slot=17;
-                sceneSubmitted=submitNativeGroup(faded,c.queues,false,startedGroup,group.world);
+                sceneSubmitted=submitNativeGroup(faded,c.queues,false,startedGroup,group.world,visit.failure);
                 fo2_exchange_material(saved);
                 return;
             }
@@ -541,7 +556,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                                 !memory->writable(material+0x68,4))) return;
                 visit.reason="renderer";
 #if defined(__APPLE__)
-                if (submitNativeGroup(groupFrame,c.queues,twoPass,startedGroup,group.world)) {
+                if (submitNativeGroup(groupFrame,c.queues,twoPass,startedGroup,group.world,visit.failure)) {
                     sceneSubmitted=true;
                     return;
                 }
@@ -595,7 +610,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
 #if defined(__APPLE__)
                         if ((c.slot==1 || c.slot==2 || c.slot==5 || c.slot==7 || c.slot==8) &&
                             (group.world || (c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4))))
-                            sceneSubmitted=submitNativeGroup(c.frame,c.queues,false,startedGroup,group.world);
+                            sceneSubmitted=submitNativeGroup(c.frame,c.queues,false,startedGroup,group.world,visit.failure);
 #endif
                         return;
                     }

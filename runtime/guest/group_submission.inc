@@ -252,10 +252,12 @@ struct PackedGroup : PackedBinding {
     void world(uint32_t key) { setSceneWorld(key); }
 };
 }
-static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started,uint32_t* cursor) {
+static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started,uint32_t* cursor,const char*& failure) {
+    failure="disabled";
     if (!directStateEnabled() || effectEvalMode()!=1 || !nfsD3dShortcutsEnabled()) return false;
     static thread_local PackedGroup group;
     const auto reason=group.prepare(frame);
+    failure=reason ? reason : "group";
     auto* audit=fo2guest::sceneAudit();
     if (reason) {
         if (audit && audit->active) ++audit->submissions[{audit->slot,reason}];

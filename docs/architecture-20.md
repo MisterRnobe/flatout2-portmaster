@@ -183,3 +183,79 @@ do
     python3 -m unittest discover -s tests -p "$suite" || exit 1
 done
 ```
+
+## 20.1 results — observed pass inputs
+
+The [pass audit](../runtime/guest/pass_audit.h) samples final packet
+overrides at FIFO publication when FO2_AUDIT_LOOPS is set. Use the
+[muted race commands](scene-dependencies.md) and repeat the player runs
+with `--small-fifo`. The runner also sets FO2_SCENE_INVENTORY. Run
+`python3 scripts/scene_producer_audit.py "$race_dir"/*/session.log`
+for the per-session breakdown.
+
+* PASS ENTRY counts mesh packets borrowing target and viewport state.
+  PASS INPUTS counts group and single draws separately. The audit skips
+  state-only entries and applies local sampling overrides last. Missing
+  fields count even when the pass default is null or a shader ignores
+  that slot. A clear is an explicit null texture. Other null bindings
+  are counted under unbinds. NoSlices means no mapped property slices.
+  Partial updates can still inherit individual material properties.
+* The census covers 16 texture slots, two programs, layout, vertex stream
+  zero, indices for indexed draws, nine raster fields and 44 sampler
+  fields. It measures dependencies at the packet boundary. It cannot
+  establish which fields are live in the shader or how much CPU they cost.
+* HDR WINDOW reads the previous arena after the Present fence. A claim
+  bypassed guest post. A seed means the native scene started post.
+  Each unseeded claim also emits HDR MISS immediately at that fence.
+  The parser compares packet counts with SCENE FIFO. It keeps only full
+  120-claim windows for the input census, including transition windows
+  in HDR totals. Auxiliary counters instead follow the camera windows.
+* GROUP FAILURE is flushed before the owned sorter stops. The target is
+  the producer's color storage identity (zero if unknown or empty).
+  Upload is the cumulative number of published buffer, texture, surface,
+  block-chain and embedded group uploads, excluding unpublished work.
+  It does not indicate GPU completion. Started tracks packed group entry.
+
+Twelve macOS runs covered the four standard races, their 1,024-slot FIFO
+variants, an isolated Rocket repeat, Stunt SSR and developer Derby and
+Impact RT. Totals include the [R10](renderer-defects.md#r10--rocket-flare-count)
+failure. The ordinary runs preceded the refinement of driver refusal text.
+
+| Measurement | Result |
+| --- | ---: |
+| Full HDR windows / frames in census | 96 / 11,520 |
+| Mesh packets | 742,785 |
+| Group draws / inherited layouts | 5,021,221 / 2,339,199 |
+| Missing group geometry bindings (vertex and index combined) | 3,273,354 |
+| Single draws / missing program, layout or geometry bindings | 923,230 / 0 |
+| Explicit single texture clears | 177 |
+| HDR claims / seeds / missed claims | 12,685 / 12,685 / 0 |
+| Auxiliary attempts / drops | 77,773 / 0 |
+
+For 20.2, start with shared target and viewport identity. Keep omitted and
+cleared bindings distinct. The single route already captures geometry,
+programs and layout in this sample. Groups need shared defaults for those
+families. The overflow fixture still drops one record at capacity.
+
+### First-view rejection check
+
+This negative test uses an isolated Derby session with drivers disabled.
+The runner must return failure and print the refusal before any complete
+camera window. The injected refusal tests diagnostics only. It does not
+reproduce the unknown cause of R9.
+
+```sh
+PYTHONPATH=scripts python3 - <<'PY'
+from pathlib import Path
+import tempfile
+import check_native_races as races
+folder = Path(tempfile.mkdtemp(dir=Path('work/production').resolve()))
+races.CASES['derby'][1]['FO2_SCENE_DRIVERS'] = '0'
+result = races.run_case('derby', Path('work/production/fo2').resolve(), folder,
+                        audit_graphics='player', audit_loops=True)
+log = (folder/'derby/session.log').read_text(errors='replace')
+assert not result and '[FO2 LOOP WINDOW]' not in log
+assert '[FO2 GROUP FAILURE] view=1 pass=00557140 slot=17' in log
+assert log.index('reason=drivers-disabled') < log.index('Native group declined')
+PY
+```

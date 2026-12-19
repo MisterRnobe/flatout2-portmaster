@@ -1,5 +1,6 @@
 """Find candidate queue writers in lifted x86 and report independent race counters."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -46,6 +47,10 @@ def check_visibility(text, samples):
     for row, queue, camera in zip(rows, samples, aux):
         if not {'mixed', 'partitions', 'empty', 'completed', 'pairs', 'depths', 'objects', 'records'} <= camera.keys():
             return False
+        if 'attempted' in camera or 'dropped' in camera:
+            if (not {'attempted', 'dropped'} <= camera.keys() or
+                    camera['attempted'] != camera['records'] + camera['dropped']):
+                return False
         visits = camera['mixed'] + camera['partitions']
         if (camera['mixed'] != row.get('auxiliary') or
                 visits + row.get('views', 0) != row.get('sectors') or
@@ -123,6 +128,48 @@ def writers(source):
                     break
 
 
+def pass_inputs(text):
+    """Match producer windows to the prior arena after its Present fence."""
+    def rows(label):
+        return [dict((k, int(v)) for k, v in re.findall(r'(\w+)=(\d+)', line))
+                for line in re.findall(r'\[FO2 ' + label + r'\] [^\n]*', text)]
+
+    hdr = rows('HDR WINDOW')
+    entries = rows('PASS ENTRY')
+    fifo = rows('SCENE FIFO')
+    inputs = rows('PASS INPUTS')
+    routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
+    if not hdr or not len(hdr) <= len(entries) <= len(hdr)+1:
+        raise ValueError('Missing pass or HDR window')
+    result = dict(windows=0, meshes=0, group=Counter(), single=Counter(), claims=0, seeds=0, misses=0)
+    for i, gate in enumerate(hdr):
+        frame = 120*(i+1)
+        if (gate.get('frame') != frame or entries[i].get('frame') != frame or i >= len(fifo)
+                or 'meshes' not in entries[i] or entries[i]['meshes'] != fifo[i].get('meshes')
+                or routes[2*i:2*i+2] != ['group', 'single']
+                or not {'claims', 'seeds', 'scheduled', 'misses'} <= gate.keys()
+                or not gate['misses'] <= gate['claims'] <= gate['scheduled'] <= 120
+                or not gate['claims'] - gate['misses'] <= gate['seeds'] <= 120):
+            raise ValueError(f'Inconsistent pass window at {frame}')
+        # A window can straddle the menu and the race. Keep only full HDR
+        # windows for the inheritance census, but check every handoff.
+        for key in ('claims', 'seeds', 'misses'):
+            result[key] += gate[key]
+        for j, (route, field) in enumerate((('group', 'objects'), ('single', 'singles'))):
+            row = inputs[2*i+j]
+            if (row.pop('frame', None) != frame or 'draws' not in row or row['draws'] != fifo[i].get(field)
+                    or not {'textures', 'clears', 'programs', 'layout', 'geometry', 'raster',
+                            'sampling', 'noSlices', 'unbinds'} <= row.keys()
+                    or row['textures'] + row['clears'] > row['draws']*16):
+                raise ValueError(f'Inconsistent {route} inputs at {frame}')
+            if gate['claims'] == 120:
+                result[route].update(row)
+        if gate['claims'] == 120:
+            result['windows'] += 1
+            result['meshes'] += entries[i]['meshes']
+    return result
+
+
 def race(text):
     report = summarize(text)
     samples = SORT.findall(text) or OLD_SORT.findall(text)
@@ -134,7 +181,8 @@ def race(text):
            for line in text.splitlines() if '[FO2 AUX]' in line]
     fields = ('queues', 'records', 'groups', 'direct') if len(samples[-1]) == 4 else (
         'queues', 'records', 'declined', 'direct', 'fallback')
-    return dict(dependencies=report['dependencies'], last_aux=aux[-1] if aux else None,
+    return dict(pass_inputs=pass_inputs(text) if '[FO2 HDR WINDOW]' in text and '[FO2 SCENE FIFO]' in text else None,
+                dependencies=report['dependencies'], last_aux=aux[-1] if aux else None,
                 last_producer=producers[-1] if producers else None,
                 frames=report['frames'], entries=report['entries'], guest=sum(report['guest'].values()),
                 ranges=report['ranges'], declined_ranges=report['declined'],

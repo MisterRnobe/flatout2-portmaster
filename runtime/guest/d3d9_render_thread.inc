@@ -46,6 +46,9 @@ std::deque<SceneGroup> sceneGroups[2];
 std::vector<fo2scene::Snapshot> uploadPins[2];
 std::vector<std::shared_ptr<BackendTexture>> texturePins[2];
 fo2scene::PostGate postGates[2];
+fo2guest::PassAudit passAudit;
+const bool auditPasses=std::getenv("FO2_AUDIT_LOOPS")!=nullptr;
+unsigned long long uploadSequence=0;
 bool postFailed=false;
 
 using fo2guest::NativeBinding;
@@ -126,6 +129,14 @@ void wake(){if(sleeping.load(std::memory_order_acquire)){std::lock_guard<std::mu
 // synchronous calls, drains). Waking the render thread for every call cost a futex syscall per call
 // (~1/3 of the game thread's CPU); a sleeping render thread also re-checks every millisecond.
 void publish(const Cmd& c,bool urgent,uint8_t rayOnly,fo2render::MaterialRun prefix={}){
+    // Publication order, including uploads embedded in object packets.
+    if (c.op==OpScene && c.detail==ObjectScene) {
+        const auto& group=*static_cast<const fo2render::GroupPacket*>(c.p0);
+        uploadSequence+=group.uploads.size();
+        if (auditPasses) (group.publishState ? passAudit.groups : passAudit.singles).add(group);
+    } else if (c.op==OpBufferUpdate || c.op==OpTexUpload || c.op==OpSurfaceUpload || c.op==OpBlockChain)
+        ++uploadSequence;
+    else if (auditPasses && c.op==OpScene) ++passAudit.meshes;
     uint32_t h=head.load(std::memory_order_relaxed);
     while(h-tail.load(std::memory_order_acquire)>=queueSize){wake();std::this_thread::yield();}
     // The ring (5 MB) is far larger than the caches, so every slot is a miss: the slots a few calls ahead are fetched for
@@ -1717,6 +1728,7 @@ void queuePresent(bool direct) {
     Cmd c{};c.op=OpPresent;c.context=commandContext;
     static bool noted=false;if(!noted){noted=true;d3d9NoteGameThread();}
     uint64_t frame=presentsQueued.fetch_add(1)+1;push(c,true);
+    if (auditPasses && frame%120==0) passAudit.submitted(frame);
     if(frame%60==0)sweepSurfaceShadows();
     if (frame%120==0 && fo2scene::coverage::inventory()) {
         std::fprintf(stderr,"[FO2 BINDS] vertices=%u indices=%u elided=%u\n",
@@ -1796,6 +1808,8 @@ void queuePresent(bool direct) {
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();
     targetPins[arenaIndex].clear();
+    // Only the previous arena has crossed its Present fence.
+    if (auditPasses && frame>1) passAudit.complete(postGates[arenaIndex],frame-1);
     const bool retainPost=postGates[arenaIndex].needsGuestPost(postFailed);
     if (retainPost!=postFailed) {
         postFailed=retainPost;

@@ -20,6 +20,7 @@
 #include "backend_compat.h"
 #include "../compat/command_queue.h"
 #include "object_snapshot.h"
+#include "pass_audit.h"
 #include "material_sampling.h"
 #include "../render/resource_bindings.h"
 #include "../render/row_upload.h"
@@ -2188,6 +2189,7 @@ uint32_t fo2QueueBufferBinding(uint32_t device,bool indices,uint32_t handle,uint
         ? rt::deviceDescriptor : 0;
 }
 
+unsigned long long fo2AuditUploadSequence() { return rt::uploadSequence; }
 uintptr_t fo2AuditColorTarget() {
     return rt::colorBinding.known ? uintptr_t(rt::colorBinding.storage.get()) : 0;
 }

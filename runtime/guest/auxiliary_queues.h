@@ -13,12 +13,14 @@ struct AuxiliaryQueues {
         std::vector<Record> records;
     };
     std::array<Bucket,20> buckets;
-    unsigned long long objects=0,submitted=0;
+    unsigned long long objects=0,submitted=0,attempted=0,dropped=0;
 
     bool append(unsigned slot,Record record) {
         if (slot>=buckets.size()) return false;
         auto& b=buckets[slot];
+        ++attempted;
         if (b.records.size()<(b.limit-b.begin)/16) b.records.push_back(record);
+        else ++dropped;
         return true;
     }
 

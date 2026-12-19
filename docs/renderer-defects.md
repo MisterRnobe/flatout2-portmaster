@@ -84,9 +84,10 @@ Its pass, slot, material and refusal reason were lost with the partial
 audit window. The relationship to billboard changes is unknown.
 
 Both isolated and parallel repeats passed 1,200 views including reset
-and fade with the same binary. Capture Visit::reason immediately on a refused owned group
-before SceneQueues::submit throws. Retain the strict failure and repeat
-parallel Rocket with Derby, Impact and Stunt.
+and fade with the same binary. Stage 20.1 now logs the refusal before the sorter throws.
+The [injected driver refusal](architecture-20.md#first-view-rejection-check)
+confirmed first-view reporting. Keep the strict failure and retain the
+next spontaneous Rocket diagnostic for investigation.
 
 ## R10 — Rocket flare count
 
@@ -102,3 +103,8 @@ Run the Rocket reset scenario and sample the flare visibility decision,
 camera direction and reset state per view before the overlay upload.
 Determine whether the missing requests are expected before changing
 the assertion. The present evidence does not establish a rendering loss.
+
+The parallel 20.1 run with a 1,024-slot FIFO had 1,152 flare requests
+and matching submissions over 1,200 Rocket views. All 30,511 overlay
+inputs matched uploads. The isolated repeat reached 1,200 flares.
+The input threshold remains unchanged.

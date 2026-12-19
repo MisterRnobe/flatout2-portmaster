@@ -7,6 +7,15 @@
 #include <tuple>
 
 namespace fo2guest {
+// Write before the owned sorter throws, even if the audit window is incomplete.
+inline void reportGroupFailure(unsigned view,unsigned pass,unsigned slot,unsigned material,
+                               const char* route,const char* reason,uintptr_t target,
+                               unsigned long long upload,bool started) {
+    std::fprintf(stderr,"[FO2 GROUP FAILURE] view=%u pass=%08x slot=%u material=%08x route=%s target=%llx upload=%llu started=%u reason=%s\n",
+                 view,pass,slot,material,route,(unsigned long long)target,upload,unsigned(started),reason);
+    std::fflush(stderr);
+}
+
 // Producer only. A guest loop can submit many native draw ranges or none.
 // Keep their counts independent and report only complete camera windows.
 struct SceneLoopAudit {

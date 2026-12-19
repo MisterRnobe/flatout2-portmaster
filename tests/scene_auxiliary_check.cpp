@@ -105,6 +105,7 @@ int main() {
     assert(!std::memcmp(before,data,sizeof data));
     const auto& records=plan.buckets[3].records;
     using Record=fo2guest::AuxiliaryQueues::Record;
+    assert(plan.attempted==4 && plan.dropped==1);
     assert(records.size()==2); // Preserve order, drop the last mesh at capacity.
     assert(records[0]==(Record{3200,0,0x41033333,0}));
     assert(records[1]==(Record{3600,99,0,42}));
@@ -113,6 +114,7 @@ int main() {
     put(3316,0u);
     put(tree+72,6.f);
     assert(plan.build(aux,cam,queues));
+    assert(plan.attempted==5 && plan.dropped==1);
     assert(records.size()==1 && records[0][2]==0x413ccccd);
     assert(plan.buckets[16].records.empty());
     put(3208,20u);

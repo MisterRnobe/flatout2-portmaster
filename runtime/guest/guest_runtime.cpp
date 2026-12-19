@@ -27,11 +27,13 @@
 #include "group_geometry.h"
 #include "driver_palette.h"
 bool fo2QueueDriverPalette(uint32_t,const fo2guest::DriverPalette&);
-static bool submitNativeGroup(const fo2scene::Frame&,uint32_t,bool,bool&,uint32_t*);
+static bool submitNativeGroup(const fo2scene::Frame&,uint32_t,bool,bool&,uint32_t*,const char*&);
 #include "scene_pose.h"
 #include "state_update.h"
 #include "../scene/puddle.h"
 bool fo2QueueScene(fo2scene::Packet&&);
+uintptr_t fo2AuditColorTarget();
+unsigned long long fo2AuditUploadSequence();
 #if defined(FO2_METAL) && defined(NFS_R36S)
 void fo2PreviewScene(const fo2render::TraceScene&,const char*);
 #endif
@@ -3047,7 +3049,6 @@ extern "C" uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t bu
     return table;
 }
 
-uintptr_t fo2AuditColorTarget();
 uint32_t fo2QueueMaterialBatch(uint32_t device,const fo2scene::MaterialBatch& batch);
 extern "C" uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
                               uint32_t start,uint32_t triangles,uint32_t base,uint32_t minimum,uint32_t vertices) {

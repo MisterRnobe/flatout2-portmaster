@@ -396,6 +396,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                         process.kill()
                         process.wait()
     text = log.read_text(errors='replace')
+    refusal = re.search(r'\[FO2 GROUP FAILURE\].*', text)
+    if refusal:
+        # A first-view refusal can precede every complete loop window.
+        print(f'{name}: {refusal.group()}', flush=True)
+        return False
     windows = re.findall(r'\[FO2 STRICT\] frame=(\d+) frames=120 dropped=(\d+)', text)
     reports = text.count('[FO2 STRICT DROP]')
     gpu_valid, bc_enabled = check_gpu(text, disable_bc, audit_rt)
@@ -549,6 +554,12 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         rss = re.findall(r'\[FO2 TEXMEM\].*?\bmaxrss=(\d+)', text)
         if rss:
             print(f'{name}: process peak RSS={int(rss[-1])/2**20:.2f} MiB', flush=True)
+    if completed and (audit_rt or (audit_loops and audit_graphics == 'player')):
+        from scene_producer_audit import pass_inputs
+        passes = pass_inputs(text)
+        checks['pass inputs'] = bool(passes['windows'] and passes['meshes'] and
+                                      not passes['misses'] and '[FO2 HDR MISS]' not in text)
+        print(f'{name}: pass inputs {passes}', flush=True)
     if audit_rt and completed:
         from scene_loop_audit import summarize
         loops = summarize(text)

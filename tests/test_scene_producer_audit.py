@@ -7,6 +7,30 @@ from scene_producer_audit import race, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
+    def test_pass_inputs(self):
+        from scene_producer_audit import pass_inputs
+        fields = 'textures=16 clears=0 programs=0 layout=0 geometry=0 raster=1 sampling=2 noSlices=0 unbinds=0'
+        log = f"""[FO2 PASS ENTRY] frame=120 meshes=9
+[FO2 PASS INPUTS] frame=120 route=group draws=2 {fields}
+[FO2 PASS INPUTS] frame=120 route=single draws=1 {fields}
+[FO2 SCENE FIFO] meshes=9 objects=2 singles=1 inheritedGeometry=0
+[FO2 HDR WINDOW] frame=120 scheduled=120 claims=120 seeds=120 misses=0
+"""
+        data = pass_inputs(log + '[FO2 PASS ENTRY] frame=240 meshes=1')
+        self.assertEqual(data['windows'], 1)
+        self.assertEqual(data['group']['draws'], 2)
+        self.assertEqual(data['single']['raster'], 1)
+        partial = pass_inputs(log.replace('claims=120', 'claims=119'))
+        self.assertEqual(partial['windows'], 0)
+        self.assertEqual(partial['claims'], 119)
+        miss = pass_inputs(log.replace('seeds=120 misses=0', 'seeds=119 misses=1'))
+        self.assertEqual(miss['misses'], 1)
+        for bad in ('objects=1', 'singles=2', 'clears=1', 'route=group', 'seeds=119'):
+            old = dict(objects='2', singles='1', clears='0', route='single', seeds='120')
+            key = bad.split('=')[0]
+            with self.assertRaises(ValueError):
+                pass_inputs(log.replace(key+'='+old[key], bad))
+
     def test_visibility_coverage(self):
         from scene_producer_audit import check_visibility
         base = ('[FO2 VISIBILITY] views=120 static=10 moving=2 visited=30 masked=0 '
@@ -17,6 +41,8 @@ class ProducerAuditTest(unittest.TestCase):
                '[FO2 AUX] mixed=60 partitions=120 empty=0 completed=180 pairs=100 depths=20 objects=80 records=45')
         samples = [dict(views=120, nodes=10, surfaces=2)]
         self.assertTrue(check_visibility(row, samples))
+        self.assertTrue(check_visibility(row+' attempted=46 dropped=1', samples))
+        self.assertFalse(check_visibility(row+' attempted=46 dropped=0', samples))
         for bad in ('', row.replace('sectorNative=300', 'sectorNative=299'), row.replace('completed=180', 'completed=179'),
                     row.replace('partitions=120', 'partitions=119'), row.replace('depths=20', 'depths=101'),
                     row.replace('objects=80', 'objects=79'), row.replace(' records=45', ''),
