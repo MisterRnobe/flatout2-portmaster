@@ -51,7 +51,7 @@ static void checkObjectGraph() {
     for (unsigned i:{37,38}) builder.append(GroupUpload{nullptr,nullptr,i,4,true});
     const auto& group=*builder.seal();
     for (unsigned replay=0;replay<2;++replay) {
-        unsigned prepared=0,issued=0,version=0,committed=0;
+        unsigned prepared=0,issued=0,version=0;
         graph.run(group,[&](auto& upload) {
             assert(prepared==issued && issued==std::min(upload.offset,37u));
             ++version;
@@ -60,38 +60,24 @@ static void checkObjectGraph() {
             assert(item.range.start==prepared && slot==prepared-issued);
             ++prepared;
         },[&](unsigned slot,auto& item) {
-            assert(issued==item.range.start && !committed);
+            assert(issued==item.range.start);
             assert(prepared==(issued<2 ? 2 : issued<18 ? 18 : issued<34 ? 34 : 37));
             assert(slot==(issued<2 ? issued : (issued-2)%16));
             ++issued;
-        },[&](auto& last) {
-            assert(!last.range.triangles && issued==37 && version==4);
-            ++committed;
         },&stats);
-        assert(committed==1);
+        assert(!group.objects.back().range.triangles && issued==37 && version==4);
     }
-    assert(stats.groups==2 && stats.prepared==74 && stats.issued==74 && stats.published==2);
+    assert(stats.prepared==74 && stats.issued==74);
     assert(stats.uploads==8 && stats.applied==8 && stats.batched==74 && stats.segments==10);
     fo2guest::GroupBuilder single(false);
     single.append(batch);
     graph.run(*single.seal(),[](auto&){assert(false);},[](unsigned slot,auto&){assert(!slot);},
-              [](unsigned slot,auto&){assert(!slot);},[](auto&){assert(false);},&stats);
-    assert(stats.singles==1 && stats.issued==75 && stats.published==2);
-    // A throwing final draw must leave compatibility queries untouched.
-    fo2guest::GroupBuilder ordinary;
-    for (unsigned i=0;i<19;++i) ordinary.append(batch);
-    const auto& draws=*ordinary.seal();
-    unsigned finished=0;
-    try {
-        graph.run(draws,[](auto&){assert(false);},[](unsigned,auto&){},
-                  [&](unsigned,auto&){if (++finished==19) throw std::runtime_error("draw");},
-                  [](auto&){assert(false);});
-        assert(false);
-    } catch (const std::runtime_error&) { assert(finished==19); }
+              [](unsigned slot,auto&){assert(!slot);},&stats);
+    assert(stats.issued==75);
     unsigned issued=0;
     try {
         graph.run(group,[](auto& u){if (u.offset==2) throw std::runtime_error("upload");},
-                  [](unsigned,auto&){},[&](unsigned,auto&){++issued;},[](auto&){assert(false);});
+                  [](unsigned,auto&){},[&](unsigned,auto&){++issued;});
         assert(false);
     } catch (const std::runtime_error&) { assert(issued==2); }
 }
@@ -253,7 +239,7 @@ static void checkDriverDefaults() {
     entry.properties.ambient[0]=23;
     entry.properties.bones.back()=71;
     ObjectGraph graph;
-    unsigned issued=0,commits=0;
+    unsigned issued=0;
     std::array<ResolvedObject,ObjectGraph::capacity> inputs;
     graph.run(group,[](const auto&){ assert(false); },
         [&](unsigned slot,const auto& item) {
@@ -272,8 +258,8 @@ static void checkDriverDefaults() {
             assert(params.bones[215][3]==1 && m.bones.back()==71 && m.intensity[0]==1);
             assert(group.poses.at(item.pose-1).bones.size()==(issued ? 16 : 54*16));
             ++issued;
-        },[&](const auto&){++commits;});
-    assert(issued==18 && commits==1);
+        });
+    assert(issued==18);
     // A filtered update may have no corresponding register slice at all.
     builder.reset();
     builder.append(batch,nullptr,&rows[1]);
@@ -331,7 +317,7 @@ static void checkTwoPassDefaults() {
     live.properties.projectionMatrix[0]=42;
     live.bindings.sampled[0].image=std::make_shared<Image>();
     ObjectGraph graph;
-    unsigned draws=0,commits=0;
+    unsigned draws=0;
     for (const auto* packet:{&reverse,&forward}) {
         const auto defaults=live;
         const bool first=packet->traversal==T::Reverse;
@@ -346,14 +332,13 @@ static void checkTwoPassDefaults() {
                 assert(object.bindings.pipeline.alpha.reference==(first ? 192 : 13)/255.f);
                 assert(object.properties.clip()[0]==42 && object.properties.clip()[4]==8);
                 ++draws;
-            },[&](const auto& last) {
-                assert(bool(last.range.triangles)!=first);
-                auto final=resolveObject(defaults.bindings,defaults.properties,*packet,last,TestResources{});
-                live={final.bindings,final.properties};
-                ++commits;
             });
+        const auto& last=packet->objects.back();
+        assert(bool(last.range.triangles)!=first);
+        auto final=resolveObject(defaults.bindings,defaults.properties,*packet,last,TestResources{});
+        live={final.bindings,final.properties};
     }
-    assert(draws==34 && commits==2 && !live.bindings.sampled[0].image);
+    assert(draws==34 && !live.bindings.sampled[0].image);
     builder.reset();
     builder.append(batch);
     const auto* spritePacket=builder.seal();
@@ -459,7 +444,7 @@ static void checkIndependentObjects() {
     const auto& projected=*builder.seal();
     auto entry=captured;
     entry.bindings.vertices[0]={vb.data,true};
-    unsigned draws=0,commits=0;
+    unsigned draws=0;
     ObjectGraph graph;
     std::array<ResolvedObject,ObjectGraph::capacity> inputs;
     graph.run(projected,[](const auto& upload){ upload.apply(); },
@@ -470,8 +455,8 @@ static void checkIndependentObjects() {
             assert(object.range.start==draws && object.properties.clip()[0]==42);
             assert(object.bindings.vertices[0].data->bytes[0]==versions[draws>=17]);
             ++draws;
-        },[&](const auto&){ ++commits; });
-    assert(draws==19 && commits==1 && vb.discards==2);
+        });
+    assert(draws==19 && vb.discards==2);
     for (auto* object:{&a,&b}) {
         const auto& d=object->bindings;
         assert(d.viewport.width==640 && d.colorTarget && d.depthTarget);

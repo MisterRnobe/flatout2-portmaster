@@ -9,16 +9,16 @@ class ObjectGraph {
 public:
     static constexpr unsigned capacity=16;
     struct Stats {
-        unsigned groups=0,singles=0,objects=0,uploads=0,prepared=0,issued=0,applied=0,published=0;
+        unsigned objects=0,uploads=0,prepared=0,issued=0,applied=0;
         unsigned segments=0,batched=0;
     };
 private:
-    enum class Op { Upload, Resolve, Draw, Publish };
+    enum class Op { Upload, Resolve, Draw };
     struct Step { Op op; unsigned index=0; };
     using Steps=std::vector<Step>;
-    std::array<Steps,4*(capacity+1)> cache;
+    std::array<Steps,2*(capacity+1)> cache;
 
-    static Steps compile(unsigned count,bool upload,bool publish) {
+    static Steps compile(unsigned count,bool upload) {
         using Kind=FramePlan::Kind;
         using Life=FramePlan::Lifetime;
         using Action=FramePlan::Operation;
@@ -40,12 +40,6 @@ private:
             plan.append({"material draw",Action::Render,false,{object,geometry},{target},{target}});
             steps.push_back({Op::Draw,i});
         }
-        if (publish) {
-            // Publication must follow the last draw, even if the scheduler
-            // can otherwise run it alongside the first draw.
-            plan.append({"group state",Action::Compute,true,{state,geometry,target},{},{state}});
-            steps.push_back({Op::Publish});
-        }
         auto schedule=FrameSchedule::build(plan);
         schedule.verify(plan);
         for (const auto& wave:schedule.waves)
@@ -55,14 +49,10 @@ private:
 public:
     // Only the compiled indices survive this call. The caller owns all
     // resources, including scratch slots [0,capacity) for resolved inputs.
-    template<class Packet,class Upload,class Resolve,class Draw,class Publish>
-    void run(const Packet& packet,Upload&& upload,Resolve&& resolve,Draw&& draw,Publish&& publish,Stats* stats=nullptr) {
+    template<class Packet,class Upload,class Resolve,class Draw>
+    void run(const Packet& packet,Upload&& upload,Resolve&& resolve,Draw&& draw,Stats* stats=nullptr) {
         const auto& items=packet.objects;
-        if (stats) {
-            if (packet.publishState) ++stats->groups;
-            else ++stats->singles;
-            stats->uploads+=packet.uploads.size();
-        }
+        if (stats) stats->uploads+=packet.uploads.size();
         unsigned cursor=0;
         size_t first=0;
         while (first<items.size()) {
@@ -74,10 +64,9 @@ public:
                 if (items[first].range.triangles) indices[n++]=first;
                 ++first;
             }
-            const bool commit=packet.publishState && first==items.size();
             const bool writes=cursor!=end;
-            auto& steps=cache[n*4+2*unsigned(writes)+unsigned(commit)];
-            if (steps.empty()) steps=compile(n,writes,commit);
+            auto& steps=cache[n*2+unsigned(writes)];
+            if (steps.empty() && (n || writes)) steps=compile(n,writes);
             if (stats) {
                 ++stats->segments;
                 stats->objects+=n;
@@ -98,10 +87,6 @@ public:
                 case Op::Draw:
                     draw(step.index,items[indices[step.index]]);
                     if (stats) ++stats->issued;
-                    break;
-                case Op::Publish:
-                    publish(items.back());
-                    if (stats) ++stats->published;
                     break;
                 }
             }

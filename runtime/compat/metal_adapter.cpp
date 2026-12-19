@@ -18,7 +18,7 @@
 #include "../guest/draw_range.h"
 #include "../render/draw_state.h"
 #include "../guest/material_parameters.h"
-#include "../guest/graphics_state.h"
+#include "../guest/group_execution.h"
 #include <functional>
 #include <tuple>
 #include "../render/material_geometry.h"
@@ -897,7 +897,9 @@ public:
 class Adapter;
 struct RenderContext : CommandContext, StateRecorder<State> {
   ObjectGraph objectGraph;
-  ObjectGraph::Stats objectStats;
+  struct : ObjectGraph::Stats {
+      unsigned groups=0,singles=0,published=0;
+  } objectStats;
   std::vector<ResolvedObject> resolved;
   const bool auditObjects=[] {
       auto value=std::getenv("FO2_PASS_INVENTORY");
@@ -4224,7 +4226,6 @@ namespace fo2metal {
 // Material and geometry references were resolved before publication. Keep the
 // live device untouched until the packet's final compatibility state is known.
 static void objectMaterial(State& state,const ObjectMaterial& material) {
-    material.pipeline.resolve(state.pipeline);
     for (unsigned i=0;i<material.textures.size();++i) if (material.textures[i]) {
         auto* t=static_cast<TextureData*>(*material.textures[i]);
         state.textureSlot(i,t ? t->shared_from_this() : nullptr);
@@ -4257,31 +4258,6 @@ static void objectGeometry(State& state,const ObjectGeometry& geometry) {
     }
 }
 
-// Only material fields and the few unmapped rows are needed for diagnostics.
-// Numeric query keys are committed once after the whole packet.
-static void applyObjectState(State& state,const GroupPacket& group,const SceneObject& item) {
-    objectMaterial(state,group.materials[item.material]);
-    objectGeometry(state,item.geometry);
-    for (auto i=item.firstSlice;i<item.endSlice;++i) group.slices[i].apply(state.properties);
-    for (auto i=item.firstGap;i<item.endGap;++i) {
-        const auto& gap=group.gaps[i];
-        state.unmapped.store(gap.vertex,gap.offset,gap.rows,gap.count);
-    }
-}
-
-// Commit the cumulative packet tail only. Per-draw sampling overrides
-// and driver poses never become defaults for the next packet.
-static void publishGroup(State& state,const GroupPacket& group,MaterialChecks* checks) {
-    applyObjectState(state,group,group.objects.back());
-    for (auto k:group.raster) state.rs[k.key]=k.value;
-    for (auto k:group.samplers) state.ss[k.slot][k.key]=k.value;
-    if (checks) {
-        ++checks->publications;
-        checks->rasterKeys+=unsigned(group.raster.size());
-        checks->samplerKeys+=unsigned(group.samplers.size());
-    }
-}
-
 template<class Packet>
 static void drawObjects(RenderContext& context,const Packet& packet) {
     constexpr bool single=std::is_same_v<Packet,SinglePacket>;
@@ -4293,6 +4269,10 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
         std::vector<ResolvedObject>& inputs;
         ~Release() { inputs.clear(); }
     } release{inputs};
+    if (context.auditObjects) {
+        if constexpr (single) ++context.objectStats.singles;
+        else ++context.objectStats.groups;
+    }
     context.objectGraph.run(group,
         [](const GroupUpload& upload) { upload.apply(); },
         [&](unsigned slot,const SceneObject& item) {
@@ -4311,7 +4291,9 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
             auto snapshot=[&]() -> State& {
                 if (!diagnostic) {
                     diagnostic=std::make_unique<State>(context.state);
-                    applyObjectState(*diagnostic,group,item);
+                    objectMaterial(*diagnostic,group.materials[item.material]);
+                    objectGeometry(*diagnostic,item.geometry);
+                    fo2guest::applyGroupValues(*diagnostic,group,item);
                     if (item.sampling) item.sampling->apply(*diagnostic,ObjectResources{});
                 }
                 return *diagnostic;
@@ -4384,11 +4366,17 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
             }
             // Drop borrowed geometry before the next upload can replace it.
             if (slot+1==inputs.size()) inputs.clear();
-        },
-        [&](const SceneObject&) {
-            if constexpr (!single) publishGroup(context.state,group,packet.checks);
         },context.auditObjects ? &context.objectStats : nullptr);
 }
+}
+
+fo2guest::GroupState fo2guest::bindGroupResources(fo2render::CommandContext* raw,
+                                                 const fo2render::ObjectMaterial& material,
+                                                 const fo2render::ObjectGeometry& geometry) {
+    auto& context=*static_cast<fo2metal::RenderContext*>(raw);
+    fo2metal::objectMaterial(context.state,material);
+    fo2metal::objectGeometry(context.state,geometry);
+    return {context.state,context.auditObjects ? &context.objectStats.published : nullptr};
 }
 
 fo2render::ResolvedObject backendResolveSingle(fo2render::CommandContext* raw,const fo2render::GroupPacket& group) {

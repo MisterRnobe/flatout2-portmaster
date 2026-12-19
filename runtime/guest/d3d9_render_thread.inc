@@ -5,6 +5,7 @@
 // The guest may build one frame ahead.
 #if defined(NFS_R36S)
 #include "../compat/geometry_window.h"
+#include "group_execution.h"
 #include "../scene/opaque_order.h"
 #include <condition_variable>
 #include <deque>
@@ -475,16 +476,6 @@ struct BlockUpload {
     std::shared_ptr<CompressedTexture> shadow;
     std::vector<std::vector<uint8_t>> levels,astc;
 };
-// Resolve inherited bindings once after the FIFO prefix, before any packet
-// upload or draw. All segments borrow this same immutable snapshot.
-bool executeObjects(fo2render::CommandContext* context,const fo2render::GroupPacket& group) {
-    if (!group.publishState) {
-        const auto object=backendResolveSingle(context,group);
-        return fo2DrawScene(context,fo2render::SinglePacket{group,object,auditPasses ? &materialChecks : nullptr});
-    }
-    const auto defaults=backendMaterialDefaults(context);
-    return fo2DrawScene(context,fo2render::ObjectPacket{group,defaults,auditPasses ? &materialChecks : nullptr});
-}
 void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
     if (c.materialCount) backendMaterialPass(c.context,{c.material,c.materialCount});
@@ -551,7 +542,8 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
         fo2scene::seededPost=false;
         const bool ok=mesh
             ? fo2DrawScene(c.context,fo2render::MeshPacket{&mesh->submission,prepared,mesh->pass->inputs})
-            : executeObjects(c.context,*static_cast<const fo2render::GroupPacket*>(c.p0));
+            : fo2guest::executeObjects(c.context,*static_cast<const fo2render::GroupPacket*>(c.p0),
+                                       auditPasses ? &materialChecks : nullptr);
         if (ok) {
             if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
         } else if (!fo2scene::unavailable.exchange(true))

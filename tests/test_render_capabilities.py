@@ -47,7 +47,7 @@ class CapabilitiesTest(unittest.TestCase):
 
     def test_material_reuse(self):
         with tempfile.TemporaryDirectory() as work:
-            for name in ('scene_environment_check', 'state_keys_check', 'render_material_group_check', 'render_material_fifo_check',
+            for name in ('scene_environment_check', 'state_keys_check', 'render_material_group_check', 'group_execution_check', 'render_material_fifo_check',
                          'scene_pipeline_state_check', 'scene_draw_state_check',
                          'scene_buffer_bindings_check', 'scene_material_record_check',
                          'scene_command_queue_check'):

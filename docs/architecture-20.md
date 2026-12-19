@@ -772,3 +772,35 @@ Completed windows contained 1,843,998 grouped draws, 366,550 singles and
 run hit [R10](renderer-defects.md#r10--rocket-flare-count) and is excluded
 from these totals. Developer RT Derby and Impact both passed, each with
 8,472 grouped and 42,360 single fallbacks. No device or performance tests.
+
+## 20.6.2 — FIFO publication of compatibility state
+
+[ObjectGraph](../runtime/render/object_graph.h) schedules uploads,
+resolution and draws. Removing its publication callback reduces the
+schedule cache from 68 to 34 slots. The graph checks that all uploads
+were consumed before it returns.
+
+[The FIFO handler](../runtime/guest/group_execution.h) captures defaults
+after the prefix and calls the synchronous scene consumer. On success
+it requests ownership of the final resource bindings from the adapter,
+then updates the pipeline, material rows, unmapped spans and numeric
+query keys once. A trailing restore or state-only group still publishes.
+Local draw overrides and singles do not publish. The adapter still owns
+the live storage and can build private copies for diagnostics and RT.
+Success here means CPU submission, independent of GPU completion.
+
+The CPU fixture covers a refusal, an exception on draw 19, unconsumed
+uploads, an exact numeric key with a different decoded value, mapped
+and unmapped rows, a state-only group and a single. Failures before
+publication leave query state untouched. This does not roll back uploads
+or draws that have already run.
+
+Derby, Impact, Rocket and Stunt with a 1,024-entry FIFO plus Stunt with
+SSR and pause passed on macOS. Completed windows contained 3,251,393
+grouped draws, 430,210 singles, 216,647 publications and zero fallbacks.
+Across all 1,434 traced SSR frames, 46,816 groups matched 46,816
+publications and all 4,268 uploads were applied. Developer RT Derby and
+Impact passed with 16,952 grouped and 84,760 single fallbacks combined.
+Both builds, Metal and memory checks with both lock modes, 74 Python
+tests, ASan/UBSan group execution and material FIFO fixtures and renderer
+dependencies passed. No device or performance tests.
