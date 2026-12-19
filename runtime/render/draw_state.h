@@ -1,6 +1,6 @@
 #pragma once
 #include "pipeline_state.h"
-#include "view.h"
+#include "raster_pass.h"
 #include "resource_bindings.h"
 #include "shader_bindings.h"
 #include <algorithm>
@@ -12,6 +12,17 @@ struct DrawState : ResourceBindings, ShaderBindings {
   PipelineState pipeline;
   Viewport viewport;
   Scissor scissor;
+
+  RasterPass rasterPass() const {
+    return {colorTarget,depthTarget,viewport,scissor,pipeline.raster.scissorOn};
+  }
+  void setRasterPass(const RasterPass& pass) {
+    colorTarget=pass.color;
+    depthTarget=pass.depth;
+    viewport=pass.viewport;
+    scissor=pass.scissor;
+    pipeline.raster.scissorOn=pass.scissorOn;
+  }
 
   void bindRaster(Draw& draw) const {
     pipeline.bindRaster(draw);

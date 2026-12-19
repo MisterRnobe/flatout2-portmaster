@@ -20,9 +20,7 @@ struct ResourceBindings {
     // An unresolved binding must not silently use the default texture.
     bool unresolved=false;
     bool aliases(const std::shared_ptr<Image>& target) const {
-      if (!image || !target) return false;
-      return image==target || image->parent==target || target->parent==image ||
-             (image->parent && image->parent==target->parent);
+      return aliasesImage(image,target);
     }
   };
   struct Stream {

@@ -1,9 +1,8 @@
 #pragma once
 // The Metal implementation consumes these owned types, never guest pointers or
 // COM interfaces.
-#include "capabilities.h"
+#include "image.h"
 #include "debug_view.h"
-#include "material.h"
 #include <array>
 #include <functional>
 #include <cstdint>
@@ -12,27 +11,11 @@
 #include <vector>
 namespace fo2scene { struct Submission; struct PreparedGeometry; }
 namespace fo2render {
-using Bytes = std::vector<uint8_t>;
 struct Buffer {
   bool transient = false;
   bool streamed = false; // Versioned CPU storage updated by dynamic locks.
   Bytes bytes;
   uint64_t version = 1;
-  std::shared_ptr<void> gpu;
-};
-struct Image {
-  MaterialCue trackMaterial=MaterialCue::Unknown;
-  std::shared_ptr<Image> parent;
-  uint32_t baseLevel = 0, baseFace = 0;
-  uint32_t width = 1, height = 1, levels = 1, faces = 1;
-  bool depth = false, stencil = false;
-  uint64_t version = 1;
-  std::vector<Bytes> rgba;
-  // Compressed blocks are read-only sampled images. Keep the underlying blocks
-  // alive even when only a scene image remains.
-  using Blocks = BlockFormat;
-  Blocks blockFormat=Blocks::BC1;
-  std::shared_ptr<const std::vector<Bytes>> blocks;
   std::shared_ptr<void> gpu;
 };
 enum class Element {
