@@ -13,9 +13,12 @@ inline bool postEnabled(const char* direct,const char* hdr,const char* unified,c
 // One entry per command arena. The producer owns scheduled and bypassed.
 // Only the render thread writes seeded until the existing Present fence.
 struct PostGate {
+    // Frozen before publishing the first mesh. Host visibility can change
+    // while the render thread is still consuming this arena.
+    bool raceVisible=false;
     bool scheduled=false,bypassed=false,seeded=false;
-    bool claim(bool active) {
-        if (!active || !scheduled || bypassed) return false;
+    bool claim(bool available) {
+        if (!raceVisible || !available || !scheduled || bypassed) return false;
         bypassed=true;
         return true;
     }

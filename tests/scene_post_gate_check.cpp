@@ -11,6 +11,8 @@ int main() {
     PostGate gate;
     assert(!gate.claim(true));
     gate.scheduled=true;
+    assert(!gate.claim(true)); // a menu frame cannot borrow a later race poll
+    gate.raceVisible=true;
     assert(!gate.claim(false));
     assert(gate.claim(true));
     assert(!gate.claim(true));
@@ -19,13 +21,13 @@ int main() {
     PostGate idle;
     assert(idle.needsGuestPost(true) && !idle.needsGuestPost(false));
     PostGate recovered;
-    recovered.scheduled=recovered.seeded=true;
+    recovered.raceVisible=recovered.scheduled=recovered.seeded=true;
     assert(!recovered.needsGuestPost(true));
     assert(recovered.claim(!recovered.needsGuestPost(true)));
     gate.seeded=true;
     assert(!gate.missed());
     gate={};
     assert(!gate.claim(true));
-    gate.seeded=gate.scheduled=true;
+    gate.raceVisible=gate.seeded=gate.scheduled=true;
     assert(gate.claim(true) && !gate.missed());
 }

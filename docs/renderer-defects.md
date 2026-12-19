@@ -47,6 +47,33 @@ successful scene seed in scene_live.inc. Verify every bypassed frame has
 a native seed and no guest post is restored during the race. Keep the
 strict draw, native post and graphics dispatch checks enabled.
 
+### 21.6 — Frame visibility during HDR handoff
+
+The host polls visibility independently. Previously the producer could
+bypass guest post while the renderer saw the race as inactive during
+the first full-size lit draw. A temporary macOS build forced the mesh
+renderer to see an inactive race for one frame (1054) on a 1,024-entry
+FIFO. This reproduced a claim without a seed, guest post restoration,
+13 strict post drops across eight signatures and subsequent recovery.
+The archived incident has no visibility trace to prove that trigger.
+
+The first mesh now snapshots race visibility for its arena. All queued
+meshes, HDR initialization, masks, atmosphere and the decision to bypass
+guest post share that value. Synchronous previews keep their local check.
+The existing Present fence protects retirement and the fallback remains
+available after a real seed failure.
+
+With loop audits enabled, `[FO2 HDR FRAME]` records the first candidate
+and seed indices (one-based), lighting, color attachment and camera
+after retirement. Impact checks the individual claims and seeds including
+the partial final window and reconciles the complete 120-frame windows.
+
+Repeating the forced change produced a seed on mesh 1 at frame 1054.
+The diagnostic run passed all 1,078 traced frames. Four production runs
+(default and short FIFO, with and without pause) seeded all 4,306 claimed
+frames with no restoration or strict drops. The fault injection was
+confined to a separate local build.
+
 ## R7 — Impact projection input count
 
 The stage 16.4 Impact pause run had 7,619 and 7,655 projection inputs
@@ -292,6 +319,16 @@ scope-22 program 13 in that camera. Only the depth branch accounts for
 a missing draw in these scenarios. Rocket must exercise visible flares
 and Stunt still requires one per view. A complete audit requires a
 rebuilt player with the decision counters. Earlier logs remain readable.
+
+### 21.6 — Derby intensity branch observed
+
+In a parallel production run with a 1,024-entry FIFO, Derby reached
+the dim branch once in camera window 6 and three times in window 8.
+Of 960 views, 834 skipped at depth, four produced no quad above the
+intensity threshold and 122 requested and submitted a flare. There were
+zero per-camera mismatches. HDR passed. The standalone draw audit still
+rejects non-depth skips. The isolated repeat passed with all 960 skips
+at depth. Recheck the intensity branch before changing the audit.
 
 ## R11 — Derby pause standalone count
 

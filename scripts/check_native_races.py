@@ -651,6 +651,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
     if completed and (audit_rt or (audit_loops and audit_graphics == 'player')):
         from scene_producer_audit import pass_inputs, frame_memory
         passes = pass_inputs(text)
+        if name == 'impact' and not audit_rt:
+            from scene_producer_audit import check_hdr_handoff
+            checks['HDR handoff'] = check_hdr_handoff(text)
         memory = frame_memory(text)
         (session / 'frame-memory.json').write_text(json.dumps(memory, indent=2) + '\n')
         checks['mesh pass'] = bool(passes.get('checked'))

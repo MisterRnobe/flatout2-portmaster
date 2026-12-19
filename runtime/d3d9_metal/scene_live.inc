@@ -42,8 +42,9 @@ bool Renderer::drawScene(const fo2scene::Submission& packet,const std::shared_pt
     const bool joinUntextured=impl->unifiedActive && impl->hdrOutput==target &&
         impl->passDepth==impl->sceneDepth(z) && impl->hdrProjection==packet.projection;
     const bool hdr=enableHDR && (texture || joinUntextured) && packet.lighting.valid && debugSun==1;
+    const bool raceVisible=packet.raceVisible ? *packet.raceVisible : fo2MetalRaceActive();
     const bool masks=texture && debugSun==1 && impl->debugEnabled && impl->debugCaptureMaterials &&
-        target.width==impl->width && target.height==impl->height && fo2MetalRaceActive();
+        target.width==impl->width && target.height==impl->height && raceVisible;
     const uint64_t key=(uint64_t(packet.material.part)<<40)|(uint64_t(puddle)<<39)|(uint64_t(masks)<<38)|(uint64_t(body)<<37)|(uint64_t(hdr)<<36)|(uint64_t(terrain)<<35)|(uint64_t(useShadow)<<34)|(uint64_t(texture!=nil)<<33)|uint64_t(target.pixelFormat)|(uint64_t(z.pixelFormat)<<16)|
                        (uint64_t(depth->stencil)<<32);
     auto& pipeline=impl->nativePipelines[key];
@@ -516,7 +517,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
             vehicle=impl->image(impl->vehicleLive);
         }
         if (hdr && !impl->prepareLayer(target,z,packet.projection)) return false;
-        if (hdr && !impl->hdrOutput && impl->unifiedEnabled() && fo2MetalRaceActive() &&
+        if (hdr && !impl->hdrOutput && impl->unifiedEnabled() && raceVisible &&
             target.width==impl->width && target.height==impl->height && (impl->seedFX(target,z) || impl->seedScene(target))) {
             impl->unifiedActive=true;
             impl->scenePost.scene=color;
@@ -543,7 +544,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
             return !s || std::strcmp(s,"0");
         }();
         if (hdr && atmosphere && !impl->atmosphereDone && target.width==impl->width && target.height==impl->height &&
-            fo2MetalRaceActive() && !impl->atmosphereDepth) {
+            raceVisible && !impl->atmosphereDepth) {
             static const bool sky=[] {
                 auto s=std::getenv("FO2_SCENE_SKY");
                 return !s || std::strcmp(s,"0");

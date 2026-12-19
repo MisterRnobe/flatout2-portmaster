@@ -43,7 +43,7 @@ int main() {
     assert(!memory.peak && !memory.pairPeak && !memory.packetBytes && !memory.objects);
 
     fo2scene::PostGate gate;
-    gate.scheduled=true;
+    gate.raceVisible=gate.scheduled=true;
     assert(gate.claim(true));
     audit.complete(gate,118);
     assert(audit.claims==1 && !audit.seeds && audit.misses==1);

@@ -7,6 +7,22 @@ from scene_producer_audit import race, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
+    def test_hdr_handoff(self):
+        from scene_producer_audit import check_hdr_handoff
+        frame = ('[FO2 HDR FRAME] frame=119 race=1 scheduled=1 bypassed=1 seeded=1 '
+                 'candidate=2 seed=3 lit=1 target=0x1000 size=960x540 camera=1,2,3\n')
+        window = '[FO2 HDR WINDOW] frame=120 scheduled=1 claims=1 seeds=1 misses=0\n'
+        log = frame + window + frame.replace('frame=119', 'frame=121')
+        self.assertTrue(check_hdr_handoff(log))
+        for before, after in [('seeded=1', 'seeded=0'), ('seed=3', 'seed=0'), ('lit=1', 'lit=0'),
+                              ('frame=121', 'frame=119'), ('candidate=2', 'candidate=4'),
+                              ('claims=1', 'claims=0'), ('race=1', 'race=0'), ('bypassed=1', 'bypassed=0')]:
+            with self.subTest(before=before):
+                self.assertFalse(check_hdr_handoff(log.replace(before, after, 1)))
+        self.assertFalse(check_hdr_handoff(window))
+        self.assertFalse(check_hdr_handoff(log + '[FO2 POST] calls=120 bypassed=119 retained=1'))
+        self.assertFalse(check_hdr_handoff(log + frame.replace('119', '122').replace('seeded=1', 'seeded=0')))
+
     def test_recovery_pack(self):
         from tempfile import TemporaryDirectory
         from check_native_races import recovery_pack

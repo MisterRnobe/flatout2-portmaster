@@ -2434,8 +2434,7 @@ extern "C" int fo2_skip_guest_post() {
         std::getenv("FO2_SCENE_HDR"),std::getenv("FO2_SCENE_UNIFIED"),std::getenv("FO2_SCENE_SHADOWS"));
     if (!enabled || !rt::enabled || !fo2scene::live() ||
         rt::recordingBlock || fo2scene::unavailable.load()) return 0;
-    const bool bypass=rt::postGates[rt::arenaIndex].claim(!rt::postFailed && fo2MetalRaceActive() &&
-        fo2RaceSceneVisible());
+    const bool bypass=rt::postGates[rt::arenaIndex].claim(!rt::postFailed);
     if (fo2scene::coverage::enabled()) {
         static unsigned attempts=0,skipped=0;
         skipped+=bypass;
@@ -2462,9 +2461,12 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
     // Race capture can submit the entire first frame between two host
     // input polls. Publish visibility before the first scene packet so
     // the producer and consumer agree on the native post pass.
-    if (groups.empty() && !fo2MetalRaceActive() && fo2RaceSceneVisible())
-        fo2MetalSetRaceActive(true);
     auto& gate=rt::postGates[rt::arenaIndex];
+    if (groups.empty()) {
+        gate.raceVisible=fo2RaceSceneVisible();
+        if (gate.raceVisible && !fo2MetalRaceActive()) fo2MetalSetRaceActive(true);
+    }
+    submission->raceVisible=gate.raceVisible;
     if (submission->images.base && submission->lighting.valid) gate.scheduled=true;
     groups.push_back({std::move(*submission),&gate,std::move(pass)});
     rt::Cmd command{};

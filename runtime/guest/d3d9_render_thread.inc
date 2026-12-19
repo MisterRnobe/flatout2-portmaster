@@ -43,6 +43,7 @@ struct SceneGroup {
     fo2scene::Submission submission;
     fo2scene::PostGate* post;
     fo2render::RasterPassRef pass;
+    mutable bool firstSeed=false; // consumer writes, audit reads after Present
 };
 std::deque<SceneGroup> sceneGroups[2];
 std::vector<fo2scene::Snapshot> uploadPins[2];
@@ -551,7 +552,10 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
                                        auditPasses ? &materialChecks : nullptr);
         if (ok) {
             if (mesh && auditPasses) ++meshChecks;
-            if (mesh && fo2scene::seededPost) mesh->post->seeded=true;
+            if (mesh && fo2scene::seededPost) {
+                if (auditPasses && !mesh->post->seeded) mesh->firstSeed=true;
+                mesh->post->seeded=true;
+            }
         } else if (!fo2scene::unavailable.exchange(true))
             std::fprintf(stderr,"[FO2 NATIVE] Incompatible render target, restoring guest pass loop\n");
         break;
@@ -1952,6 +1956,8 @@ void queuePresent(bool direct) {
     groupPages[arenaIndex].reset();
     singlePages[arenaIndex].reset();
     materialScope.reset(arenaIndex);
+    if (auditPasses && frame>1)
+        passAudit.handoff(postGates[arenaIndex],sceneGroups[arenaIndex],frame-1);
     sceneGroups[arenaIndex].clear();
     uploadPins[arenaIndex].clear();
     texturePins[arenaIndex].clear();

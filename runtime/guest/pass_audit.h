@@ -117,6 +117,27 @@ struct PassAudit {
         singles={};
         meshes=0;
     }
+    // Inspect only the retired arena. The first lit, textured mesh and the
+    // first actual seed need not coincide (e.g. an offscreen attachment).
+    template<class Groups>
+    void handoff(const fo2scene::PostGate& gate,const Groups& groups,unsigned long long frame) {
+        if (groups.empty()) return;
+        size_t candidate=0,seed=0;
+        for (size_t i=0;i<groups.size();++i) {
+            const auto& g=groups[i];
+            if (!candidate && g.submission.images.base && g.submission.lighting.valid) candidate=i+1;
+            if (g.firstSeed) { seed=i+1; break; }
+        }
+        const auto& g=groups[seed ? seed-1 : candidate ? candidate-1 : 0];
+        const auto& target=g.pass->inputs.color;
+        const auto& camera=g.submission.camera;
+        std::fprintf(stderr,"[FO2 HDR FRAME] frame=%llu race=%u scheduled=%u bypassed=%u seeded=%u "
+                     "candidate=%zu seed=%zu lit=%u target=%p size=%ux%u camera=%.3f,%.3f,%.3f\n",
+                     frame,unsigned(gate.raceVisible),unsigned(gate.scheduled),unsigned(gate.bypassed),
+                     unsigned(gate.seeded),candidate,seed,unsigned(g.submission.lighting.valid),
+                     static_cast<void*>(target.get()),target ? target->width : 0,target ? target->height : 0,
+                     double(camera[12]),double(camera[13]),double(camera[14]));
+    }
     void complete(const fo2scene::PostGate& gate,unsigned long long frame) {
         scheduled+=gate.scheduled;
         claims+=gate.bypassed;

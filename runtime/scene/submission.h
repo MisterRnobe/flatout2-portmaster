@@ -12,6 +12,8 @@ struct Submission {
     Lighting lighting;
     Matrix camera=identity,projection{};
     std::vector<Item> items;
+    // Synchronous previews have no queued frame and use their local view.
+    std::optional<bool> raceVisible{};
 
     bool aliases(const std::shared_ptr<fo2render::Image>& target) const {
         auto overlaps=[&](const auto& image) {

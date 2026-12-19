@@ -154,6 +154,35 @@ def frame_memory(text):
     return dict(sizes=sizes[0], all=summarize(frames), race=summarize(race) if race else None)
 
 
+def check_hdr_handoff(text):
+    """Impact must keep the native pass throughout the race, including partial windows."""
+    frames = {}
+    pattern = re.compile(
+        r'\[FO2 HDR FRAME\] frame=(\d+) race=([01]) scheduled=([01]) bypassed=([01]) seeded=([01]) '
+        r'candidate=(\d+) seed=(\d+) lit=([01]) target=0x[0-9a-f]+ size=(\d+)x(\d+) camera=')
+    for line in text.splitlines():
+        if '[FO2 HDR FRAME]' not in line:
+            continue
+        row = pattern.search(line)
+        if not row:
+            return False
+        frame, race, scheduled, bypassed, seeded, candidate, seed, lit, width, height = map(int, row.groups())
+        if (frame in frames or scheduled != bool(candidate) or seeded != bool(seed)
+                or bypassed != (race and scheduled) or seeded != bypassed
+                or (seeded and (not lit or seed < candidate or not width or not height))):
+            return False
+        frames[frame] = (scheduled, bypassed, seeded)
+    windows = re.findall(r'\[FO2 HDR WINDOW\] frame=(\d+) scheduled=(\d+) claims=(\d+) seeds=(\d+) misses=(\d+)', text)
+    for row in windows:
+        end, scheduled, claims, seeds, misses = map(int, row)
+        actual = [frames.get(i, (0, 0, 0)) for i in range(end-119, end+1)]
+        if misses or tuple(map(sum, zip(*actual))) != (scheduled, claims, seeds):
+            return False
+    return (bool(windows) and any(seed for _, _, seed in frames.values())
+            and not re.search(r'\[FO2 POST\] calls=.*retained=[1-9]', text)
+            and '[FO2 HDR MISS]' not in text and 'restoring guest postprocessing' not in text)
+
+
 def pass_inputs(text):
     """Match producer windows to the prior arena after its Present fence."""
     def rows(label):
