@@ -54,7 +54,7 @@ void identifyHud(const DrawState&,Draw&,const float*,bool orthographicModulate=f
 void logRejectedDraw(const DrawState&,const char*,unsigned,bool);
 std::shared_ptr<Buffer> particleStream(const DrawState&,const MaterialState&,const DrawTrace*,
                                        bool,uint32_t,uint32_t,bool);
-enum class MaterialRoute { Unhandled, Consumed, Hud, Overlay, Visibility, Sprite };
+enum class MaterialRoute { Unhandled, Consumed, Hud, Overlay, Visibility, Sprite, Pool, PoolBasis };
 MaterialRoute drawMaterialBatch(Renderer&,const ResolvedObject&,const DrawTrace*,bool rayOnly);
 bool drawFrontend(Renderer&,const DrawState&,const MaterialState&,const DrawRange&,const DrawTrace*);
 }

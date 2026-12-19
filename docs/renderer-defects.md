@@ -95,6 +95,11 @@ In 20.4.3 the first parallel Impact run had 7,663 and 7,602 inputs in
 960 camera views. The two submitted totals matched exactly. The repeat
 passed at 7,680 each. No threshold change.
 
+In 20.5.4 parallel Impact with SSR and a 1,024-entry FIFO produced
+7,644 and 7,612 inputs over 960 views. Submissions matched both totals
+and all 15,256 native groups. The isolated repeat passed with 8,640
+per program over 1,080 views. The threshold remains eight per view.
+
 ## R8 — RT water mask in Derby
 
 Observed during [19.1](scene-dependencies.md) with the macOS developer

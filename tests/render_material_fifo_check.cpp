@@ -433,6 +433,15 @@ static void checkIndependentObjects() {
     builder.append(batch);
     assert(!builder.seal()->projection);
     builder.reset();
+    batch.program=fo2scene::GroupProgram::Water;
+    builder.append(batch);
+    const auto* pool=builder.seal();
+    assert(pool->water && pool->capturesDefaults() && !pool->sprites);
+    builder.reset();
+    batch.program=fo2scene::GroupProgram::Diffuse;
+    builder.append(batch);
+    assert(!builder.seal()->water);
+    builder.reset();
     batch.program=fo2scene::GroupProgram::Modulate;
     unsigned char versions[]={9,17};
     for (unsigned i=0;i<19;++i) {

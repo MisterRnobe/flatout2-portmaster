@@ -184,7 +184,14 @@ static void checkEffects() {
                 if (step==S::Raster) {
                     assert(program && bound && !drawn);
                     assert(pass.reads.front().loaded && pass.reads.front().version.resource==E::Color);
-                    assert(pass.reads.size()==(depth==E::Depth::Off ? 3 : 4));
+                    const bool pool=kind==E::Kind::Water;
+                    assert(pass.reads.size()==(depth==E::Depth::Off ? 3 : 4)+(pool ? 4 : 0));
+                    unsigned images=0;
+                    for (auto read:pass.reads) if (read.version.resource>=E::WaveA) {
+                        assert(read.sampled && !read.loaded && read.version.number==0);
+                        images|=1u<<(read.version.resource-E::WaveA);
+                    }
+                    assert(images==(pool ? 15u : 0u));
                     assert(pass.writes.size()==(depth==E::Depth::Write ? 2 : 1));
                     drawn=true;
                 }
@@ -213,13 +220,21 @@ static void checkEffects() {
         assert(actual==expected);
     }
     using W=WaterCaptureGraph;
-    for (bool fresh:{false,true}) for (bool legacy:{false,true}) {
+    for (bool fresh:{false,true}) for (bool legacy:{false,true}) for (bool pool:{false,true}) {
         std::vector<W::Step> steps;
-        W::get(fresh,legacy).run([&](W::Step step,const FramePlan::Pass& pass) {
+        W::get(fresh,legacy,pool).run([&](W::Step step,const FramePlan::Pass& pass) {
             steps.push_back(step);
             if (step==W::Step::Surface) {
                 assert(pass.writes.size()==(legacy ? 3 : 2));
-                for (auto read:pass.reads) assert(read.loaded && read.version.number==unsigned(fresh));
+                unsigned waves=0;
+                for (auto read:pass.reads) {
+                    if (read.sampled) {
+                        assert(!read.loaded && read.version.number==0);
+                        assert(read.version.resource==W::WaveA || read.version.resource==W::WaveB);
+                        waves|=1u<<(read.version.resource-W::WaveA);
+                    } else assert(read.loaded && read.version.number==unsigned(fresh));
+                }
+                assert(waves==(pool ? 3u : 0u));
             }
         });
         assert(steps.size()==(fresh ? 4 : 2));

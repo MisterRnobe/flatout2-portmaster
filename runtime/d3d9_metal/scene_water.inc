@@ -16,9 +16,9 @@ vertex Out poolVS(In v [[stage_in]],constant Water& w [[buffer(0)]],constant flo
         constexpr auto source=
 #include "scene_pool_msl.inc"
         ;
-        auto shader=sceneProgram::program(false,"poolFS",source,15);
-        shader->cubeSamplerMask=12;
-        shader->waterVariant=sceneProgram::program(false,"poolFS",std::string("#define FO2_POOL_NORMAL 1\n")+source,3);
+        auto shader=sceneProgram::program(false,"poolFS",source,fo2scene::waterInputs.sampled);
+        shader->cubeSamplerMask=fo2scene::waterInputs.cubes;
+        shader->waterVariant=sceneProgram::program(false,"poolFS",std::string("#define FO2_POOL_NORMAL 1\n")+source,WaterDraw::waveMask);
         return shader;
     }();
     d.attributes={{0,0,0,Element::Float3}};

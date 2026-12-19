@@ -665,3 +665,36 @@ All requested flares were submitted. The standard FIFO repeat passed the
 unchanged threshold. Both macOS builds, both lock modes, Metal checks,
 43 unit tests, ASan/UBSan common, geometry, sprite quad and FIFO fixtures
 and the renderer dependency check passed. No device or performance tests.
+
+## 20.5.4 — pool water and reflection inputs
+
+At FIFO consumption, WaterDraw snapshots geometry, wave parameters,
+camera and projection from the resolved object. The draw retains both
+wave maps and both cube maps with their sampler settings. Pool shading
+declares all four imports. Normal replay reads only the two waves.
+Physical puddles still use track geometry and their own replay inputs.
+The reflection algorithm is unchanged.
+
+Completed 120-Present windows on macOS gave the following counts.
+Requests, parameter checks and successful pool draws matched in each run.
+
+| Stone Skipping | Pool draws | Valid SSR bases |
+| --- | ---: | ---: |
+| Standard | 950 | 0 (disabled) |
+| SSR stationary | 1,069 | 1,069 |
+| SSR driving | 1,070 | 1,070 |
+
+The full SSR traces include partial windows. For 1,083 stationary and
+1,076 moving pool draws, each trace had one surface, trace and composite
+per pool, two copies and both read-after-write edges for each copy.
+The race check now requires those totals. Derby and Impact had no pool
+draws. Both showed HDR input to the physical water depth pass. Moving
+Stunt captures showed 440 and 805 water pixels changed by at least three
+levels relative to the same frame's base image.
+
+Rocket and both developer RT runs passed. RT still used 37,560 single
+fallbacks in Derby and 42,400 in Impact. Standard runs had none.
+The parallel Impact projection check hit [R7](renderer-defects.md#r7--impact-projection-input-count)
+and passed on isolated repeat. Both macOS builds, Metal and memory checks
+with both lock modes, six ASan/UBSan fixtures and renderer dependencies
+passed. No device or performance measurements.

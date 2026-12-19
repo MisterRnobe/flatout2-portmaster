@@ -7,6 +7,18 @@ from scene_producer_audit import race, writers
 
 
 class ProducerAuditTest(unittest.TestCase):
+    def test_pool_graph(self):
+        from check_native_races import check_pool_graph, POOL_EDGES, POOL_PASSES
+        tags = dict.fromkeys(POOL_PASSES, 2)
+        tags.update({'graph-pool': 2, 'graph-water-copy': 4})
+        edges = dict.fromkeys(POOL_EDGES, 2)
+        self.assertTrue(check_pool_graph(tags, edges))
+        self.assertFalse(check_pool_graph({}, {}))
+        for key in tags:
+            self.assertFalse(check_pool_graph({**tags, key: tags[key] - 1}, edges))
+        for key in edges:
+            self.assertFalse(check_pool_graph(tags, {**edges, key: 1}))
+
     def test_pass_inputs(self):
         from scene_producer_audit import pass_inputs
         fields = 'textures=16 clears=0 programs=0 layout=0 geometry=0 raster=1 sampling=2 noSlices=0 unbinds=0'
@@ -65,6 +77,14 @@ class ProducerAuditTest(unittest.TestCase):
         for bad in (candidates, sprites.replace('candidates=3', 'candidates=2', 1),
                     sprites.replace('alpha=1', 'alpha=2'), sprites.replace('strips=1', 'strips=3'),
                     sprites.replace('sprites=2', 'sprites=4'), sprites.replace('SPRITE ENTRY', 'missing')):
+            with self.assertRaises(ValueError):
+                pass_inputs(bad)
+        water = audited + '[FO2 WATER ENTRY] frame=120 requested=2\n'
+        pool = water + '[FO2 WATER CHECK] frame=120 checked=2 pools=2 bases=2\n'
+        self.assertEqual(pass_inputs(pool)['pools'], 2)
+        self.assertEqual(pass_inputs(pool.replace('bases=2', 'bases=0'))['bases'], 0)
+        for bad in (water, pool.replace('requested=2', 'requested=1'), pool.replace('bases=2', 'bases=3'),
+                    pool.replace('pools=2', 'pools=1'), pool.replace('WATER ENTRY', 'missing')):
             with self.assertRaises(ValueError):
                 pass_inputs(bad)
         driver = 'frame=120 drivers=1 masks=1 poses=1 bones=54'

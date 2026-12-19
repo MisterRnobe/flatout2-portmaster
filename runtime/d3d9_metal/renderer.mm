@@ -1841,7 +1841,7 @@ void Renderer::draw(const Draw &input) {
         impl->inventory.tag("graph-water-surface");
       };
       using W=WaterCaptureGraph;
-      W::get(!layer.active,legacy).run([&](W::Step step,const FramePlan::Pass& pass) {
+      W::get(!layer.active,legacy,!physical).run([&](W::Step step,const FramePlan::Pass& pass) {
         switch (step) {
         case W::Step::Clear: {
           float zero[4]{};

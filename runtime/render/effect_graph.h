@@ -10,7 +10,7 @@ public:
     enum class Kind { Transparent, Sprite, Water, Screen, Frontend };
     enum class Depth { Off, Test, Write };
     enum class Step { PrepareSprite, Geometry, Program, Raster };
-    enum Slot : FramePlan::Id { Color=1, Z, Source, Material, SpriteStream, BoundGeometry, Program };
+    enum Slot : FramePlan::Id { Color=1, Z, Source, Material, SpriteStream, BoundGeometry, Program, WaveA, WaveB, BottomCube, SkyCube };
 private:
     FramePlan plan;
     FrameSchedule schedule;
@@ -35,6 +35,10 @@ private:
         FramePlan::Description raster{kind==Kind::Screen ? "screen" : kind==Kind::Frontend ? "frontend" :
                                       kind==Kind::Water ? "water" : sprite ? "sprite" : "transparent",
                                       O::Render,false,{BoundGeometry,Program},{Color},{Color}};
+        if (kind==Kind::Water) {
+            for (unsigned i=WaveA;i<=SkyCube;++i)
+                raster.samples.push_back(plan.resource(K::Image,L::Imported));
+        }
         if (depth!=Depth::Off) raster.loads.push_back(Z);
         if (depth==Depth::Write) raster.writes.push_back(Z);
         add(Step::Raster,std::move(raster));
@@ -105,12 +109,12 @@ public:
 class WaterCaptureGraph {
 public:
     enum class Step { Clear, CopyDepth, Surface, CopyColor };
-    enum Slot : FramePlan::Id { Scene=1, Depth, Normals, WaterDepth, Snapshot, Legacy };
+    enum Slot : FramePlan::Id { Scene=1, Depth, Normals, WaterDepth, Snapshot, Legacy, WaveA, WaveB };
 private:
     FramePlan plan;
     FrameSchedule schedule;
     std::vector<Step> steps;
-    WaterCaptureGraph(bool fresh,bool legacy) {
+    WaterCaptureGraph(bool fresh,bool legacy,bool pool) {
         using L=FramePlan::Lifetime;
         using O=FramePlan::Operation;
         for (unsigned i=Scene;i<=Legacy;++i)
@@ -126,15 +130,25 @@ private:
             add(Step::CopyDepth,{"water-z",O::Copy,false,{Depth},{},{WaterDepth},{0}});
         }
         colors.push_back(WaterDepth);
-        add(Step::Surface,{"water normals",O::Render,false,{},colors,colors});
+        FramePlan::Description surface{"water normals",O::Render,false,{},colors,colors};
+        // Only the pool normal shader reads the two scrolling maps.
+        // Physics-backed wet surfaces use their own material variants.
+        if (pool) for (unsigned i=WaveA;i<=WaveB;++i)
+            surface.samples.push_back(plan.resource(FramePlan::Kind::Image,L::Imported));
+        add(Step::Surface,std::move(surface));
         add(Step::CopyColor,{"water-color",O::Copy,false,{Scene},{},{Snapshot},{FramePlan::Id(steps.size()-1)}});
         schedule=FrameSchedule::build(plan);
         schedule.verify(plan);
     }
 public:
-    static const WaterCaptureGraph& get(bool fresh,bool legacy) {
-        static const WaterCaptureGraph variants[]={{false,false},{false,true},{true,false},{true,true}};
-        return variants[2*unsigned(fresh)+unsigned(legacy)];
+    static const WaterCaptureGraph& get(bool fresh,bool legacy,bool pool) {
+        static const auto variants=[] {
+            std::vector<WaterCaptureGraph> graphs;
+            for (bool f:{false,true}) for (bool l:{false,true}) for (bool p:{false,true})
+                graphs.push_back(WaterCaptureGraph(f,l,p));
+            return graphs;
+        }();
+        return variants[4*unsigned(fresh)+2*unsigned(legacy)+unsigned(pool)];
     }
     template<class Execute> void run(Execute&& execute) const {
         for (const auto& wave:schedule.waves)

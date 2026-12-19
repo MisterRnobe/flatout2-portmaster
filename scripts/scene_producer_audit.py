@@ -148,6 +148,8 @@ def pass_inputs(text):
     screens = rows('SCREEN CHECK')
     sprite_entries = rows('SPRITE ENTRY')
     sprite_checks = rows('SPRITE CHECK')
+    water_entries = rows('WATER ENTRY')
+    water_checks = rows('WATER CHECK')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -224,6 +226,18 @@ def pass_inputs(text):
                     or max(seen['additive'] + seen['alpha'], seen['strips']) > seen['sprites']):
                 raise ValueError(f'Inconsistent sprite coverage at {frame}')
             for key in keys:
+                result[key] = result.get(key, 0) + seen[key]
+        if water_entries or water_checks:
+            if i >= len(water_entries) or i >= len(water_checks):
+                raise ValueError(f'Missing water coverage at {frame}')
+            entry, seen = water_entries[i], water_checks[i]
+            if (entry.get('frame') != frame or seen.get('frame') != frame
+                    or not {'checked', 'pools', 'bases'} <= seen.keys()
+                    or seen['checked'] != entry.get('requested')
+                    or seen['pools'] != seen['checked'] or seen['bases'] > seen['pools']
+                    or seen['checked'] > fifo[i].get('objects', 0) + fifo[i].get('singles', 0)):
+                raise ValueError(f'Inconsistent water coverage at {frame}')
+            for key in ('pools', 'bases'):
                 result[key] = result.get(key, 0) + seen[key]
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.

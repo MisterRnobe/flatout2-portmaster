@@ -5,7 +5,7 @@
 #include "../render/hud_boundary.h"
 #include "../render/sprite_draw.h"
 #include <optional>
-#include "../render/water.h"
+#include "../render/water_draw.h"
 #include "../render/water_replacement.h"
 #include "../scene/coverage.h"
 #include "../scene/strict.h"
@@ -120,9 +120,7 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
   const auto lit=selected.lit;
   const auto pass=selected.pass;
   const auto screen=selected.screen;
-  const bool water=selected.water;
-  if (water) bindWater(d,params.water());
-  else if (screen!=O::None) {
+  if (screen!=O::None) {
     switch (screen) {
       case O::Modulate:
         d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
@@ -197,7 +195,9 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
   if (!d.depth && !mask && screen==O::None) return reject("depth-target");
   if (fo2scene::skip()==fo2scene::Skip::Adapter && fo2MetalRaceActive()) return MaterialRoute::Consumed;
   const auto inputs=selected.inputs();
-  if (!bindMaterialInputs(state,d,inputs)) {
+  std::optional<WaterDraw> pool;
+  if (water) pool.emplace();
+  if (water ? !pool->prepare(object,d,debugMode(),debugMaterials()) : !bindMaterialInputs(state,d,inputs)) {
     if (strict && fo2scene::coverage::inventory()) {
       static unsigned reports=0;
       if (reports++<16) for (unsigned i=0;i<4;++i) if (inputs.sampled&(1u<<i)) {
@@ -220,7 +220,7 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
       sprite!=fo2scene::Sprite::None ? Draw::StreamKind::Sprites : Draw::StreamKind::Other;
   std::optional<SpriteDraw> spriteDraw;
   if (sprite!=Sprite::None) spriteDraw.emplace(sprite,object);
-  auto geometry=spriteDraw ? spriteDraw->geometry : state.materialGeometry(batch.indexed);
+  auto geometry=pool ? pool->geometry : spriteDraw ? spriteDraw->geometry : state.materialGeometry(batch.indexed);
   if (!geometry.vertices || (batch.indexed && !geometry.indices)) return reject("missing-geometry");
   bool rebased=false;
   using Graph=EffectGraph;
@@ -236,21 +236,20 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
       }
       break;
     case Step::Geometry:
-      if (!geometry.bind(d,batch,rebased)) failure="geometry-range";
+      if (!geometry.bind(d,pool ? pool->range : batch,rebased)) failure="geometry-range";
       break;
     case Step::Program:
-      if (spriteDraw) {
+      if (pool) bindWater(d,pool->parameters);
+      else if (spriteDraw) {
         d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
         bindSprite(d,spriteDraw->kind,spriteDraw->parameters);
       } else bindSelectedProgram(d,selected,params);
       if (screen==O::Modulate) identifyHud(state,d,params.clip(),true);
       if (d.ps->samplerMask!=inputs.sampled || d.ps->cubeSamplerMask!=inputs.cubes) failure="sampler-mask";
-      if (debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
+      if (!pool && debugMode()!=DebugView::Off) d.debugProjection=extractDebugProjection(params.clip(d.vs->driverSkin));
       break;
     case Step::Raster: {
       bool ssr=debugMode()==DebugView::SSR || debugMode()==DebugView::SSRMask;
-      if (water && ssr && debugMaterials() && d.debugProjection.valid)
-        d.waterBasisValid=waterViewBasis(params.clip(),d.waterBasis);
       renderer.setDebugCapture(debugMode()!=DebugView::Off && fo2MetalRaceActive(),ssr,ssr && debugMaterials());
       if (diagnostic && screen!=O::None) diagnostic->hud(d);
       renderer.draw(d);
@@ -308,6 +307,7 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
   else if (lit==fo2scene::LitMaterial::Lamp) ++particleCounters.lamps;
   else if (sprite==fo2scene::Sprite::Static2x || sprite==fo2scene::Sprite::Tinted2x) ++particleCounters.directStatic;
   else ++particleCounters.directSprites;
+  if (pool) return d.waterBasisValid ? MaterialRoute::PoolBasis : MaterialRoute::Pool;
   if (spriteDraw) return MaterialRoute::Sprite;
   if (d.hudBoundary) return MaterialRoute::Hud;
   if (screen==O::Visibility || screen==O::AlphaVisibility || screen==O::Filter) return MaterialRoute::Visibility;

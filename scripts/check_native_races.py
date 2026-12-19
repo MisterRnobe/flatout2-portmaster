@@ -23,6 +23,19 @@ CASES = {
 }
 
 
+POOL_PASSES = ('graph-water-surface', 'graph-water-trace', 'graph-water-composite')
+POOL_EDGES = ('draw -> water-z (RAW)', 'water-z -> draw (RAW)',
+              'draw -> water-color (RAW)', 'water-color -> draw (RAW)')
+
+
+def check_pool_graph(tags, edges):
+    # Stone Skipping has one pool per frame, with separate depth and color copies.
+    pools = tags.get('graph-pool', 0)
+    return (pools > 0 and tags.get('graph-water-copy') == 2 * pools
+            and all(tags.get(tag) == pools for tag in POOL_PASSES)
+            and all(edges.get(edge) == pools for edge in POOL_EDGES))
+
+
 def check_gpu(text, disable_bc, rt=False):
     rows = re.findall(r'\[FO2 GPU\] bc123=([01]) astc4x4=([01]) rt_api=([01]) unified=[01] '
                       r'max_buffer=([1-9]\d*) use_bc=([01]) allow_astc=([01])', text)
@@ -564,6 +577,9 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks['sprite inputs'] = bool(passes.get('candidates') and passes.get('sprites'))
         if name in ('rocket', 'stunt'):
             checks['sprite blend coverage'] = all(passes.get(k) for k in ('alpha', 'additive', 'strips'))
+        checks['water inputs'] = 'pools' in passes and (name != 'stunt' or passes['pools'] > 0)
+        if name == 'stunt' and pass_inventory == 'ssr':
+            checks['water reflection basis'] = passes.get('bases') == passes.get('pools')
         checks['native screen'] = bool(passes.get('hud') and passes.get('overlays'))
         # RT still excludes lighting and vehicle passes in MaterialSelector.
         if not audit_rt:
@@ -854,12 +870,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
             if name == 'rocket':
                 checks['particle and transparency graphs'] = bool(tags.get('graph-additive') and tags.get('graph-transparent'))
             if name == 'stunt' and pass_inventory == 'ssr':
-                checks['pool reflection graph'] = all(tags.get(tag) for tag in
-                                                       ('graph-pool', 'graph-water-trace', 'graph-water-composite'))
+                checks['pool reflection graph'] = check_pool_graph(tags, edges)
             checks['live graph'] = all(inventory['live'].get(k) for k in ('scene_frames', 'overlay_frames', 'shadow_frames'))
             checks['geometry graph'] = bool(tags.get('graph-geometry') and tags.get('mesh'))
             checks['shadow graph'] = bool(tags.get('graph-receiver') and edges.get('sun -> hdr (RAW)'))
-            if name == 'derby':
+            if name == 'derby' or (name == 'impact' and pass_inventory == 'ssr'):
                 checks['water graph'] = bool(tags.get('graph-water') and edges.get('hdr -> water-depth (RAW)'))
             if pass_inventory == 'ssr':
                 checks['scene masks'] = bool(tags.get('graph-material') and tags.get('graph-vehicle'))

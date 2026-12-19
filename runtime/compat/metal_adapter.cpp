@@ -4318,6 +4318,7 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
                     ++packet.checks->poses;
                     packet.checks->bones+=unsigned(group.poses.at(item.pose-1).bones.size()/16);
                 }
+                packet.checks->water+=item.range.program==P::Water;
                 packet.checks->candidates+=fo2scene::spriteCandidate(item.range.program);
                 if constexpr (single) ++packet.checks->singles;
                 else {
@@ -4330,6 +4331,10 @@ static void drawObjects(RenderContext& context,const Packet& packet) {
             const bool rayOnly=metalRayOnly || fo2OffcameraRayOnlyDraw();
             const auto* diagnosticTrace=capture ? &*capture : nullptr;
             const auto route=drawMaterialBatch(*context.renderer,object,diagnosticTrace,rayOnly);
+            if (packet.checks && (route==MaterialRoute::Pool || route==MaterialRoute::PoolBasis)) {
+                ++packet.checks->pools;
+                packet.checks->bases+=route==MaterialRoute::PoolBasis;
+            }
             if (packet.checks && route==MaterialRoute::Sprite) {
                 ++packet.checks->sprites;
                 const auto& r=object.bindings.pipeline.raster;
