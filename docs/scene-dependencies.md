@@ -1,5 +1,7 @@
 # Stage 19.1 — remaining scene renderer dependencies
 
+See the [architecture audit and proposed stage 20](architecture-20.md) for the status after 19.7.
+
 Baseline `eb21943` with the dependency counters in this change. Measurements
 are from macOS at 960×540. A guest function here means recompiled original
 game logic executing on ARM. These counts do not measure API calls, time

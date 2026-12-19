@@ -1,0 +1,185 @@
+# Architecture after 19.7 and the stage 20 proposal
+
+Baseline `54e2ed6` on `codex/native-scene-renderer`. Stage 20 is a proposal.
+The production player uses Metal. The remaining architectural constraint
+is the order in which the game supplies passes, bindings and mutable data.
+Make the inputs of each owned raster pass explicit before attempting a new
+backend or changing scheduling.
+
+## Scope and evidence
+
+Inventory of all 847 tracked files, including 346 runtime files outside
+`runtime/sdk`, 155 test files and 71 scripts. This was a structural scan
+with targeted source review of the paths below. The scan also looked for
+hook sites in 41 local generated game C units. Source occurrences include
+conditional and reference code. They cannot establish runtime coverage.
+SDK and third-party internals were outside the detailed review.
+
+The existing macOS player passed `python3 scripts/check_renderer_dependencies.py`.
+Its 10 direct libraries include Metal, MetalFX and SDL2. The check rejects
+selected legacy symbols and libraries and requires the state read/write
+interface. See [the checker](../scripts/check_renderer_dependencies.py).
+This is a check of the available binary, without a fresh build. No new
+game runs, iOS builds, network sessions or GPU timing measurements here.
+
+## System map
+
+| Area | Responsibility and boundary |
+| --- | --- |
+| [Build](../scripts/build_macos.py) and [iOS target](../ios/CMakeLists.txt) | Generated ARM code for the 32-bit game, site patches and host runtime. Both production targets select FO2_NATIVE_ONLY. macOS links the effects compiler separately and omits the lifted D3DX objects from the player. Developer and model reference binaries have different coverage. |
+| [Preparation](../scripts/prepare_content.py) and [content](../runtime/content) | Build-time effects, model tables, streams, texture variants and track data. [Model resources](../runtime/guest/model_resources.inc) still use game factories and allocation. Keep validation, BFS and format recovery for uncovered assets. See [content audit](content-audit.md). |
+| [Host](../runtime/host/main.cpp) and [iOS host](../runtime/host/ios_host.mm) | Window, events, controller and touch input, lifecycle and startup. [GuestBootWorker](../runtime/guest/guest_boot_worker.h) runs game startup separately. iOS exposes standard and SSR and disables experimental RT options. |
+| [Game runtime](../runtime/guest/guest_runtime.cpp) and [native support](../runtime/native) | Original simulation, object lifetime and pass entry points survive recompilation. The runtime integrates guest memory, threads, files, resources, SDL audio, sockets and input. Native support includes video. Keep rendering changes out of these services and preserve pause, resume, movie, input and save behavior. |
+| [Scene](../runtime/scene) and [capture](../runtime/guest/scene_capture.inc) | Native traversal, visibility, LOD, primary buckets, lighting and geometry. Original game hooks initiate work. The producer resolves game memory and material variants. |
+| [Render](../runtime/render) | Typed inputs, pass declarations, resources, scheduling, uploads, geometry, material selection and trace data. Core headers avoid the guest graphics ABI. Scene and render still include each other's types. |
+| [Bridge](../runtime/guest/d3d9_bridge.cpp) and [compatibility](../runtime/compat) | Translate game calls, maintain observable state, manage resources, prepare commands and resolve draws. This code still runs in production. |
+| [Metal](../runtime/d3d9_metal) | Encoders, shaders, heaps, image history, shadows, HDR, water, AA, SSR, presentation and experimental tracing. [Live graph](../runtime/d3d9_metal/live_frame.inc) issues and verifies work incrementally. |
+
+### What happens to a draw
+
+1. [Capture](../runtime/guest/scene_capture.inc) claims a primary view only
+   when the camera and track path is eligible. [PrimaryQueueAudit](../runtime/guest/primary_queue_audit.h)
+   owns the live plan as well as counters. Its name understates its role.
+   [SceneBucket](../runtime/guest/scene_records.h) resolves mesh and
+   transform handles through a frame-local address table. The synchronous
+   reader still needs game memory.
+2. [SceneQueues](../runtime/guest/scene_sort.inc) sorts owned buckets and
+   dispatches groups. A refusal stops the owned path. There is no guest
+   list replay. Other views can still run original sorters. Mixed auxiliary
+   cameras publish 16-byte records for existing consumers.
+3. [Mesh submissions](../runtime/scene/submission.h) capture images and
+   geometry. [Packed groups](../runtime/guest/group_submission.inc) translate
+   materials and cache writes through [GroupBuilder](../runtime/guest/group_builder.h).
+   Separate draws can become one-object packets. Both packet families
+   use OpScene. Transfers, state updates, queries and Present have
+   independent ordering requirements.
+4. [Render FIFO](../runtime/guest/d3d9_render_thread.inc) uses one producer,
+   one consumer and two frame arenas. A synchronous read or release can
+   seal a group early. Present governs arena reuse. GPU completion in
+   [renderer.mm](../runtime/d3d9_metal/renderer.mm) governs in-flight Metal
+   work. These are separate lifetimes.
+5. [drawMeshes and drawObjects](../runtime/compat/metal_adapter.cpp#L4168)
+   read the current targets or pass state. Each object resolves against
+   the same entry state. [ObjectGraph](../runtime/render/object_graph.h)
+   segments at uploads and prepares up to 16 objects at once. The last
+   object may publish compatibility state. The [live frame graph](../runtime/render/live_frame_graph.h)
+   owns pass boundaries. Late bindings, blending order and CPU writes
+   constrain rescheduling. See [stage 17](render-pass-inventory.md).
+
+## Findings that determine the sequence
+
+* **Pass inputs are implicit at the FIFO boundary.** In
+  [GroupPacket](../runtime/compat/group_packet.h) an omitted texture
+  inherits a binding and an explicit null clears it. The complete
+  [ResolvedObject](../runtime/render/resolved_object.h) exists after
+  resolution. Moving a packet ahead of state changes can change the
+  image even with identical geometry. A mesh also depends on the active
+  attachments and viewport. Preserve compatibility reads independently.
+* **Avoid a full state copy per queued draw.** Local ARM64 C++17 sizes in
+  bytes were 1,904 for DrawState, 4,112 for MaterialState, 6,048 for
+  ResolvedObject and 104 for SceneObject, excluding referenced allocations.
+  Stunt recorded 1,414,080 group draws over 960 views. Storing a complete
+  resolved object for each would represent about 8.5 MiB per view before
+  resource data. This is a hypothetical layout cost. Current scratch
+  storage is bounded. Prefer shared pass data and compact object overrides.
+* **The original ABI extends past the bridge.** [PackedGroup](../runtime/guest/group_submission.inc)
+  checks function addresses and writes numeric caches. The adapter's
+  State derives from [guest GraphicsState](../runtime/guest/graphics_state.h).
+  Separate game-visible writes from rendering inputs. A rename or deleting
+  SDK headers cannot achieve that separation.
+* **Module dependencies run in both directions.** Direct quoted includes
+  at baseline give eight scene-to-render and eight render-to-scene edges,
+  plus seven guest-to-compat and eight compat-to-guest edges. Counts use
+  unique include strings per source file before preprocessing. These are
+  directory dependencies, not necessarily header cycles. Extract only
+  the shared data needed by the first converted pass.
+* **Three distinct failure policies remain.** An owned group can throw.
+  A strict racing mesh may log a rejection and skip the packet. Outside
+  strict racing a rejected mesh can set unavailable until Present.
+  [Strict mode](../runtime/scene/strict.h) excludes RT. [PostGate](../runtime/scene/post_gate.h)
+  can retain original postprocessing after an unseeded bypass. A successful
+  enqueue alone proves neither execution nor visible pixels.
+* **Coverage has gaps.** [AuxiliaryQueues](../runtime/guest/auxiliary_queues.h)
+  silently accepts a full bucket without adding the record, matching
+  [the existing test](../tests/scene_auxiliary_check.cpp). Count this before
+  changing semantics. The primary path tracks dropped records separately.
+  [Extra RT cars](../runtime/guest/offcamera_car_runtime.inc) still use
+  material callbacks. The generic submit helper in scene/frame.h appears
+  in a test. It is not the production entry point.
+
+## Rechecked evidence from 19.7
+
+Reparsed the eight saved macOS session logs listed in the [stage 19
+report](scene-dependencies.md#197--remove-raster-group-replay) with
+[scene_producer_audit.py](../scripts/scene_producer_audit.py). These include
+the failed parallel Impact run and its isolated repeat. Count only complete
+120-view windows and take the final cumulative sort row per log.
+
+| Observation | Result | Limit |
+| --- | ---: | --- |
+| Camera views | 8,040 | Includes SSR and developer RT |
+| Scheduled / directly dispatched sort groups | 843,992 / 843,992 | Producer groups, not GPU draws |
+| Observed guest loop entries / guest group entries / declined ranges | 0 / 0 / 0 | Instrumented sites only |
+| Standalone planned opens / closes | 43,401 / 43,401 | All observed opens and closes |
+| Standalone planned / observed draws | 33,901 / 33,901 | Does not establish unused hooks across all game modes |
+| Ray-only draws in 1,920 RT views | 153,653 | Outside the raster group counters |
+
+Impact R7 had 7,603 and 7,633 inputs against 7,680 expected per program.
+Outputs matched every input. The repeat met the baseline. Keep the failing
+case. The [defect backlog](renderer-defects.md) tracks R1–R10 independently.
+
+## Proposed stage 20 — explicit raster pass inputs
+
+**Exit condition.** An owned mesh or material group can be executed from
+its pass description, ordered resource versions and object data after
+changing unrelated adapter state. Game queries still see the expected
+final values. The test is equivalent output and ordered side effects.
+Keep the existing FIFO and Metal graph.
+
+| Step | Work | Acceptance |
+| --- | --- | --- |
+| 20.1 | Instrument pass entry and failure. Record view, slot, material, route, target, reason and the last upload sequence immediately on refusal. Count inherited fields by family, explicit clears, auxiliary overflow, HDR claims and actual seeds. | A forced rejection leaves a useful record before the 120-view window closes. Count missing inputs separately from lost outputs. Keep R6, R7, R9 and R10 reproducible without weakening thresholds. |
+| 20.2 | Define a small backend-independent pass description. Start with attachments, viewport, scissor and stable resource identity. Define capture, release and invalidation on a target change, barrier, upload or Present. | Test target replacement, same-handle overwrite, aliasing, release and arena reuse. Check R1, R2 and R5 with dedicated fixtures. No guest or Metal types in the new contract. |
+| 20.3 | Pilot the description on MeshScene. Compare the captured inputs with drawMeshes at the FIFO sequence point. Switch one path, then remove its live target lookup. | Changing the adapter viewport or targets after capture leaves the intended draw intact. Verify HDR seed, feedback rejection, auxiliary views and shadow passes. |
+| 20.4 | Capture material defaults once per group. Apply typed overrides, including absent versus cleared bindings. Start with projection, then two-pass materials and driver palettes. | Compare resolved inputs before issuing a single draw. No duplicate draws or writes. Test R3 and R4, partial constants, pass boundaries, ordered uploads and the 16-object split. |
+| 20.5 | Convert single objects, overlays, particles, water and effects. Isolate final cache publication for game reads. | No implicit adapter reads for converted routes. Preserve blend order, effect counts, fade, reset, damage, HUD, pause, frontend and movies. |
+| 20.6 | Extract the shared data types and separate compatibility publication from the Metal consumer. Add a headless C++ consumer for contract tests. | Enforce allowed includes for the new modules. Compare two executions with different ambient states. Remove temporary comparison code after parity. |
+| 20.7 | Verify coverage and document remaining exceptions. | Run the matrix below, report skipped cases, archive discrepancies and record memory per pass, per object and peak arena usage. |
+
+Start with 20.1 and a single failing fixture. Do not copy the full adapter
+state into the producer. When a resource depends on an earlier FIFO write,
+capture its identity and sequence and resolve its contents at the ordered
+consumer boundary. A compile-time backend selection can specialize how
+commands are consumed. It cannot determine runtime visibility, damage,
+animation or upload order.
+
+### Verification matrix
+
+* Use the [muted race commands](scene-dependencies.md) for Rocket reset,
+  Stunt, Derby, Impact, Stunt SSR and developer RT. Repeat with a 1,024-slot
+  FIFO. Keep parallel correctness runs separate from isolated timing runs.
+* Check matched camera captures, including transparent body, damage,
+  turbine flames, water and HUD. Compare depth, motion and HDR buffers in
+  addition to final color. Keep the R8 water-mask test separate.
+* Exercise auxiliary overflow, camera switches, split views, menu to race
+  and back, pause, restart and resource unloading. Add host-side lifetime
+  tests under sanitizers. Validate iOS lifecycle and memory on device when
+  device work resumes. Until then report Apple mobile parity as unverified.
+* Verify production dependencies and test both prepared and recovery
+  assets. Keep the extra RT vehicle collector, original auxiliary readers,
+  content repacking, another graphics backend and FPS tuning as distinct
+  follow-ups. No device performance claim follows from this audit.
+
+### Local checks during the audit
+
+All 42 unittest cases in these six selections passed. Several compile and
+run additional C++ fixtures. The iOS tests here check packaging only.
+
+```sh
+python3 scripts/check_renderer_dependencies.py
+for suite in test_render_capabilities.py 'test_*audit*.py' test_material_group.py \
+             test_graphics_descriptors.py test_ios_materials.py test_graphics_sites.py
+do
+    python3 -m unittest discover -s tests -p "$suite" || exit 1
+done
+```
