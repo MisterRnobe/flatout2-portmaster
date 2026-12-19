@@ -29,7 +29,7 @@ struct TrackSurface {
     uint32_t mesh=0,material=0,slot=0,depthKey=0;
     Bounds box{};
     bool tree=false,visible=false;
-    bool project(const float* center,const float* half,bool reverse,const Matrix& camera,const Matrix& p) {
+    bool projectDepth(const float* center,const float* half,bool reverse,const Matrix& camera) {
         double depth=0,extent=0;
         for (int j=2;j>=0;--j) {
             if (!(half[j]>=0) || !std::isfinite(half[j]) || !std::isfinite(center[j])) return false;
@@ -41,6 +41,10 @@ struct TrackSurface {
         float key=float(depth+(reverse ? extent : -extent)*0.9f);
         if (!std::isfinite(key)) return false;
         std::memcpy(&depthKey,&key,4);
+        return true;
+    }
+    bool project(const float* center,const float* half,bool reverse,const Matrix& camera,const Matrix& p) {
+        if (!projectDepth(center,half,reverse,camera)) return false;
         visible=visibleBox(box,camera,p);
         return true;
     }

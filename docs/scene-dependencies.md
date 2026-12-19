@@ -122,8 +122,8 @@ lends synchronous read-only arrays to [both readers](../scripts/refresh_guest_ho
 00595000 consumes stable descending depth order without building the two
 guest stack arrays or calling 005513B0. Repeated references share the
 last depth of that object. 00596110 reads fixed and moving object/mask
-pairs in traversal order. The original drawing and object callbacks still
-run. The adapter rejects nested use and checks the consumed count before
+pairs in traversal order. At this point both drawing and object
+callbacks still ran. The adapter rejects nested use and checks the consumed count before
 releasing each list.
 
 The original list descriptor still supplies capacity. The adapter no longer
@@ -359,9 +359,46 @@ Rocket run and isolated repeat missed the separate flare expectation in [R10](re
 Developer RT Derby and Impact passed with 840 views each, three and four
 trace samples respectively, and zero planned passes.
 
+## 19.3 follow-up — auxiliary object callbacks
+
+The mixed reader in 00596110 now hands the entire visible list to
+[AuxiliaryQueues](../runtime/guest/auxiliary_queues.h) before 005963C9.
+It bypasses the guest cursor reset and per-object dispatch through 00596426.
+The three producers are static surfaces (005A5460), current instance
+models (005A53E0) and distant foliage (00553AD0). Other object kinds
+remain excluded by this camera. Each bucket preserves traversal order
+and stops accepting records at its own capacity. The adapter checks all
+destinations before publishing records and cursors to the 20 guest
+descriptors consumed by the remaining draw passes. The sorted reader
+in 00595000 has no such per-object callbacks. Its geometry loop is unchanged.
+Non-owned views and developer RT still use the original dispatch.
+
+A temporary side-by-side comparison checked the end cursor and every
+record byte for each bucket, including partial reporting windows.
+Rocket matched 12,442 records from 12,407 inputs and Stunt matched
+15,008 records from 21,440 inputs. One object can emit zero or more
+meshes. The final producer audit checks that the new objects counter
+equals pairs minus depths in each cumulative sample.
+
+Final macOS runs without comparison used these complete camera windows.
+
+| Case | Views | Mixed objects | Published records |
+| --- | ---: | ---: | ---: |
+| Rocket | 1,200 | 10,124 | 9,728 |
+| Stunt | 960 | 19,200 | 13,440 |
+| Stunt SSR repeat | 960 | 19,200 | 13,440 |
+| Derby | 960 | 0 | 0 |
+| Impact | 960 | 760 | 760 |
+
+The parallel Impact run reproduced [R7](renderer-defects.md#r7--impact-projection-input-count)
+with 7,622 and 7,680 projection inputs. All 15,302 outputs matched. The
+isolated repeat passed but had no mixed objects. The first SSR run did
+not report scenario readiness. The repeat passed, as did both developer
+RT runs (960 views and four trace samples each).
+
 ### Remaining work in the original stage 19 plan
 
-* Revisit 19.3 (auxiliary object callbacks) and 19.4 (RT raster path)
+* Revisit 19.4 (RT raster path)
   before 19.7 (compatibility cleanup). The historical 19.7 and 19.8
   overlay commits correspond to 19.6.2 and 19.6.3 above.
 

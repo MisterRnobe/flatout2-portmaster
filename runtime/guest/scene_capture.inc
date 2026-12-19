@@ -33,11 +33,12 @@ static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
     return true;
 }
 #include "scene_sort.inc"
-#include "auxiliary_view.h"
+#include "auxiliary_queues.h"
 static thread_local fo2guest::NodeMirror nodeMirror;
 static thread_local fo2guest::TrackAudit trackAudit;
 static thread_local fo2guest::SceneVisibility visibility;
 static thread_local fo2guest::AuxiliaryView auxiliaryView{visibility};
+static thread_local fo2guest::AuxiliaryQueues auxiliaryQueues;
 extern "C" {
 int fo2_camera_prepare(uint32_t context,uint32_t camera) {
     auto& v=visibility;
@@ -95,6 +96,25 @@ int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parame
 #else
     return 0;
 #endif
+}
+void fo2_aux_queues(uint32_t camera,uint32_t queues) {
+    auto& plan=auxiliaryQueues;
+    if (!plan.build(auxiliaryView,camera,queues) || !memory->writable(queues,320))
+        throw GuestStop("Invalid auxiliary queues");
+    // Validate all destinations before replacing even the first cursor.
+    for (const auto& b:plan.buckets)
+        if (!b.records.empty() && !memory->writable(b.begin,b.records.size()*sizeof(fo2guest::AuxiliaryQueues::Record)))
+            throw GuestStop("Invalid auxiliary queue storage");
+    for (unsigned i=0;i<plan.buckets.size();++i) {
+        const auto& b=plan.buckets[i];
+        const auto bytes=b.records.size()*sizeof(fo2guest::AuxiliaryQueues::Record);
+        if (bytes) std::memcpy(ptr(b.begin,bytes),b.records.data(),bytes);
+        write32(queues+16*i+4,b.begin+uint32_t(bytes));
+        plan.submitted+=b.records.size();
+    }
+    const auto count=uint32_t(auxiliaryView.tree.visible.size());
+    if (!auxiliaryView.complete(count)) throw GuestStop("Incomplete auxiliary submission");
+    plan.objects+=count;
 }
 void fo2_aux_complete(uint32_t used) {
     if (!auxiliaryView.complete(used)) throw GuestStop("Incomplete auxiliary visibility read");
@@ -274,8 +294,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 (audit || std::getenv("FO2_SCENE_STATS"))) {
                 visibility.report();
                 const auto& aux=auxiliaryView;
-                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u completed=%u pairs=%llu depths=%llu\n",
-                    aux.mixed,aux.partitions,aux.empty,aux.completed,aux.pairs,aux.depths);
+                std::fprintf(stderr,"[FO2 AUX] mixed=%u partitions=%u empty=%u completed=%u pairs=%llu depths=%llu objects=%llu records=%llu\n",
+                    aux.mixed,aux.partitions,aux.empty,aux.completed,aux.pairs,aux.depths,
+                    auxiliaryQueues.objects,auxiliaryQueues.submitted);
                 trackAudit.primary.reportOwned();
             }
             if (audit && c.number && c.number%120==0)

@@ -1253,25 +1253,21 @@ AUX_READS = (
     ('005955D9', '    edi = POP32_VAL(esp);', '    if (aux_native) fo2_aux_complete(aux_used);'),
     ('005955F0', '    edi = POP32_VAL(esp);', '    if (aux_native) fo2_aux_complete(aux_used);'),
     ('0059633F', '    edi = MEM32(0x8DA718);', 'FO2_AUX_MIXED:'),
-    ('005963CE', '    edx = MEM32(esp + 0x30);', '    if (aux_native) goto L_005963D8;'),
-    ('005963D8', '    ecx = MEM32(esi);',
+    ('005963C9', '    RECOMP_CALL(sub_00553C80);',
      '''    if (aux_native) {
-        memcpy(aux_pair,(const unsigned char*)aux_data + 8*aux_used,sizeof aux_pair);
-        ecx = aux_pair[0];
-    } else'''),
-    ('00596403', '    eax = MEM32(esi + 0x4);', '    if (aux_native) eax = aux_pair[1]; else'),
-    ('0059641D', '    eax = MEM32(esp + 0x30);',
-     '''    if (aux_native) {
-        ++aux_used;
-        RECOMP_BACKEDGE();
-        if (aux_used < aux_count) goto L_005963D8;
-        fo2_aux_complete(aux_used);
+        extern void fo2_aux_queues(uint32_t,uint32_t);
+        fo2_aux_queues(ebp + 0x1C0,eax);
         goto L_00596428;
     }'''),
 )
 
 
 def auxiliary_views(source):
+    # Remove the old borrowed-pair loop on incremental lifts. Keep the
+    # original instructions for views not owned by the native renderer.
+    source = source.replace('    uint32_t aux_pair[2];\n', '')
+    source = re.sub(r'#ifdef FO2_RT_SCENE_OBSERVER\n    if \(aux_native\)[^#]*?#endif\n'
+                    r'(?=    [^\n]+/\* 0x00596(?:3CE|3D8|403|41D):)', '', source)
     source = source.replace("fo2_mirror_nodes && fo2_aux_begin(", "fo2_aux_begin(")
     source = source.replace('    extern void fo2_aux_end(void);\n', '').replace(
         '#ifdef FO2_RT_SCENE_OBSERVER\n        if (fo2_mirror_nodes) fo2_aux_end();\n#endif\n', '')
@@ -1280,7 +1276,6 @@ def auxiliary_views(source):
         start = f'void sub_{entry}(void) {{'
         if source.count(start) != 1:
             raise ValueError(f'Unexpected auxiliary reader {entry}')
-        pair = '    uint32_t aux_pair[2];\n' if entry == '00596110' else ''
         declarations = start + """
 #ifdef FO2_RT_SCENE_OBSERVER
     extern int fo2_aux_begin(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const void**,uint32_t*);
@@ -1288,7 +1283,7 @@ def auxiliary_views(source):
     const void* aux_data = NULL;
     uint32_t aux_count = 0, aux_used = 0;
     int aux_native = 0;
-""" + pair + '#endif'
+""" + '#endif'
         source = source.replace(declarations, start).replace(start, declarations)
 
     for pc, target, args, pop, resume in (

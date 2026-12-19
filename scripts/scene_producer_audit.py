@@ -32,12 +32,13 @@ def check_visibility(text, samples):
     previous = {}
     last_aux = {}
     for row, queue, camera in zip(rows, samples, aux):
-        if not {'mixed', 'partitions', 'empty', 'completed', 'pairs', 'depths'} <= camera.keys():
+        if not {'mixed', 'partitions', 'empty', 'completed', 'pairs', 'depths', 'objects', 'records'} <= camera.keys():
             return False
         visits = camera['mixed'] + camera['partitions']
         if (camera['mixed'] != row.get('auxiliary') or
                 visits + row.get('views', 0) != row.get('sectors') or
                 camera['completed'] != visits + camera['empty'] or
+                camera['objects'] != camera['pairs'] - camera['depths'] or
                 camera['depths'] - last_aux.get('depths', 0) > camera['pairs'] - last_aux.get('pairs', 0) or
                 any(camera[k] < last_aux.get(k, 0) for k in camera)):
             return False

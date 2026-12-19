@@ -1,4 +1,4 @@
-#include "../runtime/guest/auxiliary_view.h"
+#include "../runtime/guest/auxiliary_queues.h"
 #include <cassert>
 
 static unsigned char data[4096];
@@ -11,6 +11,11 @@ static void* address(uint32_t a,size_t n) {
     return a==0x8d8180 ? (void*)&current : data+a;
 }
 static bool reader(uint32_t a,void* out,size_t n) {
+    if (a==0x67b19c && n==4) {
+        float limit=5;
+        std::memcpy(out,&limit,4);
+        return true;
+    }
     if (!valid(a,n)) return false;
     std::memcpy(out,address(a,n),n);
     return true;
@@ -70,4 +75,49 @@ int main() {
     assert(aux.tree.visible[0].object==1900 && aux.complete(1));
     assert(aux.partition.depths.empty() && primary.tree.visible.empty());
     assert(aux.completed==4 && aux.pairs==4 && aux.depths==3);
+
+    // A mixed view uses different callbacks than the primary camera.
+    fo2guest::AuxiliaryQueues plan;
+    constexpr uint32_t queues=2000,surface=2400,instance=2500,tree=2600;
+    put(cam+0x11c,1.f);
+    put(queues+16*3,std::array<uint32_t,3>{3000,3016,3032});
+    put(queues+16*16,std::array<uint32_t,3>{3100,3100,3116});
+    put(surface,std::array<uint32_t,3>{0x67d558,11,3200});
+    put(surface+12,std::array<float,6>{0,0,10,1,1,2});
+    put(3208,3u);
+    put(instance+4,6u);
+    put(instance+12,42u);
+    put(instance+20,99u);
+    put(instance+28,3300u);
+    put(3340,1u);
+    put(3316,3400u);
+    put(3448,std::array<uint32_t,2>{3500,3508});
+    put(3500,std::array<uint32_t,2>{3600,3700});
+    put(3608,0x10003u);
+    put(3708,3u);
+    put(tree+4,std::array<uint32_t,3>{12,1,3800});
+    put(tree+64,std::array<float,3>{0,0,5});
+    aux.tree.visible={{surface,0},{instance,1},{tree,0},{1900,0}};
+    assert(!plan.build(aux,cam,queues));
+    aux.active=true;
+    std::memcpy(before,data,sizeof data);
+    assert(plan.build(aux,cam,queues));
+    assert(!std::memcmp(before,data,sizeof data));
+    const auto& records=plan.buckets[3].records;
+    using Record=fo2guest::AuxiliaryQueues::Record;
+    assert(records.size()==2); // Preserve order, drop the last mesh at capacity.
+    assert(records[0]==(Record{3200,0,0x41033333,0}));
+    assert(records[1]==(Record{3600,99,0,42}));
+    assert(plan.buckets[16].records.at(0)==(Record{3800,0,0x40a00000,0xff000000}));
+    put(3208,0x80000003u);
+    put(3316,0u);
+    put(tree+72,6.f);
+    assert(plan.build(aux,cam,queues));
+    assert(records.size()==1 && records[0][2]==0x413ccccd);
+    assert(plan.buckets[16].records.empty());
+    put(3208,20u);
+    assert(!plan.build(aux,cam,queues));
+    put(3208,3u);
+    put(queues+16*3+8,3029u);
+    assert(!plan.build(aux,cam,queues));
 }

@@ -14,11 +14,12 @@ class ProducerAuditTest(unittest.TestCase):
                 'auxiliary=60 indexPlans=180 dirtyViews=85 refitted=98 vacant=4 spheres=133 '
                 'dispatched=12 flagged=3 queries=2 hits=1 formats=3 cameras=120 ')
         row = (base + 'native=120 completed=120 indexWrites=180 sectorNative=300\n'
-               '[FO2 AUX] mixed=60 partitions=120 empty=0 completed=180 pairs=100 depths=20')
+               '[FO2 AUX] mixed=60 partitions=120 empty=0 completed=180 pairs=100 depths=20 objects=80 records=45')
         samples = [dict(views=120, nodes=10, surfaces=2)]
         self.assertTrue(check_visibility(row, samples))
         for bad in ('', row.replace('sectorNative=300', 'sectorNative=299'), row.replace('completed=180', 'completed=179'),
                     row.replace('partitions=120', 'partitions=119'), row.replace('depths=20', 'depths=101'),
+                    row.replace('objects=80', 'objects=79'), row.replace(' records=45', ''),
                     row.replace('decoded=15', 'decoded=21'), row.replace('changes=20', 'changes=21'),
                     row.replace('indexWrites=180', 'indexWrites=119'), row.replace('spheres=133', 'spheres=97'),
                     row.replace('native=120', 'native=119'), row.replace('hits=1', 'hits=3'),

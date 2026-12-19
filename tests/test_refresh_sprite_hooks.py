@@ -248,10 +248,18 @@ void sub_00596110(void) {
         self.assertEqual(patched.count('esp += 12;'), 1)
         self.assertEqual(patched.count('esp += 8;'), 1)
         self.assertIn('goto FO2_AUX_SORTED;', patched)
-        self.assertIn('aux_pair[1]', patched)
-        self.assertEqual(patched.count('fo2_aux_complete(aux_used);'), 3)
+        self.assertNotIn('aux_pair', patched)
+        self.assertIn('fo2_aux_queues(ebp + 0x1C0,eax);', patched)
+        self.assertLess(patched.index('goto L_00596428;'), patched.index('RECOMP_CALL(sub_00553C80)'))
+        old = '''    uint32_t aux_pair[2];
+#ifdef FO2_RT_SCENE_OBSERVER
+    if (aux_native) eax = aux_pair[1]; else
+#endif
+    eax = MEM32(esi + 0x4); /* 0x00596403: mov eax, dword ptr [esi + 4] */'''
+        self.assertNotIn('aux_pair', auxiliary_views(calls + '\n' + old))
+        self.assertEqual(patched.count('fo2_aux_complete(aux_used);'), 2)
         for invalid in (calls + calls, calls.replace('00596335', '00596336'),
-                        calls.replace('00595332', '00595333'), calls.replace('00596403', '00596404')):
+                        calls.replace('00595332', '00595333'), calls.replace('005963C9', '005963CA')):
             with self.assertRaises(ValueError):
                 auxiliary_views(invalid)
 
