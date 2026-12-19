@@ -382,7 +382,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 nodeMirror.camera=camera;
                 nodeMirror.view.camera=c.frame.camera;
             }
-            if (audit) audit->active=c.queues!=0;
+            if (audit) {
+                audit->active=c.queues!=0;
+                audit->paused=fo2PauseMenuOpen();
+            }
             if (fo2scene::live() && c.queues) {
 #if defined(FO2_METAL) && defined(__APPLE__)
                 c.track.prepare(read,context,&fo2content::assets(),fo2content::verify());

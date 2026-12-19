@@ -18,6 +18,7 @@ class LoopAuditTest(unittest.TestCase):
                                         overlayQuads=600, overlayRaw=100, overlayRects=500,
                                         overlayInputs=520, flareInputs=120, flareVisible=120, flareDepth=0,
                                         flareDisabled=0, flareEmpty=0, flareDim=0, flareMismatch=0,
+                                        mapRequests=0, mapMismatch=0, mapPaused=0,
                                         meshInputs=130, meshBegins=130, meshEnds=130, meshDraws=120,
                                         plannedBegins=130, plannedEnds=130, plannedDraws=120))
         self.assertTrue(check_standalone(report, 'stunt'))
@@ -29,6 +30,7 @@ class LoopAuditTest(unittest.TestCase):
             self.assertFalse(check_standalone(broken, 'stunt'))
         self.assertFalse(check_standalone(report, 'derby'))
         scopes[23] = {12: 120}
+        report['dependencies']['mapRequests'] = 120
         self.assertTrue(check_standalone(report, 'derby'))
         for slot, program in ((21, 3), (22, 13), (23, 12)):
             scopes[slot][program] -= 1
@@ -48,6 +50,7 @@ class LoopAuditTest(unittest.TestCase):
                         overlayRaw=100, overlayRects=500, overlayInputs=400+count, flareInputs=count,
                         flareVisible=count, flareDepth=120-count, flareDisabled=0,
                         flareEmpty=0, flareDim=0, flareMismatch=0,
+                        mapRequests=120, mapMismatch=0, mapPaused=0,
                         meshInputs=60, meshBegins=60, meshEnds=60, meshDraws=120,
                         plannedBegins=60, plannedEnds=60, plannedDraws=120)
             report = dict(frames=120, declined=0, programs_by_scope=scopes, dependencies=deps)
@@ -58,6 +61,22 @@ class LoopAuditTest(unittest.TestCase):
                 self.assertFalse(check_standalone(broken, 'impact'))
             deps['flareInputs'] += 1
             self.assertFalse(check_standalone(report, 'impact'))
+
+    def test_map_pause_coverage(self):
+        from scene_loop_audit import check_standalone
+        scopes = {21: {3: 240}, 22: {10: 400}, 23: {12: 94}}
+        deps = dict(billboard=120, overlayUploads=400, overlayQuads=400,
+                    overlayRaw=100, overlayRects=300, overlayInputs=400, flareInputs=0,
+                    flareVisible=0, flareDepth=120, flareDisabled=0, flareEmpty=0,
+                    flareDim=0, flareMismatch=0, meshInputs=94, meshBegins=94,
+                    meshEnds=94, meshDraws=94, plannedBegins=94, plannedEnds=94,
+                    plannedDraws=94, mapRequests=94, mapPaused=26, mapMismatch=0)
+        report = dict(frames=120, declined=0, programs_by_scope=scopes, dependencies=deps)
+        self.assertTrue(check_standalone(report, 'derby', pause=True))
+        self.assertFalse(check_standalone(report, 'derby'))
+        for key in ('mapRequests', 'mapPaused', 'mapMismatch'):
+            broken = dict(report, dependencies={**deps, key: deps[key]+1})
+            self.assertFalse(check_standalone(broken, 'derby', pause=True))
 
     def test_dependency_windows(self):
         entry = '[FO2 LOOP] va=00557060 slot=4 shader=15 family=0 blend=5 result=queued count=1\n'
@@ -173,6 +192,8 @@ int main() {
     for (unsigned i=0;i<241;++i) {
         audit.boundary(); // inactive
         audit.active=true;
+        audit.paused=i%120<26;
+        if (!audit.paused || i==0) audit.mapInputs=audit.mapQueued=1;
         audit.flareDecision(i%2 ? 0 : 4);
         if (!(i%2)) {
             ++audit.dependencies.flareInputs;
@@ -196,25 +217,35 @@ int main() {
         audit.boundary();
     }
     assert(!audit.dependencies.flareMismatch);
+    assert(!audit.dependencies.mapMismatch && audit.dependencies.mapPaused==1);
+    audit.paused=false;
+    audit.mapInputs=1;
     // Same total inputs and draws, but shifted into the wrong camera.
     audit.active=true;
     audit.flareDecision(4);
     audit.boundary();
     audit.active=true;
+    audit.mapQueued=1;
     audit.flareDecision(0);
     ++audit.dependencies.flareInputs;
     ++audit.flareQueued;
     audit.boundary();
     assert(audit.dependencies.flareMismatch==2);
+    assert(audit.dependencies.mapMismatch==2);
+    audit.mapInputs=audit.mapQueued=2;
     audit.active=true;
     audit.boundary();
     assert(audit.dependencies.flareMismatch==3);
+    assert(audit.dependencies.mapMismatch==3);
 }
 '''
             subprocess.run(['c++', '-std=c++17', '-I', ROOT, '-x', 'c++', '-', '-o', exe],
                            input=source, text=True, check=True)
             log = subprocess.run([exe], capture_output=True, check=True, text=True).stderr
         result = summarize(log)
+        self.assertEqual(result['dependencies']['mapPaused'], 51)
+        self.assertEqual(result['dependencies']['mapRequests'], 189)
+        self.assertEqual(result['dependencies']['mapMismatch'], 0)
         self.assertEqual(result['dependencies']['flareVisible'], 120)
         self.assertEqual(result['dependencies']['flareDepth'], 120)
         self.assertEqual(result['dependencies']['flareMismatch'], 0)

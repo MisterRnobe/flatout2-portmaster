@@ -47,6 +47,7 @@ struct SceneLoopAudit {
         unsigned plannedBegins=0,plannedEnds=0,plannedDraws=0;
         std::array<unsigned,5> flareStages{};
         unsigned flareMismatch=0;
+        unsigned mapPaused=0,mapRequests=0,mapMismatch=0;
     } dependencies;
 
     // Compare each camera independently. A missing upload must not cancel
@@ -59,9 +60,17 @@ struct SceneLoopAudit {
         if (stage==4) ++flareVisible;
     }
 
+    bool paused=false;
+    unsigned mapInputs=0,mapQueued=0;
     void boundary() {
         if (!active) return;
         active=false;
+        // A menu flag can still be set while the first HUD is visible.
+        // Count only views where the game actually withheld the map.
+        if (paused && !mapInputs) ++dependencies.mapPaused;
+        dependencies.mapRequests+=mapInputs;
+        if (mapInputs!=mapQueued || mapInputs>1) ++dependencies.mapMismatch;
+        mapInputs=mapQueued=0;
         if (flareDecisions!=1 || flareVisible!=dependencies.flareInputs-previousFlareInputs ||
             flareVisible!=flareQueued)
             ++dependencies.flareMismatch;
@@ -93,7 +102,7 @@ struct SceneLoopAudit {
                          scope,program,int(accepted),count);
             draws+=count;
         }
-        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u guestGroups=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u plannedBegins=%u plannedEnds=%u plannedDraws=%u flareDepth=%u flareDisabled=%u flareEmpty=%u flareDim=%u flareVisible=%u flareMismatch=%u\n",
+        std::fprintf(stderr,"[FO2 DEPENDENCIES] window=%u detail=%u billboard=%u detailRecords=%u detailQuads=%u detailBatches=%u guestGroups=%u rtNodes=%u quads=%u rtLists=%u rtDraws=%u overlayUploads=%u overlayQuads=%u overlayInputs=%u flareInputs=%u overlayRaw=%u overlayRects=%u meshInputs=%u meshBegins=%u meshEnds=%u meshDraws=%u plannedBegins=%u plannedEnds=%u plannedDraws=%u flareDepth=%u flareDisabled=%u flareEmpty=%u flareDim=%u flareVisible=%u flareMismatch=%u mapPaused=%u mapRequests=%u mapMismatch=%u\n",
             window+1,dependencies.detail,dependencies.billboard,dependencies.detailRecords,
             dependencies.detailQuads,dependencies.detailBatches,
             dependencies.guestGroups,dependencies.rtNodes,dependencies.quads,dependencies.rtLists,dependencies.rtDraws,
@@ -102,7 +111,8 @@ struct SceneLoopAudit {
             dependencies.meshInputs,dependencies.meshBegins,dependencies.meshEnds,dependencies.meshDraws,
             dependencies.plannedBegins,dependencies.plannedEnds,dependencies.plannedDraws,
             dependencies.flareStages[0],dependencies.flareStages[1],dependencies.flareStages[2],
-            dependencies.flareStages[3],dependencies.flareStages[4],dependencies.flareMismatch);
+            dependencies.flareStages[3],dependencies.flareStages[4],dependencies.flareMismatch,
+            dependencies.mapPaused,dependencies.mapRequests,dependencies.mapMismatch);
         dependencies={};
         previousFlareInputs=0;
         std::fprintf(stderr,"[FO2 LOOP WINDOW] id=%u frames=%u calls=%u ranges=%u\n",++window,frames,calls,draws);

@@ -56,7 +56,7 @@ def rt_frames(text):
         r'secondary=[1-9]\d* hit=[1-9]\d* ', text)]
 
 
-def check_rt_raster(text, loops, case):
+def check_rt_raster(text, loops, case, *, pause=False):
     from scene_producer_audit import check_producer, check_visibility, native_sorts, producer_samples
     from scene_loop_audit import check_standalone
     samples = producer_samples(text)
@@ -69,7 +69,7 @@ def check_rt_raster(text, loops, case):
         'RT native post': bool(posts) and all(total == skipped and retained == '0'
                                               for total, skipped, retained in posts),
         'RT native passes': not loops['guest'] and (loops['dependencies'] or {}).get('guestGroups') == 0 and
-                            check_standalone(loops, case),
+                            check_standalone(loops, case, pause=pause),
         'RT visible paint': bool(re.search(r'\[FO2 RT SCENE\].*?car_pixels=[1-9]', text)),
     }
 
@@ -653,7 +653,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
     if audit_rt and completed:
         from scene_loop_audit import summarize
         loops = summarize(text)
-        checks.update(check_rt_raster(text, loops, name))
+        checks.update(check_rt_raster(text, loops, name, pause=pause))
         checks['RT population'] = ('[FO2 RT POPULATION] frame=' in text and
                                    'Further collection disabled' not in text)
         rt = loops['dependencies'] or {}
@@ -705,7 +705,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                                  two_pass.get('queued', 0))
             checks['packed projection groups'] = check_projections(loops, name)
             from scene_loop_audit import check_standalone
-            checks['standalone scene draws'] = check_standalone(loops, name)
+            checks['standalone scene draws'] = check_standalone(loops, name, pause=pause)
             scopes = loops['programs_by_scope']
             print(f"{name}: overlays={dict(scopes.get(22, {}))} meshes={dict(scopes.get(23, {}))} "
                   f"other={dict(scopes.get(21, {}))}", flush=True)

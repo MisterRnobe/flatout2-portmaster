@@ -544,6 +544,13 @@ extern "C" uint32_t fo2_scene_mesh(uint32_t wrapper,uint32_t object) {
 // Streaming effects keep the binding open across geometry writes. Supported
 // standalone wrappers have exactly one pass, including empty batches.
 extern "C" int fo2_effect_open(uint32_t renderer,uint32_t material) {
+    // The race map requests the masked effect before it writes the quad.
+    if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
+        uint32_t effect=0;
+        if (material && material<=UINT32_MAX-19 && readSceneGuest(material+16,&effect,4) &&
+            fo2guest::wrapperProgram(readSceneGuest,effect)==fo2scene::GroupProgram::Masked)
+            ++audit->mapInputs;
+    }
     PackedGroup group;
     if (!prepareStandaloneMaterial(group,renderer,material)) return 0;
     beginStandalone(group,material,true);

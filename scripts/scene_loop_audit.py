@@ -26,7 +26,8 @@ DEPENDENCIES = re.compile(
     r'(?: meshInputs=(?P<meshInputs>\d+) meshBegins=(?P<meshBegins>\d+) meshEnds=(?P<meshEnds>\d+) meshDraws=(?P<meshDraws>\d+))?'
     r'(?: plannedBegins=(?P<plannedBegins>\d+) plannedEnds=(?P<plannedEnds>\d+) plannedDraws=(?P<plannedDraws>\d+))?'
     r'(?: flareDepth=(?P<flareDepth>\d+) flareDisabled=(?P<flareDisabled>\d+) flareEmpty=(?P<flareEmpty>\d+)'
-    r' flareDim=(?P<flareDim>\d+) flareVisible=(?P<flareVisible>\d+) flareMismatch=(?P<flareMismatch>\d+))?\s*$')
+    r' flareDim=(?P<flareDim>\d+) flareVisible=(?P<flareVisible>\d+) flareMismatch=(?P<flareMismatch>\d+))?'
+    r'(?: mapPaused=(?P<mapPaused>\d+) mapRequests=(?P<mapRequests>\d+) mapMismatch=(?P<mapMismatch>\d+))?\s*$')
 ROUTE = re.compile(r'\[FO2 GROUP ROUTE\] slot=(\d+) route=(\w+) count=(\d+)')
 CALLER = re.compile(r'\[FO2 CALLER\] program=(\d+) target=(\d+) count=(\d+) stack=([0-9a-f,]+)')
 
@@ -158,7 +159,7 @@ def native_storage(text):
     return final
 
 
-def check_standalone(report, case):
+def check_standalone(report, case, *, pause=False):
     # The only unscoped ranges left in these four races are the two
     # foliage passes per detail batch or billboard list (Static2x).
     deps = report['dependencies'] or {}
@@ -190,9 +191,18 @@ def check_standalone(report, case):
         return False
     if (case == 'rocket' and not flares) or (case == 'stunt' and flares != report['frames']):
         return False
+    if deps.get('mapMismatch') != 0 or deps.get('mapRequests') != meshes.get(12, 0):
+        return False
+    if case == 'stunt':
+        if meshes.get(26) != report['frames']:
+            return False
+    else:
+        hidden = deps.get('mapPaused')
+        if (hidden is None or bool(hidden) != pause or not deps['mapRequests']
+                or deps['mapRequests'] + hidden != report['frames']):
+            return False
     return (not report['declined'] and foliage > 0 and scopes.get(21) == {3: foliage}
-            and overlays.get(10, 0) > 0
-            and meshes.get(26 if case == 'stunt' else 12) == report['frames'])
+            and overlays.get(10, 0) > 0)
 
 
 def check_projections(report, case):

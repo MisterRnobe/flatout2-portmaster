@@ -270,10 +270,33 @@ rebuilt player with the decision counters. Earlier logs remain readable.
 
 ## R11 — Derby pause standalone count
 
-The additional production Derby run with `--pause --audit-loops`
-opened and resumed, but reported 962 standalone meshes over 960 race
-views. Check classification of the two boundary draws against the
-Present markers before changing the one-per-view assertion.
+### 21.3 — Pause coverage resolved
+
+The original 20.7 interpretation mixed eight complete Present windows
+with nine complete camera windows. Scope 23 had 962 Masked submissions
+in 1,080 camera views. The two windows around pause contained 94 and
+28 draws, leaving 118 views without the minimap. A repeat produced
+94 and 26 in those windows. No duplicate draws were found.
+
+A temporary trace linked program 12 to the HUD path through 004B88D0,
+004C5AE0 and 004C6ED0. Captures confirmed that the standings menu
+replaces the minimap. The menu flag was also set for the first two
+views of a probe while the map was still requested and drawn.
+
+The loop audit now counts masked material requests before pass setup
+and matches them to accepted draws per camera. A missing request counts
+as a pause skip only if the menu flag was set for that view. In map
+scenarios only explicit `--pause` runs can use these skips. They must
+cover both states. Stunt retains its one-water-draw requirement.
+
+| macOS Derby | Camera views | Map requests | Accepted | Paused without map |
+|---|---:|---:|---:|---:|
+| Normal | 1080 | 1080 | 1080 | 0 |
+| Pause | 960 | 839 | 839 | 121 |
+| Pause, 1024 slots | 960 | 843 | 843 | 117 |
+
+All three had zero per-camera mismatches. Paused Stunt also passed
+with 960 water draws across 960 views.
 
 ## R12 — Rocket reset and fade coverage
 

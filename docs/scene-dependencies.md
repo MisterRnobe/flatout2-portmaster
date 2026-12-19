@@ -236,6 +236,8 @@ the remaining 20,860 ranges found only fo2_tree_pass through 005548A0
 (9,696) and 00554FA0 (11,164). The player audit checks their total against
 two passes per detail batch or billboard list. It also checks one Flare
 and one Water (Stunt) or Masked (other races) range per camera frame.
+[Stage 21.3](renderer-defects.md#r11--derby-pause-standalone-count)
+accounts separately for views where pause hides the minimap.
 These counts cover completed 120-view windows and exclude menus.
 
 ## 19.6.2 — native overlay buffer preparation and binding (commit ec27b10)
