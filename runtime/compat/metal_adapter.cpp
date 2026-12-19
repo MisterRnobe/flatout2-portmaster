@@ -4309,7 +4309,10 @@ static void drawObjects(RenderContext& context,const ObjectPacket& packet) {
             if (packet.checks) {
                 const auto& reference=snapshot();
                 if (auto reason=materialDifference(object,reference,reference.properties))
-                    throw std::runtime_error(std::string("Projection input mismatch: ")+reason);
+                    throw std::runtime_error(std::string("Material input mismatch: ")+reason);
+                using T=fo2scene::MaterialTraversal;
+                if (group.traversal==T::Reverse) ++packet.checks->reverse;
+                if (group.traversal==T::Forward) ++packet.checks->forward;
                 using P=fo2scene::GroupProgram;
                 if (item.range.program==P::ShadowProjection) ++packet.checks->shadow;
                 if (item.range.program==P::Modulate) ++packet.checks->modulate;

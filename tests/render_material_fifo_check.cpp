@@ -206,19 +206,80 @@ static void checkMaterialScope() {
     scope.end(id);
 }
 
+struct TestResources {
+    ResourceBindings::Texture texture(BackendTexture* t) const {
+        assert(!t);
+        return {};
+    }
+    VertexLayout layout(BackendPipelineResource*) const { return {}; }
+    ProgramId program(BackendPipelineResource* p) const { return p ? ProgramId{17,8} : ProgramId{}; }
+    ResourceBindings::Stream stream(BackendGeometry* b) const { return {b->data,b->dynamic}; }
+    std::pair<std::shared_ptr<Buffer>,unsigned> indices(BackendGeometry* b) const {
+        return {b->data,b->indexBytes};
+    }
+};
+
+static void checkTwoPassDefaults() {
+    using namespace fo2guest::gfx;
+    using T=fo2scene::MaterialTraversal;
+    using F=StateField;
+    fo2guest::GroupBuilder builder;
+    fo2scene::MaterialBatch batch{};
+    batch.program=fo2scene::GroupProgram::Static2x;
+    batch.triangles=1;
+    float row[]={8,9,10,11};
+    builder.append(StateUpdate{F::Raster,0,D3DRS_ALPHAREF,192});
+    builder.append(StateUpdate{F::VertexFloat,1,0,1,nullptr,row});
+    for (unsigned i=17;i;--i) {
+        batch.start=i-1;
+        builder.append(batch);
+    }
+    // A restore after the last reverse draw is inherited by the forward
+    // packet, not by the reverse draws or by a subsequent ordinary packet.
+    builder.append(StateUpdate{F::Raster,0,D3DRS_ALPHAREF,13});
+    const auto& reverse=*builder.seal(T::Reverse);
+    builder.append(StateUpdate{F::Texture,0,0,0,nullptr});
+    for (unsigned i=0;i<17;++i) {
+        batch.start=i;
+        builder.append(batch);
+    }
+    const auto& forward=*builder.seal(T::Forward);
+    assert(reverse.capturesDefaults() && forward.capturesDefaults());
+    assert(!reverse.projection && !forward.projection);
+    MaterialDefaults live{};
+    live.properties.projectionMatrix[0]=42;
+    live.bindings.sampled[0].image=std::make_shared<Image>();
+    ObjectGraph graph;
+    unsigned draws=0,commits=0;
+    for (const auto* packet:{&reverse,&forward}) {
+        const auto defaults=live;
+        const bool first=packet->traversal==T::Reverse;
+        std::array<ResolvedObject,ObjectGraph::capacity> inputs;
+        graph.run(*packet,[](const auto&){ assert(false); },
+            [&](unsigned slot,const auto& item) {
+                inputs[slot]=resolveObject(defaults.bindings,defaults.properties,*packet,item,TestResources{});
+            },[&](unsigned slot,const auto&) {
+                const auto& object=inputs[slot];
+                assert(object.range.start==(first ? 16-draws : draws-17));
+                assert(bool(object.bindings.sampled[0].image)==first);
+                assert(object.bindings.pipeline.alpha.reference==(first ? 192 : 13)/255.f);
+                assert(object.properties.clip()[0]==42 && object.properties.clip()[4]==8);
+                ++draws;
+            },[&](const auto& last) {
+                assert(bool(last.range.triangles)!=first);
+                auto final=resolveObject(defaults.bindings,defaults.properties,*packet,last,TestResources{});
+                live={final.bindings,final.properties};
+                ++commits;
+            });
+    }
+    assert(draws==34 && commits==2 && !live.bindings.sampled[0].image);
+    builder.reset();
+    builder.append(batch);
+    assert(!builder.seal()->capturesDefaults());
+}
+
 static void checkIndependentObjects() {
-    struct Resources {
-        ResourceBindings::Texture texture(BackendTexture* t) const {
-            assert(!t);
-            return {};
-        }
-        VertexLayout layout(BackendPipelineResource*) const { return {}; }
-        ProgramId program(BackendPipelineResource* p) const { return p ? ProgramId{17,8} : ProgramId{}; }
-        ResourceBindings::Stream stream(BackendGeometry* b) const { return {b->data,b->dynamic}; }
-        std::pair<std::shared_ptr<Buffer>,unsigned> indices(BackendGeometry* b) const {
-            return {b->data,b->indexBytes};
-        }
-    };
+    using Resources=TestResources;
     using namespace fo2guest::gfx;
     using F=StateField;
     DrawState pass;
@@ -378,6 +439,7 @@ static void checkSingleSnapshots() {
 
 int main() {
     checkSingleSnapshots();
+    checkTwoPassDefaults();
     checkIndependentObjects();
     checkPipelineOverrides();
     checkObjectGraph();

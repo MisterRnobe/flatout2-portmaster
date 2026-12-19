@@ -1,5 +1,6 @@
 #pragma once
 #include "../scene/frame.h"
+#include "../scene/material_batch.h"
 #include <cstdint>
 #include <stdexcept>
 
@@ -49,6 +50,7 @@ bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,W
         write(m+0x18,192);
         write(m+0x14,0);
         write(m+0x68,(flags & ~2u) | 0x40u);
+        sink.traversal(fo2scene::MaterialTraversal::Reverse,batch.count);
         sink.depth(4);
         render(true);
         write(m+0x14,blend);
@@ -56,6 +58,7 @@ bool visitMaterialGroup(const fo2scene::Frame& frame,uint32_t queues,Read read,W
         if (!read(m+0x68,&flags,4)) throw std::runtime_error("Lost two-pass material");
         write(m+0x68,flags | 2u);
         write(m+0x18,threshold);
+        sink.traversal(fo2scene::MaterialTraversal::Forward,batch.count);
         sink.depth(2);
     }
     render(false);
@@ -71,6 +74,7 @@ bool withMaterialCallbacks(Read read,Invoke invoke,Visit visit) {
     struct Callbacks {
         Invoke& call;
         uint32_t renderer,open,close,select,reset,set,submit,mode;
+        void traversal(fo2scene::MaterialTraversal,uint32_t) {}
         void depth(uint32_t value) { call(renderer,mode,{3,value}); }
         uint32_t begin(uint32_t material) { return call(renderer,open,{material}); }
         void pass(uint32_t index) { call(renderer,select,{index}); }

@@ -398,3 +398,43 @@ FIFO slots. Stunt SSR and developer RT Derby and Impact used the default
 size. Rocket totals use the isolated repeat. See [R10](renderer-defects.md)
 for the first run. The Metal check, dependency check, 43 unit tests and
 ASan/UBSan material FIFO fixture passed. No device or performance tests.
+
+## 20.4.2 — two-pass material defaults
+
+[Sorted buckets 6 and 19](../runtime/guest/material_group.h) walk the
+objects in reverse order with the temporary alpha threshold, then in
+forward order with the restored threshold and blend settings. The
+producer marks the traversal explicitly. Other users of the same
+programs and depth modes, including foliage batches, remain unchanged.
+
+[The bridge](../runtime/guest/d3d9_bridge.cpp) seals the reverse packet
+including any trailing restore before submitting the forward depth
+change. This adds a FIFO boundary without waiting for the worker. The
+second traversal sees the first packet's published values even for
+setters elided by the guest cache. Each sealed packet uses one immutable
+snapshot taken at ordered execution. Barriers inside a traversal retain
+its direction. Group exit and packet reuse clear the tag.
+
+With FO2_AUDIT_LOOPS, TWO PASS ENTRY counts expected objects directly
+from each batch before each traversal. TWO PASS CHECK counts resolved
+draws after the compatibility comparison and before issuing GPU work.
+The race reader requires equal reverse and forward totals and matching
+producer and consumer counts in each completed Present window. Camera
+checks for slots 6 and 19 remain independent.
+
+[The FIFO fixture](../tests/render_material_fifo_check.cpp) crosses the
+16-object split in both directions, restores alpha after the last reverse
+draw, inherits a partial matrix update, clears a texture on the forward
+pass and checks ordinary packet reuse. It verifies 34 draws and two
+publications. The traversal test separately checks both buckets and the
+world cursor, including flag changes made by callbacks.
+
+Ten muted macOS runs across seven scenarios (Rocket, Stunt, Derby, Impact,
+Stunt SSR, developer RT Derby and Impact) matched 1,578,581 draws in each
+direction, 708,208 mesh checks and 10,412 HDR claims and seeds. Totals
+include two [Impact R7](renderer-defects.md) failures and two passing
+Impact repeats. The Metal check, both memory modes, 43 unit tests, the
+ASan/UBSan FIFO fixture and renderer dependency checks passed. The
+traversal fixture also rejects missing blend, threshold or flag inputs
+before material writes. Full packed binding refusal and state-block
+coverage remain open under R3 and R4. No iOS or timing runs.

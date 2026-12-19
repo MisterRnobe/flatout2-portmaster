@@ -1,6 +1,7 @@
 bool fo2GroupState(uint32_t device,fo2render::StateUpdate update,uint32_t handle=0);
 bool fo2BeginGroupPacket(uint32_t device);
 void fo2EndGroupPacket();
+void fo2GroupTraversal(fo2scene::MaterialTraversal traversal,uint32_t count);
 bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,uint32_t bytes,bool discard);
 // Producer-only bridge from a validated sorted group to the packed material
 // and buffer queues. Resolve the whole group before changing any live state.
@@ -247,6 +248,9 @@ struct PackedGroup : PackedBinding {
         const auto table=fo2_draw_range(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices);
         if (!table) throw GuestStop("Group range rejected");
         return table;
+    }
+    void traversal(fo2scene::MaterialTraversal order,uint32_t count) {
+        fo2GroupTraversal(order,count);
     }
     void depth(uint32_t mode) { setSceneDepth(mode); }
     void world(uint32_t key) { setSceneWorld(key); }

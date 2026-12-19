@@ -140,6 +140,8 @@ def pass_inputs(text):
     sync = rows('MESH SYNC')
     projected = rows('PROJECTION ENTRY')
     compared = rows('PROJECTION PASS')
+    traversals = rows('TWO PASS ENTRY')
+    resolved = rows('TWO PASS CHECK')
     fifo = rows('SCENE FIFO')
     inputs = rows('PASS INPUTS')
     routes = re.findall(r'\[FO2 PASS INPUTS\] frame=\d+ route=(\w+)', text)
@@ -170,6 +172,13 @@ def pass_inputs(text):
                 raise ValueError(f'Inconsistent projection coverage at {frame}')
             for key in ('shadow', 'modulate'):
                 result[key] = result.get(key, 0) + projected[i][key]
+        if traversals or resolved:
+            if (i >= len(traversals) or i >= len(resolved) or traversals[i].get('frame') != frame
+                    or traversals[i] != resolved[i] or 'reverse' not in traversals[i]
+                    or traversals[i]['reverse'] != traversals[i].get('forward')
+                    or 2 * traversals[i]['reverse'] > fifo[i].get('objects', 0)):
+                raise ValueError(f'Inconsistent two-pass coverage at {frame}')
+            result['pairs'] = result.get('pairs', 0) + resolved[i]['reverse']
         # A window can straddle the menu and the race. Keep only full HDR
         # windows for the inheritance census, but check every handoff.
         for key in ('claims', 'seeds', 'misses'):

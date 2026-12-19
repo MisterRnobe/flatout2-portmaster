@@ -4,6 +4,9 @@
 #include <cstring>
 
 namespace fo2scene {
+// Sorted material buckets 6 and 19 visit the same objects twice.
+enum class MaterialTraversal : uint8_t { Ordinary, Reverse, Forward };
+
 // Set by the producer from the current group or active effect.
 enum class GroupProgram : uint32_t {
     Unknown, Modulate, ShadowProjection, Static2x, Sheared, Glass, Diffuse, Specular, Lamp, Directional,

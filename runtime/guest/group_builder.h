@@ -190,10 +190,11 @@ public:
         snapshot(batch);
         current->objects.back().sampling=sampling;
     }
-    const Packet* seal() {
+    const Packet* seal(fo2scene::MaterialTraversal traversal=fo2scene::MaterialTraversal::Ordinary) {
         if (!current) return nullptr;
         if (dirty) snapshot();
         current->publishState=publishState;
+        current->traversal=traversal;
         auto* result=current;
         current=nullptr;
         nextPass();

@@ -34,6 +34,13 @@ class ProducerAuditTest(unittest.TestCase):
                     complete.replace('modulate=1', 'modulate=2')):
             with self.assertRaises(ValueError):
                 pass_inputs(bad)
+        pairs = audited + '[FO2 TWO PASS ENTRY] frame=120 reverse=1 forward=1\n'
+        draws = pairs + '[FO2 TWO PASS CHECK] frame=120 reverse=1 forward=1\n'
+        self.assertEqual(pass_inputs(draws)['pairs'], 1)
+        for bad in (pairs, draws.replace('forward=1', 'forward=0', 1),
+                    draws.replace('reverse=1', 'reverse=0'), draws.replace('TWO PASS ENTRY', 'missing')):
+            with self.assertRaises(ValueError):
+                pass_inputs(bad)
         partial = pass_inputs(log.replace('claims=120', 'claims=119'))
         self.assertEqual(partial['windows'], 0)
         self.assertEqual(partial['claims'], 119)

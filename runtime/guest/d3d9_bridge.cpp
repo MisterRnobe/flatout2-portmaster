@@ -1631,6 +1631,17 @@ bool fo2BeginGroupPacket(uint32_t device) {
     rt::beginGroup(rt::commandContext);
     return true;
 }
+void fo2GroupTraversal(fo2scene::MaterialTraversal traversal,uint32_t count) {
+    if (!rt::groupContext) return;
+    // Publish the reverse draws and their final restore before accumulating
+    // the forward depth/material overrides. This is not a worker wait.
+    rt::groupBarrier();
+    rt::groupTraversal=traversal;
+    if (rt::auditPasses) {
+        if (traversal==fo2scene::MaterialTraversal::Reverse) rt::passAudit.reverse+=count;
+        else rt::passAudit.forward+=count;
+    }
+}
 void fo2EndGroupPacket() {
     rt::endGroup();
 }

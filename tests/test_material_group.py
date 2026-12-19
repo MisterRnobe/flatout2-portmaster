@@ -175,8 +175,42 @@ int main() {
     };
     assert(!both() && trace.empty() && memory[0x2068]==3);
     memory[200+0x68]=0x68;
+    using Order=fo2scene::MaterialTraversal;
+    struct Traversals {
+        Order order=Order::Ordinary;
+        unsigned draws=0,ends=0;
+        void traversal(Order next,unsigned count) {
+            assert(count==3 && draws==3*ends);
+            assert(next==(ends ? Order::Forward : Order::Reverse));
+            order=next;
+        }
+        void depth(unsigned mode) {
+            assert(order!=Order::Ordinary && mode==(order==Order::Reverse ? 4u : 2u));
+        }
+        unsigned begin(unsigned) { return 1; }
+        void pass(unsigned index) { assert(index==0); }
+        void world(unsigned) {}
+        void draw(unsigned index,const fo2scene::Instance&) {
+            assert(index==(order==Order::Reverse ? 2-draws : draws-3));
+            ++draws;
+        }
+        void end() { ++ends; }
+    };
+    for (unsigned missing:{0x2014,0x2018,0x2068}) {
+        auto saved=memory;
+        memory.erase(missing);
+        Traversals sink;
+        assert(!fo2guest::visitMaterialGroup<true>(frame,0x1000,read,
+            [](unsigned,unsigned){assert(false);},sink));
+        assert(sink.order==Order::Ordinary && !sink.draws);
+        memory=saved;
+    }
     for (unsigned slot:{6,19}) {
         frame.batches.back().bucket=slot;
+        Traversals sink;
+        assert(fo2guest::visitMaterialGroup<true>(frame,0x1000,read,
+            [&](unsigned a,unsigned value){memory[a]=value;},sink));
+        assert(sink.draws==6 && sink.ends==2 && sink.order==Order::Forward);
         memory[0x114c]=99;
         memory[0x2068]=3;
         trace.clear();

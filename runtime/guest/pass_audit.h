@@ -62,11 +62,14 @@ struct PassInputs {
 
 struct PassAudit {
     PassInputs groups,singles;
+    unsigned reverse=0,forward=0;
     unsigned meshes=0,scheduled=0,claims=0,seeds=0,misses=0;
     void submitted(unsigned long long frame) {
         std::fprintf(stderr,"[FO2 PASS ENTRY] frame=%llu meshes=%u\n",frame,meshes);
         std::fprintf(stderr,"[FO2 PROJECTION ENTRY] frame=%llu shadow=%u modulate=%u\n",
                      frame,groups.shadow,groups.modulate);
+        std::fprintf(stderr,"[FO2 TWO PASS ENTRY] frame=%llu reverse=%u forward=%u\n",frame,reverse,forward);
+        reverse=forward=0;
         groups.report("group",frame);
         singles.report("single",frame);
         groups={};

@@ -81,6 +81,16 @@ The sorter lost no inputs. Trace the writes of the 16-bit vertex counts
 at projector+0x58 and +0x8c to determine when empty geometry is expected.
 Keep the existing baseline until that condition is understood.
 
+In the first 20.4.2 small-FIFO parallel run, Impact supplied 7,634
+ShadowProjection and 7,605 Modulate inputs over 960 views. Both totals
+matched their submitted ranges, with 15,239 native groups in slot 4.
+The camera threshold of 7,680 per program failed. Separately, both
+traversals of buckets 6 and 19 matched all 8,426 expected pairs in
+completed Present windows. The first repeat also fell short, with 7,679
+and 7,610 matching inputs and outputs. The next two runs, with 1,024
+and default queue sizes, each passed with 7,680 per program. The cause
+remains open and the thresholds are unchanged.
+
 ## R8 — RT water mask in Derby
 
 Observed during [19.1](scene-dependencies.md) with the macOS developer

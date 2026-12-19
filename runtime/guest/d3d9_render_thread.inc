@@ -67,7 +67,7 @@ bool viewportKnown=false;
 fo2render::Scissor scissorShadow{};
 bool scissorKnown=false,scissorEnabledKnown=false,scissorEnabled=false;
 fo2render::RasterPassCache meshPasses;
-fo2render::ProjectionChecks projectionChecks;
+fo2render::MaterialChecks materialChecks;
 unsigned meshQueries=0,meshChecks=0; // Producer and consumer respectively.
 std::vector<SavedTargets> targetPins[2];
 void resetBindings() {
@@ -241,12 +241,13 @@ fo2guest::SingleObjects singlePages[2];
 fo2guest::MaterialScope materialScope;
 fo2render::CommandContext* groupContext=nullptr;
 uint8_t groupRayOnly=0;
+fo2scene::MaterialTraversal groupTraversal=fo2scene::MaterialTraversal::Ordinary;
 struct GroupStats {
     unsigned groups=0,packets=0,steps=0,draws=0,uploads=0,materials=0;
     unsigned objects=0,meshes=0,singles=0,inheritedGeometry=0;
 } groupStats;
 void sealGroup() {
-    auto packet=groupPages[arenaIndex].seal();
+    auto packet=groupPages[arenaIndex].seal(groupTraversal);
     if (!packet) return;
     Cmd c{};
     c.op=OpScene;
@@ -304,6 +305,7 @@ void beginGroup(fo2render::CommandContext* context) {
 void endGroup() {
     groupBarrier();
     groupContext=nullptr;
+    groupTraversal=fo2scene::MaterialTraversal::Ordinary;
 }
 void prepareMaterialWrites(fo2render::CommandContext* context) {
     if (!context || recordingBlock || !materialPacketsEnabled()) return;
@@ -472,9 +474,9 @@ struct BlockUpload {
 // Resolve inherited bindings once after the FIFO prefix, before any packet
 // upload or draw. All segments borrow this same immutable snapshot.
 bool executeObjects(fo2render::CommandContext* context,const fo2render::GroupPacket& group) {
-    if (!group.projection) return fo2DrawScene(context,fo2render::ObjectPacket{group,nullptr,nullptr});
+    if (!group.capturesDefaults()) return fo2DrawScene(context,fo2render::ObjectPacket{group,nullptr,nullptr});
     const auto defaults=backendMaterialDefaults(context);
-    return fo2DrawScene(context,fo2render::ObjectPacket{group,&defaults,auditPasses ? &projectionChecks : nullptr});
+    return fo2DrawScene(context,fo2render::ObjectPacket{group,&defaults,auditPasses ? &materialChecks : nullptr});
 }
 void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
     fo2render::RayOnlyScope rayOnly(c.rayOnly);
@@ -485,8 +487,10 @@ void exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared=nullptr){
             std::fprintf(stderr,"[FO2 MESH PASS] frame=%llu checked=%u\n",
                          (unsigned long long)presentsDone.load()+1,meshChecks);
             std::fprintf(stderr,"[FO2 PROJECTION PASS] frame=%llu shadow=%u modulate=%u\n",
-                         (unsigned long long)presentsDone.load()+1,projectionChecks.shadow,projectionChecks.modulate);
-            projectionChecks={};
+                         (unsigned long long)presentsDone.load()+1,materialChecks.shadow,materialChecks.modulate);
+            std::fprintf(stderr,"[FO2 TWO PASS CHECK] frame=%llu reverse=%u forward=%u\n",
+                         (unsigned long long)presentsDone.load()+1,materialChecks.reverse,materialChecks.forward);
+            materialChecks={};
             meshChecks=0;
         }
         backendPresent(c.context);
