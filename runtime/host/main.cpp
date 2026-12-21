@@ -530,7 +530,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"Test scene and isolated level do not match\n");return 2;
     }
     fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene
-#ifdef FO2_IOS
+#ifdef FO2_GLES2
+        ,18,true
+#elif defined(FO2_IOS)
         ,14
 #endif
     );
@@ -552,7 +554,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signalHandler);
 
     std::printf("====================================================\n");
-    std::printf(" FlatOut 2 - recompiled, ARM64 \n");
+    std::printf(" FlatOut 2 - recompiled, %u-bit \n", unsigned(sizeof(void*) * 8));
     std::printf(" Game Directory: %s                                \n", config.gameDir.c_str());
     std::printf(" Frame Rate Cap: %u FPS                            \n", config.frameLimit);
     std::printf(" Language:       %s                                \n", config.language.c_str());

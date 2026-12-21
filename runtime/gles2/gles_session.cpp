@@ -118,8 +118,9 @@ using namespace fo2render;
 void backendClear(CommandContext* raw, const ClearRegion& region, const Scissor* rects) {
     auto lease = activity.enter();
     auto& context = *static_cast<FrameContext*>(raw);
-    if (context.state.target != context.color) throw std::runtime_error("Offscreen GLES2 clear");
-    if (!context.drawable->clearFrame(region, context.state.viewport, rects))
+    const auto& state = context.state;
+    if (!state.target || !context.drawable->clearFrame(state.target == context.color ? nullptr : state.colorTarget,
+                                                       region, state.viewport, rects))
         throw std::runtime_error("Unsupported GLES2 framebuffer clear");
 }
 
@@ -222,9 +223,9 @@ bool frontend(FrameContext& context, const DrawState& state, const MaterialState
               const DrawRange& range) {
     Draw draw;
     const auto pass = fo2scene::prepareFrontend(state,properties.clip(),range,draw);
-    if (state.colorTarget == context.color->view && pass != fo2scene::FrontendPass::None) {
+    if (state.colorTarget && pass != fo2scene::FrontendPass::None) {
         auto lease = activity.enter();
-        if (context.drawable->drawFrontend(draw,pass,properties.clip())) return true;
+        if (context.drawable->drawFrontend(state.colorTarget != context.color->view,draw,pass,properties.clip())) return true;
     }
     if (++context.rejectedDraws <= 8) {
         std::fprintf(stderr,"[FO2 GLES2] Rejected draw pass=%u stride=%u vs=%llx ps=%llx\n",
@@ -314,7 +315,14 @@ bool fo2DrawScene(CommandContext* raw, const ScenePacket& packet) {
     // Preserve the published group tail even when a garage object needs a
     // 3D material. Later menu packets inherit that state.
     return context.consumer.submit(packet,gles2::Resources{},
-        [](const MeshPacket&,const char*) { return false; },
+        [&](const MeshPacket& mesh,const char* error) {
+            auto lease = activity.enter();
+            if (error || !context.drawable->drawMeshes(mesh.pass.color != context.color->view,mesh)) {
+                std::fprintf(stderr,"[FO2 GLES2] Mesh rejected: %s\n",error ? error : "geometry or storage");
+                return false;
+            }
+            return true;
+        },
         [&](const auto& source,const auto&,const ResolvedObject& object) {
             if (frontend(context,object.bindings,object.properties,materialRange(object.range))) {
                 if (source.checks) ++source.checks->frontend;

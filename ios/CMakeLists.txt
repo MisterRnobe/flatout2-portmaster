@@ -85,6 +85,21 @@ add_custom_command(OUTPUT "${MATERIAL_OUTPUT}"
   VERBATIM)
 list(REMOVE_ITEM GUEST "${MATERIAL_INPUT}")
 list(APPEND GUEST "${MATERIAL_OUTPUT}")
+if(FO2_GLES2_PRESENTATION_SOURCES)
+  # Both sub_004375F0 and sub_004492E0 access packed race records.
+  foreach(UNIT recomp_0002.c recomp_0003.c)
+    set(PACKED_INPUT "${GEN}/${UNIT}")
+    set(PACKED_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/packed/${UNIT}")
+    set(PACKED_SCRIPT "${ROOT}/scripts/ipad4_packed.py")
+    add_custom_command(OUTPUT "${PACKED_OUTPUT}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/packed"
+      COMMAND "${Python3_EXECUTABLE}" "${PACKED_SCRIPT}" "${PACKED_INPUT}" "${PACKED_OUTPUT}"
+      DEPENDS "${PACKED_SCRIPT}" "${PACKED_INPUT}"
+      VERBATIM)
+    list(REMOVE_ITEM GUEST "${PACKED_INPUT}")
+    list(APPEND GUEST "${PACKED_OUTPUT}")
+  endforeach()
+endif()
 add_library(fo2_guest STATIC ${GUEST})
 target_compile_definitions(fo2_guest PRIVATE ${COMMON_DEFINES} RECOMP_LOCAL_REGS
     RECOMP_MEM_QUAL= NFS_X87_LOCAL FO2_STATE_HOOKS=1)

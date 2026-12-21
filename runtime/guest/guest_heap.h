@@ -43,7 +43,7 @@ private:
         bySize_.erase({it->second,it->first}); return free_.erase(it);
     }
     void release(uint32_t address,uint32_t capacity) {
-#ifdef FO2_COMPACT_GUEST_MEMORY
+#if defined(FO2_COMPACT_GUEST_MEMORY) || (defined(__APPLE__) && TARGET_OS_IPHONE && defined(__arm__))
         memory_.discardFreedHeapPages(address,capacity);
 #endif
         auto next=free_.lower_bound(address);

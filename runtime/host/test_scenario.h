@@ -16,9 +16,10 @@ class RaceScenario {
   int held_ = -1;
   unsigned step_ = 0;
   unsigned maxSteps_;
+  bool waitForFrame_;
   bool cancel_ = false;
 public:
-  explicit RaceScenario(bool enabled,bool directRace=false,bool sceneBootstrap=false,unsigned maxSteps=8) : enabled_(enabled),directRace_(directRace),sceneBootstrap_(sceneBootstrap),maxSteps_(maxSteps) {}
+  explicit RaceScenario(bool enabled,bool directRace=false,bool sceneBootstrap=false,unsigned maxSteps=8, bool waitForFrame=false) : enabled_(enabled),directRace_(directRace),sceneBootstrap_(sceneBootstrap),maxSteps_(maxSteps),waitForFrame_(waitForFrame) {}
   unsigned steps()const{return sceneBootstrap_?1:directRace_?5:maxSteps_;}
   bool enabled() const { return enabled_; }
   ScenarioState state() const { return state_; }
@@ -50,7 +51,8 @@ public:
     // Once physics is observed, never send more menu keys during a transition.
     if (race_ >= 0) { race_ = seconds;raceFrame_ = frame;return out; }
     if (held_ >= 0) {
-      if (seconds - pressed_ >= .2) { release();out.capture = true; }
+      // Do not lose a press during a slow menu frame on the iPad.
+      if (seconds - pressed_ >= .2 && (!waitForFrame_ || frame != lastFrame_)) { release();out.capture = true; }
       return out;
     }
     if (firstFrame_ < 0 || frame < 60 || seconds - firstFrame_ < 1) return out;

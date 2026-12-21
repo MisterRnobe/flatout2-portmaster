@@ -5,6 +5,7 @@
 #include "../runtime/render/pixel_input.h"
 #include "../runtime/render/group_execution.h"
 #include "../runtime/scene/frontend.h"
+#include "../runtime/render/dxt_shadow.h"
 #include <cassert>
 #include <future>
 
@@ -23,7 +24,8 @@ struct TestDrawable final : Drawable {
         return caps.fitsTexture(request.width, request.height) ? ResetResult::Ready : ResetResult::Invalid;
     }
     void drain() override { ++drains; }
-    bool drawFrontend(const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+    bool drawMeshes(bool, const MeshPacket&) override { return false; }
+    bool drawFrontend(bool offscreen, const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
         return pass == fo2scene::FrontendPass::Modulate && draw.count == 3 && clip[15] == 1 &&
                draw.textures[0]->rgba[0][0] == 42 && draw.raster.blendOn;
     }
@@ -33,7 +35,8 @@ struct TestDrawable final : Drawable {
         return true;
     }
     bool present() override { return show; }
-    bool clearFrame(const ClearRegion& region, const Viewport& vp, const Scissor* rects) override {
+    bool clearFrame(const std::shared_ptr<Image>& target, const ClearRegion& region, const Viewport& vp, const Scissor* rects) override {
+        if (target) return target->width == 64 && vp.width == 64 && region.flags == 3;
         return vp.x == 10 && vp.width == 320 && region.count == 1 && rects && rects->top == 12;
     }
 };
@@ -62,6 +65,25 @@ int main() {
     backendClear(context, {1, 3, 0xff000000, 1, 0}, &rect);
     context->presentQueuedFrame();
     assert(presentedFrames() == 0);
+
+    auto screen = backendAttachment(context,false);
+    auto offscreen = backendAllocateSurface(context,64,64,{PixelEncoding::RGBA8});
+    backendApplyState(context,{StateField::ColorTarget,0,0,0,offscreen.get()});
+    backendClear(context,{0,3,0xff000000,1,0},nullptr);
+    backendApplyState(context,{StateField::ColorTarget,0,0,0,screen.get()});
+    backendApplyState(context,{StateField::Viewport,0,0,0,nullptr,&vp});
+
+    // The compressed shadow survives release of the incoming decoded mip.
+    auto bc = backendAllocateTexture(context,4,4,1,1,{PixelEncoding::RGBA8},TextureInit::DecodedDXT);
+    bc->guestDXT = std::make_shared<CompressedTexture>(0x31545844,4,4,1,1);
+    auto& blocks = bc->guestDXT->bytes(0,0);
+    blocks[1] = 0xf8;
+    auto decoded = decodeDXT(1,4,4,blocks.data(),blocks.size());
+    assert(bc->uploadRGBA(0,4,4,decoded.data(),decoded.size()));
+    assert(backendImage(bc.get())->rgba[0].empty());
+    assert(backendImage(bc.get())->blocks.get() == &bc->guestDXT->data);
+    Bytes readback(64);
+    assert(bc->readLevel(0,0,readback.data(),readback.size(),16) && readback==decoded);
 
     auto capture = backendCaptureFrame(context,{PixelEncoding::BGRA8});
     PixelAccess pixels{};

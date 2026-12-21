@@ -23,7 +23,7 @@
 // 1 GB and GuestHeaps keeps every guest allocation below that.
 class GuestMemory {
 public:
-#if defined(FO2_COMPACT_GUEST_MEMORY)
+#if defined(FO2_COMPACT_GUEST_MEMORY) || (defined(__APPLE__) && TARGET_OS_IPHONE && defined(__arm__))
     static constexpr uint64_t size = uint64_t{768} << 20;
     static constexpr uint32_t virtualAllocBase = 0x28000000u;
     static constexpr uint32_t virtualAllocEnd = uint32_t(size);
@@ -82,7 +82,7 @@ public:
 #endif
         if (base_ != MAP_FAILED && base_ != want) { munmap(base_, size_t(size)); base_ = MAP_FAILED; }
         if (base_ == MAP_FAILED) throw std::runtime_error("Guest address space could not be reserved at the fixed base");
-#elif defined(FO2_COMPACT_GUEST_MEMORY) && defined(__APPLE__) && TARGET_OS_IPHONE
+#elif defined(__APPLE__) && TARGET_OS_IPHONE && (defined(FO2_COMPACT_GUEST_MEMORY) || defined(__arm__))
         vm_address_t address = 0;
         const auto status = vm_map(mach_task_self(), &address, size, 0,
             VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE,
@@ -127,7 +127,7 @@ public:
         if (uint64_t(va) >= size || bytes > size - va) throw std::out_of_range("Guest range outside the guest address space");
         return static_cast<unsigned char*>(base_) + va;
     }
-#ifdef FO2_COMPACT_GUEST_MEMORY
+#if defined(FO2_COMPACT_GUEST_MEMORY) || (defined(__APPLE__) && TARGET_OS_IPHONE && defined(__arm__))
     // Keep virtual addresses stable while returning physical pages to iOS.
     // The heap lock excludes reuse. Never replace a page shared with a
     // neighbour or a range with explicit guest protections.

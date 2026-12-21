@@ -216,7 +216,7 @@ def check_armv7(dev, build):
     flags = ['-target', 'armv7-apple-ios10.0', '-isysroot', str(sdk), '-fsyntax-only']
     layout = """#include "runtime/guest/guest_heap.h"
 static_assert(sizeof(void*) == 4);
-static_assert(GuestMemory::size == (1ULL << 30));
+static_assert(GuestMemory::size == (768ULL << 20));
 static_assert(GuestHeaps::secondArena + GuestHeaps::secondArenaSize == GuestMemory::virtualAllocBase);
 static_assert(GuestMemory::virtualAllocEnd == GuestMemory::size);
 static_assert(GuestHeaps::containsThunkAddress(GuestHeaps::secondArena));

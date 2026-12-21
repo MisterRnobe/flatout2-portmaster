@@ -17,6 +17,11 @@ int main() {
   assert(race.tick(36.6,1304,true).ready);
   assert(race.state()==ScenarioState::Ready);
   assert(!race.tick(500,2000,true).failed);
+  RaceScenario ipad(true,false,false,18,true);
+  ipad.tick(0,0,false);ipad.tick(1,60,false);
+  assert(ipad.tick(2,120,false).press==0);
+  assert(ipad.tick(2.4,120,false).release==-1);
+  assert(ipad.tick(2.6,121,false).release==0);
   RaceScenario stalled(true);
   stalled.tick(0,0,false);stalled.tick(1,60,false);
   assert(stalled.tick(2,120,false).press==0);

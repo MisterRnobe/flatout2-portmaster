@@ -40,9 +40,19 @@ struct Texture final : BackendTexture {
     unsigned pitch(unsigned level) const { return ((width(level)+unit()-1)/unit())*bytes(); }
     unsigned rows(unsigned level) const { return (height(level)+unit()-1)/unit(); }
 
+    void useShadow() {
+        image->blocks = std::shared_ptr<const std::vector<Bytes>>(guestDXT, &guestDXT->data);
+        image->blockFormat = guestDXT->mode() == 1 ? BlockFormat::BC1 :
+                             guestDXT->mode() == 3 ? BlockFormat::BC2 : BlockFormat::BC3;
+    }
+
     Bytes& storage(unsigned face, unsigned level) {
         auto slot = index(face, level);
         auto& data = spec.encoding == PixelEncoding::RGBA8 ? image->rgba[slot] : packed[slot];
+        if (image->blocks && data.empty()) {
+            const auto& raw = guestDXT->bytes(face,level);
+            data = decodeDXT(guestDXT->mode(),width(level),height(level),raw.data(),raw.size());
+        }
         data.resize(size_t(pitch(level))*rows(level));
         return data;
     }
@@ -84,9 +94,19 @@ struct Texture final : BackendTexture {
         return valid(face,level) && uploadRows(face,level,{0,0,pitch(level),rows(level)},src);
     }
     bool uploadRGBA(unsigned level, unsigned w, unsigned h, const uint8_t* data, size_t size) override {
-        return spec.encoding == PixelEncoding::RGBA8 && valid(0,level) &&
-            w == width(level) && h == height(level) && size == size_t(w)*h*4 &&
-            uploadLevel(0,level,{data,size,w*4,h,w*4});
+        if (spec.encoding != PixelEncoding::RGBA8 || !valid(0,level) || !data ||
+            w != width(level) || h != height(level) || size != size_t(w)*h*4 || mapped[level])
+            return false;
+        // The ordered consumer has already copied this mip into the guest DXT
+        // shadow. Retain the blocks instead of another full RGBA chain.
+        if (guestDXT && image->faces == 1 && guestDXT->width == image->width &&
+            guestDXT->height == image->height && guestDXT->levels == image->levels) {
+            useShadow();
+            Bytes().swap(image->rgba[level]);
+            ++image->version;
+            return true;
+        }
+        return uploadLevel(0,level,{data,size,w*4,h,w*4});
     }
     bool readRows(unsigned face, unsigned level, PixelRows r, void* dst, size_t size, unsigned stride) override {
         if (!fits(face,level,r)) return false;
@@ -227,6 +247,16 @@ bool backendCopyTexture(const BackendTexture* source, BackendTexture* destinatio
     }
     b.packed = a.packed;
     b.image->rgba = a.image->rgba;
+    b.image->blocks.reset();
+    if (a.image->blocks) {
+        if (b.guestDXT) b.useShadow();
+        else for (unsigned level=0; level<a.image->levels; ++level) {
+            if (!b.image->rgba[level].empty()) continue;
+            const auto& raw = a.guestDXT->bytes(0,level);
+            b.image->rgba[level] = decodeDXT(a.guestDXT->mode(),a.width(level),a.height(level),
+                                             raw.data(),raw.size());
+        }
+    }
     ++b.image->version;
     return true;
 }

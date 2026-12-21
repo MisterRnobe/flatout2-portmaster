@@ -1,4 +1,6 @@
 #include "frontend.h"
+#include "../render/dxt_decode.h"
+#include "../scene/prepared_geometry.h"
 #include <cstdio>
 
 namespace fo2render::gles2 {
@@ -24,6 +26,7 @@ attribute vec2 uv;
 attribute vec2 maskUV;
 uniform vec4 clip[4];
 uniform vec2 pixel;
+uniform vec2 flip;
 varying mediump vec4 tint;
 varying mediump vec4 coords;
 void main() {
@@ -34,6 +37,7 @@ void main() {
     gl_Position = q;
     tint = color.bgra;
     coords = vec4(uv,maskUV);
+    coords.yw = mix(coords.yw,1.0-coords.yw,flip);
 }
 )";
 constexpr char fragment[] = R"(
@@ -141,12 +145,21 @@ bool Frontend::initialize() {
     glUniform1i(glGetUniformLocation(program,"mask"),1);
     matrix = glGetUniformLocation(program,"clip[0]");
     offset = glGetUniformLocation(program,"pixel");
+    flip = glGetUniformLocation(program,"flip");
     mode = glGetUniformLocation(program,"mode");
     alpha = glGetUniformLocation(program,"alphaTest");
     return true;
 }
 
-bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits) {
+bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits, GLuint rendered) {
+    if (rendered) {
+        glActiveTexture(GL_TEXTURE0+slot);
+        glBindTexture(GL_TEXTURE_2D,rendered);
+        const auto& sampler = draw.samplers[slot];
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,sampler.minLinear ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,sampler.magLinear ? GL_LINEAR : GL_NEAREST);
+        return true;
+    }
     // prepareFrontend permits an empty atlas only for an orthographic fade.
     static const auto black = [] {
         auto pixel = std::make_shared<Image>();
@@ -154,8 +167,13 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits)
         return pixel;
     }();
     const auto& image = draw.textures[slot] ? draw.textures[slot] : black;
-    if (!image || image->faces != 1 || image->rgba.empty() || image->rgba[0].empty()) return false;
-    const auto w = image->width, h = image->height;
+    if (!image || image->faces != 1 || image->rgba.empty() || (!image->blocks && image->rgba[0].empty())) return false;
+    // Use the next authored mip for large atlases. The guest still sees
+    // the original dimensions and texture coordinates stay normalized.
+    const unsigned shift = std::max(image->width,image->height) > 1024 ? 1 : 0;
+    const unsigned first = shift && image->blocks && image->levels > 1 ? 1 : 0;
+    const auto w = std::max(1u,image->width >> shift), h = std::max(1u,image->height >> shift);
+    const auto levels = shift != first ? 1u : image->levels - first;
     const bool pot = !(w&(w-1)) && !(h&(h-1));
     glActiveTexture(GL_TEXTURE0+slot);
     auto found = cache.find(image.get());
@@ -167,9 +185,9 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits)
     entry.touched = serial;
     if (!entry.texture.name()) {
         size_t charge = size_t(w)*h*4;
-        if (pot) for (unsigned i=1; i<image->levels; ++i)
+        if (pot) for (unsigned i=1; i<levels; ++i)
             charge += size_t(std::max(1u,w>>i))*std::max(1u,h>>i)*4;
-        while (resident+charge > limits.textureBudgetBytes) {
+        while (resident+charge > std::min(limits.textureBudgetBytes,36u<<20)) {
             auto oldest = cache.end();
             for (auto it=cache.begin(); it!=cache.end(); ++it) {
                 if (it->second.touched == serial) continue;
@@ -186,12 +204,37 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits)
     }
     glBindTexture(GL_TEXTURE_2D,entry.texture.name());
     if (entry.version != image->version) {
-        const auto& base = image->rgba[0];
-        if (!entry.texture.upload({base.data(),base.size(),w*4,h,w*4})) return false;
+        Bytes scratch;
+        auto pixelsAt = [&](unsigned i) -> const Bytes& {
+            const auto& rgba = image->rgba.at(first+i);
+            if (!rgba.empty() || !image->blocks) return rgba;
+            const auto& raw = image->blocks->at(first+i);
+            const auto mode = image->blockFormat == BlockFormat::BC1 ? 1 :
+                              image->blockFormat == BlockFormat::BC2 ? 3 : 5;
+            Bytes().swap(scratch);
+            scratch = decodeDXT(mode,std::max(1u,image->width>>(first+i)),
+                                std::max(1u,image->height>>(first+i)),raw.data(),raw.size());
+            return scratch;
+        };
+        const auto& base = pixelsAt(0);
+        Bytes reduced;
+        if (shift != first) {
+            if (base.size()!=size_t(image->width)*image->height*4) return false;
+            reduced.resize(size_t(w)*h*4);
+            for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+                const auto* top = base.data() + (size_t(2*y)*image->width+2*x)*4;
+                const auto* bottom = image->height > 1 ? top+image->width*4 : top;
+                const unsigned dx = image->width > 1 ? 4 : 0;
+                for (unsigned c=0;c<4;++c)
+                    reduced[(size_t(y)*w+x)*4+c] = (top[c]+top[c+dx]+bottom[c]+bottom[c+dx]+2)/4;
+            }
+        }
+        const auto& upload = reduced.empty() ? base : reduced;
+        if (!entry.texture.upload({upload.data(),upload.size(),w*4,h,w*4})) return false;
         entry.mipmapped = false;
-        if (pot) for (unsigned i=1; i<image->levels; ++i) {
+        if (pot) for (unsigned i=1; i<levels; ++i) {
             const auto mw = std::max(1u,w>>i), mh = std::max(1u,h>>i);
-            const auto& pixels = image->rgba.at(i);
+            const auto& pixels = pixelsAt(i);
             if (pixels.size() != size_t(mw)*mh*4) break;
             glTexImage2D(GL_TEXTURE_2D,i,GL_RGBA,mw,mh,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
             if (mw == 1 && mh == 1) entry.mipmapped = true;
@@ -212,7 +255,90 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits)
     return true;
 }
 
-bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* clip, const RenderLimits& limits) {
+// World, camera and projection use the column layout of the native scene.
+// The shader consumes rows, then remaps guest Z from [0,w] to [-w,w].
+static fo2scene::Matrix clipRows(const fo2scene::Submission& scene, const fo2scene::Matrix& world) {
+    fo2scene::Matrix clip{};
+    const auto& camera = scene.camera;
+    const auto& projection = scene.projection;
+    for (unsigned col=0; col<4; ++col) {
+        float view[4] = {0,0,0,col==3 ? 1.f : 0.f};
+        for (unsigned axis=0; axis<3; ++axis)
+            for (unsigned k=0; k<3; ++k)
+                view[axis] += camera[4*axis+k]*(world[4*col+k]-camera[12+k]*view[3]);
+        view[2] *= projection[11];
+        for (unsigned row=0; row<4; ++row)
+            for (unsigned k=0; k<4; ++k)
+                clip[4*row+col] += projection[4*k+row]*view[k];
+    }
+    return clip;
+}
+
+bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits) {
+    const auto& scene = *packet.submission;
+    if (!program && !initialize()) return false;
+    glUseProgram(program);
+    Draw state;
+    state.color = packet.pass.color;
+    state.depth = packet.pass.depth;
+    const auto& vp = packet.pass.viewport;
+    state.raster.viewport[2] = float(vp.width);
+    state.raster.viewport[3] = float(vp.height);
+    state.raster.viewport[4] = vp.minDepth;
+    state.raster.viewport[5] = vp.maxDepth;
+    if (!raster(state)) return false;
+    if (packet.pass.scissorOn) {
+        const auto& s = packet.pass.scissor;
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(s.left,int(vp.height)-s.bottom,std::max(0,s.right-s.left),std::max(0,s.bottom-s.top));
+    }
+    const auto& material = scene.material;
+    state.textures[0] = scene.images.base;
+    state.samplers[0].address[0] = state.samplers[0].address[1] = AddressMode::Repeat;
+    state.samplers[0].mipEnabled = true;
+    ++serial;
+    const bool textured = state.textures[0] && bind(state,0,limits,0);
+    glUniform2f(offset,0,0);
+    glUniform2f(flip,0,0);
+    glUniform2f(alpha,material.tree || material.cutout ? 7.f : 0.f,96.f);
+    glDisableVertexAttribArray(1);
+    glVertexAttrib4f(1,1,1,1,1);
+    glDisableVertexAttribArray(3);
+    for (size_t i=0; i<scene.items.size(); ++i) {
+        if (packet.prepared && i<packet.prepared->hidden.size() && packet.prepared->hidden[i]) continue;
+        const auto& item = scene.items[i];
+        if (!item.validRanges()) return false;
+        const auto& m = item.mesh;
+        const auto count = item.count();
+        const auto* src = item.indices().data()+size_t(m.start)*2;
+        rebased.resize(count);
+        for (unsigned j=0; j<count; ++j) {
+            uint16_t index;
+            std::memcpy(&index,src+size_t(j)*2,2);
+            if (index<m.minimum || index-m.minimum>=m.vertices) return false;
+            rebased[j] = uint16_t(index-m.minimum);
+        }
+        if (!vertices.upload(GL_ARRAY_BUFFER,item.vertices().data()+size_t(item.first())*m.stride,
+                             size_t(m.vertices)*m.stride,true) ||
+            !indices.upload(GL_ELEMENT_ARRAY_BUFFER,rebased.data(),size_t(count)*2,true)) return false;
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,m.stride,nullptr);
+        const bool uv = textured && fo2scene::PreparedGeometry::validUV(m);
+        if (uv) {
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(uintptr_t(m.uvOffset)));
+        } else glDisableVertexAttribArray(2);
+        glUniform1i(mode,uv ? 1 : 0);
+        const auto transform = clipRows(scene,m.world);
+        glUniform4fv(matrix,4,transform.data());
+        glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,nullptr);
+    }
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(2);
+    return glGetError()==GL_NO_ERROR;
+}
+
+bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* clip, const RenderLimits& limits, std::array<GLuint,2> sampled) {
     using Pass = fo2scene::FrontendPass;
     GLint kind;
     switch (pass) {
@@ -225,7 +351,8 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
     if (!program && !initialize()) return false;
     glUseProgram(program);
     ++serial;
-    if (!raster(draw) || (kind && !bind(draw,0,limits)) || (kind >= 2 && !bind(draw,1,limits))) return false;
+    glUniform2f(flip, sampled[0] ? 1.f : 0.f, sampled[1] ? 1.f : 0.f);
+    if (!raster(draw) || (kind && !bind(draw,0,limits,sampled[0])) || (kind >= 2 && !bind(draw,1,limits,sampled[1]))) return false;
     glUniform4fv(matrix,4,clip);
     glUniform2f(offset,draw.effects[20],draw.effects[21]);
     glUniform1i(mode,kind);

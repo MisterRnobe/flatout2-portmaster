@@ -1,5 +1,6 @@
 #include "drawable.h"
 #include "frontend.h"
+#include "../render/host_window.h"
 #include "../render/presentation_fit.h"
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -155,10 +156,61 @@ class EAGLDrawable final : public Drawable {
         return true;
     }
 
+    std::unique_ptr<Frame> makeFrame(uint32_t width, uint32_t height, bool depth) {
+        if (!limits_.fitsTexture(width, height)) return {};
+        auto frame = std::make_unique<Frame>();
+        frame->width = width;
+        frame->height = height;
+        if (!frame->color.allocate(limits_, width, height)) return {};
+
+        glGenFramebuffers(1, &frame->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, frame->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, frame->color.name(), 0);
+        if (depth) {
+            glGenRenderbuffers(1, &frame->depth);
+            glBindRenderbuffer(GL_RENDERBUFFER, frame->depth);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, frame->depth);
+        }
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (!frame->fbo || (depth && !frame->depth) ||
+            status != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, frame_ ? frame_->fbo : 0);
+            return {};
+        }
+        return frame;
+    }
+
+    struct Target {
+        std::weak_ptr<Image> owner;
+        uint32_t face, level;
+        std::unique_ptr<Frame> frame;
+    };
+    std::vector<Target> targets_;
+
+    // Keep an attachment alive while its texture survives, even if the
+    // guest releases and reacquires the mip view between passes.
+    Frame* attachment(const std::shared_ptr<Image>& view) {
+        if (!view) return frame_.get();
+        auto owner = view->parent ? view->parent : view;
+        for (auto it=targets_.begin(); it!=targets_.end();) {
+            auto live = it->owner.lock();
+            if (!live) { it=targets_.erase(it); continue; }
+            if (live == owner && it->face == view->baseFace && it->level == view->baseLevel)
+                return it->frame.get();
+            ++it;
+        }
+        auto frame = makeFrame(view->width,view->height,true);
+        if (!frame) return nullptr;
+        targets_.push_back({owner,view->baseFace,view->baseLevel,std::move(frame)});
+        return targets_.back().frame.get();
+    }
+
 public:
     EAGLDrawable(EAGLContext* context, WindowView* view) : context_(context), view_(view) {}
     ~EAGLDrawable() override {
         CurrentContext current(context_);
+        targets_.clear();
         frame_.reset();
         frontend_.reset();
         quad_.reset();
@@ -194,13 +246,15 @@ public:
     uint32_t frameBuffer() const override { return frame_->fbo; }
     const RenderLimits& limits() const override { return limits_; }
 
-    bool clearFrame(const ClearRegion& region, const Viewport& viewport, const Scissor* rects) override {
+    bool clearFrame(const std::shared_ptr<Image>& target, const ClearRegion& region, const Viewport& viewport, const Scissor* rects) override {
         CurrentContext current(context_);
+        Frame* surface = attachment(target);
+        if (!surface) return false;
         const auto [count, flags, argb, depth, stencil] = region;
-        if ((count && !rects) || (flags & ~3u) || ((flags & 2) && !frame_->depth)) return false;
+        if ((count && !rects) || (flags & ~3u) || ((flags & 2) && !surface->depth)) return false;
         if (!flags) return true;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, frame_->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, surface->fbo);
         GLbitfield mask = 0;
         if (flags & 1) {
             mask |= GL_COLOR_BUFFER_BIT;
@@ -214,8 +268,8 @@ public:
             glClearDepthf(depth);
         }
 
-        const auto right = std::min(uint64_t(viewport.x) + viewport.width, uint64_t(frame_->width));
-        const auto bottom = std::min(uint64_t(viewport.y) + viewport.height, uint64_t(frame_->height));
+        const auto right = std::min(uint64_t(viewport.x) + viewport.width, uint64_t(surface->width));
+        const auto bottom = std::min(uint64_t(viewport.y) + viewport.height, uint64_t(surface->height));
         if (right <= viewport.x || bottom <= viewport.y) return true;
         const Scissor clip{int32_t(viewport.x), int32_t(viewport.y), int32_t(right), int32_t(bottom)};
         glEnable(GL_SCISSOR_TEST);
@@ -224,7 +278,7 @@ public:
             const auto x0 = std::max(rect.left, clip.left), x1 = std::min(rect.right, clip.right);
             const auto y0 = std::max(rect.top, clip.top), y1 = std::min(rect.bottom, clip.bottom);
             if (x1 <= x0 || y1 <= y0) continue;
-            glScissor(x0, GLint(frame_->height) - y1, x1 - x0, y1 - y0);
+            glScissor(x0, GLint(surface->height) - y1, x1 - x0, y1 - y0);
             glClear(mask);
         }
         glDisable(GL_SCISSOR_TEST);
@@ -235,36 +289,38 @@ public:
         CurrentContext current(context_);
         const uint32_t width = request.width ? request.width : uint32_t(drawableWidth_);
         const uint32_t height = request.height ? request.height : uint32_t(drawableHeight_);
-        if (!limits_.fitsTexture(width, height)) return ResetResult::Invalid;
-        auto frame = std::make_unique<Frame>();
-        frame->width = width;
-        frame->height = height;
-        if (!frame->color.allocate(limits_, width, height)) return ResetResult::Lost;
-
-        glGenFramebuffers(1, &frame->fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, frame->fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, frame->color.name(), 0);
-        if (request.enableDepth) {
-            glGenRenderbuffers(1, &frame->depth);
-            glBindRenderbuffer(GL_RENDERBUFFER, frame->depth);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, frame->depth);
-        }
-        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        if (!frame->fbo || (request.enableDepth && !frame->depth) ||
-            status != GL_FRAMEBUFFER_COMPLETE) {
-            glBindFramebuffer(GL_FRAMEBUFFER, frame_ ? frame_->fbo : 0);
-            return ResetResult::Lost;
-        }
+        auto frame = makeFrame(width,height,request.enableDepth);
+        if (!frame) return limits_.fitsTexture(width,height) ? ResetResult::Lost : ResetResult::Invalid;
+        targets_.clear();
         frame_ = std::move(frame);
         return ResetResult::Ready;
     }
 
-    bool drawFrontend(const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+    bool drawMeshes(bool offscreen, const MeshPacket& packet) override {
         CurrentContext current(context_);
         if (!frontend_) frontend_ = std::make_unique<Frontend>();
-        glBindFramebuffer(GL_FRAMEBUFFER,frame_->fbo);
-        return frontend_->draw(draw,pass,clip,limits_);
+        Frame* surface = attachment(offscreen ? packet.pass.color : nullptr);
+        if (!surface || !surface->depth) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER,surface->fbo);
+        return frontend_->meshes(packet,limits_);
+    }
+
+    bool drawFrontend(bool offscreen, const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+        CurrentContext current(context_);
+        if (!frontend_) frontend_ = std::make_unique<Frontend>();
+        Frame* surface = attachment(offscreen ? draw.color : nullptr);
+        if (!surface) return false;
+        glBindFramebuffer(GL_FRAMEBUFFER,surface->fbo);
+        std::array<GLuint,2> sampled{};
+        for (unsigned i=0; i<sampled.size(); ++i) {
+            if (!draw.textures[i]) continue;
+            for (const auto& target : targets_) {
+                if (target.face || target.level || target.owner.lock()!=draw.textures[i]) continue;
+                if (target.frame.get()==surface) return false;
+                sampled[i] = target.frame->color.name();
+            }
+        }
+        return frontend_->draw(draw,pass,clip,limits_,sampled);
     }
 
     bool readFrame(Bytes& pixels) override {
@@ -289,6 +345,27 @@ public:
 
     bool present() override {
         CurrentContext current(context_);
+        // Capture only the game framebuffer, before letterboxing and UIKit overlays.
+        if (takeScreenshotRequest()) @autoreleasepool {
+            Bytes pixels;
+            if (readFrame(pixels)) {
+                CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+                CGContextRef bitmap = CGBitmapContextCreate(pixels.data(),frame_->width,frame_->height,
+                    8,size_t(frame_->width)*4,rgb,kCGImageAlphaNoneSkipLast);
+                CGColorSpaceRelease(rgb);
+                if (bitmap) {
+                    CGImageRef image = CGBitmapContextCreateImage(bitmap);
+                    if (image) {
+                        NSString* path = [NSString stringWithFormat:@"frame-%06u.png",presentedFrames()+1];
+                        NSData* png = UIImagePNGRepresentation([UIImage imageWithCGImage:image]);
+                        if ([png writeToFile:path atomically:YES])
+                            std::printf("[FO2 GLES2] captured %s\n",path.UTF8String);
+                        CGImageRelease(image);
+                    }
+                    CGContextRelease(bitmap);
+                }
+            }
+        }
         bool shown = false;
         const bool available = resizeDrawable();
         if (available) {

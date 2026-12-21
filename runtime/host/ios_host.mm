@@ -17,7 +17,7 @@
 #include "ios_touch_layout.h"
 #include "../render/backend_controls.h"
 #include <unistd.h>
-#ifdef FO2_COMPACT_GUEST_MEMORY
+#if defined(FO2_COMPACT_GUEST_MEMORY) || defined(FO2_GLES2)
 #include <mach/mach.h>
 #endif
 #include "../guest/guest_runtime.h"
@@ -627,6 +627,29 @@ void fo2IOSTick(bool gamepadConnected) {
     if(inactive.load())SDL_Delay(20);
 }
 
+#if defined(FO2_COMPACT_GUEST_MEMORY) || defined(FO2_GLES2)
+static void startMemoryLog() {
+    static dispatch_source_t memoryTimer;
+    memoryTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+                                        dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+    dispatch_source_set_timer(memoryTimer,DISPATCH_TIME_NOW,NSEC_PER_SEC/4,NSEC_PER_SEC/20);
+    dispatch_source_set_event_handler(memoryTimer,^{
+        task_vm_info_data_t info{};
+        mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&info),&count)==KERN_SUCCESS
+            && count>=TASK_VM_INFO_REV1_COUNT) {
+            static uint64_t last=0;
+            const uint64_t mib=info.phys_footprint>>20;
+            if (mib>=last+4 || last>=mib+4) {
+                std::printf("[FO2 MEMORY] footprint=%llu MiB\n",(unsigned long long)mib);
+                last=mib;
+            }
+        }
+    });
+    dispatch_resume(memoryTimer);
+}
+#endif
+
 extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     UIApplication.sharedApplication.idleTimerDisabled=YES;
     actions=[FO2Actions new];
@@ -646,7 +669,11 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     if(chdir(sessionPath.c_str()))throw std::runtime_error("Cannot enter sandbox log directory");
     std::freopen((sessionPath+"/session.log").c_str(),"a",stdout);dup2(fileno(stdout),fileno(stderr));
     setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
+#ifdef FO2_GLES2
+    const char* gpuName="GLES2";
+#else
     const char* gpuName="none";
+#endif
 #ifdef FO2_IOS_METAL_DEVICE
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
     if (gpu) gpuName=gpu.name.UTF8String;
@@ -655,7 +682,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         UIDevice.currentDevice.model.UTF8String,UIDevice.currentDevice.systemVersion.UTF8String,gpuName);
 #ifdef NFS_FIXED_GUEST_BASE
     std::printf("guest-base=0x%llx size=4GiB\n",(unsigned long long)NFS_FIXED_GUEST_BASE);
-#elif defined(FO2_COMPACT_GUEST_MEMORY)
+#elif defined(FO2_COMPACT_GUEST_MEMORY) || defined(__arm__)
     std::printf("guest-base=dynamic size=768MiB\n");
 #else
     std::printf("guest-base=dynamic size=%uGiB\n",unsigned(sizeof(void*)==4 ? 1 : 4));
@@ -712,6 +739,24 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         }
         if (arg.rfind("--ios-drawables=", 0) == 0) benchmarkDrawables = arg.substr(16);
     }
+#ifdef FO2_GLES2
+    // iOS 10 uiopen accepts URLs only. Consume a fixed local request
+    // before startup, keeping the URL itself free of test parameters.
+    const auto playRequest = documents / "fo2-auto-play.once";
+    const auto raceRequest = documents / "fo2-auto-race.once";
+    if (mode.empty()) {
+        const bool race = fs::is_regular_file(fs::symlink_status(raceRequest));
+        const auto& request = race ? raceRequest : playRequest;
+        if (race || fs::is_regular_file(fs::symlink_status(request))) {
+            if (unlink(request.c_str()) != 0) throw std::runtime_error("Cannot consume test request");
+            mode = race ? "race" : "play";
+            autopilot = race;
+            runID = stamp.UTF8String;
+            std::printf("[FO2 IOS] one-shot %s 960x540 30 FPS autopilot=%d\n",mode.c_str(),int(autopilot));
+        }
+    }
+    startMemoryLog();
+#endif
 #ifdef FO2_COMPACT_GUEST_MEMORY
     // Leave room for race geometry under the A8 process memory limit.
     setenv("FO2_SCENE_SHADOWS","0",1);
@@ -733,24 +778,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         setenv("FO2_TEXTURE_STATS","1",1);
         std::printf("[FO2 IOS] one-shot race with autopilot, 960x540 30 FPS profile=%s\n",
                     profile.empty() ? "full" : profile.c_str());
-        static dispatch_source_t memoryTimer;
-        memoryTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
-                                            dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
-        dispatch_source_set_timer(memoryTimer,DISPATCH_TIME_NOW,NSEC_PER_SEC/4,NSEC_PER_SEC/20);
-        dispatch_source_set_event_handler(memoryTimer,^{
-            task_vm_info_data_t info{};
-            mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
-            if (task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&info),&count)==KERN_SUCCESS
-                && count>=TASK_VM_INFO_REV1_COUNT) {
-                static uint64_t last=0;
-                const uint64_t mib=info.phys_footprint>>20;
-                if (mib>=last+4 || last>=mib+4) {
-                    std::printf("[FO2 MEMORY] footprint=%llu MiB\n",(unsigned long long)mib);
-                    last=mib;
-                }
-            }
-        });
-        dispatch_resume(memoryTimer);
+        startMemoryLog();
     }
 #endif
     if (renderIndex >= renderSizes.size() || fpsIndex >= fpsLimits.size() ||

@@ -4,6 +4,7 @@
 #include "../render/frame_commands.h"
 #include "../render/presentation.h"
 #include "../render/view.h"
+#include "../render/scene_packet.h"
 
 namespace fo2scene { enum class FrontendPass; }
 
@@ -22,13 +23,14 @@ class Drawable {
 public:
     virtual ~Drawable() = default;
     virtual ResetResult resetPresentation(const Presentation&) = 0;
-    virtual bool drawFrontend(const Draw&, fo2scene::FrontendPass, const float* clip) = 0;
+    virtual bool drawMeshes(bool offscreen, const MeshPacket&) = 0;
+    virtual bool drawFrontend(bool offscreen, const Draw&, fo2scene::FrontendPass, const float* clip) = 0;
     virtual bool readFrame(Bytes&) = 0;
     virtual bool present() = 0;
     virtual void drain() = 0;
     virtual uint32_t frameBuffer() const = 0;
     virtual const RenderLimits& limits() const = 0;
-    virtual bool clearFrame(const ClearRegion&, const Viewport&, const Scissor*) = 0;
+    virtual bool clearFrame(const std::shared_ptr<Image>& target, const ClearRegion&, const Viewport&, const Scissor*) = 0;
 };
 std::unique_ptr<Drawable> openDrawable(const WindowViewPtr&, const Presentation&);
 
