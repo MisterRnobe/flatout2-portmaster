@@ -16,8 +16,12 @@ WindowViewPtr attachWindowView(void* sdlWindow);
 // The ordered render consumer owns the current EAGL context and all GL objects.
 // The drawable backs logical formats with RGBA8 and optional depth-only D16.
 // Callers must rebind the draw state after a clear or present.
-class Drawable : public CommandContext {
+class Drawable {
 public:
+    virtual ~Drawable() = default;
+    virtual ResetResult resetPresentation(const Presentation&) = 0;
+    virtual bool present() = 0;
+    virtual void drain() = 0;
     virtual uint32_t frameBuffer() const = 0;
     virtual const RenderLimits& limits() const = 0;
     virtual bool clearFrame(const ClearRegion&, const Viewport&, const Scissor*) = 0;

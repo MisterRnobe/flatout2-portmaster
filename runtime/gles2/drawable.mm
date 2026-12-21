@@ -131,6 +131,17 @@ struct Frame {
     }
 };
 
+// Only one thread may own the context. The session gate serializes these
+// scopes with the UIKit suspension callback, which must finish pending GL work.
+struct CurrentContext {
+    EAGLContext* previous = [EAGLContext currentContext];
+    explicit CurrentContext(EAGLContext* context) {
+        if (![EAGLContext setCurrentContext:context])
+            throw std::runtime_error("Cannot activate GLES2 context");
+    }
+    ~CurrentContext() { [EAGLContext setCurrentContext:previous]; }
+};
+
 class EAGLDrawable final : public Drawable {
     EAGLContext* context_;
     WindowView* view_; // Owned by the UI thread through renderer shutdown.
@@ -160,12 +171,12 @@ class EAGLDrawable final : public Drawable {
 public:
     EAGLDrawable(EAGLContext* context, WindowView* view) : context_(context), view_(view) {}
     ~EAGLDrawable() override {
+        CurrentContext current(context_);
         frame_.reset();
         quad_.reset();
         glDeleteProgram(program_);
         glDeleteFramebuffers(1, &windowFBO_);
         glDeleteRenderbuffers(1, &windowColor_);
-        [EAGLContext setCurrentContext:nil];
     }
 
     bool initialize(const Presentation& request) {
@@ -196,6 +207,7 @@ public:
     const RenderLimits& limits() const override { return limits_; }
 
     bool clearFrame(const ClearRegion& region, const Viewport& viewport, const Scissor* rects) override {
+        CurrentContext current(context_);
         const auto [count, flags, argb, depth, stencil] = region;
         if ((count && !rects) || (flags & ~3u) || ((flags & 2) && !frame_->depth)) return false;
         if (!flags) return true;
@@ -232,6 +244,7 @@ public:
     }
 
     ResetResult resetPresentation(const Presentation& request) override {
+        CurrentContext current(context_);
         const uint32_t width = request.width ? request.width : uint32_t(drawableWidth_);
         const uint32_t height = request.height ? request.height : uint32_t(drawableHeight_);
         if (!limits_.fitsTexture(width, height)) return ResetResult::Invalid;
@@ -259,7 +272,15 @@ public:
         return ResetResult::Ready;
     }
 
-    void presentQueuedFrame() override {
+    void drain() override {
+        CurrentContext current(context_);
+        glFinish();
+        drawableSize_ = 0;
+    }
+
+    bool present() override {
+        CurrentContext current(context_);
+        bool shown = false;
         const bool available = resizeDrawable();
         if (available) {
             glBindFramebuffer(GL_FRAMEBUFFER, windowFBO_);
@@ -283,17 +304,20 @@ public:
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             glDisableVertexAttribArray(0);
             glBindRenderbuffer(GL_RENDERBUFFER, windowColor_);
-            if (![context_ presentRenderbuffer:GL_RENDERBUFFER]) drawableSize_ = 0;
+            shown = [context_ presentRenderbuffer:GL_RENDERBUFFER];
+            if (!shown) drawableSize_ = 0;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, frame_->fbo);
+        return shown;
     }
 };
 }
 
 std::unique_ptr<Drawable> openDrawable(const WindowViewPtr& view, const Presentation& request) {
-    if (!view || [EAGLContext currentContext]) return {};
+    if (!view) return {};
     auto* context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
-    if (!context || ![EAGLContext setCurrentContext:context]) return {};
+    if (!context) return {};
+    CurrentContext current(context);
     auto drawable = std::make_unique<EAGLDrawable>(context, view.get());
     if (!drawable->initialize(request)) return {};
     return drawable;

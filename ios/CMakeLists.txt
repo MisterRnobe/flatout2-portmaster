@@ -16,8 +16,8 @@ option(FO2_IPAD4_RENDERER_ONLY "Build the armv7 GLES2 renderer components withou
 if(FO2_IPAD4_RENDERER_ONLY AND NOT FO2_GLES2_PRESENTATION_SOURCES)
   message(FATAL_ERROR "FO2_IPAD4_RENDERER_ONLY requires an armv7 iOS device build")
 endif()
-if(NOT FO2_BACKEND_SOURCES AND NOT FO2_IPAD4_RENDERER_ONLY)
-  message(FATAL_ERROR "ARMv7 requires a GLES 2 backend. No GLES 2 implementation is available in this tree.")
+if(FO2_SDL_GLES AND NOT FO2_IPAD4_RENDERER_ONLY AND NOT FO2_GLES2_SOURCES)
+  message(FATAL_ERROR "ARMv7 player still requires GLES2 resource and draw providers")
 endif()
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -33,7 +33,12 @@ if(FO2_IPAD4_RENDERER_ONLY)
   if(NOT CMAKE_OSX_DEPLOYMENT_TARGET VERSION_EQUAL 10.0 OR CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
     message(FATAL_ERROR "The iPad 4 renderer requires the iOS 10 device profile")
   endif()
-  add_library(fo2_ipad4_renderer STATIC ${FO2_GLES2_PRESENTATION_SOURCES})
+  add_library(fo2_ipad4_renderer STATIC ${FO2_GLES2_PRESENTATION_SOURCES}
+      "${RT}/host/display.cpp" "${RT}/host/frame_stats.cpp" "${RT}/guest/state_input.cpp"
+      "${RT}/guest/session.cpp" "${RT}/guest/command_stream.cpp" "${RT}/render/command_consumer.cpp")
+  target_compile_definitions(fo2_ipad4_renderer PRIVATE ${FO2_BACKEND_DEFINES}
+      FO2_IOS FO2_NO_GRAPHICS_FIXTURES FO2_NATIVE_ONLY FO2_PRODUCTION FO2_DIRECT_MODELS
+      NFS_R36S FO2_RENDER_HOST NFS_PARALLEL_GUEST)
   target_compile_options(fo2_ipad4_renderer PRIVATE
       $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -Werror=unguarded-availability-new)
   target_link_libraries(fo2_ipad4_renderer PRIVATE SDL2::SDL2-static

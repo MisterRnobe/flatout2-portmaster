@@ -606,7 +606,10 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
 
-    Uint32 windowFlags=SDL_WINDOW_METAL|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_SHOWN;
+    Uint32 windowFlags=SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_SHOWN;
+#ifndef FO2_GLES2
+    windowFlags |= SDL_WINDOW_METAL;
+#endif
     if(config.fullscreen) windowFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     g_window = SDL_CreateWindow(
         "FlatOut 2",
@@ -638,9 +641,16 @@ int main(int argc, char** argv) {
         sched_setaffinity(0, sizeof(cpu_set_t), &cpuset);
 #endif
 
-    fo2render::setHostWindow(g_window);
+    try {
+        fo2render::setHostWindow(g_window);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "Failed to attach renderer: %s\n", error.what());
+        SDL_DestroyWindow(g_window);
+        SDL_Quit();
+        return 1;
+    }
 #ifdef FO2_IOS
-    // SDL creates the CAMetalLayer view during the host-window handover.
+    // Attach controls above the backend view.
     fo2IOSAttachControls(g_window, controller && SDL_GameControllerGetAttached(controller));
 #endif
     fo2render::setRenderSize(config.targetWidth, config.targetHeight);
