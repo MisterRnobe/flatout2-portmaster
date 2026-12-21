@@ -4,6 +4,8 @@
 #include "../scene/frontend.h"
 #include <unordered_map>
 
+namespace fo2scene { struct Resource; }
+
 namespace fo2render::gles2 {
 GLuint compile(GLenum stage, const char* source);
 
@@ -20,6 +22,15 @@ class Frontend {
     size_t resident = 0;
     GLuint program = 0;
     GLint matrix, offset, mode, alpha, flip;
+    struct Geometry {
+        BufferStorage buffer;
+        std::weak_ptr<const fo2scene::Resource> owner;
+        uint64_t revision = 0, touched = 0;
+        size_t bytes = 0;
+    };
+    std::unordered_map<const fo2scene::Resource*, Geometry> geometry;
+    size_t geometryBytes = 0;
+    bool bindStatic(GLenum, const std::shared_ptr<const fo2scene::Resource>&);
     BufferStorage vertices, indices;
     std::vector<uint16_t> rebased;
     bool initialize();

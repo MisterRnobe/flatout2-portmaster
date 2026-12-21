@@ -54,6 +54,7 @@ void main() {
         vec4 texel = texture2D(atlas,coords.xy);
         if (mode == 1) c *= texel;
         if (mode == 2) c = vec4(texel.rgb,texel.a*texture2D(mask,coords.zw).a);
+        if (mode == 4) c = vec4(texel.rgb*texture2D(mask,coords.zw).rgb,1.0);
         if (mode == 3) c = vec4(texel.rgb*texture2D(mask,coords.xy).rgb,texel.a*tint.a);
     }
     float op = alphaTest.x;
@@ -274,6 +275,47 @@ static fo2scene::Matrix clipRows(const fo2scene::Submission& scene, const fo2sce
     return clip;
 }
 
+// Keep whole static snapshots so different submeshes can share an upload.
+// Never pin the guest storage or evict a buffer bound by the current packet.
+bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
+    constexpr size_t budget = 6u << 20;
+    if (!source || source->dynamic || source->bytes.size() > budget) return false;
+    auto found = geometry.find(source.get());
+    if (found != geometry.end()) {
+        auto& entry = found->second;
+        if (!entry.owner.expired() && entry.revision == source->revision) {
+            glBindBuffer(target,entry.buffer.name());
+            entry.touched = serial;
+            return true;
+        }
+        geometryBytes -= entry.bytes;
+        geometry.erase(found);
+    }
+    const size_t size = source->bytes.size();
+    while (geometryBytes + size > budget) {
+        auto oldest = geometry.end();
+        for (auto it=geometry.begin(); it!=geometry.end(); ++it) {
+            if (it->second.touched == serial) continue;
+            if (it->second.owner.expired()) { oldest = it; break; }
+            if (oldest == geometry.end() || it->second.touched < oldest->second.touched) oldest = it;
+        }
+        if (oldest == geometry.end()) return false;
+        geometryBytes -= oldest->second.bytes;
+        geometry.erase(oldest);
+    }
+    auto& entry = geometry[source.get()];
+    if (!entry.buffer.upload(target,source->bytes.data(),size,false)) {
+        geometry.erase(source.get());
+        return false;
+    }
+    entry.owner = source;
+    entry.revision = source->revision;
+    entry.touched = serial;
+    entry.bytes = size;
+    geometryBytes += size;
+    return true;
+}
+
 bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits) {
     const auto& scene = *packet.submission;
     if (!program && !initialize()) return false;
@@ -298,6 +340,9 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits) {
     state.samplers[0].mipEnabled = true;
     ++serial;
     const bool textured = state.textures[0] && bind(state,0,limits,0);
+    state.textures[1] = scene.images.detail;
+    state.samplers[1] = state.samplers[0];
+    const bool terrain = textured && state.textures[1] && bind(state,1,limits,0);
     glUniform2f(offset,0,0);
     glUniform2f(flip,0,0);
     glUniform2f(alpha,material.tree || material.cutout ? 7.f : 0.f,96.f);
@@ -310,29 +355,44 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits) {
         if (!item.validRanges()) return false;
         const auto& m = item.mesh;
         const auto count = item.count();
-        const auto* src = item.indices().data()+size_t(m.start)*2;
-        rebased.resize(count);
-        for (unsigned j=0; j<count; ++j) {
-            uint16_t index;
-            std::memcpy(&index,src+size_t(j)*2,2);
-            if (index<m.minimum || index-m.minimum>=m.vertices) return false;
-            rebased[j] = uint16_t(index-m.minimum);
+        const bool cached = bindStatic(GL_ARRAY_BUFFER,item.vertex);
+        const bool direct = cached && item.first() >= m.minimum &&
+                            bindStatic(GL_ELEMENT_ARRAY_BUFFER,item.index);
+        const uintptr_t base = cached ? uintptr_t(item.first() - (direct ? m.minimum : 0))*m.stride : 0;
+        if (direct) {
+            if (!item.valid()) return false;
+        } else {
+            const auto* src = item.indices().data()+size_t(m.start)*2;
+            rebased.resize(count);
+            for (unsigned j=0; j<count; ++j) {
+                uint16_t index;
+                std::memcpy(&index,src+size_t(j)*2,2);
+                if (index<m.minimum || index-m.minimum>=m.vertices) return false;
+                rebased[j] = uint16_t(index-m.minimum);
+            }
+            if ((!cached && !vertices.upload(GL_ARRAY_BUFFER,item.vertices().data()+size_t(item.first())*m.stride,
+                                 size_t(m.vertices)*m.stride,true)) ||
+                !indices.upload(GL_ELEMENT_ARRAY_BUFFER,rebased.data(),size_t(count)*2,true)) return false;
         }
-        if (!vertices.upload(GL_ARRAY_BUFFER,item.vertices().data()+size_t(item.first())*m.stride,
-                             size_t(m.vertices)*m.stride,true) ||
-            !indices.upload(GL_ELEMENT_ARRAY_BUFFER,rebased.data(),size_t(count)*2,true)) return false;
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,m.stride,nullptr);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base));
         const bool uv = textured && fo2scene::PreparedGeometry::validUV(m);
         if (uv) {
             glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(uintptr_t(m.uvOffset)));
+            glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset));
         } else glDisableVertexAttribArray(2);
-        glUniform1i(mode,uv ? 1 : 0);
+        const bool tiled = terrain && uv && m.uvOffset+16 <= m.stride;
+        if (tiled) {
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset+8));
+        } else glDisableVertexAttribArray(3);
+        glUniform1i(mode,tiled ? 4 : uv ? 1 : 0);
         const auto transform = clipRows(scene,m.world);
         glUniform4fv(matrix,4,transform.data());
-        glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,nullptr);
+        glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,
+                       reinterpret_cast<const void*>(direct ? uintptr_t(m.start)*2 : 0));
     }
+    glDisableVertexAttribArray(3);
     glDisableVertexAttribArray(0);
     glDisableVertexAttribArray(2);
     return glGetError()==GL_NO_ERROR;
