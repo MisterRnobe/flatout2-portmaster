@@ -1,4 +1,5 @@
 #pragma once
+#include "capabilities.h"
 #include <cstddef>
 #include <cstdint>
 #include <tuple>
@@ -28,17 +29,22 @@ size_t nextVisible(size_t current,size_t end,Visible visible) {
 }
 
 template<class Params> struct InstanceBatch {
-    // Stay below the inline Metal argument size limit.
-    static constexpr size_t capacity=4095/sizeof(Params);
+    // CPU scratch space is bounded even when a backend allows larger batches.
+    static constexpr size_t capacity=instanceScratchBytes/sizeof(Params);
     static_assert(capacity>0);
     Params data[capacity];
     size_t count=0;
+    const size_t limit=capacity;
+
+    InstanceBatch() = default;
+    explicit InstanceBatch(const RenderLimits& limits)
+        : limit(std::min<size_t>(capacity,limits.batchSize(sizeof(Params)))) {}
 
     // The caller flushes at a material, encoder or tile boundary.
     bool append(const Params& params, bool enabled, const InstanceGeometry& current,
                 const InstanceGeometry* next) {
         data[count++]=params;
-        return enabled && count<capacity && next && current==*next;
+        return enabled && count<limit && next && current==*next;
     }
     size_t finish() {
         size_t n=count;

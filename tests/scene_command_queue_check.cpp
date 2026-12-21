@@ -1,7 +1,7 @@
-// Compiles with only the C++ standard library and the compatibility and render headers.
-#include "../runtime/compat/command_queue.h"
-#include "../runtime/compat/group_packet.h"
-#include "../runtime/compat/geometry_window.h"
+// Compiles with only the C++ standard library and the renderer headers.
+#include "../runtime/render/command_queue.h"
+#include "../runtime/render/group_packet.h"
+#include "../runtime/render/geometry_window.h"
 #include "../runtime/scene/opaque_order.h"
 #include <cassert>
 #include <random>

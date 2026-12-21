@@ -130,7 +130,7 @@ void resolveLayer() {
             inventory.declare("resolve",{hdrLayer,passDepth,metered ? exposureHistory : nil,glow ? highlights : nil},
                               {target},{(fxActive || taa || aa) ? nil : hdrOutput});
         }
-        auto e=[command renderCommandEncoderWithDescriptor:p];
+        auto e=renderEncoder(p,"resolve");
         e.label=@"Native scene exposure and contact shadows";
         inventory.render("resolve",p);
         inventory.sample(hdrLayer);

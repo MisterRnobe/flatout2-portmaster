@@ -1,4 +1,5 @@
 #pragma once
+#include "backend_storage.h"
 #include "capabilities.h"
 #include "material.h"
 #include <memory>
@@ -19,7 +20,7 @@ struct Image {
   using Blocks = BlockFormat;
   Blocks blockFormat=Blocks::BC1;
   std::shared_ptr<const std::vector<Bytes>> blocks;
-  std::shared_ptr<void> gpu;
+  BackendStorage<GPUImage> allocation;
 };
 
 // Treat sibling views as overlapping, including distinct faces and mips.

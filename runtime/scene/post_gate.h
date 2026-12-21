@@ -3,6 +3,20 @@
 #include <cstring>
 
 namespace fo2scene {
+// Enabled by Lite and direct iOS 12 race presets. In this mode the
+// scene writes to the final color attachment without an HDR resolve.
+inline bool directLDR() {
+#ifdef FO2_COMPACT_GUEST_MEMORY
+    static const bool enabled=[] {
+        auto flag=std::getenv("FO2_SCENE_DIRECT_LDR");
+        auto hdr=std::getenv("FO2_SCENE_HDR");
+        return flag && !std::strcmp(flag,"1") && hdr && !std::strcmp(hdr,"0");
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
 inline bool postEnabled(const char* direct,const char* hdr,const char* unified,const char* shadows) {
     return (!direct || std::strcmp(direct,"0")) && hdr && !std::strcmp(hdr,"1") &&
         (!unified || std::strcmp(unified,"0")) &&

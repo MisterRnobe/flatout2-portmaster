@@ -29,11 +29,16 @@ float3 localLight(texture2d<float> layer,depth2d<float> depth,uint2 pixel,
     float3 normal=cross(dy,dx);
     normal*=rsqrt(max(dot(normal,normal),1e-20f));
     if (dot(normal,ray)>0) normal=-normal;
-    constexpr float2 axes[]={float2(1,0),float2(0,1),float2(.707,.707),float2(.707,-.707)};
+    // Two axial and two diagonal pairs share their rounded radii.
+    int axis=int(round(min(scale*.13f,36.f)));
+    int diagonal=int(round(.707f*min(scale*.38f,36.f)));
+    const int2 offsets[]={int2(axis,0),int2(0,axis),int2(diagonal),int2(diagonal,-diagonal)};
     float occlusion=0;
     float3 bounce=0;
+    #pragma clang loop unroll(full)
     for (int i=0;i<4;i++) {
-        int2 stepPx=int2(round(axes[i]*min(scale*(i<2?.13f:.38f),36.f)));
+        int2 stepPx=offsets[i];
+        #pragma clang loop unroll(full)
         for(int side=-1;side<=1;side+=2) {
             int2 offset=side*stepPx, q=at+offset;
             if(any(q<0)||any(q>limit)) continue;

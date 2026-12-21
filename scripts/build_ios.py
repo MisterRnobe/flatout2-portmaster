@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate/build a real iOS Xcode project without reusing desktop objects."""
 import argparse
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
@@ -59,6 +60,9 @@ def package_ipa(app: Path, destination: Path, assets: tuple[str, ...]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', choices=('iphoneos', 'iphonesimulator'), default='iphoneos')
+    parser.add_argument('--developer-dir', type=Path, help='Xcode Contents/Developer for target builds only')
+    parser.add_argument('--iphone6', action='store_true', help='Build the separate arm64 iOS 12 Metal player')
+    parser.add_argument('--iphone6-data', type=Path, help='Bundle a compact data.bfs for the iOS 12 player')
     parser.add_argument('--configure-only', action='store_true')
     parser.add_argument('--team', default='')
     parser.add_argument('--bundle-id', default='com.misterrnobe.flatout2.ios')
@@ -71,6 +75,9 @@ def main():
     parser.add_argument('--extended-memory', action='store_true')
     parser.add_argument('--ipa', choices=('full',), help='Package a signed iPhone IPA with bundled game files')
     args = parser.parse_args()
+    if args.iphone6 and args.sdk != 'iphoneos':
+        parser.error('--iphone6 requires --sdk iphoneos')
+    deployment = '12.0' if args.iphone6 else '17.0'
     if args.sign and not args.team:
         parser.error('--sign requires --team')
     if args.ipa and (args.sdk != 'iphoneos' or args.target != 'FlatOut2' or args.configure_only or not args.sign):
@@ -85,6 +92,8 @@ def main():
         if any(';' in name for name in assets):
             parser.error('Bundled game filenames cannot contain a semicolon')
     guest_base = int(args.guest_base, 0)
+    if args.iphone6 and guest_base != 0x7000000000:
+        parser.error('--iphone6 uses a dynamic guest base')
     if guest_base < 0x100000000 or guest_base & 0xffff or guest_base + 0x100000000 > 2**64:
         parser.error('--guest-base must be a valid aligned 64-bit guest window')
     ios = ROOT / 'work/ios'
@@ -103,10 +112,18 @@ def main():
         target = include / source.name
         if not target.exists() or source.read_bytes() != target.read_bytes():
             shutil.copy2(source, target)
-    build = ios / args.sdk
+    build = ios / ('iphone6' if args.iphone6 else args.sdk)
     build.mkdir(exist_ok=True)
     ipa_build = build / 'ipa-full' if args.ipa else None
     bundled = [game / name for name in assets]
+    if args.iphone6_data:
+        archive = args.iphone6_data.absolute()
+        if not args.iphone6 or args.target != 'FlatOut2':
+            parser.error('--iphone6-data requires the --iphone6 player')
+        if (archive.name != 'data.bfs' or not archive.is_file() or ';' in str(archive)
+                or 'data.bfs' not in assets):
+            parser.error('--iphone6-data must point to a prepared data.bfs')
+        bundled[assets.index('data.bfs')] = archive
     icon_catalog = None
     if args.target == 'FlatOut2':
         from prepare_effects import prepare
@@ -120,11 +137,16 @@ def main():
         bundled.extend([build / 'fo2-materials.bin', build / 'fo2-content.bin'])
         refresh_guest_hooks(ROOT / 'work/gen')
         icon_catalog = build_app_icon(game / 'FlatOut2.exe', build)
-        build_video(args.sdk, args.jobs)
+    # Host asset tools need the host SDK. Select the target Xcode only
+    # after they have finished, including for the static video decoder.
+    if args.developer_dir:
+        os.environ['DEVELOPER_DIR'] = str(args.developer_dir.resolve(strict=True))
+    if args.target == 'FlatOut2':
+        build_video(args.sdk, args.jobs, iphone6=args.iphone6)
     with (build / 'configure.log').open('w') as log:
         run(['cmake', '-S', 'ios', '-B', build, '-G', 'Xcode', '-DCMAKE_SYSTEM_NAME=iOS',
              f'-DCMAKE_OSX_SYSROOT={args.sdk}', '-DCMAKE_OSX_ARCHITECTURES=arm64',
-             '-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0', f'-DFO2_TEAM={args.team}',
+             f'-DCMAKE_OSX_DEPLOYMENT_TARGET={deployment}', f'-DFO2_TEAM={args.team}',
              f'-DFO2_BUNDLE_ID={args.bundle_id}', f'-DFO2_APP_ICON_CATALOG={icon_catalog or ""}',
              f'-DFO2_IPA_BUILD_DIR={ipa_build or ""}',
              f'-DFO2_BUNDLED_GAME_FILES={";".join(map(str, bundled))}',
@@ -154,7 +176,7 @@ def main():
         app = ipa_build / 'FlatOut2.app'
         with (ipa_build / 'signature.log').open('w') as log:
             run(['codesign', '--verify', '--strict', '--verbose=2', app], log)
-        package_ipa(app, ios / 'dist' / 'FlatOut2-full.ipa', assets)
+        package_ipa(app, ios / 'dist' / ('FlatOut2-iphone6.ipa' if args.iphone6 else 'FlatOut2-full.ipa'), assets)
     print(f'Project: {build}/FlatOut2IOS.xcodeproj\nLogs: {build}')
 
 

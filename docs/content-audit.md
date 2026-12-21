@@ -9,7 +9,7 @@ race runner gives the directory to use in the last command.
 export SDL_AUDIODRIVER=dummy
 python3 scripts/build_macos.py --production --host-only
 python3 scripts/check_content.py work/production/fo2-content.bin
-work/production/fo2 --metal-check
+work/production/fo2-diagnostics --metal-check
 python3 scripts/check_native_races.py --trace-content --audit-graphics player \
     --case rocket --case stunt --case impact
 python3 scripts/audit_content.py gamedata work/production/fo2-content.bin \

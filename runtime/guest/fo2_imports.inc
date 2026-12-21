@@ -1,9 +1,16 @@
 // FlatOut 2: the Win32 imports of FlatOut2.exe that neither the NFSU2 runtime nor win32_extra_imports.inc has.
 // Mostly answers that steer the game away from what the handheld does not have (WinMM wave devices, CD
-// audio, network adapters, ACM codecs) or bookkeeping (keyboard hooks, time). Included after fo2_msvcrt.inc;
+// audio, network adapters, ACM codecs) or bookkeeping (keyboard hooks, time).
 // handlers are stdcall: ret(value, argument count).
 
 namespace fo2 {
+
+void logOnce(const char* what){
+    static std::set<std::string> seen;
+    if(seen.insert(what).second)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2","FO2 import %s (from %08x)",what,g_cur_func);
+}
+uint32_t guestDup(const std::string& s){uint32_t p=allocate(uint32_t(s.size()+1));std::memcpy(ptr(p,s.size()+1),s.c_str(),s.size()+1);return p;}
+
 
 // --- time -----------------------------------------------------------------------------------------------
 void writeSystemTime(uint32_t out,const std::tm& t,unsigned milliseconds){
@@ -44,7 +51,7 @@ void globalAlloc(){ret(heaps->alloc(GuestHeaps::process,(arg(0)&0x40)?8:0,std::m
 void globalFree(){if(arg(0))heaps->free(GuestHeaps::process,arg(0));ret(0,1);}
 void openFile(){  // (name, OFSTRUCT*, style): only OF_EXIST (0x4000) probes are expected
     const auto path=gamePath(guestString(arg(0)));std::error_code error;
-    if(arg(2)&0x4000){ret(std::filesystem::exists(path,error)?1:uint32_t(-1),3);return;}
+    if(arg(2)&0x4000){ret(fo2fs::exists(path,error)?1:uint32_t(-1),3);return;}
     logOnce("OpenFile (not OF_EXIST)");lastError=2;ret(uint32_t(-1),3);
 }
 void windowsDirectory(const char* dir){ret(win32x::putString(arg(0),arg(1),dir)-1,2);}

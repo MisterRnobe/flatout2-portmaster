@@ -104,6 +104,36 @@ int main() {
     state.pixelProgram={0x2840df38f6960ecaull,20};
     assert(rt.select().screen==Overlay::Visibility && rt.identify().screen==Overlay::Visibility);
     assert(menu.select().screen==Overlay::Visibility && rays.select().empty());
+    // A pixel signature alone cannot authorize a projected pass.
+    batch={0,1,0,2};
+    state.viewport=live;
+    state.vertexProgram={};
+    state.pixelProgram={0x10ded902ac423d66ull,44};
+    state.strides[0]=24;
+    state.layout.fields={{0,0,Element::Float4,VertexSemantic::ScreenPosition},
+                         {0,16,Element::Float2,VertexSemantic::TexCoord}};
+    assert(selector.select().empty() && selector.identify().empty());
+    batch.program=GroupProgram::PostLuma;
+    assert(selector.select().screen==Overlay::PostLuma && selector.select().inputs().sampled==1);
+    assert(rays.select().empty());
+    state.vertexProgram={1,4};
+    assert(selector.select().empty());
+    state.vertexProgram={};
+    batch.program=GroupProgram::PostRemap;
+    assert(selector.select().inputs().sampled==3);
+    batch.program=GroupProgram::PostBox;
+    assert(selector.select().empty());
+    for (unsigned i=1;i<4;++i)
+        state.layout.fields.push_back({0,uint16_t(16+8*i),Element::Float2,VertexSemantic::TexCoord,uint8_t(i)});
+    assert(selector.select().empty());
+    batch.program=GroupProgram::PostThreshold;
+    assert(selector.select().inputs().sampled==1);
+    batch.program=GroupProgram::PostBox;
+    state.strides[0]=48;
+    batch.triangles=22;
+    assert(selector.select().inputs().sampled==15);
+    state.layout.fields[4].index=2;
+    assert(selector.select().empty());
     assert(frontendMaterial(FrontendPass::Paint).pass==VehiclePass::FadedPaint);
     assert(frontendMaterial(FrontendPass::Glass).pass==VehiclePass::Glass);
     assert(frontendMaterial(FrontendPass::Color).inputs().sampled==0);

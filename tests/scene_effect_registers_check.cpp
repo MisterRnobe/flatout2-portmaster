@@ -1,4 +1,4 @@
-#include "../runtime/guest/effect_registers.h"
+#include "../runtime/guest/group_register_check.h"
 #include <cassert>
 
 int main() {
@@ -13,6 +13,7 @@ int main() {
         case 0x8e5e80: src=world.data(); break;
         case 0x8e5f00: src=view.data(); break;
         case 0x8e5f40: src=projection.data(); break;
+        case 0x8e5ef0: src=vectors+4; break;
         case 0x8e5ee0: case 0x8e5710: src=vectors; break;
         default: return false;
         }
@@ -26,10 +27,20 @@ int main() {
                             1,0,0,4, 2,1,0,5, 3,0,1,6, 0,0,0,1,
                             4,5,6,0, 1,2,3,0};
     assert(!std::memcmp(expected,b.data.data(),sizeof expected));
+    assert(b.prepareTransforms(read) && fo2guest::checkGroupRows(b,read));
+    for (auto& f:b.data) {
+        const float saved=f;
+        f+=1;
+        assert(!fo2guest::checkGroupRows(b,read));
+        f=saved;
+    }
     assert(!b.prepare(UINT32_MAX-128,read));
     assert(!b.prepare(1024,[](uint32_t,void*,size_t){return false;}));
     assert(b.prepare(0,read) && b.first==22 && b.count==1 && b.address==0x8e58d0);
     assert(!std::memcmp(vectors,b.data.data(),16) && b.dx==0x40400000);
+    assert(fo2guest::checkGroupRows(b,read));
+    ++b.first;
+    assert(!fo2guest::checkGroupRows(b,read));
     // A queued Stunt snapshot survives reuse of the guest stack.
     auto rows=world;
     auto readRows=[&](uint32_t a,void* out,size_t n) {

@@ -1,4 +1,5 @@
 #include "material_draw.h"
+#include "../render/host_window.h"
 #include "../render/material_selector.h"
 #include "../render/effect_graph.h"
 #include "../render/geometry_metrics.h"
@@ -13,6 +14,7 @@
 #include "../scene/frontend.h"
 #include "../scene/diagnostics.h"
 #include "overlay.h"
+#include "projected_post.h"
 #include <set>
 #include <cmath>
 
@@ -20,8 +22,6 @@ extern bool fo2MetalRaceActive();
 namespace fo2metal {
 ParticleCounters particleCounters;
 thread_local FrontendStats frontendStats;
-std::atomic<uint32_t> presentCount{0};
-std::atomic<bool> screenshot{false};
 
 bool strictRace() {
   return fo2scene::strict::requested() &&
@@ -107,7 +107,7 @@ void logRejectedDraw(const DrawState& state,const char* reason,unsigned group,bo
   const auto& r=state.pipeline.raster;
   unsigned flags=r.depthOn | (r.depthWrite<<1) | (r.blendOn<<2) |
       (state.pipeline.alphaTest()<<3) | (r.stencilOn<<4) | (indexed<<5);
-  fo2scene::strict::window.reject(presentCount.load(),reason,group,state.strides[0],
+  fo2scene::strict::window.reject(fo2render::presentedFrames(),reason,group,state.strides[0],
       state.vertexProgram.hash,state.pixelProgram.hash,flags);
 }
 
@@ -132,6 +132,14 @@ static void bindSelectedProgram(Draw& d,const MaterialSelection& selected,const 
       case O::AlphaVisibility: bindOverlay<O::AlphaVisibility>(d,params.overlay(screen)); break;
       case O::Visibility: bindOverlay<O::Visibility>(d,params.overlay(screen)); break;
       case O::Filter: bindOverlay<O::Filter>(d,params.overlay(screen)); break;
+      case O::PostLuma: bindProjectedPost<O::PostLuma>(d,params.post); break;
+      case O::PostRemap: bindProjectedPost<O::PostRemap>(d,params.post); break;
+      case O::PostCopy: bindProjectedPost<O::PostCopy>(d,params.post); break;
+      case O::PostThreshold: bindProjectedPost<O::PostThreshold>(d,params.post); break;
+      case O::PostBox: bindProjectedPost<O::PostBox>(d,params.post); break;
+      case O::PostCombine: bindProjectedPost<O::PostCombine>(d,params.post); break;
+      case O::PostMask: bindProjectedPost<O::PostMask>(d,params.post); break;
+      case O::PostHighpass: bindProjectedPost<O::PostHighpass>(d,params.post); break;
       case O::None: break;
     }
   } else if (pass==Pass::Glass) vehiclePass::glass(d,params.vehicle(fo2render::VehicleSurface::Glass));
@@ -204,7 +212,7 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
         const auto& t=state.sampled[i];
         const auto& image=t.image;
         std::fprintf(stderr,"[FO2 INPUT] frame=%u group=%u slot=%u size=%ux%u faces=%u cube=%d rt=%d depth=%d alias=%d unresolved=%d\n",
-            unsigned(presentCount),unsigned(batch.program),i,image ? unsigned(image->width) : 0,
+            fo2render::presentedFrames(),unsigned(batch.program),i,image ? unsigned(image->width) : 0,
             image ? unsigned(image->height) : 0,image ? unsigned(image->faces) : 0,int(bool(inputs.cubes&(1u<<i))),
             int(t.renderTarget),int(t.depthStencil || (image && image->depth)),int(t.aliases(d.color)),int(t.unresolved));
       }
@@ -266,11 +274,17 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
     if (!Graph::get(kind,depth).run([&](Step step,const auto&){return execute(step);})) return reject(failure);
   } else if (!execute(Step::Geometry) || !execute(Step::Program) || !execute(Step::Raster)) return reject(failure);
   if (pass==Pass::FadedPaint && !particleCounters.fadedPaint && fo2scene::coverage::inventory()) {
-    std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",unsigned(presentCount),int(fromGroup));
+    std::fprintf(stderr,"[FO2 FADE] frame=%u grouped=%d\n",fo2render::presentedFrames(),int(fromGroup));
     if (const auto* capture=std::getenv("FO2_SCENE_RESET_CAPTURE"); capture && !std::strcmp(capture,"1"))
-      screenshot.store(true);
+      fo2render::requestScreenshot();
   }
   if (fromGroup) {
+    if (fo2scene::postStride(batch.program) && fo2scene::coverage::inventory()) {
+      static thread_local std::set<G> reported;
+      if (reported.insert(batch.program).second)
+        std::fprintf(stderr,"[FO2 PROJECTED POST] program=%u stride=%u samples=%u\n",
+                     unsigned(batch.program),state.strides[0],inputs.sampled);
+    }
     ++particleCounters.groupDraws;
     if (lit==Lit::Texture) ++particleCounters.textureDraws;
     if (screen!=O::None) ++particleCounters.groupScreen;
@@ -286,7 +300,7 @@ MaterialRoute drawMaterialBatch(Renderer& renderer,const ResolvedObject& object,
     if (lit!=Lit::None) {
       if (!particleCounters.fallbackLit && fo2scene::coverage::inventory())
         std::fprintf(stderr,"[FO2 LIT FALLBACK] frame=%u kind=%u stride=%u group=%u\n",
-            unsigned(presentCount),unsigned(lit),unsigned(state.strides[0]),unsigned(batch.program));
+            fo2render::presentedFrames(),unsigned(lit),unsigned(state.strides[0]),unsigned(batch.program));
       ++particleCounters.fallbackLit;
     }
     if (pass!=Pass::None) ++particleCounters.fallbackVehicle;

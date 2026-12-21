@@ -47,6 +47,67 @@ _RANGES = (
 )
 
 
+# The prepared pack has a single pass, four texture bits and no guest
+# diagnostics object. Keep source cleanup and the engine's layout lookup.
+_LOAD = """    RECOMP_REGS_OUT();
+    eax = fo2_load_material(ebx,edi);
+    MEM32(esp + 0x10) = eax;
+    if (eax) goto L_005AC4F6;
+"""
+_FREE_SOURCE = """    PUSH32(esp, ebx);
+    RECOMP_CALL(sub_006023ED);
+    RECOMP_FLAGS_IN();
+    if (!MEM32(esp + 0x14)) {
+        esp += 4;
+        goto L_005AC683;
+    }
+"""
+_FAILED = """    RECOMP_REGS_OUT();
+    fo2_release_material(MEM32(esp + 0x10));
+    ebx = edi = 0;
+    ecx = MEM32(esp + 0x34);
+    if (ecx) goto L_005AC70D;
+    goto L_005AC728;
+"""
+_WRAPPER = """    MEM32(esi + 8) = MEM32(esp + 0x24);
+    MEM32(esi + 0x54) = edi;
+    MEM32(esi + 0x8C) = 0xFFFFFFFFu;
+    MEM32(esi + 0x84) = MEM32(esi + 0x88) = 0;
+    MEM32(esp + 0xC) = fo2_describe_material(edi,esi);
+"""
+# Include the separate 005AC4F6 suffix as well as the three full copies.
+_LOADER = (
+    ('    edx = MEM32(0x8DA788); /* 0x005AC47C:', 'L_005AC4E8:', 3, _LOAD),
+    ('L_005AC4F6:', '    esi = MEM32(esp + 0x160); /* 0x005AC50A:', 4, 'L_005AC4F6:\n'+_FREE_SOURCE),
+    ('L_005AC683:', 'L_005AC685:', 4, 'L_005AC683:\n'+_FAILED),
+    ('L_005ACAF9:', 'L_005ACB04:', 1, 'L_005ACAF9:\n    fo2_suspend_material(ecx);\n    eax = 0;\n'),
+    ('L_005ACB49:', 'L_005ACB54:', 1, 'L_005ACB49:\n    eax = 0; /* lazy rebind on capture */\n'),
+    ('    eax = MEM32(esp + 0x24); /* 0x005ACC2C:', '    /* cmp MEM32(esp + 0xC), ebx */ /* 0x005ACD39:', 1, _WRAPPER),
+    ('L_005ACE14:', 'L_005ACE1A:', 1, 'L_005ACE14:\n    RECOMP_REGS_OUT();\n    fo2_release_material(eax);\n    eax = 0;\n'),
+    ('L_005AD381:', 'L_005AD400:', 1, ''),  # FMT1 rejects parameter bits 4 through 6.
+)
+_LOADER_DIGEST = 'dda6281dad9412778ed8a14be1fa3a66b7b70dff6348672c7460657cfff3f02b'
+
+
+def direct_loader(source):
+    digest = hashlib.sha256()
+    edits = []
+    for head, end, copies, body in _LOADER:
+        if source.count(head) != copies:
+            raise ValueError('Unexpected material loader count for ' + head)
+        cursor = 0
+        for _ in range(copies):
+            start = source.index(head, cursor)
+            cursor = source.index(end, start)
+            digest.update(source[start:cursor].encode())
+            edits.append((start, cursor, body))
+    if digest.hexdigest() != _LOADER_DIGEST:
+        raise ValueError('Changed material loader ' + digest.hexdigest())
+    for start, stop, body in sorted(edits, reverse=True):
+        source = source[:start] + body + source[stop:]
+    return source
+
+
 def direct_material_calls(source):
     def line(address):
         marker = f'/* 0x{address}:'
@@ -60,7 +121,7 @@ def direct_material_calls(source):
         if hashlib.sha256(source[first:last].encode()).hexdigest() != digest:
             raise ValueError(f'Changed material instructions at {start}')
         source = source[:first] + body + source[last:]
-    return source
+    return direct_loader(source)
 
 
 if __name__ == '__main__':

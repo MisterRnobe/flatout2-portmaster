@@ -32,7 +32,7 @@ bool seedScene(id<MTLTexture> output) {
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
     liveFrame.issue({"background",FramePlan::Operation::Render,false,{frameImage(output)},{},{frameImage(hdrLayer)}},[&] {
         if (inventory.enabled) inventory.declare("background",{output},{hdrLayer});
-        auto e=[command renderCommandEncoderWithDescriptor:p];
+        auto e=renderEncoder(p,"background");
         e.label=@"Decode scene background";
         inventory.render("background",p);
         inventory.sample(output);
@@ -61,7 +61,7 @@ std::shared_ptr<Shader> linearVariant(const std::shared_ptr<Shader>& original) {
     auto& cached=materialShaders["linear:"+pipelineShaderIdentity(*original)];
     if (cached) return cached;
     auto s=std::make_shared<Shader>(*original);
-    auto& code=s->source;
+    auto code=metalSource(*s);
     auto pos=code.rfind("return output;");
     std::string name="output.oC0";
     if (pos==std::string::npos || code.find("output.oC0")==std::string::npos) {
@@ -72,9 +72,8 @@ std::shared_ptr<Shader> linearVariant(const std::shared_ptr<Shader>& original) {
     }
     code.insert(pos,"{float3 rgb=max("+name+".rgb,0.f);"+name+
         ".rgb=select(pow((rgb+.055f)/1.055f,float3(2.4f)),rgb/12.92f,rgb<=.04045f);}\n");
-    s->gpu.reset();
     s->materialVariant.reset();
-    s->hash=shaderHash(code.data(),code.size());
+    setMetalSource(*s, std::move(code));
     cached=s;
     return s;
 }

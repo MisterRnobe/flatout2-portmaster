@@ -12,7 +12,7 @@ id<MTLTexture> sceneDepth(id<MTLTexture> z) const {
 id<MTLTexture> fxOutput=nil,fxLayer=nil;
 id<MTLRenderPipelineState> fxSeed=nil,fxRestore=nil,fxRestoreMasks=nil;
 id<MTLDepthStencilState> fxDepthWrite=nil;
-#if TARGET_OS_SIMULATOR
+#if !defined(FO2_HAS_METALFX)
 static double fxScale() { return 0.; }
 bool seedFX(id<MTLTexture>,id<MTLTexture>) { return false; }
 void scaleFX() {}
@@ -102,7 +102,7 @@ void transferFX(bool seed,id<MTLTexture> source,id<MTLTexture> target) {
     if (inventory.enabled) inventory.declare(seed ? "fx-seed" : "fx-restore",
         {source,seed ? fxFullDepth : fxDepth,masks ? fxMaterial : nil,masks ? fxVehicle : nil},
         {target,seed ? fxDepth : fxFullDepth,masks ? fxFullMaterial : nil,masks ? fxFullVehicle : nil});
-    auto e=[command renderCommandEncoderWithDescriptor:p];
+    auto e=renderEncoder(p,seed ? "fx-seed" : "fx-restore");
     e.label=seed ? @"MetalFX seed scene" : @"MetalFX restore scene and depth";
     inventory.render(seed ? "fx-seed" : "fx-restore",p);
     inventory.sample(source);

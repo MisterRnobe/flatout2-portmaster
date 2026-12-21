@@ -118,12 +118,13 @@ class GraphicsDescriptors(unittest.TestCase):
         self.assertEqual(source + read_first, discard_device_results(action + read_first))
         self.assertEqual(read_first, discard_device_results(action.replace('MEM32(esi)', 'MEM32(edx)')))
         header = (ROOT / 'runtime/guest/arm64_guest.h').read_text()
-        macros = header[header.index('#include "graphics_descriptor.h"'):header.index('// Only the three')]
+        macros = header[header.index('#ifdef FO2_D3DX_LIFTED'):header.index('// Only the three')]
         code = r"""
 #include <stdint.h>
 #include <assert.h>
 #include "graphics_descriptor.h"
 #define FO2_STATE_HOOKS
+#define FO2_D3DX_LIFTED
 static uint32_t mem[256], reads, calls, last, success;
 static uint32_t read_word(uint32_t p) {
     ++reads;

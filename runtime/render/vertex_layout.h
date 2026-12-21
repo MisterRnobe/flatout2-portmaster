@@ -4,7 +4,7 @@
 namespace fo2render {
 // Values also identify inputs in existing translated shader metadata.
 enum class VertexSemantic : uint8_t {
-    Position=0, Normal=3, TexCoord=5, ScreenPosition=9, Color=10, Other=255
+    Position=0, Normal=3, PointSize=4, TexCoord=5, ScreenPosition=9, Color=10, Other=255
 };
 
 struct VertexLayout {

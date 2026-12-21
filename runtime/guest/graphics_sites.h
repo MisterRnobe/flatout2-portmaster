@@ -9,9 +9,6 @@ extern void fo2_graphics_site(const char* unit, unsigned line, uint32_t value);
     fo2_site_value; \
 })
 #define fo2_open_adapter(...) FO2_TRACE_RESULT(fo2_open_adapter(__VA_ARGS__))
-#define fo2_scene_boundary(...) FO2_TRACE_RESULT(fo2_scene_boundary(__VA_ARGS__))
-#define fo2_clear_frame(...) FO2_TRACE_RESULT(fo2_clear_frame(__VA_ARGS__))
-#define fo2_present_frame(...) FO2_TRACE_RESULT(fo2_present_frame(__VA_ARGS__))
 #define fo2_bind_buffer(...) FO2_TRACE_RESULT(fo2_bind_buffer(__VA_ARGS__))
 #define fo2_draw_range(...) FO2_TRACE_RESULT(fo2_draw_range(__VA_ARGS__))
 #define fo2_setup_call(...) FO2_TRACE_RESULT(fo2_setup_call(__VA_ARGS__))

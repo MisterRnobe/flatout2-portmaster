@@ -3,6 +3,10 @@
 #include <time.h>
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
+#include "frame_submission.h"
+#include "sampler_submission.h"
+#include "raster_submission.h"
+#ifdef FO2_D3DX_LIFTED
 #include "graphics_descriptor.h"
 // Non-graphics receivers still carry ordinary guest pointers. Only read
 // their method slot when taking an indirect branch.
@@ -11,8 +15,12 @@ static inline uint32_t fo2_method(uint32_t receiver, uint32_t slot) {
     return kind ? fo2_method_token(kind,slot) : MEM32(receiver+4*slot);
 }
 #define FO2_SLOT(receiver,offset) fo2_method((receiver),(offset)/4)
+#else
+// Game interfaces always point at ordinary engine tables.
+#define FO2_SLOT(receiver,offset) MEM32((receiver)+(offset))
+#endif
 // Mesh hooks return the cached descriptor for ECX/EDX, zero to decline.
-#if defined(FO2_SPRITE_BATCHES) || (defined(FO2_METAL) && defined(NFS_R36S))
+#if defined(FO2_SPRITE_BATCHES)
 extern int fo2_skip_guest_post(void);
 #define FO2_SKIP_POST() fo2_skip_guest_post()
 extern uint32_t fo2_draw_range(uint32_t device,uint32_t indexed,uint32_t topology,
@@ -25,22 +33,12 @@ extern uint32_t fo2_bind_buffer(uint32_t device,uint32_t indices,uint32_t buffer
 #define FO2_DRAW_RANGE(...) 0
 #define FO2_BIND_BUFFER(...) 0
 #endif
+#ifdef FO2_D3DX_LIFTED
 // Direct setters use local arguments when the lift has consecutive pushes.
 // Split blocks keep their stack layout and bypass the final guest dispatch.
 #ifdef FO2_STATE_HOOKS
-extern uint32_t fo2_clear_frame(uint32_t device,uint32_t flags,uint32_t color,uint32_t depthBits);
-extern uint32_t fo2_present_frame(uint32_t device);
 extern uint32_t fo2_open_adapter(void);
 #define FO2_OPEN_ADAPTER() fo2_open_adapter()
-extern uint32_t fo2_scene_boundary(uint32_t device);
-#define FO2_SCENE_BOUNDARY(device) fo2_scene_boundary(device)
-#define FO2_CLEAR_FRAME(...) fo2_clear_frame(__VA_ARGS__)
-// Present can release the guest machine while the previous frame finishes.
-#define FO2_PRESENT_FRAME(result) do { \
-    RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); \
-    (result)=fo2_present_frame(eax); \
-    RECOMP_REGS_IN(); \
-} while(0)
 extern uint64_t fo2_setup_call(uint32_t table,uint32_t method,uint32_t stack);
 #define FO2_SETUP_STACK(table,method) do { \
     uint64_t setup=fo2_setup_call((table),(method),esp); \
@@ -105,10 +103,7 @@ extern unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
     else { RECOMP_ICALL(fo2_method(state_target,method)); } \
 } while(0)
 #else
-#define FO2_SCENE_BOUNDARY(device) 0
 #define FO2_OPEN_ADAPTER() 0
-#define FO2_CLEAR_FRAME(...) 0
-#define FO2_PRESENT_FRAME(result) ((result)=0)
 #define FO2_SETUP_STACK(table,method) RECOMP_ICALL(fo2_method((table),(method)))
 #define FO2_SURFACE_STACK(table,method,fallback) fallback
 #define FO2_RESOURCE_ARGS(...) 0
@@ -125,6 +120,7 @@ extern unsigned fo2_submit_state(uint32_t token,uint32_t method,uint32_t words,
 } while(0)
 #define FO2_STATE_ARGS(...) 0
 #define FO2_STATE_STACK(target,method,words) RECOMP_ICALL(fo2_method(target,method))
+#endif
 #endif
 // Only the three relevant generated translation units enable this observer.
 // Constants eliminate the test at every unrelated entry; full register/x87
@@ -236,7 +232,12 @@ static inline void nfs_guest_cpuid(uint32_t leaf) {
 #else
 extern RECOMP_TLS uint32_t nfs_icall_va;
 #endif
+#ifdef FO2_D3DX_LIFTED
 recomp_func_t recomp_lookup_cacheable(uint32_t va);
+#define FO2_LOOKUP_OFFLINE(va,fn) do { if (!(fn)) (fn)=recomp_lookup_cacheable(va); } while (0)
+#else
+#define FO2_LOOKUP_OFFLINE(va,fn) ((void)0)
+#endif
 #ifdef NFS_ICALL_TRACE
 #define NFS_ICALL_RECORD(va) do { g_icall_trace[g_icall_trace_idx & (ICALL_TRACE_SIZE-1)] = (va); \
     g_icall_from[g_icall_trace_idx & (ICALL_TRACE_SIZE-1)] = g_cur_func; g_icall_trace_idx++; } while (0)
@@ -263,7 +264,7 @@ recomp_func_t recomp_lookup_cacheable(uint32_t va);
             (_fn) = recomp_lookup_manual(_va); \
             if (!(_fn)) { \
                 (_fn) = recomp_lookup(_va); \
-                if (!(_fn)) (_fn) = recomp_lookup_cacheable(_va); \
+                FO2_LOOKUP_OFFLINE(_va,_fn); \
                 if ((_fn) && ((uintptr_t)(_fn) >> 32) == 0) { \
                     __atomic_store_n(&_ic[1], _e, __ATOMIC_RELAXED); \
                     __atomic_store_n(&_ic[0], ((uint64_t)(_va) << 32) | (uint32_t)(uintptr_t)(_fn), __ATOMIC_RELAXED); \

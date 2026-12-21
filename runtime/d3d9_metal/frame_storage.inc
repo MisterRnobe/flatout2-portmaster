@@ -59,7 +59,7 @@ FramePlan::Id bindFrameReflection() {
         auto gpu=std::make_shared<GPUImage>();
         gpu->value=texture;
         gpu->version=ssrHalf->version;
-        ssrHalf->gpu=gpu;
+        ssrHalf->allocation.set(gpu);
     }
     return frameImage(image(ssrHalf),FramePlan::Lifetime::Transient);
 }

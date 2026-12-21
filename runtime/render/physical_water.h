@@ -120,14 +120,4 @@ public:
   bool matches(const TraceMesh& mesh,const WaterMatrix& world)const{return !mesh.indices.empty()&&filter(mesh,world).size()==mesh.indices.size();}
 
 };
-// Reproduce the raw mesh normalizer's first-seen vertex order, preserving
-// every original attribute stream for the filtered private replay.
-inline std::string physicalWaterNormalSource(std::string source,bool terrain=false){
-  auto ret=source.rfind("return output;");
-  bool shape=terrain?(source.find("r0 = t0 * t1;")!=std::string::npos&&source.find("r0.xyz = clamp((v0.xyz * r0.www) + r0.xyz")!=std::string::npos):
-      (source.find("r0.xyz = mix(r0.xyz, t1.xyz, r0.www);")!=std::string::npos&&source.find("r1.w = t0.w * t1.w;")!=std::string::npos);
-  if(ret==std::string::npos||!shape)throw std::runtime_error("Physical water shader family shape changed");
-  std::string coverage=terrain?"clamp(t0.a*t1.a,0.0,1.0)":"clamp(t0.a,0.0,1.0)";
-  source.insert(ret,"float fo2coverage="+coverage+";if(fo2coverage<=1.0/255.0)discard_fragment();\noutput.oC0=float4(float3(fo2fx[48],fo2fx[49],fo2fx[50])*.5+.5,fo2coverage);\n");return source;
-}
 }

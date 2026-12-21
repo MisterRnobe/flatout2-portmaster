@@ -134,10 +134,19 @@ void mulDiv(){
 
 // --- kernel32: memory --------------------------------------------------------------------------------------
 // VirtualAlloc hands out 64 KB-aligned blocks from a region no other guest allocator uses
-// (heaps: 0x10000000-0x1f000000 and 0x30000000-0x70000000; stack 0x20000000; imports 0x7b000000+).
+#ifdef FO2_COMPACT_GUEST_MEMORY
+constexpr uint32_t virtualBase=GuestMemory::virtualAllocBase,virtualEnd=GuestMemory::virtualAllocEnd;
+#else
 constexpr uint32_t virtualBase=0x72000000u,virtualEnd=0x7a000000u;
+#endif
 uint32_t virtualNext=virtualBase;
 void virtualAlloc(){  // (address, size, type, protect)
+#ifdef FO2_COMPACT_GUEST_MEMORY
+    // Validate before rounding to guest pages or accepting a fixed-address request.
+    if (!arg(1) || uint64_t(arg(0)) + arg(1) > GuestMemory::size) {
+        lastError=8;ret(0,4);return;
+    }
+#endif
     const uint32_t size=(arg(1)+0xfffu)&~0xfffu;
     if(arg(0)){
         const uint32_t start=arg(0)&~0xfffu;
@@ -191,17 +200,17 @@ void setFileTime(){ret(1,4);}
 void copyFileA(){  // (from, to, failIfExists)
     const auto from=gamePath(guestString(arg(0))),to=gamePath(guestString(arg(1)));
     std::error_code ec;
-    const auto options=arg(2)?std::filesystem::copy_options::none:std::filesystem::copy_options::overwrite_existing;
-    if(!std::filesystem::copy_file(from,to,options,ec)){lastError=ec?5:80;ret(0,3);return;}
+    const auto options=arg(2)?fo2fs::copy_options::none:fo2fs::copy_options::overwrite_existing;
+    if(!fo2fs::copy_file(from,to,options,ec)){lastError=ec?5:80;ret(0,3);return;}
     ret(1,3);
 }
 void moveFileExA(){  // (from, to, flags): MOVEFILE_REPLACE_EXISTING (1) replaces the target
     const auto from=gamePath(guestString(arg(0)));
-    if(!arg(1)){std::error_code ec;std::filesystem::remove(from,ec);ret(ec?0:1,3);return;}
+    if(!arg(1)){std::error_code ec;fo2fs::remove(from,ec);ret(ec?0:1,3);return;}
     const auto to=gamePath(guestString(arg(1)));
     std::error_code ec;
-    if(!(arg(2)&1)&&std::filesystem::exists(to)){lastError=183;ret(0,3);return;}
-    std::filesystem::rename(from,to,ec);
+    if(!(arg(2)&1)&&fo2fs::exists(to)){lastError=183;ret(0,3);return;}
+    fo2fs::rename(from,to,ec);
     if(ec){lastError=5;ret(0,3);return;}
     ret(1,3);
 }

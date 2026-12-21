@@ -56,7 +56,7 @@ class ModelParserTest(unittest.TestCase):
     def test_constructor_entries(self):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder) / 'constructor'
-            subprocess.run(['c++', '-std=c++17', '-DFO2_METAL',
+            subprocess.run(['c++', '-std=c++17',
                             Path(__file__).with_name('model_constructor_check.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True)
 

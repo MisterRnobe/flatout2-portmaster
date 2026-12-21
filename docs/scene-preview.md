@@ -251,17 +251,18 @@ A missed layer retains guest postprocessing until a completed scene
 confirms a new HDR seed. Empty menu frames cannot clear the failure.
 The first scene submission publishes race visibility before queuing the
 packet, even if the host has not polled input since the physics step.
-Set `FO2_SCENE_DIRECT_POST=0` for the previous path. In that path the
-renderer recognizes redundant draws by shader IDs and texture dependencies.
+Set `FO2_SCENE_DIRECT_POST=0` to retain the original pass sequence.
+Prepared materials select native projected passes for these strips.
+Use `scripts/check_native_races.py --case derby --guest-post --transition exit --audit-graphics player`
+to check the forced sequence with strict draws and binding checks.
 With `FO2_SCENE_STATS=1`, `[FO2 POST]` counts bypassed and retained calls
 per 120 visits to the guest pass. In the native renderer summary,
 `seeds` and `hdr_resolves` count background decodes and SDR conversions,
 `linear_draws` counts translated draws sharing the target, and
 `replaced_post` counts skipped draws over the reporting interval.
 
-Set `FO2_SCENE_UNIFIED=0` to diagnose separate native layers. In Stunt
-this exposes 13 original fullscreen draws per frame that strict rendering
-rejects with either shared or independent frame storage.
+Set `FO2_SCENE_UNIFIED=0` to diagnose separate native layers.
+This can also expose the original fullscreen passes.
 RT uses separate layers too. Shadow debug views, unlit and normal previews
 bypass HDR.
 
@@ -557,10 +558,10 @@ Only 64 signatures per window are retained. Overflow counts omitted
 occurrences. A scene packet can contain multiple meshes.
 
 `post_candidates` is a subset of `dropped` matching original fullscreen
-color correction and bloom programs. These draws normally reach ScenePost
-and can be superseded by native HDR. Verify against `replaced_post` in
-a control run with strict mode off and `FO2_SCENE_DIRECT_POST=0`. The tag alone
-does not establish that an effect was replaced. For a negative test set
+color correction and bloom programs. The tag alone does not establish
+that an effect was replaced. With `FO2_SCENE_INVENTORY=1`, look for
+`[FO2 PROJECTED POST]` on the first successful submission of each native
+projected program. For a negative test set
 `FO2_SCENE_LIT_MATERIALS=0` and look for additional `program-state` drops.
 
 ### Race HUD and screen effects
@@ -1291,9 +1292,10 @@ producers and the two lifted matrix helpers for changes.
 At `0x004CDA51` Stunt has already computed VS registers 80–83 at
 `esp + 0x10`. The bridge snapshots all 64 bytes before the stack can be
 reused and queues the same vertex parameter update as the other producers.
-This site leaves the source untouched. Its success path skips four pushes
-and the callee cleanup together. The original setter remains available for
-verification, instrumentation and declined submissions.
+This site leaves the source untouched. The fast path and lifted reference
+both submit native rows. The reference keeps its original source address
+and arithmetic without constructing a guest device call. Scratch registers
+that previously held the method table are cleared on both paths.
 
 At `0x005B11AA` the material key controls two updates. Bits 16–23 scale
 VS 17–19 with a separate offset for each fourth component. Bits 24–31
@@ -1303,15 +1305,22 @@ When enabled and the tint changes, PS 2 precedes the full VS 16–22
 upload. The original epilogue records the key and clears the refresh flag.
 
 `[FO2 MATERIAL REGISTERS]` counts VS and PS submissions before filtering,
-the two independently refreshed groups, and declined calls. In verification
-mode each comparison covers one material update, including the setter order,
-all uploaded bytes, the PS copy even if unused, and the return registers.
+the two independently refreshed groups, and declined calls. With
+`FO2_EFFECT_EVAL=verify`, both this log and `[FO2 REGISTERS]` separate
+two kinds of comparison.
 
-`FO2_EFFECT_EVAL=verify` executes the original producers and compares
-the predicted register range, source address, bytes before filtering,
-and return registers. With scene inventory enabled, `[FO2 REGISTERS]`
-reports transform, vector and Stunt counts, rejections and comparisons. Use
-`FO2_EFFECT_EVAL=0` to disable these shortcuts along with field evaluation.
+* `verified` counts lifted producers. Compare register range, source
+  address, bytes before filtering and normalized return registers. For material
+  updates also check setter order and the PS copy even if unused.
+  Stunt always takes this path during verification.
+* `groupChecked` counts native group submissions checked before queueing.
+  An independent scalar calculation reads the original globals and
+  compares transform, vector or material rows, including unchanged
+  components and pixel selection. These groups have no lifted return
+  registers. A mismatch stops the run before the write.
+
+`FO2_EFFECT_EVAL=0` disables the shortcuts and is incompatible with
+native-only scenes that require group submission.
 The pass collection switch alone does not affect these sites.
 
 ### Queued scene images

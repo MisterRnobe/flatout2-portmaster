@@ -25,23 +25,34 @@ fragment TemporalResult temporalFS(float4 pos [[position]], texture2d<float> cur
     if (params.z && all(oldUV>=0) && all(oldUV<=1)) {
         constexpr sampler tap(address::clamp_to_edge,filter::linear);
         float4 old=previous.sample(tap,oldUV,level(0));
-        float speed=length(v*float2(size));
         float error=abs(old.a-distance)/max(distance,.01f);
         float trust=1-smoothstep(.03f,.12f,error);
         if (trust>0) {
             // Clip reprojected color to local contrast, including chroma.
-            float3 lo=decorrelate(color.rgb),hi=lo,mean=0,square=0;
-            for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
-                uint2 q=uint2(clamp(int2(pixel)+int2(x,y),int2(0),size-1));
-                float3 c=decorrelate(current.read(q).rgb);
-                lo=min(lo,c);hi=max(hi,c);
-                mean+=c;square+=c*c;
+            // Reuse the center and clamp the four edges once. Repeating
+            // border texels keeps the same nine samples and accumulation order.
+            float3 center=decorrelate(color.rgb);
+            float3 lo=center,hi=center,mean=0,square=0;
+            uint2 lower=uint2(max(int2(pixel)-1,0));
+            uint2 upper=min(pixel+1,uint2(size)-1);
+            uint xs[]={lower.x,pixel.x,upper.x};
+            uint ys[]={lower.y,pixel.y,upper.y};
+            #pragma clang loop unroll(full)
+            for (int y=0;y<3;y++) {
+                #pragma clang loop unroll(full)
+                for (int x=0;x<3;x++) {
+                    float3 c=(x==1 && y==1) ? center :
+                        decorrelate(current.read(uint2(xs[x],ys[y])).rgb);
+                    lo=min(lo,c);hi=max(hi,c);
+                    mean+=c;square+=c*c;
+                }
             }
             mean/=9;
             float3 sigma=sqrt(max(square/9-mean*mean,0.f));
             float3 prior=decorrelate(old.rgb);
             float3 clipped=clamp(prior,max(lo,mean-1.25f*sigma),min(hi,mean+1.25f*sigma));
             float reactive=smoothstep(.04f,.25f,abs(prior.x-clipped.x));
+            float speed=length(v*float2(size));
             float weight=mix(.88f,.55f,smoothstep(.5f,18.f,speed))*trust*(1-reactive);
             color.rgb=mix(color.rgb,saturate(restoreRGB(clipped)),weight);
         }

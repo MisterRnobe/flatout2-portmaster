@@ -87,13 +87,16 @@ fragment float4 ssrPS(float4 pixel [[position]],depth2d<float,access::read> dept
         if(any(hitUV<=.001)||any(hitUV>=.999))break;
         uint2 hitPixel=min(uint2(hitUV*float2(size)),size-1);
         float sampleDepth=depth.read(hitPixel);
+        if(sampleDepth>=.9999999){previousT=t;previousDelta=-1;continue;}
+        float distance=c[0].w/(sampleDepth-c[0].z);
+        float delta=-q.z-distance;
+        // A sample in front of the surface and a masked sample both
+        // advance previousT and leave the crossing test on its negative side.
+        if(delta<0){previousT=t;previousDelta=delta;continue;}
         if(paint && body.a>0 && abs(materials.read(hitPixel).b*255-5)<.5 &&
            vehicles.read(hitPixel).a==body.a){previousT=t;previousDelta=-1;continue;}
         // Water is a receiver here; do not reflect an opaque surface hidden by it.
         if(c[3].x>.5&&waterNormals.read(hitPixel).a>.001&&waterDepth.read(hitPixel)<=sampleDepth+2e-6){previousT=t;previousDelta=-1;continue;}
-        if(sampleDepth>=.9999999){previousT=t;previousDelta=-1;continue;}
-        float distance=c[0].w/(sampleDepth-c[0].z);
-        float delta=-q.z-distance;
         if(delta>=0 && previousDelta<0 && delta<.15+.02*distance){
             float lo=previousT,hi=t;
             for(uint j=0;j<5;++j){
@@ -148,6 +151,13 @@ float4 ssrResolve(uint2 p,texture2d<float> reflection,texture2d<float> materials
                   depth2d<float,access::read> waterDepth,constant float4* c,bool softenWaterEdge=false){
     uint2 size=uint2(opaqueDepth.get_width(),opaqueDepth.get_height());
     uint2 halfSize=uint2(reflection.get_width(),reflection.get_height());
+    float2 q=(float2(p)+.5)*float2(halfSize)/float2(size)-.5;
+    int2 first=int2(floor(q));float2 f=fract(q);
+    // A footprint with zero confidence cannot contribute, regardless of
+    // depth or material rejection. Gather at the exact four-tap junction.
+    constexpr sampler footprint(coord::normalized,address::clamp_to_edge,filter::nearest);
+    float4 alpha=reflection.gather(footprint,(float2(first)+1.0)/float2(halfSize),int2(0),component::w);
+    if(all(alpha==0))return float4(0);
     bool water=c[3].x>.5&&waterNormals.read(p).a>.001&&waterDepth.read(p)<=opaqueDepth.read(p)+2e-6;
     float4 material=c[2].w>.5?materials.read(p):float4(0);
     if(!water&&c[2].w>.5&&(material.r<=0||abs(material.b*255-c[3].w)<.5))return float4(0);
@@ -155,8 +165,6 @@ float4 ssrResolve(uint2 p,texture2d<float> reflection,texture2d<float> materials
     if(!isfinite(z)||z>=.9999999)return float4(0);
     float3 center=water?debugPosition(p,waterDepth,c):debugPosition(p,opaqueDepth,c);
     float3 normal=water?normalize(waterNormals.read(p).rgb*2-1):ssrNormal(p,opaqueDepth,c);
-    float2 q=(float2(p)+.5)*float2(halfSize)/float2(size)-.5;
-    int2 first=int2(floor(q));float2 f=fract(q);
     float3 radiance=0;float confidence=0,support=0,waterFootprint=0;
     for(uint y=0;y<2;++y)for(uint x=0;x<2;++x){
         uint2 h=uint2(clamp(first+int2(x,y),int2(0),int2(halfSize)-1));
@@ -277,6 +285,8 @@ fragment float4 ssrCompositePS(float4 pixel [[position]],texture2d<float> base [
             return float4(float3(abs(m.b*255-c[3].w)<.5?0:m.r),1);}
         return float4(hit.rgb,1);
     }
+    // Shoreline filtering and refraction still run on water misses.
+    if(!water && hit.a==0)return original;
     // Preserve HUD/overlays where final color differs substantially from scene color.
     float3 reference=water?waterScene.read(p).rgb:scene.read(p).rgb;
     float3 delta=abs(original.rgb-reference);

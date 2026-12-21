@@ -50,6 +50,16 @@ class InventoryTest(unittest.TestCase):
             with self.subTest(error=error):
                 self.assertFalse(all(check_submissions(clean + error + '\n' + clean).values()))
 
+    def test_native_materials_without_module_loader(self):
+        from check_native_races import check_native_materials
+        row = '[FO2 FX] source=1106 program=3 object=10351c20 prepared=1\n'
+        self.assertTrue(check_native_materials(row))
+        self.assertTrue(check_native_materials('host imports, module=0\n' + row))
+        self.assertFalse(check_native_materials('host imports, module=a00000\n' + row))
+        self.assertFalse(check_native_materials(row + row.replace('prepared=1', 'prepared=0')))
+        self.assertFalse(check_native_materials(row.replace('10351c20', '0')))
+        self.assertFalse(check_native_materials('prepared=1'))
+
     def test_zero_dispatches_requires_both_phases(self):
         from check_native_races import check_dispatches
         rows = ['[FO2 D3D9] frame=1 frontend', '[FO2 D3D9] frame=2 race']
@@ -72,6 +82,9 @@ class InventoryTest(unittest.TestCase):
             rows.append(f'[FO2 D3D9] frame={n} {phase}')
         log = '\n'.join(rows)
         frames, totals = race_windows(log, audit=True)
+        native_log = log.replace('[FO2 D3D9]', '[FO2 FRAME]')
+        self.assertEqual(summarize(native_log.splitlines())[0], {'frontend': 1, 'race': 239})
+        self.assertEqual(race_windows(native_log, audit=True), (frames, totals))
         self.assertEqual(frames, 120)
         self.assertEqual((totals['reads'], totals['oldPresent'], totals['oldClear']), (240, 240, 2))
         self.assertNotIn('targetPairs', totals)
@@ -116,6 +129,11 @@ class InventoryTest(unittest.TestCase):
         check_dependencies('backendReadBinding fo2_material_textures fo2_model_build_nodes fo2_construct_model', ['@rpath/libSDL2-2.0.0.dylib'])
         for symbol in ('_fo2_model_window', '_fo2_model_scalar', '_fo2_model_version', '_fo2_model_material',
                        '_fo2_model_stream', '_fo2_model_surfaces', '_fo2_model_node',
+                       '_fo2_scene_boundary', '_fo2_clear_frame', '_fo2_present_frame',
+                       'fo2PresentFrame(', 'fo2ClearFrame(', '_getD3D9PresentCount',
+                       'setD3D9HostWindow(', 'setD3D9RenderSize(', 'setD3D9Compatibility(',
+                       '_nfsD3dShortcutsEnabled', '_d3d9AddNotice', 'fo2CheckMetalMemoryCPU(',
+                       'checkMetalRenderer(', 'fo2CheckMetalAdapter(', 'fo2guest::gfx::', '8fo2guest3gfx',
                        '_d3dx_recomp_dispatch_table', '_MOJOSHADER_parse', '_Direct3DCreate9',
                        'backendBindStreamRate(DeviceHandle*, unsigned int)', 'backendPixelConstantsB('):
             with self.assertRaisesRegex(ValueError, symbol.split('(')[0].lstrip('_')):
@@ -129,13 +147,11 @@ class InventoryTest(unittest.TestCase):
         single = dict(groups=0, groupPackets=0, groupSteps=0, groupDraws=0, groupUploads=0,
                       groupMaterials=0, objects=0, singles=8, inheritedGeometry=0)
         grouped = dict(single, groups=2, groupPackets=2, groupSteps=12, groupDraws=6, objects=6)
-        self.assertTrue(check_group_fifo(grouped, False, 'player'))
-        self.assertFalse(check_group_fifo(single, False, 'player'))
-        self.assertTrue(check_group_fifo(single, True, 'player'))
-        self.assertTrue(check_group_fifo(single, False, 'registers'))
-        self.assertFalse(check_group_fifo(grouped, False, 'registers'))
+        self.assertTrue(check_group_fifo(grouped, False))
+        self.assertFalse(check_group_fifo(single, False))
+        self.assertTrue(check_group_fifo(single, True))
         for bad in (dict(single, singles=0), dict(single, inheritedGeometry=1)):
-            self.assertFalse(check_group_fifo(bad, False, 'registers'))
+            self.assertFalse(check_group_fifo(bad, True))
 
     def test_stunt_register_comparison(self):
         from check_native_races import check_registers
@@ -150,6 +166,33 @@ class InventoryTest(unittest.TestCase):
         empty = row.replace('stunt=1', 'stunt=0').replace('verified=6', 'verified=5')
         self.assertFalse(check_registers(empty, True, True))
         self.assertTrue(check_registers(empty, False, True))
+
+        mixed = row.replace('verified=6', 'verified=1') + ' groupChecked=5'
+        self.assertTrue(check_registers(mixed, True, True))
+        self.assertFalse(check_registers(mixed.replace('verified=1', 'verified=0').replace('Checked=5', 'Checked=6'), True, True))
+
+    def test_group_lighting(self):
+        from check_native_races import check_material_registers
+        row = ('[FO2 REGISTERS]\n[FO2 MATERIAL REGISTERS] vs=5 ps=1 light=2 tint=1 '
+               'declined=0 verified=2 mismatch=0 groupChecked=3')
+        self.assertTrue(check_material_registers(row, True))
+        self.assertFalse(check_material_registers(row, False))
+        for bad in ('declined=0', 'mismatch=0', 'groupChecked=3'):
+            self.assertFalse(check_material_registers(row.replace(bad, bad[:-1] + '1'), True))
+
+    def test_constant_inventory(self):
+        from fo2_abi_inventory import constant_calls
+        from graphics_sites import Site
+        lines = ['eax = MEM32(0x8DA788);', 'PUSH32(esp, 4);', 'PUSH32(esp, edx);',
+                 'PUSH32(esp, 0x50u);', 'PUSH32(esp, eax);',
+                 'RECOMP_ICALL(FO2_SLOT(ecx,0x178)); /* 0x004CDA62: call dword ptr [ecx + 0x178] */']
+        self.assertEqual(list(constant_calls('x', lines, {}))[0][3:], ('VIRTUAL', 'VS', '0x50u', '4', 'edx'))
+        sites = {('x', 0x4CDA62, 'DEVICE_DIRECT'): Site('DEVICE_DIRECT', '94')}
+        self.assertEqual(list(constant_calls('x', lines, sites))[0][3], 'DEVICE_DIRECT')
+        with self.assertRaises(ValueError):
+            list(constant_calls('x', lines[1:], sites))
+        with self.assertRaises(ValueError):
+            list(constant_calls('x', lines[:-1], sites))
 
     def test_sdk_slots(self):
         slots = names()

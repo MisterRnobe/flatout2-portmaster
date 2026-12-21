@@ -302,9 +302,9 @@ Run after a production build with the following commands.
 ```sh
 for locks in 0 1; do
   SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 FO2_ASYNC_SURFACE_LOCKS=$locks \
-    work/production/fo2 --metal-check-memory || exit 1
+    work/production/fo2-diagnostics --metal-check-memory || exit 1
 done
-SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 work/production/fo2 --metal-check
+SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 work/production/fo2-diagnostics --metal-check
 ```
 
 The macOS checks passed. Separate local memory runs instrumented

@@ -1,14 +1,13 @@
 #pragma once
 #include "../render/commands.h"
-#include "../render/shader_capture.h"
+#include "shader_code.h"
 namespace fo2render::sceneProgram {
 inline std::shared_ptr<Shader> program(bool vertex,const char* entry,std::string source,unsigned mask=0) {
     auto s=std::make_shared<Shader>();
     s->entry=entry;
     s->vertex=vertex;
     s->samplerMask=mask;
-    s->source=std::move(source);
-    s->hash=shaderHash(s->source.data(),s->source.size());
+    setMetalSource(*s, std::move(source));
     return s;
 }
 

@@ -268,7 +268,7 @@ uint64_t counter() {
     while(now>seen&&!last.compare_exchange_weak(seen,now,std::memory_order_relaxed)){}
     return now>seen?now:seen;
 }
-void guestFramePresented() {   // nfsGuestFramePresented (guest_runtime.cpp), from the D3D9 bridge's Present
+void guestFramePresented() {   // Preserve the clock cap on a missed presentation.
     static const uint64_t cap=[]{const char* e=std::getenv("FO2_MAX_FRAME_MS");return uint64_t(e?std::strtoul(e,nullptr,10):50)*1000000ull;}();
     static uint64_t previous=0;
     const uint64_t now=realCounter();

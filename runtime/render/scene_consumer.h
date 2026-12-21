@@ -65,9 +65,11 @@ public:
         if (auto* s=std::get_if<typename Packets::Single>(&packet)) {
             if (stats) ++stats->singles;
             objects(*s,resources,draw,stats);
-        } else {
+        } else if (auto* group=std::get_if<typename Packets::Objects>(&packet)) {
             if (stats) ++stats->groups;
-            objects(std::get<typename Packets::Objects>(packet),resources,draw,stats);
+            objects(*group,resources,draw,stats);
+        } else {
+            return false;
         }
         return true;
     }

@@ -1,5 +1,5 @@
 #pragma once
-#include "../compat/state_update.h"
+#include "../render/state_update.h"
 
 namespace fo2guest {
 // Read just the receiver until its interface and table have been checked.
@@ -64,31 +64,31 @@ struct StateMethod {
     fo2render::StateField field;
     uint32_t words;
 };
-constexpr StateMethod stateMethod(uint32_t method) {
+static constexpr StateMethod stateMethod(uint32_t method) {
     using F=fo2render::StateField;
     switch (method) {
+#ifdef FO2_D3DX_LIFTED
     case 37:return {F::ColorTarget,3};
     case 39:return {F::DepthTarget,2};
     case 44:return {F::Transform,3};
-    case 46:return {F::MultiplyTransform,3};
     case 47:return {F::Viewport,2};
     case 49:return {F::Material,2};
     case 57:return {F::Raster,3};
     case 65:return {F::Texture,3};
     case 67:return {F::TextureStage,4};
-    case 69:return {F::Sampler,4};
-    case 75:return {F::Scissor,2};
     case 87:return {F::Declaration,2};
+    case 94:return {F::VertexFloat,4};
+    case 109:return {F::PixelFloat,4};
+    case 69:return {F::Sampler,4}; // The offline effects compiler still executes lifted D3DX.
+#endif
     case 89:return {F::VertexFormat,2};
     case 92:return {F::VertexProgram,2};
-    case 94:return {F::VertexFloat,4};
     case 96:return {F::VertexInt,4};
     case 98:return {F::VertexBool,4};
     case 100:return {F::Stream,5};
     case 102:return {F::StreamRate,3};
     case 104:return {F::Indices,2};
     case 107:return {F::PixelProgram,2};
-    case 109:return {F::PixelFloat,4};
     case 111:return {F::PixelInt,4};
     case 113:return {F::PixelBool,4};
     default:return {F::None,0};

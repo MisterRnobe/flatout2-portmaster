@@ -1,26 +1,27 @@
 #pragma once
-#include "../compat/group_packet.h"
-#include "graphics_state.h"
+#include "../render/group_packet.h"
+#include "state_decoder.h"
+#include "material_update.h"
 #include "driver_palette.h"
 #include <deque>
 
 namespace fo2guest {
 inline void setSampling(fo2render::ObjectPipeline::Sampling& s,const fo2render::StateUpdate& u) {
-    using namespace gfx;
+
     const auto v=u.value;
     switch (u.key) {
-    case D3DSAMP_ADDRESSU: case D3DSAMP_ADDRESSV: case D3DSAMP_ADDRESSW:
-        s.address[u.key-D3DSAMP_ADDRESSU]=GraphicsState::addressMode(v); return;
-    case D3DSAMP_MINFILTER: s.minLinear=v!=D3DTEXF_POINT; return;
-    case D3DSAMP_MAGFILTER: s.magLinear=v!=D3DTEXF_POINT; return;
-    case D3DSAMP_MIPFILTER:
-        s.mipLinear=v==D3DTEXF_LINEAR;
-        s.mipEnabled=v!=D3DTEXF_NONE;
+    case keys::sampler::ADDRESSU: case keys::sampler::ADDRESSV: case keys::sampler::ADDRESSW:
+        s.address[u.key-keys::sampler::ADDRESSU]=StateDecoder::addressMode(v); return;
+    case keys::sampler::MINFILTER: s.minLinear=v!=keys::filter::POINT; return;
+    case keys::sampler::MAGFILTER: s.magLinear=v!=keys::filter::POINT; return;
+    case keys::sampler::MIPFILTER:
+        s.mipLinear=v==keys::filter::LINEAR;
+        s.mipEnabled=v!=keys::filter::NONE;
         return;
-    case D3DSAMP_MAXMIPLEVEL: s.minLod=float(v); return;
-    case D3DSAMP_MAXANISOTROPY: s.anisotropy=float(v); return;
-    case D3DSAMP_MIPMAPLODBIAS: s.bias=GraphicsState::asFloat(v); return;
-    case D3DSAMP_SRGBTEXTURE: s.srgb=bool(v); return;
+    case keys::sampler::MAXMIPLEVEL: s.minLod=float(v); return;
+    case keys::sampler::MAXANISOTROPY: s.anisotropy=float(v); return;
+    case keys::sampler::MIPMAPLODBIAS: s.bias=StateDecoder::asFloat(v); return;
+    case keys::sampler::SRGBTEXTURE: s.srgb=bool(v); return;
     case 4: case 12: return; // No native border color or element index.
     default: throw std::logic_error("Unsupported object sampler");
     }
@@ -86,7 +87,7 @@ class GroupBuilder {
     // Only the validated packed-program subset reaches this builder.
     // Decode its numeric keys once on the producer, before the FIFO boundary.
     void pipeline(const fo2render::StateUpdate& u) {
-        using namespace gfx;
+
         auto& p=material.pipeline;
         const auto v=u.value;
         if (u.field==fo2render::StateField::Sampler) {
@@ -95,15 +96,15 @@ class GroupBuilder {
             return;
         }
         switch (u.key) {
-        case D3DRS_SRCBLEND: p.source=GraphicsState::blendValue(v); break;
-        case D3DRS_DESTBLEND: p.destination=GraphicsState::blendValue(v); break;
-        case D3DRS_ALPHABLENDENABLE: p.blend=bool(v); break;
-        case D3DRS_ZWRITEENABLE: p.depthWrite=bool(v); break;
-        case D3DRS_ZFUNC: p.depthCompare=GraphicsState::compareValue(v); break;
-        case D3DRS_CULLMODE: p.cull=GraphicsState::cullMode(v); break;
-        case D3DRS_ALPHATESTENABLE: p.alphaEnabled=v!=0; break;
-        case D3DRS_ALPHAFUNC: p.alphaCompare=GraphicsState::compareValue(v); break;
-        case D3DRS_ALPHAREF: p.alphaReference=float(v&255)/255; break;
+        case keys::raster::SRCBLEND: p.source=StateDecoder::blendValue(v); break;
+        case keys::raster::DESTBLEND: p.destination=StateDecoder::blendValue(v); break;
+        case keys::raster::ALPHABLENDENABLE: p.blend=bool(v); break;
+        case keys::raster::ZWRITEENABLE: p.depthWrite=bool(v); break;
+        case keys::raster::ZFUNC: p.depthCompare=StateDecoder::compareValue(v); break;
+        case keys::raster::CULLMODE: p.cull=StateDecoder::cullMode(v); break;
+        case keys::raster::ALPHATESTENABLE: p.alphaEnabled=v!=0; break;
+        case keys::raster::ALPHAFUNC: p.alphaCompare=StateDecoder::compareValue(v); break;
+        case keys::raster::ALPHAREF: p.alphaReference=float(v&255)/255; break;
         default: throw std::logic_error("Unsupported object raster field");
         }
     }

@@ -4,7 +4,7 @@
 // Only the additional ray-only meshes use the live material callbacks.
 extern "C" {
 int fo2_rt_scene_enabled=[]{
-#if defined(FO2_METAL) && !defined(FO2_IOS)
+#if defined(FO2_OFFCAMERA_SCENE)
     const char* water=std::getenv("FO2_RT_WATER"),*scene=std::getenv("FO2_RT_CAR_SCENE");
     return water&&std::strcmp(water,"1")==0&&(!scene||std::strcmp(scene,"0")!=0)?1:0;
 #else
@@ -94,7 +94,7 @@ static void submitOffcamera(Read read,const fo2guest::SceneRecords* pending,
     saved.load();f.busy=false;
 }
 static void testOffcameraLiftedScope(){
-#if defined(FO2_METAL) && !defined(FO2_IOS)
+#if defined(FO2_OFFCAMERA_SCENE)
     auto savedFrame=offcameraFrame;State saved;saved.save();int enabled=fo2_rt_scene_enabled;
     auto physics=lastRacePhysics.load(std::memory_order_relaxed);uint32_t arena=allocate(0x800),bucket=arena+0x500;
     auto restore=[&]{saved.load();offcameraFrame=std::move(savedFrame);fo2_rt_scene_enabled=enabled;

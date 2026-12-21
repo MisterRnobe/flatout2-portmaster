@@ -13,7 +13,7 @@ SITES = DRAW_RANGES + BUFFER_BINDS
 def descriptor_helpers(header):
     include = (Path(__file__).resolve().parents[1] / 'runtime/guest/graphics_descriptor.h')
     return f'#include "{include}"\n' + header[header.index('static inline uint32_t fo2_method('):
-                                           header.index('// Mesh hooks')]
+                                           header.index('#else\n// Game interfaces')]
 
 
 class SpriteHooks(unittest.TestCase):
@@ -264,6 +264,8 @@ L_004C9DB4:
 """
         patched = camera_entry(tail * 5)
         self.assertEqual(patched, camera_entry(patched))
+        self.assertEqual(patched.count('    ; /* lifted label */'), 5)
+        self.assertEqual(patched, camera_entry(patched.replace('    ; /* lifted label */\n', '')))
         self.assertEqual(patched.count('goto L_004C9DB4'), 5)
         self.assertNotIn('sub_0058AEA0', patched)
         self.assertLess(patched.index('fo2_camera_fixed();'), patched.index('fo2_camera_moving();'))
@@ -356,6 +358,8 @@ L_004CA343:
 L_004CA367:"""
         result = primary_writers(original)
         self.assertEqual(primary_writers(result), result)
+        self.assertIn('L_004CA343:\n#ifdef FO2_RT_SCENE_OBSERVER\n    ;', result)
+        self.assertEqual(primary_writers(result.replace('    ; /* lifted label */\n', '')), result)
         self.assertLess(result.index('fo2_native_projectors(ebx,edi)'), result.index('0x004CA343:'))
         self.assertIn('goto L_004CA367;', result)
         self.assertNotIn('fo2_skip_writer', result)
@@ -926,7 +930,7 @@ int main(void) {
         pushes = ''.join(f'    PUSH32(esp, {arg}); /* push */\n' for arg in ('edi', '2', 'eax'))
         call = '    RECOMP_ICALL(MEM32(ecx + 0x104)); /* 0x005A0000: call dword ptr */\n'
         header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
-        macros = descriptor_helpers(header) + header[header.index('#ifdef FO2_STATE_HOOKS'):header.index('// Only the three')]
+        macros = descriptor_helpers(header) + header[header.index('#ifdef FO2_STATE_HOOKS'):header.index('#endif\n// Only the three')]
         code = r"""
 #include <stdint.h>
 #include <assert.h>
@@ -1154,73 +1158,118 @@ int main(void) {
                            input=code, text=True, check=True)
             subprocess.run([str(exe)], check=True)
 
-    def test_direct_frame_registers_and_fallback(self):
-        for original in (FRAME_BEGIN, FRAME_END, FRAME_CLEAR, FRAME_PRESENT):
-            once = direct_frame(original)
-            self.assertNotEqual(original, once)
-            self.assertEqual(direct_frame(once), once)
-            changed = original.replace('PUSH32', 'OTHER', 1)
-            self.assertEqual(direct_frame(changed), changed)
-        header = (Path(__file__).resolve().parents[1] / 'runtime/guest/arm64_guest.h').read_text()
-        macros = header[header.index('extern uint32_t fo2_clear_frame'):header.index('extern uint64_t fo2_surface_call')]
+    def test_native_scene_markers(self):
+        from refresh_guest_hooks import BEGIN_SAVES, descriptor_calls, original_slots, remove_scene_boundaries
+
+        def lift(begin, end):
+            return ('    eax = MEM32(0x8DA788); /* 0x005AAC20: mov eax, dword ptr [0x8da788] */\n'
+                    + BEGIN_SAVES + begin + '\n    edi = eax; ecx = 17;\n'
+                    '    RECOMP_ICALL(MEM32(eax + 0x5C));\n'
+                    '    eax = MEM32(0x8DA788); /* 0x005AACB7: mov eax, dword ptr [0x8da788] */\n'
+                    + end + '\n    RECOMP_ICALL(MEM32(ecx + 0xA8));')
+
+        def legacy(block):
+            return ('    if ((ecx = FO2_SCENE_BOUNDARY(eax)) != 0) {\n'
+                    '        eax = 0;\n    } else {\n'
+                    + '\n'.join('    ' + line for line in block.splitlines()) + '\n    }')
+
+        source = lift(FRAME_BEGIN, FRAME_END)
+        result = remove_scene_boundaries(source)
+        old = descriptor_calls(lift(legacy(FRAME_BEGIN), legacy(FRAME_END)))
+        self.assertEqual(remove_scene_boundaries(original_slots(old)), result)
+        self.assertEqual(remove_scene_boundaries(result), result)
+        self.assertNotIn('8DA788', result)
+        self.assertNotIn('FO2_SCENE_BOUNDARY', result)
+        self.assertEqual(result.count('RECOMP_ICALL'), 2)
+        self.assertIn('MEM32(ecx + 0xA8)', result)  # unrelated virtual method
+        for bad in (source.replace('005AAC2C', '005AAC2D'), source + source,
+                    source.replace(FRAME_END, '')):
+            with self.assertRaises(ValueError):
+                remove_scene_boundaries(bad)
+
+        # Execute with no mapped device, including a callback that clobbers EAX.
         code = r"""
-#include <stdint.h>
 #include <assert.h>
-static uint32_t mem[256], direct, calls, saved, reloads, expected;
-#define RECOMP_FLAGS_IN() (++reloads)
-uint32_t fo2_scene_boundary(uint32_t device) {
-    assert(device==24);
-    return direct ? 64 : 0;
+#define PUSH32(sp,v) stack[--(sp)] = (v)
+#define RECOMP_ICALL(t) do { assert(!(calls++)); eax = 42; } while (0)
+int main(void) {
+    unsigned stack[2], esp=2, eax=99, ecx=7, esi=11, edi=13, calls=0;
+""" + result.rsplit('    RECOMP_ICALL', 1)[0] + """
+    assert(!eax && !edi && esi==7 && ecx==17 && !esp && calls==1);
+    assert(stack[0]==13 && stack[1]==11);
 }
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / 'scene'
+            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)],
+                           input=code, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
+
+    def test_native_frame_calls(self):
+        from refresh_guest_hooks import (CLEAR_LOAD, CLEAR_RESTORE, PRESENT_LOAD,
+                                         PRESENT_SAVES, PRESENT_PROBE, _legacy_frame,
+                                         descriptor_calls, original_slots)
+
+        source = (CLEAR_LOAD + FRAME_CLEAR + CLEAR_RESTORE + '\n// split\n' +
+                  PRESENT_LOAD + PRESENT_SAVES + FRAME_PRESENT + PRESENT_PROBE)
+        current = direct_frame(source)
+        self.assertEqual(direct_frame(current), current)
+        old = descriptor_calls(_legacy_frame(source))
+        self.assertEqual(direct_frame(original_slots(old)), current)
+        for tag in ('8DA788', 'RECOMP_ICALL', 'frame_table', '88760869'):
+            self.assertNotIn(tag, current)
+        for address in ('005A5804', '005A6178', '005A6183', '005A6194'):
+            with self.assertRaises(ValueError):
+                direct_frame(source.replace(address, 'FFFFFFFF'))
+        clear, present = current.split('\n// split\n')
+        code = r"""
+#include "frame_submission.h"
+#include <assert.h>
+static uint32_t mem[256], clears, calls, saved, reloads;
+static Fo2FrameResult outcome;
 #define MEM32(p) mem[(p)/4]
 #define PUSH32(sp,v) do { (sp)-=4; MEM32(sp)=(v); } while(0)
 #define RECOMP_FLAGS_OUT() ((void)0)
-#define RECOMP_REGS_OUT() (saved=esp)
-#define RECOMP_REGS_IN() (esp=saved)
-#define RECOMP_ICALL(t) do { \
-    ++calls; uint32_t *a=&MEM32(esp); assert(a[0]==24); \
-    if ((t)==1) { \
-        assert(!a[1] && !a[2] && a[3]==7 && a[4]==0xdeadbeef && a[5]==0x3f800000 && !a[6]); \
-        esp+=28; \
-    } else if ((t)>=3) { assert((t)==expected); esp+=4; } \
-    else { assert((t)==2 && a[1]==edi && a[2]==edi && a[3]==edi && a[4]==edi); esp+=20; } \
-    eax=0; \
-} while(0)
-uint32_t fo2_clear_frame(uint32_t h,uint32_t flags,uint32_t color,uint32_t depth) {
-    assert(h==24 && flags==7 && color==0xdeadbeef && depth==0x3f800000);
-    return direct ? 64 : 0;
+#define RECOMP_FLAGS_IN() (++reloads)
+#define RECOMP_REGS_OUT() do { saved=esp; } while(0)
+#define RECOMP_REGS_IN() do { esp=saved; } while(0)
+#define FK_TEST 1
+void fo2_frame_clear(uint32_t flags,uint32_t color,uint32_t depth) {
+    assert(flags==7 && color==0xdeadbeef && depth==0x3f800000);
+    ++clears;
 }
-uint32_t fo2_present_frame(uint32_t h) {
-    assert(h==24 && saved==512);
-    return direct ? 64 : 0;
+Fo2FrameResult fo2_frame_present(void) {
+    assert(saved==500 && MEM32(500)==19 && MEM32(504)==12 && MEM32(508)==23);
+    ++calls;
+    return outcome;
 }
-""" + macros + """
+static void check(void) {
+    uint32_t eax=7,ecx=37,esi=12,esp=512,ebx=23,edi=19,_cf,_flag_a,_flag_b,_flag_k;
+    MEM32(516)=0xdeadbeef; MEM32(520)=0x3f800000;
+""" + clear + """
+    assert(!eax && esi==12 && esp==512);
+""" + present + """
+    assert(outcome==FO2_FRAME_RESET && ebx==37 && (int32_t)esi<0);
+    goto done;
+L_005A61A7:
+    assert(outcome==FO2_FRAME_UNAVAILABLE && (int32_t)esi<0);
+    goto done;
+L_005A61B1:
+    assert(outcome==FO2_FRAME_QUEUED && !esi);
+done:
+    assert(!edi && esp==500 && ebx==37);
+}
 int main(void) {
-    MEM32(24)=64; MEM32(64+0xac)=1; MEM32(64+0x44)=2;
-    for (direct=0;direct<=1;direct++) {
-        uint32_t eax=7,ecx=24,edx=0,esi=12,esp=512,ebx=0,edi=0;
-        MEM32(64+0xa4)=3; MEM32(64+0xa8)=4;
-        eax=24; ecx=0; calls=reloads=0; expected=3;
-""" + direct_frame(FRAME_BEGIN) + """
-        assert(!eax && ecx==64 && esp==512 && calls==1-direct && reloads==calls);
-        eax=24; ecx=0; calls=reloads=0; expected=4;
-""" + direct_frame(FRAME_END) + """
-        assert(!eax && ecx==64 && esp==512 && calls==1-direct && reloads==calls);
-        eax=7; ecx=24;
-        calls=0; MEM32(516)=0xdeadbeef; MEM32(520)=0x3f800000;
-""" + direct_frame(FRAME_CLEAR) + """
-        assert(!eax && edx==64 && esp==508 && MEM32(esp)==12 && esi==0xdeadbeef && calls==1-direct);
-        for (edi=0;edi<=1;edi++) {
-            esp=512; eax=24; ecx=37; calls=0;
-""" + direct_frame(FRAME_PRESENT) + """
-            assert(esp==512 && !eax && ecx==64 && ebx==37 && calls==(!direct || edi));
-        }
-    }
+    outcome=FO2_FRAME_QUEUED; check();
+    outcome=FO2_FRAME_UNAVAILABLE; check();
+    outcome=FO2_FRAME_RESET; check();
+    assert(clears==3 && calls==3 && reloads==3);
 }
 """
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / 'frame'
-            subprocess.run(['cc', '-std=c11', '-x', 'c', '-', '-o', str(exe)],
+            include = Path(__file__).resolve().parents[1] / 'runtime/guest'
+            subprocess.run(['cc', '-std=c11', '-I', str(include), '-x', 'c', '-', '-o', str(exe)],
                            input=code, text=True, check=True)
             subprocess.run([str(exe)], check=True)
 

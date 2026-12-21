@@ -1,10 +1,11 @@
+#include "../runtime/d3d9_metal/trace_car_shader.h"
 #include "../runtime/render/live_trace_scene.h"
 #include <cassert>
 #include <cstdio>
 using namespace fo2render;
 static Draw fixture(){
   Draw d;d.vs=std::make_shared<Shader>();d.ps=std::make_shared<Shader>();d.vs->hash=traceCarVS;d.ps->hash=traceCarPS;d.ps->cubeSamplerMask=10;
-  d.vs->source="oPos.x = dot(v0, c0);oPos.y = dot(v0, c1);oPos.z = dot(v0, c2);oPos.w = dot(v0, c3);";
+  d.vs->linearPosition=true;
   d.vs->uniforms={{0,0,14}};d.vs->inputs={{0,0,0},{1,3,0},{2,10,0},{3,5,0}};
   d.vsConstants.resize(224);d.psConstants.resize(32);
   float rows[]={1,0,0,0,0,1,0,0,0,0,-1.01f,-.1f,0,0,-1,0};std::memcpy(d.vsConstants.data(),rows,sizeof rows);
@@ -107,7 +108,12 @@ int main(){
   // The asynchronous diagnostic does not own material resources.
   LiveTraceScene diagnostic(true,1,0,{},1,true);diagnostic.beginDisplayFrame(true,45);diagnostic.record(d);
   auto plain=diagnostic.copyDisplayFrame(45,d.color,d.depth,d.debugProjection.values);finalizeLiveTraceSnapshot(*plain);assert(plain->cars.empty());
-  bool rejected=false;try{traceCarMaterialSource(*d.vs,*d.ps);}catch(...){rejected=true;}assert(rejected); // Spoofed identity/source rejected.
+  Shader fakeVS, fakePS;
+  setMetalSource(fakeVS,"wrong vertex program");
+  setMetalSource(fakePS,"wrong fragment program");
+  fakeVS.hash=traceCarVS;
+  fakePS.hash=traceCarPS;
+  bool rejected=false;try{traceCarMaterialSource(fakeVS,fakePS);}catch(...){rejected=true;}assert(rejected); // Spoofed identity/source rejected.
   // Independent double-precision ray/triangle oracle for the GPU fixture.
   // Its blue material test must exercise actual offscreen intersections.
   TraceScene wall;wall.projection={1,1,1.01f,-.1f};wall.positions={{{-100,-100,-4}},{{100,-100,-4}},{{100,100,-4}},{{-100,100,-4}}};wall.indices={0,1,2,0,2,3};wall.meshIds={0,0};

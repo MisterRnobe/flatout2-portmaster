@@ -1,6 +1,6 @@
 #pragma once
 #include "../scene/material_instance.h"
-#include "../compat/state_update.h"
+#include "../render/state_update.h"
 #include <vector>
 #include <cstring>
 #include <cmath>

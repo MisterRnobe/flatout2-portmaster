@@ -60,6 +60,30 @@ class MaterialSelector {
   const fo2scene::MaterialRoutes& routes;
   bool rt, bodies, race, sprites, rayOnly;
 
+  O projectedPost(G program) const {
+      const auto stride=fo2scene::postStride(program);
+      if (rayOnly || !stride || state.strides[0]!=stride || batch.indexed || !batch.strip ||
+          state.vertexProgram || !state.pixelProgram || !state.viewport.width || !state.viewport.height ||
+          !state.layout.matches(0,0,Element::Float4,VertexSemantic::ScreenPosition)) return O::None;
+      // The threshold effect declares four UVs but consumes only UV0
+      // from the same compact strip as the preceding copy.
+      const unsigned sets=program==G::PostThreshold || stride==48 ? 4 : 1;
+      if (state.layout.size()!=sets+1) return O::None;
+      for (unsigned i=0;i<sets;++i)
+          if (!state.layout.matches(i+1,16+i*8,Element::Float2,VertexSemantic::TexCoord,i)) return O::None;
+      switch (program) {
+          case G::PostLuma: return O::PostLuma;
+          case G::PostRemap: return O::PostRemap;
+          case G::PostCopy: return O::PostCopy;
+          case G::PostThreshold: return O::PostThreshold;
+          case G::PostBox: return O::PostBox;
+          case G::PostCombine: return O::PostCombine;
+          case G::PostMask: return O::PostMask;
+          case G::PostHighpass: return O::PostHighpass;
+          default: return O::None;
+      }
+  }
+
   // Consume the current pass in order. The guest binds a different light map
   // as lights switch on, brake or break. Never cache textures per car.
   fo2scene::LitMaterial sceneLitMaterial(fo2scene::LitMaterial candidate=fo2scene::LitMaterial::None) const {
@@ -201,6 +225,18 @@ public:
 
   MaterialSelection identify() const {
     MaterialSelection id;
+    // Independent comparison for inventory runs only.
+    if (fo2scene::postStride(batch.program) && !state.vertexProgram) switch (state.pixelProgram.hash) {
+      case 0x10ded902ac423d66ull: id.screen=projectedPost(G::PostLuma); break;
+      case 0x0342a50a518a255dull: id.screen=projectedPost(G::PostRemap); break;
+      case 0x201e8847047ba727ull: id.screen=projectedPost(G::PostCopy); break;
+      case 0x3d3117452ea5110eull: id.screen=projectedPost(G::PostThreshold); break;
+      case 0xc5fb91abcfdce988ull: id.screen=projectedPost(G::PostBox); break;
+      case 0x7023f99f7704039dull: id.screen=projectedPost(G::PostCombine); break;
+      case 0x2b6a47d5c8c4d5d7ull: id.screen=projectedPost(G::PostMask); break;
+      case 0x4391cfcde95e00c0ull: id.screen=projectedPost(G::PostHighpass); break;
+    }
+    if (!id.empty()) return id;
     if (state.vertexProgram.hash==0x5c031aebd2289a26ull &&
         worldWaterBytecode(state.pixelProgram.hash,state.pixelProgram.bytes) && sceneWater()) {
       id.water=true;
@@ -258,6 +294,10 @@ public:
       case G::DriverMask: vehiclePass(Pass::DriverMask); break;
       case G::ShadowMask: vehiclePass(Pass::ShadowMask); break;
       case G::ShadowProjection: vehiclePass(Pass::ShadowProjection); break;
+      case G::PostLuma: case G::PostRemap: case G::PostCopy: case G::PostThreshold:
+      case G::PostBox: case G::PostCombine: case G::PostMask: case G::PostHighpass:
+        selected.screen=projectedPost(batch.program);
+        break;
       case G::Unknown: break;
     }
     return selected;

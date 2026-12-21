@@ -1,5 +1,5 @@
-bool fo2GroupState(uint32_t device,fo2render::StateUpdate update,uint32_t handle=0);
-bool fo2BeginGroupPacket(uint32_t device);
+bool fo2GroupState(fo2guest::GroupContext context,fo2render::StateUpdate update,uint32_t handle=0);
+bool fo2BeginGroupPacket(fo2guest::GroupContext context);
 void fo2EndGroupPacket();
 void fo2GroupTraversal(fo2scene::MaterialTraversal traversal,uint32_t count);
 bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,uint32_t bytes,bool discard);
@@ -8,11 +8,17 @@ bool fo2UploadGroupGeometry(uint32_t handle,uint32_t offset,const void* source,u
 namespace {
 struct PackedBinding {
     uint32_t wrapper=0,proxy=0;
+    fo2guest::GroupContext context{};
+    void requireCurrent() const {
+        if (!fo2GroupCurrent(context)) throw GuestStop("Retired group context");
+    }
     void pass(uint32_t index) {
+        requireCurrent();
         fo2_bind_material(proxy,index);
         write32(wrapper+0x8c,index);
     }
     void end() {
+        requireCurrent();
         write32(wrapper+0x8c,UINT32_MAX);
         fo2_restore_material(proxy);
         write32(0x8e5698,0);
@@ -21,7 +27,7 @@ struct PackedBinding {
 };
 
 struct PackedGroup : PackedBinding {
-    uint32_t device=0,setup=0;
+    uint32_t setup=0;
     uint32_t textures[4]{};
     std::vector<fo2guest::GroupGeometry> geometry;
 
@@ -50,6 +56,7 @@ struct PackedGroup : PackedBinding {
     }
     void upload(uint32_t ring,bool index,const void* data,uint32_t bytes,uint32_t stride,
                 uint32_t format,uint32_t& handle,uint32_t& first) {
+        requireCurrent();
         const uint32_t tail=ring+(index ? 40 : 48);
         handle=read32(tail-12);
         fo2guest::GroupRing cursor{read32(ring+8)};
@@ -73,8 +80,8 @@ struct PackedGroup : PackedBinding {
         *static_cast<uint8_t*>(ptr(tail-16,1))=0;
     }
     const char* prepareMaterial(uint32_t m,bool driver,uint32_t count,bool allowDefault=false) {
-        device=read32(0x8da788);
-        if (!device || !m || m>UINT32_MAX-147 || !memory->readable(m,148)) return "material";
+        context=fo2GroupContext();
+        if (!context || !m || m>UINT32_MAX-147 || !memory->readable(m,148)) return "material";
         wrapper=read32(m+16);
         // 005AB710 resolves an omitted effect through renderer slot 15.
         if (!wrapper && allowDefault) {
@@ -100,7 +107,7 @@ struct PackedGroup : PackedBinding {
             return "parameters";
         proxy=read32(wrapper+0x54);
         auto it=gameMaterials.find(proxy);
-        if (it==gameMaterials.end() || it->second.active || it->second.device!=device) return "proxy";
+        if (it==gameMaterials.end() || it->second.active) return "proxy";
         for (unsigned i=0;i<4;++i) {
             uint32_t tex=read32(m+i*4);
             if (tex && (tex>UINT32_MAX-83 || !memory->readable(tex+80,4))) return "texture";
@@ -139,7 +146,7 @@ struct PackedGroup : PackedBinding {
         if (auto reason=prepareMaterial(m,batch.bucket==17,batch.count)) return reason;
         const auto& material=gameMaterials.at(proxy);
         const float* clipW=nullptr;
-        if (!fo2GroupBindings(device,read32(wrapper+0x84),material.textures,textures,clipW))
+        if (!fo2GroupBindings(context,read32(wrapper+0x84),material.textures,textures,clipW))
             return "bindings";
         // Preview the first traversal in submission order. The return pass
         // starts at the same end key and reuses the same object transforms.
@@ -184,7 +191,7 @@ struct PackedGroup : PackedBinding {
     }
     using Field=fo2render::StateField;
     void state(fo2render::StateUpdate update,uint32_t handle=0) const {
-        if (!fo2GroupState(device,update,handle)) throw GuestStop("Group state rejected");
+        if (!fo2GroupState(context,update,handle)) throw GuestStop("Group state rejected");
     }
     void cached(uint32_t address,unsigned index,uint32_t value) const {
         if (read32(address)==value) return;
@@ -195,6 +202,7 @@ struct PackedGroup : PackedBinding {
         return begin(m,read32(m+20),read32(m+24),read32(m+104));
     }
     uint32_t begin(uint32_t m,uint32_t blend,uint32_t threshold,uint32_t flags) {
+        requireCurrent();
         if (setup==0x5b1040) write32(0x8e5df4,1);
         // 5ACF70 mirrors the renderer's scalar and sampler state.
         if (blend) {
@@ -218,12 +226,11 @@ struct PackedGroup : PackedBinding {
         fo2_material_textures(proxy,textures[0],textures[1],textures[2],textures[3]);
         for (unsigned i=0;i<4;++i) write32(wrapper+0x58+4*i,textures[i]);
         const auto decl=read32(wrapper+0x84);
-        if (read32(0x8da7b8)!=decl) {
-            state({Field::Declaration},decl);
-            write32(0x8da7b8,decl);
-            write32(0x8da7bc,read32(wrapper+0x88));
-        }
-        if (setup!=0x5b1040 && setup!=0x5b1610 && submitGameRegisters(0,false)<=1)
+        // The producer checks storage identity and recording state, not the recycled key.
+        state({Field::Declaration},decl);
+        write32(0x8da7b8,decl);
+        write32(0x8da7bc,read32(wrapper+0x88));
+        if (setup!=0x5b1040 && setup!=0x5b1610 && submitGameRegisters(0,false,true)<=1)
             throw GuestStop("Group vector rejected");
         fo2_capture_material(proxy);
         if (setup==0x5b18e0) {
@@ -233,16 +240,17 @@ struct PackedGroup : PackedBinding {
         return 1;
     }
     void draw(uint32_t index,const fo2scene::Instance& item) {
+        requireCurrent();
         auto& g=geometry[index];
         if (setup==0x5b1610) {
             write32(g.object+4,item.transformKey);
-            if (!fo2QueueDriverPalette(device,palettes[index])) throw GuestStop("Driver palette rejected");
+            if (!fo2QueueDriverPalette(context,palettes[index])) throw GuestStop("Driver palette rejected");
         }
         if (setup==0x5b1040 || setup==0x5b1610) {
             if (setup==0x5b1040 && g.tint) state({Field::VertexFloat,32,0,1,nullptr,ptr(g.tint,16)});
             const auto key=item.flags&0xffff0000u;
             if (read32(0x8e5df8) || key!=read32(0x8e5dfc)) {
-                if (fo2_material_registers(key)<=1) throw GuestStop("Group lighting rejected");
+                if (submitMaterialRegisters(key,true)<=1) throw GuestStop("Group lighting rejected");
                 write32(0x8e5dfc,key);
                 write32(0x8e5df8,0);
             }
@@ -251,11 +259,12 @@ struct PackedGroup : PackedBinding {
         submitGeometry(g,setup==0x5b1610 ? &palettes[index] : nullptr);
     }
     void applyMeshState() {
+        requireCurrent();
         if (read32(0x8e5df4)) {
             write32(0x8e5df4,0);
             write32(0x8e5e04,0);
             fo2guest::EffectRegisters bank;
-            if (!bank.prepareTransforms(readSceneGuest) || fo2SubmitRegisters(device,bank,false)<=1)
+            if (!bank.prepareTransforms(readSceneGuest) || submitGroupRows(bank)<=1)
                 throw GuestStop("Group transform rejected");
         }
         cached(0x8e5684,25,read32(0x8e56bc));
@@ -263,16 +272,17 @@ struct PackedGroup : PackedBinding {
     }
     void bindGeometry(const fo2guest::GroupGeometry& g) {
         if (read32(0x8da7ac)!=g.stream || read32(0x8da7b0)!=g.stride) {
-            if (!fo2_bind_buffer(device,0,g.stream,g.stride)) throw GuestStop("Group stream rejected");
+            if (!bindGroupBuffer(context,0,g.stream,g.stride)) throw GuestStop("Group stream rejected");
             write32(0x8da7ac,g.stream);
             write32(0x8da7b0,g.stride);
         }
         if (g.indices && read32(0x8da7c0)!=g.indices) {
-            if (!fo2_bind_buffer(device,1,g.indices,0)) throw GuestStop("Group indices rejected");
+            if (!bindGroupBuffer(context,1,g.indices,0)) throw GuestStop("Group indices rejected");
             write32(0x8da7c0,g.indices);
         }
     }
-    uint32_t submitGeometry(fo2guest::GroupGeometry& g,const fo2guest::DriverPalette* palette=nullptr) {
+    void submitGeometry(fo2guest::GroupGeometry& g,const fo2guest::DriverPalette* palette=nullptr) {
+        requireCurrent();
         auto r=g.range;
         if (g.update) updateVertices(g);
         else if (g.vertexData) {
@@ -284,9 +294,8 @@ struct PackedGroup : PackedBinding {
         }
         if (g.indexData) upload(indexRing,true,ptr(g.indexData,g.indexBytes),g.indexBytes,2,0,g.indices,r.start);
         bindGeometry(g);
-        const auto table=submitMaterialRange(device,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices,palette);
-        if (!table) throw GuestStop("Group range rejected");
-        return table;
+        const bool accepted=submitMaterialRange(context,r.indexed,r.strip ? 5 : 4,r.start,r.triangles,r.base,r.minimum,r.vertices,palette);
+        if (!accepted) throw GuestStop("Group range rejected");
     }
     void traversal(fo2scene::MaterialTraversal order,uint32_t count) {
         fo2GroupTraversal(order,count);
@@ -297,7 +306,7 @@ struct PackedGroup : PackedBinding {
 }
 static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started,uint32_t* cursor,const char*& failure) {
     failure="disabled";
-    if (!directStateEnabled() || effectEvalMode()!=1 || !nfsD3dShortcutsEnabled()) return false;
+    if (!directStateEnabled() || !effectEvalMode() || !graphicsShortcutsEnabled()) return false;
     static thread_local PackedGroup group;
     const auto reason=group.prepare(frame,q,twoPass,cursor);
     failure=reason ? reason : "group";
@@ -307,8 +316,14 @@ static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPa
         return false;
     }
     auto write=[](uint32_t a,uint32_t v){write32(a,v);};
+    // A disabled compact queue can still submit singles. A retired
+    // context must decline before the visitor changes engine state.
+    if (!fo2GroupCurrent(group.context)) {
+        failure="context";
+        return false;
+    }
     started=true;
-    const bool packet=fo2BeginGroupPacket(group.device);
+    const bool packet=fo2BeginGroupPacket(group.context);
     bool submitted;
     try {
         submitted=twoPass
@@ -456,7 +471,7 @@ struct StandaloneAudit {
 static bool standaloneSceneDraw() {
     return SceneQueues::nativeRace() && trackAudit.primary.owned && parallelGuest &&
            fo2scene::live() && directStateEnabled() &&
-           effectEvalMode()==1 && nfsD3dShortcutsEnabled();
+           effectEvalMode()!=0 && graphicsShortcutsEnabled();
 }
 
 // Store only the validated binding across producer calls. A planned pass
@@ -470,7 +485,7 @@ thread_local MeshMaterial meshMaterial;
 
 static bool prepareStandaloneMesh(PackedGroup& group,fo2guest::GroupGeometry& mesh,
                                   uint32_t wrapper,uint32_t object) {
-    return group.device && mesh.prepare(object,readSceneGuest,true) &&
+    return group.context && mesh.prepare(object,readSceneGuest,true) &&
            (mesh.stride!=16 || fo2guest::wrapperProgram(readSceneGuest,wrapper)==fo2scene::GroupProgram::Water) &&
            !group.prepareBuffers(mesh);
 }
@@ -485,7 +500,7 @@ static bool prepareStandaloneMaterial(PackedGroup& group,uint32_t renderer,uint3
 
 static uint32_t beginStandalone(PackedGroup& group,uint32_t material,bool planned) {
     const auto passes=group.begin(material);
-    meshMaterial={{group.wrapper,group.proxy},false,planned};
+    meshMaterial={static_cast<const PackedBinding&>(group),false,planned};
     if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
         ++audit->dependencies.meshBegins;
         if (planned) ++audit->dependencies.plannedBegins;
@@ -519,12 +534,12 @@ extern "C" int fo2_mesh_end() {
 static uint32_t submitStandalone(PackedGroup& group,fo2guest::GroupGeometry& mesh,bool planned) {
     StandaloneAudit scope(23);
     group.applyMeshState();
-    const auto table=group.submitGeometry(mesh);
+    group.submitGeometry(mesh);
     if (auto* audit=scope.audit; audit && audit->active && meshMaterial.selected) {
         ++audit->dependencies.meshDraws;
         if (planned) ++audit->dependencies.plannedDraws;
     }
-    return table;
+    return fo2GroupCurrent(group.context);
 }
 
 static uint32_t drawStandalone(uint32_t wrapper,uint32_t object,bool planned) {
@@ -532,7 +547,8 @@ static uint32_t drawStandalone(uint32_t wrapper,uint32_t object,bool planned) {
     if (meshMaterial.wrapper && (!meshMaterial.selected || meshMaterial.wrapper!=wrapper))
         throw GuestStop("Standalone mesh outside selected pass");
     PackedGroup group;
-    group.device=read32(0x8da788);
+    group.context=meshMaterial.wrapper ? meshMaterial.context : fo2GroupContext();
+    if (meshMaterial.wrapper) group.requireCurrent();
     fo2guest::GroupGeometry mesh;
     return prepareStandaloneMesh(group,mesh,wrapper,object) ? submitStandalone(group,mesh,planned) : 0;
 }
@@ -623,7 +639,7 @@ bool submitOverlay(uint32_t renderer,uint32_t material,const void* source,uint32
     const auto passes=group.begin(material);
     for (uint32_t i=0;i<passes;++i) {
         group.pass(i);
-        if (!fo2_draw_range(group.device,1,4,0,vertices/2,base,0,vertices))
+        if (!submitMaterialRange(group.context,1,4,0,vertices/2,base,0,vertices,nullptr))
             throw GuestStop("Overlay range rejected");
     }
     if (auto* audit=scope.audit; audit && audit->active) {

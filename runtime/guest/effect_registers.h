@@ -4,6 +4,7 @@
 #include <cstring>
 
 namespace fo2guest {
+enum class RegisterCheck { None, Lifted, Group };
 // Game-side constant producers. Keep guest addresses out of the renderer.
 struct EffectRegisters {
     using Matrix=std::array<float,16>;

@@ -1,3 +1,4 @@
+#include "../platform/files.h"
 #pragma once
 #include "../render/physical_water.h"
 #include "../render/shader_capture.h"
@@ -14,8 +15,8 @@ class PhysicalWaterBridge {
   void load(uint32_t next){
     asset=next;region.set({});meshes.clear();results.clear();cachedBytes=0;if(!next)return;
     const char* catalog=std::getenv("FO2_WATER_PHYSICS_SIGNATURES");if(!catalog||!*catalog)return;
-    auto path=std::filesystem::path(catalog).parent_path()/("collision-"+std::to_string(next-1)+".json");
-    if(std::filesystem::file_size(path)>64*1024*1024)throw std::runtime_error("Physical water JSON size limit");
+    auto path=fo2fs::path(catalog).parent_path()/("collision-"+std::to_string(next-1)+".json");
+    if(fo2fs::file_size(path)>64*1024*1024)throw std::runtime_error("Physical water JSON size limit");
     auto data=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path.c_str()]];if(!data)throw std::runtime_error("Physical water catalog missing");NSError* error=nil;
     id doc=[NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
     if(![doc isKindOfClass:[NSDictionary class]]||![doc[@"asset_index"] isKindOfClass:[NSNumber class]]||[doc[@"asset_index"] unsignedIntValue]!=next-1)

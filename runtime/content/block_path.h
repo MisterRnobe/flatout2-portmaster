@@ -2,7 +2,7 @@
 #include "texture_path.h"
 #include <chrono>
 #include <cstdio>
-#include <zlib.h>
+#include "inflate_exact.h"
 
 namespace fo2content {
 // FTX2 is a validated slice of an existing archive. Only the cooker
@@ -61,8 +61,7 @@ inline std::optional<TextureChain> readBlockPath(Pack& pack,std::string path,con
         loaded=stamp();
         if (flags) {
             Bytes decoded(raw);
-            uLongf dst=raw,src=stored;
-            if (uncompress2(decoded.data(),&dst,bytes.data(),&src)!=Z_OK || dst!=raw || src!=stored) return {};
+            if (!inflateExact(decoded.data(),raw,bytes.data(),stored)) return {};
             bytes.swap(decoded);
         }
         inflated=stamp();

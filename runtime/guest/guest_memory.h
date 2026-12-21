@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <sys/mman.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -17,12 +18,16 @@
 
 // The guest's virtual address space, independent of host pointer values.
 // Reserve only: committed regions are explicitly made accessible on demand.
-// A 64-bit host reserves the full 4 GB. A 32-bit host (armeabi-v7a) cannot:
+// A 64-bit host normally reserves the full 4 GB. A 32-bit host (armeabi-v7a) cannot:
 // the Java heap and ART's boot image sit inside any 2 GB window, so it reserves
 // 1 GB and GuestHeaps keeps every guest allocation below that.
 class GuestMemory {
 public:
-#if UINTPTR_MAX > 0xffffffffu
+#if defined(FO2_COMPACT_GUEST_MEMORY)
+    static constexpr uint64_t size = uint64_t{768} << 20;
+    static constexpr uint32_t virtualAllocBase = 0x28000000u;
+    static constexpr uint32_t virtualAllocEnd = uint32_t(size);
+#elif UINTPTR_MAX > 0xffffffffu
     static constexpr uint64_t size = uint64_t{1} << 32;
 #else
     static constexpr uint64_t size = uint64_t{1} << 30;
@@ -43,6 +48,9 @@ private:
     }
 public:
     GuestMemory() {
+#if defined(FO2_COMPACT_GUEST_MEMORY) && defined(NFS_FIXED_GUEST_BASE)
+#error "Compact guest memory requires a dynamically selected guest base"
+#endif
 #ifdef NFS_FIXED_GUEST_BASE
         // Lifted code compiled with NFS_FIXED_GUEST_BASE adds this constant to every guest address
         // (arm64_guest.h): the reservation must land exactly there.
@@ -71,6 +79,14 @@ public:
 #endif
         if (base_ != MAP_FAILED && base_ != want) { munmap(base_, size_t(size)); base_ = MAP_FAILED; }
         if (base_ == MAP_FAILED) throw std::runtime_error("Guest address space could not be reserved at the fixed base");
+#elif defined(FO2_COMPACT_GUEST_MEMORY) && defined(__APPLE__) && TARGET_OS_IPHONE
+        vm_address_t address = 0;
+        const auto status = vm_map(mach_task_self(), &address, size, 0,
+            VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE,
+            VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+        if (status != KERN_SUCCESS)
+            throw std::runtime_error(std::string("Compact guest reservation failed: ") + mach_error_string(status));
+        base_ = reinterpret_cast<void*>(address);
 #else
         base_ = mmap(nullptr, size_t(size), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (base_ == MAP_FAILED) throw std::runtime_error("Guest address-space reservation failed");
@@ -108,6 +124,24 @@ public:
         if (uint64_t(va) >= size || bytes > size - va) throw std::out_of_range("Guest range outside the guest address space");
         return static_cast<unsigned char*>(base_) + va;
     }
+#ifdef FO2_COMPACT_GUEST_MEMORY
+    // Keep virtual addresses stable while returning physical pages to iOS.
+    // The heap lock excludes reuse. Never replace a page shared with a
+    // neighbour or a range with explicit guest protections.
+    void discardFreedHeapPages(uint32_t va, uint32_t bytes) {
+        if (bytes < 128 * 1024) return;
+        const uint64_t start=(uint64_t(va)+page_-1)/page_*page_;
+        const uint64_t end=(uint64_t(va)+bytes)/page_*page_;
+        if (end<=start || end>size) return;
+        auto region=committed_.upper_bound(start);
+        if (region==committed_.begin() || std::prev(region)->second<end) return;
+        auto protectedPage=protection_.lower_bound(start);
+        if (protectedPage!=protection_.end() && protectedPage->first<end) return;
+        void* target=address(uint32_t(start),end-start);
+        (void)mmap(target,end-start,PROT_READ|PROT_WRITE,
+                   MAP_FIXED|MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    }
+#endif
     void commit(uint32_t va, uint64_t bytes) {
         if (!bytes) throw std::invalid_argument("Empty guest commit");
         address(va, bytes);

@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_car_shader.h"
 #include "../render/live_trace_scene.h"
 #include "../render/trace_car_worklist.h"
 #include <functional>

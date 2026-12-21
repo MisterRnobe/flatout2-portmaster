@@ -7,7 +7,7 @@ using namespace fo2render;
 static Draw fixture(){
   Draw d;d.color=std::make_shared<Image>();d.depth=std::make_shared<Image>();
   d.vs=std::make_shared<Shader>();d.vs->hash=11799442587878920358ull;d.vs->inputs={{0,0,0}};
-  d.vs->source="oPos.x = dot(v0, c0);oPos.y = dot(v0, c1);oPos.z = dot(v0, c2);oPos.w = dot(v0, c3);";
+  d.vs->linearPosition=true;
   // Non-square projection, camera looking along world +X, translated (10,20,30).
   float rows[16]={0,0,2,-60,0,3,0,-60,1.01f,0,0,-10.2f,1,0,0,-10};
   d.vs->uniforms={{0,0,4}};d.vsConstants.resize(sizeof rows);std::memcpy(d.vsConstants.data(),rows,sizeof rows);
@@ -130,7 +130,7 @@ static void checkNativeScene(){
   m.updatedIndices[2]=1;
   trace.recordScene(packet,item,d.color,d.depth);
   m.updatedVertices.clear();
-  d.nativeTraceClip=true;d.vs->uniforms.clear();d.vs->source.clear();
+  d.nativeTraceClip=true;d.vs->uniforms.clear();d.vs->linearPosition=false;
   trace.record(d);
   auto frame=trace.copyDisplayFrame(9,d.color,d.depth,d.debugProjection.values);
   assert(frame && frame->parts.size()==2 && frame->invalid==1);
@@ -221,7 +221,7 @@ int main(){
   d.color=std::make_shared<Image>();targets.record(d);targets.record(d);
   auto selected=targets.present(true,1);assert(selected&&selected->scene.indices.size()==6);
   LiveTraceScene invalid(true,0,1);invalid.present(true,0);d=fixture();d.vsConstants.pop_back();invalid.record(d);
-  d=fixture();d.vs->source+="oPos.x = dot(v0, c0);";invalid.record(d);
+  d=fixture();d.vs->linearPosition=false;invalid.record(d);
   d=fixture();d.debugProjection.values[0]=3;invalid.record(d);
   auto rejected=invalid.present(true,1);assert(rejected&&rejected->invalid==1&&rejected->unknown==1&&rejected->otherProjection==1&&rejected->scene.indices.empty());
   LiveTraceScene inputLimit(true,0,1,{128,400000,100000,100000});inputLimit.present(true,0);d=fixture();d.count=400001;inputLimit.record(d);inputLimit.record(fixture());

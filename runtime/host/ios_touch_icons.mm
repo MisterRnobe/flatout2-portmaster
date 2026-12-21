@@ -4,7 +4,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
-#include <zlib.h>
+#include "../content/inflate_exact.h"
 
 namespace fo2ios {
 namespace {
@@ -53,10 +53,7 @@ public:
             if (!record.flags) return record.packed == record.bytes ? std::move(payload) : std::vector<uint8_t>{};
 
             std::vector<uint8_t> decoded(record.bytes);
-            uLongf actualSize = decoded.size();
-            uLong sourceSize = payload.size();
-            if (uncompress2(decoded.data(), &actualSize, payload.data(), &sourceSize) != Z_OK ||
-                actualSize != decoded.size() || sourceSize != payload.size()) return {};
+            if (!fo2content::inflateExact(decoded.data(),decoded.size(),payload.data(),payload.size())) return {};
             return decoded;
         }
         return {};

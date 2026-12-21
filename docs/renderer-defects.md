@@ -563,11 +563,11 @@ or GPU residency. Reachable caches also need the ownership assertions.
 for n in 0 1 4; do
   for locks in 0 1; do
     SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 NFSU2_DECODE_THREADS=$n \
-      FO2_ASYNC_SURFACE_LOCKS=$locks leaks --atExit -- work/production/fo2 --metal-check-memory || exit 1
+      FO2_ASYNC_SURFACE_LOCKS=$locks leaks --atExit -- work/production/fo2-diagnostics --metal-check-memory || exit 1
   done
 done
 SDL_AUDIODRIVER=dummy FO2_QUEUE_BITS=10 MallocStackLogging=1 \
-  leaks --atExit -- work/production/fo2 --metal-check
+  leaks --atExit -- work/production/fo2-diagnostics --metal-check
 ```
 
 All six memory checks reported zero leaked bytes. The GPU check passed

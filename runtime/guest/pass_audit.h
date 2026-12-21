@@ -1,5 +1,5 @@
 #pragma once
-#include "../compat/group_packet.h"
+#include "../render/group_packet.h"
 #include "../scene/post_gate.h"
 #include <algorithm>
 #include <cstdio>

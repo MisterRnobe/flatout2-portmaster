@@ -1,6 +1,6 @@
 // Fill Zoom's initialized node arrays. The game still owns the array
 // prefixes, strings, surface pointer vectors and their destructors.
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 namespace {
 void buildModelGroup(uint32_t dest,uint32_t surfaces,const fo2content::NodeRow& row) {
     std::memcpy(ptr(dest+8,40),row.bounds.data(),40);
@@ -46,7 +46,7 @@ void buildModelMesh(uint32_t dest,uint32_t groups,const fo2content::NodeRow& row
 #endif
 
 extern "C" void fo2_model_build_nodes(uint32_t stack,uint32_t root,unsigned kind) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     std::lock_guard<MachineMutex> guard(machine);
     ModelCalls calls;
     if (kind>2 || g_esp!=stack || std::getenv("FO2_COMPARE_MODEL_OBJECTS"))

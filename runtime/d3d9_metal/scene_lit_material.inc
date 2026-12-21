@@ -15,21 +15,22 @@ static void selectLitShaders(Draw& d,fo2scene::LitMaterial kind) {
     using Kind=fo2scene::LitMaterial;
     auto vertex=[](Kind mode) {
         auto s=std::make_shared<Shader>();
+        std::string msl;
         s->vertex=true;
         s->entry="litVS";
         s->inputs={{0,unsigned(VertexSemantic::Position),0},{1,unsigned(VertexSemantic::Normal),0},{3,unsigned(VertexSemantic::TexCoord),0}};
-        if (mode==Kind::Specular) s->source="#define SPECULAR 1\n";
-        if (mode==Kind::Scaled) s->source="#define SCALED 1\n";
+        if (mode==Kind::Specular) msl="#define SPECULAR 1\n";
+        if (mode==Kind::Scaled) msl="#define SCALED 1\n";
         if (mode==Kind::Driver) {
             s->driverSkin=true;
             s->nativeDriverParameters=true;
             s->uniforms={{0,0,4}}; // Clip matrix for the trace mesh.
             s->inputs.push_back({2,unsigned(VertexSemantic::Color),0});
-            s->source=std::string("#define DRIVER 1\n")+sceneProgram::transform+vehiclePass::skinMSL;
+            msl=std::string("#define DRIVER 1\n")+sceneProgram::transform+vehiclePass::skinMSL;
         }
-        if (mode==Kind::Sheared) s->source="#define SHEARED 1\n";
-        if (mode==Kind::Directional) s->source="#define DIRECTIONAL 1\n";
-        s->source+=R"MSL(#include <metal_stdlib>
+        if (mode==Kind::Sheared) msl="#define SHEARED 1\n";
+        if (mode==Kind::Directional) msl="#define DIRECTIONAL 1\n";
+        msl+=R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct LitIn { float3 p [[attribute(0)]]; float3 n [[attribute(1)]]; float2 uv [[attribute(3)]];
 #ifdef DRIVER
@@ -97,19 +98,20 @@ vertex LitOut litVS(LitIn v [[stage_in]],
     return {clip,v.uv,n,ambient,highlight};
 }
 )MSL";
-        s->hash=shaderHash(s->source.data(),s->source.size());
+        setMetalSource(*s, std::move(msl));
         return s;
     };
     auto fragment=[](Kind mode) {
         auto s=std::make_shared<Shader>();
+        std::string msl;
         s->entry="litFS";
-        if (mode==Kind::Directional) s->source="#define DIRECTIONAL 1\n";
+        if (mode==Kind::Directional) msl="#define DIRECTIONAL 1\n";
         s->samplerMask=mode==Kind::Directional ? 1 : mode==Kind::Lamp ? 7 : 3;
         s->cubeSamplerMask=mode==Kind::Directional ? 0 : 2;
         s->rtSurface=mode==Kind::Specular ? MaterialCue::MaskedSpecular : MaterialCue::DiffuseLighting;
-        if (mode==Kind::Lamp) s->source="#define LAMP 1\n";
-        if (mode==Kind::Specular) s->source="#define SPECULAR 1\n";
-        s->source+=R"MSL(#include <metal_stdlib>
+        if (mode==Kind::Lamp) msl="#define LAMP 1\n";
+        if (mode==Kind::Specular) msl="#define SPECULAR 1\n";
+        msl+=R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct LitIn {
     float2 uv [[user(texcoord0)]];
@@ -145,8 +147,8 @@ fragment fo2_fragment_Output litFS(LitIn v [[stage_in]],float4 pos [[position]],
     output.oC0=float4(rgb,t0.a);
 #endif
 )MSL";
-        s->source+=pixelEffects("output.oC0","pos")+"return output;\n}\n";
-        s->hash=shaderHash(s->source.data(),s->source.size());
+        msl+=pixelEffects("output.oC0","pos")+"return output;\n}\n";
+        setMetalSource(*s, std::move(msl));
         return s;
     };
     static thread_local auto common=vertex(Kind::Diffuse),gloss=vertex(Kind::Specular);

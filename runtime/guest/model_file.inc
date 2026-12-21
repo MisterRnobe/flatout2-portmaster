@@ -4,7 +4,7 @@ extern "C" [[noreturn]] void fo2_model_failure(uint32_t address) {
     throw GuestStop("FAC1 model constructor cannot continue");
 }
 
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 namespace {
 bool pendingModelIO() {
     const auto manager=read32(0x8da72c);
@@ -33,7 +33,7 @@ void drainModelIO() {
 #include "model_resources.inc"
 #include "model_arrays.inc"
 
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 template<class Tables>
 static int writeModelSurfaces(uint32_t stack,uint32_t dest,bool after,const Tables& table) {
     const auto count=uint32_t(table.surfaces.size());
@@ -77,7 +77,7 @@ static int writeModelSurfaces(uint32_t stack,uint32_t dest,bool after,const Tabl
 }
 #endif
 
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 template<class Row>
 static void verifyModelNode(uint32_t root,unsigned kind,uint32_t dest,const Row& row,
                             const void* name,size_t length,const void* matrix) {
@@ -117,7 +117,7 @@ static void verifyModelNode(uint32_t root,unsigned kind,uint32_t dest,const Row&
 #include "model_reference.inc"
 #endif
 #include "model_nodes.inc"
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 namespace {
 // The session owns a stable table entry across guest callbacks. Only
 // the temporary string storage is visible to the guest.

@@ -57,7 +57,7 @@ inline const char* materialDifference(const ResolvedObject& object,const DrawSta
             r.instances!=s.instances || r.step!=s.step || r.nonDefault!=s.nonDefault) return "vertices";
     }
     // Material slices are contiguous float4 rows, including unmapped NaN payloads.
-    static_assert(sizeof(MaterialState)==(4+4+3+3+7+4+219+3+2+2+2+4)*sizeof(MaterialState::Row));
+    static_assert(sizeof(MaterialState)==(4+4+3+3+7+4+219+3+2+3+2+2+4)*sizeof(MaterialState::Row));
     if (std::memcmp(&object.properties,&properties,sizeof properties)) return "material rows";
     return nullptr;
 }

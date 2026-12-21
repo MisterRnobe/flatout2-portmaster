@@ -1,17 +1,23 @@
-#include "../runtime/guest/material_registers.h"
+#include "../runtime/guest/group_register_check.h"
 #include <cassert>
 
 int main() {
     using Bank=fo2guest::MaterialRegisters;
     const float unit=0.25f, light[12]={1,2,3,4,5,6,7,8,9,10,11,12};
     const float bias[3]={10,20,30}, tint[8]={4,8,12,16,20,24,28,32};
-    uint32_t enabled=1;
+    uint32_t enabled=1,previous=0,force=0;
     auto read=[&](uint32_t a,void* out,size_t n) {
         const void* src=nullptr;
         switch (a) {
         case Bank::vertexAddress: case Bank::pixelAddress:
             std::memset(out,0x55,n);
             return true;
+        case 0x8e5dfc: src=&previous; break;
+        case 0x8e5df8: src=&force; break;
+        case 0x8e5740: src=light+4; break;
+        case 0x8e5750: src=light+8; break;
+        case 0x8e56f4: src=bias+1; break;
+        case 0x8e56f8: src=bias+2; break;
         case 0x67db7c: src=&unit; break;
         case 0x8e5730: src=light; break;
         case 0x8e56f0: src=bias; break;
@@ -24,6 +30,18 @@ int main() {
     };
     Bank bank;
     constexpr uint32_t key=0x01020000;
+    for (auto old:{key,0x01030000u,0x03020000u,0u}) {
+        previous=old;
+        for (force=0;force<2;++force) {
+            assert(bank.prepare(key,previous,force,read,true));
+            assert(fo2guest::checkGroupLighting(bank,key,read));
+            bank.pixel[0]=0;
+            assert(!fo2guest::checkGroupLighting(bank,key,read));
+            assert(bank.prepare(key,previous,force,read,true));
+            bank.vertex[5]=0;
+            assert(!fo2guest::checkGroupLighting(bank,key,read));
+        }
+    }
     assert(bank.prepare(key,key,false,read,true));
     assert(!bank.lighting && !bank.tint && !bank.sendPixel && bank.cx==2);
     auto cached=bank;

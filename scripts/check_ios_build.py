@@ -9,7 +9,7 @@ from check_renderer_dependencies import check_player
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def platform(path):
+def platform(path, *, max_ios=None):
     with path.open('rb') as stream:
         header = stream.read(32)
         magic, cpu, _, _, count, size, _, _ = struct.unpack('<8I', header)
@@ -20,7 +20,10 @@ def platform(path):
     for _ in range(count):
         kind, length = struct.unpack_from('<2I', commands, offset)
         if kind == 0x32:  # LC_BUILD_VERSION
-            return struct.unpack_from('<I', commands, offset + 8)[0]
+            device, minimum = struct.unpack_from('<II', commands, offset + 8)
+            if max_ios is not None and minimum > max_ios << 16:
+                raise ValueError(f'Object requires newer than iOS {max_ios}.0: {path}')
+            return device
         offset += length
     raise ValueError(f'Missing platform load command: {path}')
 
@@ -41,8 +44,11 @@ def check_materials(app: Path, generated: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', choices=('iphoneos', 'iphonesimulator'), default='iphoneos')
+    parser.add_argument('--iphone6', action='store_true')
     args = parser.parse_args()
-    build = ROOT / 'work/ios' / args.sdk
+    if args.iphone6 and args.sdk != 'iphoneos':
+        parser.error('--iphone6 requires --sdk iphoneos')
+    build = ROOT / 'work/ios' / ('iphone6' if args.iphone6 else args.sdk)
     expected = 2 if args.sdk == 'iphoneos' else 7
     binary = build / f'Release-{args.sdk}/FlatOut2.app/FlatOut2'
     materials = check_materials(binary.parent, build / 'fo2-materials.bin')
@@ -60,7 +66,7 @@ def main():
     if len(paths) < 90:
         raise SystemExit('Missing guest/host/SDL object files')
     for path in paths:
-        if platform(path) != expected:
+        if platform(path, max_ios=12 if args.iphone6 else None) != expected:
             raise SystemExit(f'Wrong Mach-O platform: {path}')
     for dependency in dependencies:
         if not dependency.startswith(('/System/Library/', '/usr/lib/')) or 'AppKit' in dependency:

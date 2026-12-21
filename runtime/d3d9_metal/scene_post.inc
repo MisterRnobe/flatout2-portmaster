@@ -35,7 +35,7 @@ void postDraw(NSString* label,id<MTLRenderPipelineState> state,id<MTLTexture> ds
     p.colorAttachments[0].loadAction=MTLLoadActionDontCare;
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
     if (inventory.enabled) inventory.declare(label.UTF8String,{src,second},{dst});
-    auto e=[command renderCommandEncoderWithDescriptor:p];
+    auto e=renderEncoder(p,label.UTF8String);
     e.label=label;
     if (inventory.enabled) {
         inventory.render(label.UTF8String,p);

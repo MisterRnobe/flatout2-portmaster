@@ -18,8 +18,6 @@ struct FrontendStats { unsigned textured=0,color=0,paint=0,diffuse=0,glass=0,oth
 
 extern ParticleCounters particleCounters;
 extern thread_local FrontendStats frontendStats;
-extern std::atomic<uint32_t> presentCount;
-extern std::atomic<bool> screenshot;
 DebugView debugMode();
 bool debugMaterials();
 bool strictRace();

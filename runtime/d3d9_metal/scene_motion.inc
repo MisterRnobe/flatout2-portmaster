@@ -89,7 +89,7 @@ void encodeMotion(PostGraph::Step step,PostGraph::Velocity velocityMode) {
             inventory.key(velocity,PassInventory::Life::Transient);
             inventory.declare("camera-motion",{passDepth},{velocity});
         }
-        auto e=[command renderCommandEncoderWithDescriptor:p];
+        auto e=renderEncoder(p,"camera-motion");
         e.label=@"Camera and sky motion";
         inventory.render("camera-motion",p);
         inventory.sample(passDepth);
@@ -107,7 +107,7 @@ void encodeMotion(PostGraph::Step step,PostGraph::Velocity velocityMode) {
         p.depthAttachment.loadAction=MTLLoadActionLoad;
         p.depthAttachment.storeAction=MTLStoreActionStore;
         if (inventory.enabled) inventory.declare("object-motion",{},{velocity,passDepth},{velocity,passDepth});
-        auto e=[command renderCommandEncoderWithDescriptor:p];
+        auto e=renderEncoder(p,"object-motion");
         e.label=@"Visible rigid and deforming object motion";
         inventory.render("object-motion",p);
         [e setViewport:MTLViewport{jitterX,jitterY,double(width),double(height),0,1}];
@@ -122,7 +122,7 @@ void encodeMotion(PostGraph::Step step,PostGraph::Velocity velocityMode) {
             fo2scene::Matrix previous;
         };
         static_assert(sizeof(MotionInstance)==272);
-        InstanceBatch<MotionInstance> batch;
+        InstanceBatch<MotionInstance> batch(caps.limits);
         auto geometry=[](const MotionDraw& draw) -> InstanceGeometry {
             return {uintptr_t((__bridge void*)draw.vb.buffer),uintptr_t((__bridge void*)draw.ib.buffer),
                     draw.vb.offset,draw.ib.offset,draw.count,draw.strip,0};

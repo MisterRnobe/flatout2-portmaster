@@ -68,8 +68,8 @@ struct Window {
             if (!enabled() && inventory()) { *this={}; return; }
             std::fprintf(stderr,
                 "[FO2 COVERAGE] frames=%u avg(draws,tris,cpu_ms) native=%.1f,%.0f,%.3f "
-                "d3d9=%.1f,%.0f,%.3f native_pct=%.1f,%.1f,%.1f "
-                "d3d9_draws driver=%.1f no_depth=%.1f blend=%.1f alpha_test=%.1f opaque=%.1f terrain(draws,tris)=%.1f,%.0f renderer(draws,tris)=%.1f,%.0f d3d9_total=%llu\n",
+                "fallback=%.1f,%.0f,%.3f native_pct=%.1f,%.1f,%.1f "
+                "fallback_draws driver=%.1f no_depth=%.1f blend=%.1f alpha_test=%.1f opaque=%.1f terrain(draws,tris)=%.1f,%.0f renderer(draws,tris)=%.1f,%.0f fallback_total=%llu\n",
                 frames, native.draws/f, native.triangles/f, native.ns/f/1e6,
                 legacy.draws/f, legacy.triangles/f, legacy.ns/f/1e6,
                 share(native.draws,native.draws+legacy.draws),

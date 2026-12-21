@@ -98,7 +98,7 @@ static void publishMovingIndex() {
 }
 int fo2_aux_begin(uint32_t world,uint32_t camera,uint32_t output,uint32_t parameter,
                   uint32_t partition,const void** data,uint32_t* count) {
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
     auto& a=auxiliaryView;
     auto& v=visibility;
     if (!SceneQueues::nativeRace() || !fo2RaceSceneVisible()) return 0;
@@ -214,11 +214,11 @@ int fo2_native_projectors(uint32_t camera,uint32_t queues) {
 }
 }
 
-#if defined(__APPLE__) && defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(FO2_PACKED_ASSETS) && defined(NFS_R36S)
 static void submitBillboards(fo2guest::PrimaryQueueAudit::TreeInput&,uint32_t);
 #endif
 extern "C" int fo2_tree_pass(uint32_t queues,uint32_t slot,uint32_t material) {
-#if defined(__APPLE__) && defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(FO2_PACKED_ASSETS) && defined(NFS_R36S)
     auto& primary=trackAudit.primary;
     if (!primary.owned || !nodeMirror.counted || !queues || queues!=nodeMirror.queues ||
         slot<13 || slot>16) return 0;
@@ -251,7 +251,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         std::unordered_map<uint32_t,uint8_t> owners;
         bool shadowPrepared=false;
         fo2scene::Streams streams;
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
         fo2scene::ModelBindings models{fo2content::assets()};
         fo2scene::ModelBindings::Counts packed;
 #endif
@@ -310,7 +310,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
         const char* reason="context";
         bool culled=false;
         ~Visit() {
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
             if (owned && !sceneSubmitted)
                 fo2guest::reportGroupFailure(view,va,slot,material,
                     failure ? "packed" : va==0x557140 ? "driver" : va==0x557320 ? "two-pass" : "mesh",
@@ -355,17 +355,18 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                         c.attempted-c.queued-c.projectionFailed-c.meshFailed-c.packetFailed);
             }
             c.attempted=c.queued=c.projectionFailed=c.meshFailed=c.packetFailed=0;
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
             if (preview && *preview && c.number==60 && c.queues) {
                 std::fprintf(stderr,"[FO2 SCENE] candidates=%u vertices=%zu triangles=%zu\n",
                     c.candidates,c.geometry.positions.size(),c.geometry.meshIds.size());
                 if (!c.geometry.indices.empty()) {
-                    fo2PreviewScene(c.geometry,preview);
+                    if (!fo2render::previewScene(c.geometry,preview))
+                        std::fprintf(stderr,"[FO2 SCENE] preview unavailable\n");
                 }
                 c.geometry={};
             }
 #endif
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
             if (c.number%120==0) {
                 c.models.prune();
                 if (std::getenv("FO2_CONTENT_TRACE") && (c.packed.pairs || c.packed.indicesOnly))
@@ -419,18 +420,18 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 audit->paused=fo2PauseMenuOpen();
             }
             if (fo2scene::live() && c.queues) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
                 c.track.prepare(read,context,&fo2content::assets(),fo2content::verify());
 #else
                 c.track.prepare(read,context);
 #endif
                 c.lighting.ground=c.track.ground;
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
                 trackAudit.primary.owned=SceneQueues::nativeRace() &&
                     !fo2scene::unavailable.load() && fo2scene::directBodies() && fo2guest::nativeTrees() && c.track.owner;
 #endif
             }
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
         } else if (va==0x00557140u) {
             visit.slot=17; visit.material=material;
             static const bool drivers=[] {
@@ -452,7 +453,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             if (!packetProjection(packet.projection) ||
                 !fo2guest::Track::validProjection(packet.projection)) return;
             visit.reason="driver";
-#if defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
             uint32_t blend=0;
             if (material && material<=UINT32_MAX-147 && read(material+20,&blend,4) && blend==2) {
                 static thread_local fo2scene::Frame faded;
@@ -534,7 +535,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                     submitOffcamera(read,&trackAudit.primary.records,&visibility.tree.visible);
             }
             c.slot=c.queues && q==c.queues ? (depth ? g_eax : arg(two ? 4 : 8)) : 20;
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
             if (c.slot<20 && trackAudit.primary.owned && nodeMirror.counted && nodeMirror.queues==q &&
                 fo2scene::live() && !fo2scene::unavailable.load())
                 sceneSubmitted=sorter.submit(va,c.slot,trackAudit.primary,
@@ -578,7 +579,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 ++c.rejected;
                 return;
             }
-#if defined(FO2_METAL) && defined(NFS_R36S)
+#if defined(NFS_R36S)
             if (!twoPass) sceneGroupProgram=fo2guest::groupProgram(read,c.slot,material);
             const bool snapshot=preview && *preview && c.number==59;
             bool direct=fo2scene::live() && !fo2scene::unavailable.load();
@@ -593,7 +594,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 if (twoPass && (material>UINT32_MAX-0x6b || !memory->writable(material+0x14,8) ||
                                 !memory->writable(material+0x68,4))) return;
                 visit.reason="renderer";
-#if defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
                 if (submitNativeGroup(groupFrame,c.queues,twoPass,startedGroup,group.world,visit.failure)) {
                     sceneSubmitted=true;
                     return;
@@ -655,7 +656,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                                     fo2guest::baseColor(read,material),fo2guest::baseColor(read,material+4),
                                     fo2guest::baseColor(read,material+8),fo2guest::baseColor(read,material+12));
                         }
-#if defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
                         if ((c.slot==1 || c.slot==2 || c.slot==5 || c.slot==7 || c.slot==8) &&
                             (group.world || (c.queues<=UINT32_MAX-0x14f && memory->writable(c.queues+0x14c,4))))
                             sceneSubmitted=submitNativeGroup(c.frame,c.queues,false,startedGroup,group.world,visit.failure);
@@ -788,7 +789,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                             if (owner!=c.owners.end()) item.vehicle=owner->second;
                         }
                     }
-#ifdef __APPLE__
+#ifdef FO2_PACKED_ASSETS
                     const auto packed=c.models.bind(packet,fo2content::verify());
 #endif
                     const auto unlitDraws=packet.material.unlit ? packet.items.size() : 0;
@@ -798,7 +799,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                         std::fprintf(stderr,"[FO2 SCENE] unlit_draws=%zu\n",unlitDraws);
                     if (sceneSubmitted) {
                         ++c.queued;
-#ifdef __APPLE__
+#ifdef FO2_PACKED_ASSETS
                         c.packed.add(packed);
 #endif
                     }

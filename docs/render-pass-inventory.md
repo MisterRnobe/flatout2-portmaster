@@ -602,7 +602,7 @@ were made.
 
 ## Stage 17.12 — deferred geometry preparation
 
-[GeometryWindow](../runtime/compat/geometry_window.h) scans a single
+[GeometryWindow](../runtime/render/geometry_window.h) scans a single
 acquire snapshot of the published FIFO. It stops at 32 entries, a
 different command context, a ray-mode change or any command other than
 a mesh submission. In particular, object groups can contain uploads and

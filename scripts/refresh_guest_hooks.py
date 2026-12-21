@@ -694,7 +694,7 @@ FRAME_PRESENT = """    PUSH32(esp, edi); /* 0x005A617A: push edi */
 
 
 # Only these device calls are scene markers. The same slots occur on
-# unrelated game objects. Restore flags only if the original call ran.
+# unrelated game objects. Match the complete instruction sequences.
 FRAME_BEGIN = """    ecx = MEM32(eax); /* 0x005AAC29: mov ecx, dword ptr [eax] */
     PUSH32(esp, eax); /* 0x005AAC2B: push eax */
     RECOMP_ICALL(MEM32(ecx + 0xA4)); /* 0x005AAC2C: call dword ptr [ecx + 0xa4] */
@@ -720,12 +720,33 @@ def direct_adapter(source: str) -> str:
     return source
 
 
-def direct_frame(source: str) -> str:
-    boundary = """    if ((ecx = FO2_SCENE_BOUNDARY(eax)) != 0) {
-        eax = 0;
-    } else {"""
+# BeginScene and EndScene have no pass or device work. Keep the saved
+# registers and success status. Begin overwrites ECX before the next call,
+# End returns immediately (ECX is volatile). Never rewrite a slot by number.
+BEGIN_SAVES = """    PUSH32(esp, esi); /* 0x005AAC25: push esi */
+    PUSH32(esp, edi); /* 0x005AAC26: push edi */
+    esi = ecx; /* 0x005AAC27: mov esi, ecx */
+"""
+
+
+def remove_scene_boundaries(source: str) -> str:
+    for pc, saves, call in (('005AAC20', BEGIN_SAVES, FRAME_BEGIN), ('005AACB7', '', FRAME_END)):
+        load = f'    eax = MEM32(0x8DA788); /* 0x{pc}: mov eax, dword ptr [0x8da788] */\n'
+        # Accept both a clean lift and the previous incremental hook.
+        fallback = '\n'.join('    ' + line for line in call.splitlines())
+        previous = ('    if ((ecx = FO2_SCENE_BOUNDARY(eax)) != 0) {\n'
+                    '        eax = 0;\n    } else {\n' + fallback + '\n    }')
+        result = saves + f'    eax = 0; /* Native scene marker {pc} */'
+        for form in (call, previous):
+            source = source.replace(load + saves + form, result)
+        if source.count(result) != 1 or load in source:
+            raise ValueError(f'Unexpected scene marker at {pc}')
+    return source
+
+
+# Recognize the old incremental lift without requiring a fresh disassembly.
+def _legacy_frame(source: str) -> str:
     for original, prefix in (
-        (FRAME_BEGIN, boundary), (FRAME_END, boundary),
         (FRAME_CLEAR, """    if ((edx = FO2_CLEAR_FRAME(ecx, eax, MEM32(esp + 4), MEM32(esp + 8))) != 0) {
         PUSH32(esp, esi);
         esi = MEM32(esp + 8);
@@ -747,6 +768,67 @@ def direct_frame(source: str) -> str:
     return source
 
 
+CLEAR_LOAD = '    ecx = MEM32(0x8DA788); /* 0x005A57E9: mov ecx, dword ptr [0x8da788] */\n'
+CLEAR_RESTORE = """
+    RECOMP_FLAGS_IN();
+    esi = POP32_VAL(esp); /* 0x005A580A: pop esi */"""
+PRESENT_LOAD = '    eax = MEM32(0x8DA788); /* 0x005A6170: mov eax, dword ptr [0x8da788] */\n'
+PRESENT_SAVES = """    PUSH32(esp, ebx); /* 0x005A6175: push ebx */
+    PUSH32(esp, esi); /* 0x005A6176: push esi */
+    PUSH32(esp, edi); /* 0x005A6177: push edi */
+    _flag_a = (uint32_t)(0); _flag_b = (uint32_t)(0);
+    edi = 0; /* 0x005A6178: xor edi, edi */
+    _cf = 0;
+    _flag_k = FK_TEST;
+"""
+PRESENT_PROBE = """
+    RECOMP_FLAGS_IN();
+    esi = eax; /* 0x005A6186: mov esi, eax */
+    /* cmp esi, edi */ /* 0x005A6188: cmp esi, edi */
+    _flag_a = (uint32_t)(esi); _flag_b = (uint32_t)(edi);
+    _cf = (uint32_t)CMP_B(_flag_a, _flag_b);
+    _flag_k = FK_CMP;
+    if (CMP_GE(_flag_a, _flag_b)) goto L_005A61B1; /* 0x005A618A: jge 0x5a61b1 */
+
+L_005A618C:
+    eax = MEM32(0x8DA788); /* 0x005A618C: mov eax, dword ptr [0x8da788] */
+    edx = MEM32(eax); /* 0x005A6191: mov edx, dword ptr [eax] */
+    PUSH32(esp, eax); /* 0x005A6193: push eax */
+    RECOMP_ICALL(MEM32(edx + 0xC)); /* 0x005A6194: call dword ptr [edx + 0xc] */
+    RECOMP_FLAGS_IN();
+    /* cmp eax, 0x88760869u */ /* 0x005A6197: cmp eax, 0x88760869 */
+    _flag_a = (uint32_t)(eax); _flag_b = (uint32_t)(0x88760869u);
+    _cf = (uint32_t)CMP_B(_flag_a, _flag_b);
+    _flag_k = FK_CMP;
+    if (CMP_NE(_flag_a, _flag_b)) goto L_005A61A7; /* 0x005A619C: jne 0x5a61a7 */"""
+
+
+def direct_frame(source: str) -> str:
+    # Clear's only saved register was restored immediately. Present may
+    # yield the machine, so publish registers and restore them before
+    # branching. EBX carries the game receiver into recovery.
+    clear = """    fo2_frame_clear(eax, MEM32(esp + 4), MEM32(esp + 8));
+    eax = 0;"""
+    present = PRESENT_SAVES + """    ebx = ecx;
+    {
+        RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT();
+        const Fo2FrameResult frame = fo2_frame_present();
+        RECOMP_REGS_IN(); RECOMP_FLAGS_IN();
+        esi = frame == FO2_FRAME_QUEUED ? 0 : UINT32_MAX;
+        if (frame == FO2_FRAME_QUEUED) goto L_005A61B1;
+        if (frame != FO2_FRAME_RESET) goto L_005A61A7;
+    }"""
+    for before, call, after, replacement in (
+        (CLEAR_LOAD, FRAME_CLEAR, CLEAR_RESTORE, clear),
+        (PRESENT_LOAD + PRESENT_SAVES, FRAME_PRESENT, PRESENT_PROBE, present),
+    ):
+        for form in (call, _legacy_frame(call)):
+            source = source.replace(before + form + after, replacement)
+        if source.count(replacement) != 1 or before in source:
+            raise ValueError(f'Unexpected frame sequence: {before.splitlines()[0]}')
+    return source
+
+
 # Decode only method operands. Ordinary memory loads, including reads of
 # resources and unrelated tables, retain the original MEM32 semantics.
 METHOD_OPERAND = re.compile(
@@ -755,6 +837,22 @@ METHOD_OPERAND = re.compile(
 STATE_OPERAND = re.compile(
     r'(FO2_STATE_(?:ARGS|STACK)\()MEM32\((\w+) \+ (0x[0-9A-F]+)\), (\d+),')
 SLOT = re.compile(r'FO2_SLOT\((\w+),(0x[0-9A-F]+|0)\)')
+
+
+def presentation_reset(source):
+    original = """    eax = MEM32(0x8DA788); /* 0x005A6222: mov eax, dword ptr [0x8da788] */
+    ecx = MEM32(eax); /* 0x005A6227: mov ecx, dword ptr [eax] */
+    PUSH32(esp, 0x008DA410u); /* 0x005A6229: push 0x8da410 */
+    PUSH32(esp, eax); /* 0x005A622E: push eax */
+    RECOMP_ICALL(FO2_SLOT(ecx,0x40)); /* 0x005A622F: call dword ptr [ecx + 0x40] */
+"""
+    native = """    eax = fo2_frame_reset(0x008DA410u) ? 0 : 0x88760869u; /* reset 005A622F */
+"""
+    if source.count(native) == 1 and '0x005A622F:' not in source:
+        return source
+    if source.count(original) != 1 or source.count('0x005A622F:') != 1 or native in source:
+        raise ValueError('Unexpected presentation reset at 005A622F')
+    return source.replace(original, native)
 
 
 def descriptor_calls(source):
@@ -820,6 +918,9 @@ def remove_legacy_effect_hooks(source):
 
 
 def direct_material_registers(source):
+    from state_calls import cached_reference
+    if cached_reference(source, 'material'):
+        return source
     start = 'L_005B11AA:\n'
     end = '    MEM32(0x8E5DFC) = edi; /* 0x005B13C0: mov dword ptr [0x8e5dfc], edi */\n'
     before = """#if defined(FO2_STATE_HOOKS) && !defined(FO2_GRAPHICS_SITES)
@@ -859,6 +960,9 @@ def direct_material_registers(source):
 
 
 def direct_stunt_registers(source):
+    from state_calls import cached_reference
+    if cached_reference(source, 'Stunt'):
+        return source
     start = '    eax = MEM32(0x8DA788); /* 0x004CDA51: mov eax, dword ptr [0x8da788] */\n'
     end = '    eax = MEM32(esp + 0xC); /* 0x004CDA68: mov eax, dword ptr [esp + 0xc] */\n'
     before = """#ifndef FO2_GRAPHICS_SITES
@@ -888,6 +992,9 @@ def direct_stunt_registers(source):
 
 
 def direct_game_registers(source, transforms):
+    from state_calls import cached_reference
+    if cached_reference(source, 'transform' if transforms else 'vector'):
+        return source
     if transforms:
         start = 'L_005A6D33:\n'
         end = 'L_005A6EDB:\n'
@@ -1201,6 +1308,12 @@ WRITER_SITES = (
 )
 
 
+def label_statement(hook):
+    # C17 requires a statement between a lifted label and an extern declaration.
+    return hook.replace('#ifdef FO2_RT_SCENE_OBSERVER\n',
+                        '#ifdef FO2_RT_SCENE_OBSERVER\n    ; /* lifted label */\n', 1)
+
+
 def camera_entry(source):
     source = source.replace('fo2_mirror_nodes && fo2_camera_prepare(', 'fo2_camera_prepare(')
     # All lifted copies of 004C9B80 share the same primary-view tail.
@@ -1231,11 +1344,12 @@ def camera_entry(source):
 """
     previous = hook.replace('        fo2_camera_fixed();', sectors + '        fo2_camera_fixed();')
     older = previous.replace('        fo2_camera_moving();', refit + '        fo2_camera_moving();')
-    source = source.replace(older + anchor, anchor)
-    source = source.replace(previous + anchor, anchor).replace(hook + anchor, anchor)
+    for variant in (older, previous, hook):
+        source = source.replace(label_statement(variant) + anchor, anchor)
+        source = source.replace(variant + anchor, anchor)
     if not source.count(anchor) or source.count(anchor) != source.count('L_004C9DB4:'):
         raise ValueError('Unexpected primary camera tail')
-    return source.replace(anchor, hook + anchor)
+    return source.replace(anchor, label_statement(hook) + anchor)
 
 
 # The partition reader formerly copied two arrays to its stack and sorted
@@ -1355,7 +1469,8 @@ def primary_writers(source):
         call = f'    RECOMP_ICALL_LW(0, FO2_SLOT(eax,{offset})); /* 0x{pc}: call dword ptr [{operand}] */'
         if source.count(call) != 1:
             raise ValueError(f'Unexpected primary writer dispatch at {pc}')
-    return source.replace(hook + entry, entry).replace(entry, hook + entry)
+    source = source.replace(label_statement(hook), hook)
+    return source.replace(hook + entry, entry).replace(entry, label_statement(hook) + entry)
 
 
 def primary_dispatch(source):
@@ -1675,9 +1790,64 @@ def effect_passes(source, sites):
     return source
 
 
+def retire_factory(source, unit):
+    """The game lift no longer calls the SDK factory. Keep DLL tables separate."""
+    marker = '/* Native session replaces factory 005FFA80. */'
+    if unit == 'recomp_0031.c':
+        if marker in source and 'sub_005FFA80' not in source:
+            return source
+        start = source.index('void sub_005FFA80(void) {')
+        end = source.index('void sub_005FFA86(void) {', start)
+        if hashlib.sha256(source[start:end].encode()).hexdigest() != 'abe09f3653bdde9463d8014e99c439fce3e3dd7066ac755f2fded793ec9e7553':
+            raise ValueError('Changed factory thunk at 005FFA80')
+        return source[:start] + marker + '\n\n' + source[end:]
+    if unit not in ('recomp_dispatch.c', 'recomp_imports.c'):
+        return source
+    dispatch = unit == 'recomp_dispatch.c'
+    entry = ('    { 0x005FFA80u, sub_005FFA80 },' if dispatch else
+             '    { 0x006523BCu, "d3d9.dll!Direct3DCreate9" },')
+    if source.count(marker) + source.count(entry) != 1:
+        raise ValueError(f'Changed graphics factory entry in {unit}')
+    source = source.replace(entry, marker)
+    if dispatch:
+        # Count actual entries even when the lift gains unrelated functions.
+        count = 'const uint32_t recomp_dispatch_count = '
+        source, n = re.subn(r'^const uint32_t recomp_dispatch_count = .*?;$',
+                            count + 'sizeof(recomp_dispatch_table) / sizeof(recomp_dispatch_table[0]);',
+                            source, flags=re.M)
+        if n != 1:
+            raise ValueError('Missing game dispatch count')
+    return source
+
+
+def retire_graphics_imports(source, unit):
+    source = retire_factory(source, unit)
+    marker = '/* Native surface and material calls replace 005FFA86..005FFA92. */'
+    if unit == 'recomp_0031.c':
+        if marker not in source:
+            start = source.index('void sub_005FFA86(void) {')
+            end = source.index('void sub_005FFA98(void) {', start)
+            if hashlib.sha256(source[start:end].encode()).hexdigest() != '8cfcf5d84f3d40ad14122835678cbeca41563285f63862563dde404f5798ba50':
+                raise ValueError('Changed game surface or material thunks')
+            source = source[:start] + marker + '\n\n' + source[end:]
+    elif unit in ('recomp_dispatch.c', 'recomp_imports.c'):
+        entries = ('    { 0x005FFA86u, sub_005FFA86 },\n'
+                   '    { 0x005FFA8Cu, sub_005FFA8C },\n'
+                   '    { 0x005FFA92u, sub_005FFA92 },' if unit == 'recomp_dispatch.c' else
+                   '    { 0x006523C4u, "d3dx9_30.dll!D3DXLoadSurfaceFromMemory" },\n'
+                   '    { 0x006523C8u, "d3dx9_30.dll!D3DXSaveSurfaceToFileA" },\n'
+                   '    { 0x006523CCu, "d3dx9_30.dll!D3DXCreateEffect" },')
+        source = source.replace(entries, marker)
+    else:
+        return source
+    if source.count(marker) != 1 or re.search(r'sub_005FFA(86|8C|92)|d3dx9_30.dll!', source):
+        raise ValueError('Changed game graphics imports in ' + unit)
+    return source
+
+
 def refresh_unit(path: Path, descriptors=False) -> Path:
     source = path.read_text()
-    updated = original_slots(source) if descriptors else source
+    updated = retire_graphics_imports(original_slots(source), path.name) if descriptors else source
     sites = SHARED_HOOKS.get(path.name, {})
     for address, statement in sites.items():
         instruction = '    ' + statement
@@ -1704,9 +1874,13 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         tail = clean.partition(start + end)[2].partition('\n}')[0]
         if clean.count(start + end) != 1 or 'L_005AA71C:' not in tail:
             raise ValueError(f'Missing guest postprocess block in {path}')
-        updated = standalone_draws(direct_adapter(direct_frame(clean.replace(start + end, start + hook + end))))
+        if descriptors:
+            clean = direct_frame(remove_scene_boundaries(clean))
+        updated = standalone_draws(direct_adapter(clean.replace(start + end, start + hook + end)))
     if path.name == 'recomp_0024.c':
-        updated = standalone_draws(direct_resources(direct_ranges(updated, path)))
+        if 'fo2_create_geometry(' not in updated:
+            updated = direct_ranges(updated, path)
+        updated = standalone_draws(direct_resources(updated))
         if descriptors:
             updated = texture_paths(updated)
     if path.name in STATE_UNITS:
@@ -1730,6 +1904,19 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
     if descriptors:
         if path.name in STATE_UNITS:
             updated = discard_device_results(updated)
+        if path.name in ('recomp_0023.c', 'recomp_0024.c'):
+            from sampler_calls import sampler_calls
+            from texture_stage_calls import texture_stage_calls
+            from raster_calls import raster_calls
+            from engine_virtual_calls import engine_virtual_calls
+            updated = sampler_calls(updated, path.name)
+            updated = texture_stage_calls(updated, path.name)
+            updated = raster_calls(updated, path.name)
+            updated = engine_virtual_calls(updated, path.name)
+            if path.name == 'recomp_0023.c':
+                from view_material_calls import view_material_calls
+                from transform_calls import transform_calls
+                updated = transform_calls(view_material_calls(updated))
         updated = descriptor_calls(updated)
         if path.name == 'recomp_0010.c':
             updated = projector_queries(updated)
@@ -1737,16 +1924,46 @@ def refresh_unit(path: Path, descriptors=False) -> Path:
         if path.name == "d3dx_recomp_0020.c":
             updated = remove_legacy_effect_hooks(updated)
         if path.name in ('recomp_0023.c', 'recomp_0024.c'):
+            from constant_calls import constant_calls
+            updated = constant_calls(updated, path.name)
             updated = direct_game_registers(updated, path.name=='recomp_0023.c')
         if path.name=='recomp_0024.c':
             updated = direct_material_registers(updated)
         if path.name=='recomp_0017.c':
             check_matrix_helpers(updated)
     if path.name == "recomp_0023.c":
-        updated = auxiliary_views(direct_mip_target(direct_target_pair(updated)))
+        if 'fo2_save_attachments();' not in updated:
+            updated = direct_mip_target(direct_target_pair(updated))
+        updated = auxiliary_views(updated)
         updated = model_objects(model_materials(model_streams(model_surfaces(updated))))
     if descriptors and path.name in EFFECT_SITES:
         updated = effect_passes(updated, EFFECT_SITES[path.name])
+    if descriptors and path.name in ('recomp_0010.c', 'recomp_0023.c', 'recomp_0024.c'):
+        from state_calls import state_calls
+        updated = state_calls(updated, path.name)
+    if descriptors and path.name == 'recomp_0023.c':
+        updated = presentation_reset(updated)
+        from color_copy_calls import color_copies
+        updated = color_copies(updated)
+        from geometry_calls import geometry_unbind
+        updated = geometry_unbind(updated)
+    if descriptors and path.name in ('recomp_0023.c', 'recomp_0024.c'):
+        from texture_calls import texture_calls
+        updated = texture_calls(updated, path.name)
+        from readback_calls import readback_calls
+        updated = readback_calls(updated, path.name)
+        from declaration_calls import declaration_calls
+        updated = declaration_calls(updated, path.name)
+        if path.name == 'recomp_0024.c':
+            from geometry_calls import geometry_calls
+            updated = geometry_calls(updated)
+            from depth_calls import depth_calls
+            updated = depth_calls(updated)
+        from display_calls import display_calls
+        updated = display_calls(updated, path.name)
+        if path.name == 'recomp_0023.c':
+            from session_calls import session_calls
+            updated = session_calls(updated)
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as staged:
             staged.write(updated)

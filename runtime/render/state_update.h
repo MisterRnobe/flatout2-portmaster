@@ -1,0 +1,38 @@
+#pragma once
+#include "view.h"
+#include "state_fields.h"
+#include <array>
+#include <memory>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+
+struct BackendTexture;
+namespace fo2render {
+using MaterialTextures=std::array<std::shared_ptr<BackendTexture>,4>;
+struct TransformMatrix { float m[4][4]; };
+struct SurfaceMaterial {
+    struct Color { float r,g,b,a; };
+    Color diffuse,ambient,specular,emissive;
+    float power;
+};
+// Payloads in the frame arena may have byte alignment.
+template<class T> T readPayload(const void* bytes) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    T value;
+    std::memcpy(&value,bytes,sizeof value);
+    return value;
+}
+enum class BlockAction : uint16_t { Begin, Finish, Snapshot, Capture, Apply };
+enum class StateScope : uint32_t { All, Pixel, Vertex };
+struct StateRead {
+    StateField field;
+    uint32_t slot=0, key=0, count=1;
+};
+struct StateUpdate {
+    StateField field;
+    uint32_t slot=0, key=0, value=0;
+    void* resource=nullptr;
+    const void* data=nullptr;
+};
+}

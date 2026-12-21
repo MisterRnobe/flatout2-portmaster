@@ -1,11 +1,11 @@
-"""Summarize one FO2_D3D9_INVENTORY=1 run, including frames with zero calls."""
+"""Read native frame phases or legacy dispatch counts from a single run."""
 import argparse
 from collections import Counter
 from pathlib import Path
 import re
 
 SDK = Path(__file__).resolve().parents[1] / 'runtime/sdk/include/dxvk/native/directx/d3d9.h'
-# Indexed by Kind in d3d9_bridge.cpp. The SDK repeats inherited slots.
+# Indexed by Kind in resource_registry.inc. The SDK repeats inherited slots.
 KINDS = ('', '', 'Device', 'Texture', 'CubeTexture', 'Surface', 'VertexBuffer',
          'IndexBuffer', 'VertexShader', 'PixelShader', 'VertexDeclaration',
          'StateBlock', 'Query', 'SwapChain', 'VolumeTexture', 'Volume')
@@ -29,7 +29,7 @@ def summarize(lines):
     calls = Counter()
     active = Counter()
     for line in lines:
-        match = re.search(r'\[FO2 D3D9\] frame=(\d+) (race|frontend)(.*)', line)
+        match = re.search(r'\[FO2 (?:D3D9|FRAME)\] frame=(\d+) (race|frontend)(.*)', line)
         if not match:
             continue
         number, phase, data = match.groups()
@@ -47,9 +47,10 @@ def summarize(lines):
 
 def race_windows(text, *, audit=False):
     """Direct producer counters for complete 120-present windows wholly in a race."""
-    phases = re.findall(r'\[FO2 D3D9\] frame=\d+ (race|frontend)', text)
+    phases = re.findall(r'\[FO2 (?:D3D9|FRAME)\] frame=\d+ (race|frontend)', text)
     # Counters precede the frame marker. Discard an unfinished final Present.
-    text = text.rpartition('[FO2 D3D9] frame=')[0]
+    last = max(text.rfind('[FO2 D3D9] frame='), text.rfind('[FO2 FRAME] frame='))
+    text = text[:max(0, last)]
     complete = len(phases) // 120
     windows = [i for i in range(complete)
                if 'frontend' not in phases[i * 120:(i + 1) * 120]]
@@ -99,7 +100,7 @@ def main():
     with args.log.open(errors='replace') as source:
         frames, calls, active = summarize(source)
     if not frames:
-        parser.error('No FO2 D3D9 frames found')
+        parser.error('No frame markers found')
     methods = names()
     for phase, total in frames.items():
         print(f'{phase} ({total} frames)')

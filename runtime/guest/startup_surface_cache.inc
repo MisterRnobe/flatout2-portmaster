@@ -1,13 +1,13 @@
 // Cache native compressed blocks before the normal texture upload.
 constexpr unsigned startupSurfaceSlots = 5;
-using StartupDigest = std::array<unsigned char, CC_SHA256_DIGEST_LENGTH>;
+using StartupDigest = fo2content::Digest;
 
 bool startupSurfaceCacheEnabled() {
     const char* setting = std::getenv("FO2_STARTUP_SURFACE_CACHE");
     return !setting || std::strcmp(setting, "0") != 0;
 }
 
-std::filesystem::path startupSurfaceCacheDir() {
+fo2fs::path startupSurfaceCacheDir() {
     if (const char* path = std::getenv("FO2_STARTUP_SURFACE_CACHE_DIR"); path && *path)
         return path;
 #ifdef FO2_IOS
@@ -16,17 +16,15 @@ std::filesystem::path startupSurfaceCacheDir() {
     std::array<char, 4096> path{};
     if (confstr(_CS_DARWIN_USER_CACHE_DIR, path.data(), path.size()) > path.size() || !path[0])
         return {};
-    return std::filesystem::path(path.data()) / "FlatOut2Metal" / "startup-surfaces-v1";
+    return fo2fs::path(path.data()) / "FlatOut2Metal" / "startup-surfaces-v1";
 #endif
 }
 
 StartupDigest startupSurfaceDigest(const void* bytes, size_t count) {
-    StartupDigest digest{};
-    CC_SHA256(bytes, static_cast<CC_LONG>(count), digest.data());
-    return digest;
+    return fo2content::sha(bytes,count);
 }
 
-bool readStartupSurface(const std::filesystem::path& path, const StartupDigest& key,
+bool readStartupSurface(const fo2fs::path& path, const StartupDigest& key,
                         std::vector<uint8_t>& pixels) {
     std::ifstream file(path, std::ios::binary);
     StartupDigest storedKey{}, checksum{};
@@ -37,10 +35,10 @@ bool readStartupSurface(const std::filesystem::path& path, const StartupDigest& 
     return startupSurfaceDigest(pixels.data(), pixels.size()) == checksum;
 }
 
-bool writeStartupSurface(const std::filesystem::path& path, const StartupDigest& key,
+bool writeStartupSurface(const fo2fs::path& path, const StartupDigest& key,
                          const std::vector<uint8_t>& pixels) {
     std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
+    fo2fs::create_directories(path.parent_path(), error);
     if (error) return false;
     auto temporary = path.string() + ".XXXXXX";
     const int fd = mkstemp(temporary.data());
@@ -60,6 +58,7 @@ bool writeStartupSurface(const std::filesystem::path& path, const StartupDigest&
 }
 
 static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip mip) {
+#ifdef FO2_D3DX_LIFTED
     const auto reference = [&]{
         uint32_t va=0;
         const auto module=guestModuleHandle("d3dx9_30.dll");
@@ -67,6 +66,7 @@ static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip m
             throw GuestStop("Surface conversion requires D3DXLoadSurfaceFromMemory");
         return callGuest(va,args);
     };
+#endif
     const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
     const auto report=[&](const char* route) {
         const auto dst=guestSurfaceInfo(args[0],mip);
@@ -82,6 +82,7 @@ static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip m
         if (dst.width==read32(args[7]+8) && dst.height==read32(args[7]+12) &&
             span && span<=UINT32_MAX-args[3] && memory->readable(args[3],span) &&
             fo2guest::packedSurface(dst,args[4],static_cast<const uint8_t*>(ptr(args[3],span)),span,args[5],pixels)) {
+#ifdef FO2_D3DX_LIFTED
             if (std::getenv("FO2_VERIFY_PACKED_SURFACES")) {
                 const auto status=reference();
                 std::vector<uint8_t> actual(pixels.size());
@@ -96,6 +97,7 @@ static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip m
                 report(equal ? "matched" : "mismatch");
                 return status;
             }
+#endif
             if (transferPackedSurface(args[0],mip,dst,pixels,true)) {
                 if (trace) report("native");
                 return 0;
@@ -120,7 +122,7 @@ static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip m
     const size_t count=size_t(width)*width*(resize ? 1 : 4);
     if (count>UINT32_MAX-args[3] || !memory->readable(args[3],count)) return reject();
     const auto* data=static_cast<const uint8_t*>(ptr(args[3],count));
-    const auto dir=startupSurfaceCacheEnabled() ? startupSurfaceCacheDir() : std::filesystem::path{};
+    const auto dir=startupSurfaceCacheEnabled() ? startupSurfaceCacheDir() : fo2fs::path{};
     static unsigned resized=0,packed=0;
     const unsigned index=resize ? ++resized : startupSurfaceSlots+(++packed);
     const bool cache=!dir.empty() && (resize ? resized<=startupSurfaceSlots : packed<=3);
@@ -149,10 +151,4 @@ static uint32_t convertGameSurface(const std::vector<uint32_t>& args,UploadMip m
     if (!uploadStartupBlocks(args[0],mip,dst.format,pixels)) return reject();
     if (trace) report(hit ? "native-cache" : "native-blocks");
     return 0;
-}
-
-void loadGameSurface() {
-    std::vector<uint32_t> args(10);
-    for (unsigned i=0;i<args.size();++i) args[i]=arg(i);
-    ret(convertGameSurface(args,{}),10);
 }

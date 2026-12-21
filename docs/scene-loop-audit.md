@@ -331,7 +331,7 @@ bounds and lock ownership, maintains any existing readable guest mirror,
 tracks the revision and hands the bytes to the render FIFO. This avoids
 creating a guest mirror just to perform the write. Buffer handles and ring
 cursors are still shared with original code. Other producers still lock
-buffers. Run the production player with `--metal-check-memory` to exercise
+buffers. Run `fo2-diagnostics --metal-check-memory` to exercise
 out-of-bounds writes, discard, partial updates, source reuse and handle
 retirement with and without a mirror.
 

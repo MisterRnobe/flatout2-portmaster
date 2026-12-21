@@ -2,14 +2,10 @@
 // FlatOut2.exe links its own CRT statically; D3DX uses the system msvcrt, so these run natively.
 // All are cdecl: ret(value, 0) leaves the arguments to the caller. Results of double functions go on the
 // x87 stack (ST0), and the _CI* intrinsics take their operands from it, as on Windows.
-// Included by guest_runtime.cpp after win32_extra_imports.inc.
+// Included by guest_runtime.cpp after fo2_imports.inc.
 
 namespace fo2 {
 
-void logOnce(const char* what){
-    static std::set<std::string> seen;
-    if(seen.insert(what).second)NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2","FO2 msvcrt %s (from %08x)",what,g_cur_func);
-}
 double argDouble(uint32_t index){uint64_t bits=uint64_t(arg(index))|(uint64_t(arg(index+1))<<32);double v;std::memcpy(&v,&bits,8);return v;}
 // x87 stack as the lifted code left it in g_cpu (registers are flushed around every import call).
 double& st0(){return g_st_win[g_fp_sp];}
@@ -21,7 +17,6 @@ void x87Push(double v){
 void x87Pop(){++g_fp_sp;if(g_fp_sp>RECOMP_X87_SLOTS-9)fp_window_recentre();}
 void retDouble(double v){x87Push(v);ret(0,0);}
 void writeDouble(uint32_t va,double v){std::memcpy(ptr(va,8),&v,8);}
-uint32_t guestDup(const std::string& s){uint32_t p=allocate(uint32_t(s.size()+1));std::memcpy(ptr(p,s.size()+1),s.c_str(),s.size()+1);return p;}
 
 // --- startup, exit --------------------------------------------------------------------------------------
 void onexit(){ret(arg(0),0);}         // the DLL is never unloaded: its atexit list never runs

@@ -20,8 +20,7 @@ struct Body {
         auto s=std::make_shared<Shader>();
         s->vertex=vertex;
         s->entry=vertex?"bodyVertex":"bodyFragment";
-        s->source=std::string(vehicleFinishMSL)+vehicleParametersMSL+common+code;
-        s->hash=shaderHash(s->source.data(),s->source.size());
+        setMetalSource(*s, std::string(vehicleFinishMSL)+vehicleParametersMSL+common+code);
         return s;
     };
     bodyVS=make(true,R"(

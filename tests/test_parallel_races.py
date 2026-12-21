@@ -69,6 +69,23 @@ class ParallelRacesTest(unittest.TestCase):
             self.assertEqual({str(p.relative_to(root)) for p in Path(root).glob('*/*')},
                              {'standard/rocket', 'standard/stunt', 'ssr/stunt', 'taa/derby'})
 
+    def test_pass_profile_options(self):
+        for args in (['--profile-aa', 'taa'], ['--profile', '--profile-aa', 'metalfx', '--pass-inventory', 'taa'],
+                     ['--profile-passes'], ['--profile-ssr'], ['--profile-capture'],
+                     ['--profile', '--capture-layers', '--pass-inventory', 'ssr'],
+                     ['--profile', '--profile-ssr', '--pass-inventory', 'taa']):
+            with self.subTest(args=args), patch.object(sys, 'argv', ['check', *args]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                races.main()
+            self.assertEqual(error.exception.code, 2)
+
+    def test_profile_aa_counts_only_complete_race_windows(self):
+        log = '''[FO2 NATIVE] frame=240 draws=4 smaa=120 taa=0 metalfx=0
+[FO2 NATIVE] frame=360 draws=5 smaa=0 taa=120 metalfx=0
+[FO2 NATIVE] frame=480 draws=6 smaa=0 taa=119 metalfx=1'''
+        self.assertEqual(races.profile_aa_counts(log, 240), dict(smaa=0, taa=239, metalfx=1))
+        self.assertEqual(sum(races.profile_aa_counts(log, 480).values()), 0)
+
     def test_parallel_profiling_is_rejected(self):
         with patch.object(sys, 'argv', ['check', '--jobs', '2', '--profile']), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:

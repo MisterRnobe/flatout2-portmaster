@@ -15,7 +15,7 @@ inline void copyUploadRows(void *destination, uint64_t destinationBytes,
   if (!rows || !rowBytes)
     return;
   auto invalid = [&] {
-    return std::runtime_error("D3D9 upload layout mismatch: rows=" +
+    return std::runtime_error("Graphics upload layout mismatch: rows=" +
         std::to_string(rows) + " rowBytes=" + std::to_string(rowBytes) +
         " src=" + std::to_string(sourcePitch) + "/" +
         std::to_string(sourceBytes) + " dst=" +

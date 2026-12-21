@@ -1,14 +1,17 @@
 #pragma once
-// A render command carries the producer's provenance explicitly. The render
-// thread must never consult the game thread's future world/camera state.
-extern "C" int fo2MetalSetRayOnly(int);
 namespace fo2render {
+// The worker consumes the ray tag stored in each command. Nested commands
+// restore their caller's tag, even on failure. No game-thread state is read.
 class RayOnlyScope {
-  int previous;
+    inline static thread_local int current = 0;
+    int previous;
 public:
-  explicit RayOnlyScope(int kind):previous(fo2MetalSetRayOnly(kind)){}
-  ~RayOnlyScope(){fo2MetalSetRayOnly(previous);}
-  RayOnlyScope(const RayOnlyScope&)=delete;
-  RayOnlyScope& operator=(const RayOnlyScope&)=delete;
+    explicit RayOnlyScope(int kind) noexcept : previous(current) {
+        current = kind >= 0 && kind <= 2 ? kind : 0;
+    }
+    ~RayOnlyScope() { current = previous; }
+    static int active() noexcept { return current; }
+    RayOnlyScope(const RayOnlyScope&) = delete;
+    RayOnlyScope& operator=(const RayOnlyScope&) = delete;
 };
 }

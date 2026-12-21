@@ -82,6 +82,14 @@ def check_submissions(text):
     }
 
 
+def check_native_materials(text):
+    # Only older players and the compiler log a guest DLL handle.
+    modules = re.findall(r'host imports, module=([0-9a-fA-F]+)', text)
+    rows = re.findall(r'\[FO2 FX\] source=\d+ program=\d+ object=([0-9a-fA-F]+) prepared=(\d+)', text)
+    return (bool(rows) and all(int(handle, 16) == 0 for handle in modules)
+            and all(int(obj, 16) != 0 and ready == '1' for obj, ready in rows))
+
+
 def check_dispatches(frames, calls):
     return all(frames.get(phase, 0) > 0 for phase in ('frontend', 'race')) and not any(calls.values())
 
@@ -141,10 +149,8 @@ def check_mip_targets(totals):
     return binds > 0 and totals.get('levels') == 0 and 0 <= totals.get('cubeTargets', -1) <= binds
 
 
-def check_group_fifo(totals, fifo_baseline, audit_graphics):
-    # group_submission.inc requires effectEvalMode()==1. Register verification
-    # runs the lifted writers (mode 2), with material compaction still enabled.
-    if fifo_baseline or audit_graphics == 'registers':
+def check_group_fifo(totals, fifo_baseline):
+    if fifo_baseline:
         return (totals.get('singles', 0) > 0 and totals.get('inheritedGeometry') == 0 and
                 not any(totals[k] for k in ('groups', 'groupPackets', 'groupSteps', 'groupDraws',
                                              'groupUploads', 'groupMaterials', 'objects')))
@@ -155,13 +161,26 @@ def check_group_fifo(totals, fifo_baseline, audit_graphics):
 
 def check_registers(text, stunt, verify):
     rows = re.findall(r'\[FO2 REGISTERS\] transforms=(\d+) vector=(\d+) rejected=(\d+) '
-                      r'verified=(\d+) mismatch=(\d+) stunt=(\d+)', text)
+                      r'verified=(\d+) mismatch=(\d+) stunt=(\d+)(?: groupChecked=(\d+))?', text)
     total = 0
-    for transforms, vector, rejected, verified, mismatch, count in (map(int, row) for row in rows):
-        if rejected or mismatch or verified != (transforms + vector + count if verify else 0):
+    for row in rows:
+        transforms, vector, rejected, verified, mismatch, count, group = (int(v or 0) for v in row)
+        # Only the lifted path can verify Stunt.
+        if rejected or mismatch or group > transforms + vector or \
+                verified + group != (transforms + vector + count if verify else 0):
             return False
         total += count
-    return bool(rows) and (not stunt or total > 0)
+    return bool(rows) and len(rows) == text.count('[FO2 REGISTERS]') and (not stunt or total > 0)
+
+
+def check_material_registers(text, verify):
+    rows = re.findall(r'\[FO2 MATERIAL REGISTERS\] vs=(\d+) ps=(\d+) light=\d+ tint=\d+ '
+                      r'declined=(\d+) verified=(\d+) mismatch=(\d+) groupChecked=(\d+)', text)
+    for row in rows:
+        vs, ps, declined, verified, mismatch, group = map(int, row)
+        if declined or mismatch or ps > vs or verified + group != (vs if verify else 0):
+            return False
+    return bool(rows) and len(rows) == text.count('[FO2 REGISTERS]') == text.count('[FO2 MATERIAL REGISTERS]')
 
 
 def check_track_geometry(text):
@@ -334,12 +353,23 @@ def rocket_reset_checks(text):
     return dict(reset=bool(accepted), fade=fade)
 
 
+def profile_aa_counts(text, ready):
+    counts = dict(smaa=0, taa=0, metalfx=0)
+    pattern = r'\[FO2 NATIVE\] frame=(\d+) .*? smaa=(\d+) taa=(\d+) metalfx=(\d+)'
+    for frame, *values in re.findall(pattern, text):
+        if int(frame) >= ready + 120:
+            for name, value in zip(counts, values):
+                counts[name] += int(value)
+    return counts
+
+
 def run_case(name, player, output, verify_content=False, *, audit_graphics=None, audit_loops=False, audit_rt=False, buffers=None,
              pass_inventory=None, post_heap_baseline=False, frame_heap_baseline=False, profile=False, profile_cap=60, profile_size="960x540", trace_content=False, cold_surfaces=False,
              batch_baseline=False, sort_opaque=False, cull_baseline=False, static_baseline=False,
              index_baseline=False, stream_baseline=False, quad_baseline=False,
              gather_baseline=False, material_baseline=False, fifo_baseline=False, small_fifo=False, sync_surface_locks=False,
-             texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False, recovery=False, capture_layers=False, transition=None):
+             texture_memory=None, intro=False, disable_bc=False, pause=False, stunt_drive=False, content_pack=None, require_astc=False, recovery=False, capture_layers=False, transition=None, guest_post=False,
+             profile_passes=False, profile_ssr=False, profile_capture=False, profile_aa=None):
     from scene_loop_audit import PROJECTOR_CASES
     level, settings = ('', {}) if name == 'garage' else CASES[name]
     session = output / name
@@ -361,6 +391,8 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                    FO2_SKIP_LOGO='1', FO2_SKIP_INTRO='1', FO2_SCREENSHOT_DIR=str(session),
                    FO2_SCENE_STATS='1', FO2_SCENE_INVENTORY='1', FO2_VERIFY_MATERIALS='1',
                    FO2_D3DX_TRACE='1', FO2_RENDER='960x540', NFSU2_SCREEN='960x540')
+        if guest_post:
+            env['FO2_SCENE_DIRECT_POST'] = '0'
         if transition:
             env['FO2_TEST_TRANSITION'] = transition
         if recovery:
@@ -386,6 +418,19 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                 env.update(FO2_SCENE_SMAA='0', FO2_SCENE_AUTO_EXPOSURE='0', FO2_SCENE_BLOOM='0')
         if profile:
             env.update(FO2_FRAME_PROFILE='1', FO2_FRAME_LOG='1', FO2_RENDER=profile_size)
+            if profile_capture:
+                env['FO2_PROFILE_CAPTURE'] = '1'
+            else:
+                env.update(FO2_RT_GEOMETRY_CAPTURE='0', FO2_RT_WATER_CAPTURE='0')
+            if profile_ssr:
+                env['FO2_REFLECTION_MODE'] = 'ssr'
+            if profile_aa:
+                env.update(FO2_SCENE_TAA='1' if profile_aa == 'taa' else '0',
+                           FO2_SCENE_METALFX='1' if profile_aa == 'metalfx' else '0')
+                if profile_ssr:
+                    env['FO2_SSR_MATERIALS'] = '1'
+            if profile_passes:
+                env['FO2_PASS_PROFILE'] = '1'
             if profile_cap > 60:
                 env['FO2_PROFILE_NO_VSYNC'] = '1'
             env.pop('FO2_VERIFY_MATERIALS', None)
@@ -440,6 +485,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if audit_loops and name in PROJECTOR_CASES:
             env['FO2_AUDIT_PROJECTORS'] = '1'
         if audit_graphics:
+            env['FO2_FRAME_PHASES'] = '1'
             env['FO2_D3D9_INVENTORY'] = '1'
             if audit_graphics == 'registers':
                 env['FO2_EFFECT_EVAL'] = 'verify'
@@ -509,12 +555,17 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         'silent audio': 'SDL audio driver: dummy' in text and 'SDL2 stereo float audio started:' in text,
         'scenario': completed and process.returncode == 0,
         **check_submissions(text),
-        'native materials': 'host imports, module=0' in text and 'prepared=1' in text,
+        'native materials': check_native_materials(text),
         'native post': '[FO2 POST] Native HDR did not start' not in text,
         'program comparison': not re.search(r'\[FO2 GROUPS\].*mismatches=[1-9]', text),
         'runtime': '[FO2 CRASH]' not in text and 'Guest integration boundary:' not in text
                    and '[FO2 MODEL ERROR]' not in text,
     }
+    if guest_post:
+        passes = re.findall(r'\[FO2 PROJECTED POST\] program=(\d+) stride=(\d+) samples=(\d+)', text)
+        checks['projected post'] = (len({p for p, _, _ in passes}) >= 7 and
+                                    {stride for _, stride, _ in passes} == {'24', '48'})
+        print(f'{name}: projected post programs={passes}', flush=True)
     if transition:
         steps = re.findall(r'\[FO2 TRANSITION\] step=(\d+) frame=(\d+) menu=(\d) race=(\d) visible=(\d)', text)
         checks['menu sequence'] = (len(steps) == 7 and steps[0][2:] == ('0', '1', '1')
@@ -530,7 +581,32 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         from frame_profile import summarize_frames
         report = summarize_frames(text, result['frame'], tuple(map(int, profile_size.split('x'))))
         report['cap'] = profile_cap
+        if profile_aa:
+            counts = profile_aa_counts(text, result['frame'])
+            report['aa'] = dict(requested=profile_aa, counts=counts)
+            checks['requested AA active'] = counts[profile_aa] == sum(counts.values()) > 0
+        report['capture']['requested'] = profile_capture
+        screenshots = len(list(session.glob('frame-*.ppm')))
+        report['capture']['screenshots'] = screenshots
+        if profile_capture:
+            checks['diagnostic captures'] = screenshots > 0 and report['capture']['total'] > 0
+        else:
+            checks['capture-free profile'] = not (screenshots or report['capture']['total'] or
+                                                  (session / 'ssr-inspect').exists())
+        presentation = report.get('presentation')
+        if presentation:
+            print(f"{name}: screenshots={screenshots} drawable attempts={presentation['attempts']} "
+                  f"missed={presentation['missed']} unknown={presentation['unknown']} waits>=25ms="
+                  f"{sum(e['wait_ms'] >= 25 for e in presentation['stalls'])} "
+                  f"max={presentation['longest']['wait_ms']:.3f} ms", flush=True)
         (session / 'profile.json').write_text(json.dumps(report, indent=2) + '\n')
+        if profile_passes:
+            passes = report.get('passes', {})
+            checks['pass timestamps'] = bool(passes) and '[FO2 PASS]' not in text
+            for label, stats in sorted(passes.items(), key=lambda item: -item[1]['fragment']['median']):
+                print(f"{name}: {label} frames={stats['frames']} median encoders={stats['encoders']['median']:g} "
+                      "median vertex/fragment ms "
+                      f"{stats['vertex']['median']:.3f}/{stats['fragment']['median']:.3f}")
         checks['complete timings'] = report['samples'] >= max(120, .99*report['eligible'])
         if report['samples']:
             fields = ' '.join(f"{key}={report[key]['median']:.2f}/{report[key]['p95']:.2f}"
@@ -791,7 +867,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         from d3d9_inventory import summarize
         frames, calls, _ = summarize(text.splitlines())
         checks['frontend inventory'] = frames['frontend'] > 0 and not any(calls.values())
-        print(f'{name}: frontend frames={frames["frontend"]} dispatches={sum(calls.values())}', flush=True)
+        print(f'{name}: frontend frames={frames["frontend"]} dispatches={sum(calls.values()) if "[FO2 D3D9] frame=" in text else "n/a"}', flush=True)
     elif audit_graphics:
         from d3d9_inventory import race_windows, summarize
         frames, calls, _ = summarize(text.splitlines())
@@ -806,7 +882,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
                                         totals.get('objects') == totals.get('groupDraws'))
             if 'groupPackets' in totals:
                 packets, steps = totals['groupPackets'], totals['groupSteps']
-                checks['group FIFO'] = check_group_fifo(totals, fifo_baseline, audit_graphics)
+                checks['group FIFO'] = check_group_fifo(totals, fifo_baseline)
                 print(f"{name}: group FIFO packets={packets} steps={steps} draws={totals['groupDraws']}", flush=True)
             elif audit_loops:
                 checks['group FIFO'] = False
@@ -822,7 +898,10 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if audit_graphics == 'player' and audit_loops:
             checks['direct texture targets'] = check_mip_targets(totals)
         if audit_graphics in ('player', 'verified'):
-            checks['no indirect graphics dispatches'] = check_dispatches(frames, calls)
+            if '[FO2 D3D9] frame=' in text:
+                checks['no indirect graphics dispatches'] = check_dispatches(frames, calls)
+            else:
+                checks['native frame phases'] = frames['frontend'] > 0 and frames['race'] > 0
             checks['no race state blocks'] = totals['blocks'] == totals['directBlocks'] == 0
             checks['native frame operations'] = not any(
                 totals[key] for key in ('legacy', 'oldPresent', 'oldClear', 'oldSurfaceRefs'))
@@ -833,10 +912,11 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         if audit_graphics == 'verified':
             checks['Box4 program'] = '[FO2 PROGRAMS] Box4 shader verified' in text
         if audit_graphics in ('player', 'registers'):
+            checks['material registers'] = check_material_registers(text, audit_graphics == 'registers')
             checks['vertex registers'] = check_registers(text, name == 'stunt', audit_graphics == 'registers')
         for phase, count in frames.items():
             total = sum(n for (section, *_), n in calls.items() if section == phase)
-            print(f'{name}: {phase} frames={count} dispatches={total}', flush=True)
+            print(f'{name}: {phase} frames={count} dispatches={total if "[FO2 D3D9] frame=" in text else "n/a"}', flush=True)
         if samples:
             rates = ' '.join(f'{key}={value/samples:.1f}' for key, value in totals.items()
                              if key not in ('compact', 'slots', 'standalone', 'materialBytes', 'fixedBytes'))
@@ -912,7 +992,7 @@ def run_case(name, player, output, verify_content=False, *, audit_graphics=None,
         checks.update(grid=completed and result.get('scene_layout_verified'),
                       throttle=check_throttle(text))
     elif name == 'stunt':
-        if stunt_drive:
+        if stunt_drive and (not profile or profile_capture):
             checks['stunt captures'] = len(list(session.glob('frame-*.ppm'))) >= 3
         rows = re.findall(r'\[FO2 SCENE\] attempted=(\d+) queued=(\d+) .*enqueue_fail=(\d+)', text)
         checks['scene queue'] = bool(rows) and all(a == q and failed == '0' for a, q, failed in rows)
@@ -1007,7 +1087,13 @@ def main():
     parser.add_argument('--jobs', type=int, default=1, help='Concurrent isolated correctness runs')
     parser.add_argument('--pass-inventory', choices=('standard', 'ssr', 'taa', 'fx', 'direct', 'cube', 'matrix'),
                         help='Record pass order, texture and buffer dependencies in passes.json')
-    parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after race warmup')
+    parser.add_argument('--profile', action='store_true', help='Save matched CPU/GPU timings after warmup, suppressing screenshots by default')
+    parser.add_argument('--profile-capture', action='store_true',
+                        help='Include screenshot readbacks in --profile for diagnostic comparisons only')
+    parser.add_argument('--profile-aa', choices=('smaa', 'taa', 'metalfx'),
+                        help='Select and verify the AA mode during profiling')
+    parser.add_argument('--profile-ssr', action='store_true', help='Profile SSR without collecting a full pass inventory')
+    parser.add_argument('--profile-passes', action='store_true', help='Sample Metal vertex and fragment timestamps every tenth frame with --profile')
     parser.add_argument('--profile-cap', type=int, choices=(60, 120, 240), default=60,
                         help='Caps above 60 also disable Metal display sync for profiling')
     parser.add_argument('--profile-size', default='960x540', choices=('640x360', '960x540', '1920x1080'))
@@ -1015,13 +1101,14 @@ def main():
     parser.add_argument('--audit-rt', action='store_true', help='Measure the separate RT water and car path in Derby or Impact')
     parser.add_argument('--audit-loops', action='store_true', help='Trace guest loop decisions and material ranges for race cameras')
     parser.add_argument('--audit-graphics', nargs='?', const='verified', choices=('verified', 'player', 'registers'),
-                        help='Record guest dispatches. Use player for normal draws or registers to compare original vertex writes.')
+                        help='Record frame phases and legacy dispatches when available. Use player for normal draws or registers to compare lifted writes and check native group rows.')
     parser.add_argument('--cold-surfaces', action='store_true', help='Use an empty startup surface cache per case')
     parser.add_argument('--trace-content', action='store_true', help='Log content reads without enabling reference comparisons')
     parser.add_argument('--verify-content', action='store_true', help='Require and compare FAC1 pixels and geometry')
     parser.add_argument('--buffers', choices=('baseline', 'pooled'), help='Measure geometry uploads per race frame')
     parser.add_argument('--texture-memory', choices=('eager', 'lazy'), help='Report CPU texture mip storage')
     parser.add_argument('--stunt-drive', action='store_true', help='Confirm the Stunt tutorial, accelerate and capture the turbines')
+    parser.add_argument('--guest-post', action='store_true', help='Exercise the original Derby post sequence on native materials')
     parser.add_argument('--transition', choices=('restart', 'exit'), help='Capture camera change and Derby pause-menu navigation')
     parser.add_argument('--pause', action='store_true', help='Open and close the pause menu after race start')
     parser.add_argument('--intro', action='store_true', help='Keep startup movies and require decoded frames')
@@ -1044,7 +1131,12 @@ def main():
     parser.add_argument('--fifo-baseline', action='store_true', help='Publish separate fixed-size material passes')
     parser.add_argument('--sync-surface-locks', action='store_true', help='Disable guest surface shadows and order locks through the render FIFO')
     parser.add_argument('--small-fifo', action='store_true', help='Exercise wraparound with the minimum 1024 queue entries')
+    parser.add_argument('--player', type=Path, help='Use an isolated production player and its prepared packs')
     args = parser.parse_args()
+    if args.player and args.audit_rt:
+        parser.error('--player is for production builds only')
+    if args.guest_post and (args.case != ['derby'] or args.audit_rt or args.profile or args.pass_inventory):
+        parser.error('--guest-post requires a separate --case derby run')
     if args.transition and (args.case != ['derby'] or args.pause or args.audit_rt or args.profile):
         parser.error('--transition requires a separate --case derby run')
     if args.stunt_drive and (args.case != ['stunt'] or args.pause):
@@ -1056,7 +1148,13 @@ def main():
         parser.error('--jobs must be positive and profiling requires --jobs 1')
     if args.pass_inventory == 'matrix' and args.case:
         parser.error('The inventory matrix already selects its four scenarios')
-    if not args.profile and (args.profile_cap != 60 or args.profile_size != '960x540'):
+    if args.profile and args.capture_layers and not args.profile_capture:
+        parser.error('Use --profile-capture for layer captures during profiling')
+    if args.profile_aa and (not args.profile or args.pass_inventory or args.audit_rt):
+        parser.error('--profile-aa requires --profile without --pass-inventory or --audit-rt')
+    if args.profile_ssr and (args.pass_inventory or args.audit_rt):
+        parser.error('--profile-ssr conflicts with --pass-inventory and --audit-rt')
+    if not args.profile and (args.profile_capture or args.profile_ssr or args.profile_passes or args.profile_cap != 60 or args.profile_size != '960x540'):
         parser.error('profile options require --profile')
     if args.profile and ('garage' in (args.case or []) or args.verify_content or args.audit_graphics in ('verified', 'registers')):
         parser.error('--profile requires a race without reference verification')
@@ -1093,6 +1191,8 @@ def main():
     if args.audit_graphics in ('player', 'registers') and args.verify_content:
         parser.error('Use --audit-graphics verified for content verification and the reference player')
     player = ROOT / ('work/metal/fo2-metal' if args.audit_rt else 'work/production/fo2')
+    if args.player:
+        player = args.player.resolve(strict=True)
     if args.audit_rt and not player.is_file():
         parser.error('Build the developer player with scripts/build_macos.py before --audit-rt')
     if args.audit_graphics:
@@ -1110,7 +1210,9 @@ def main():
         folder.mkdir(exist_ok=True)
         return run_case(case, player, folder, args.verify_content, audit_graphics=args.audit_graphics, audit_loops=args.audit_loops, audit_rt=args.audit_rt,
                         pass_inventory=mode, post_heap_baseline=args.post_heap_baseline,
-                        frame_heap_baseline=args.frame_heap_baseline, profile=args.profile, profile_cap=args.profile_cap, profile_size=args.profile_size,
+                        frame_heap_baseline=args.frame_heap_baseline, profile=args.profile,
+                        profile_passes=args.profile_passes, profile_ssr=args.profile_ssr, profile_capture=args.profile_capture,
+                        profile_cap=args.profile_cap, profile_size=args.profile_size, profile_aa=args.profile_aa,
                         trace_content=args.trace_content, cold_surfaces=args.cold_surfaces,
                         buffers=args.buffers, batch_baseline=args.batch_baseline, sort_opaque=args.sort_opaque, cull_baseline=args.cull_baseline,
                         quad_baseline=args.quad_baseline, stream_baseline=args.stream_baseline,
@@ -1120,7 +1222,8 @@ def main():
                         small_fifo=args.small_fifo, sync_surface_locks=args.sync_surface_locks,
                         texture_memory=args.texture_memory, intro=args.intro, disable_bc=args.disable_bc, pause=args.pause, stunt_drive=args.stunt_drive,
                         content_pack=args.content_pack, require_astc=args.require_astc,
-                        recovery=args.recovery, capture_layers=args.capture_layers, transition=args.transition)
+                        recovery=args.recovery, capture_layers=args.capture_layers, transition=args.transition,
+                        guest_post=args.guest_post)
 
     if args.jobs == 1:
         results = list(map(run, cases))

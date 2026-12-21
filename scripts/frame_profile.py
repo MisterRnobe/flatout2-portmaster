@@ -37,6 +37,29 @@ def summarize_frames(text, ready, resolution, warmup=120):
                          drawable=render['drawable']/1000, slot=render['slot']/1000,
                          gpu=sum(p['ns'] for p in parts.values())/1e6))
     report = dict(eligible=eligible, samples=len(rows), warmup=warmup, resolution=resolution)
+    # A drawable stall at a scene transition can delay the next game interval.
+    # Retain those presents even when the race or GPU join excludes them.
+    captures = {int(frame): int(us)/1000 for frame, us in
+                re.findall(r'\[FO2 CAPTURE TIME\] frame=(\d+) us=(\d+)', text)}
+    measured = {f: ms for f, ms in captures.items() if f > ready + warmup}
+    report['capture'] = dict(total=len(captures), measured_ms=measured,
+                             next_wall_ms={f: games[f+1]['wall']/1000 if f+1 in games else None
+                                           for f in measured})
+    attempts = [(f, r) for f, r in renders.items() if r.get('layer', 1)]
+    if attempts:
+        def event(frame, render):
+            return dict(frame=frame, racing=bool(render['racing']), wait_ms=render['drawable']/1000,
+                        acquired=render.get('acquired'), capture_ms=captures.get(frame),
+                        next_wall_ms=games[frame+1]['wall']/1000 if frame+1 in games else None)
+
+        waits = sorted(r['drawable'] for _, r in attempts)
+        report['presentation'] = dict(
+            attempts=len(attempts), missed=sum(r.get('acquired') == 0 for _, r in attempts),
+            unknown=sum('acquired' not in r for _, r in attempts),
+            p95_ms=waits[math.ceil(.95*len(waits))-1]/1000,
+            longest=event(*max(attempts, key=lambda pair: pair[1]['drawable'])),
+            stalls=[event(f, r) for f, r in sorted(attempts)
+                    if r['drawable'] >= 25000 or r.get('acquired') == 0])
     # The first present initializes the interval clock. The unnumbered
     # physics log starts at present two, so keep its totals separate.
     ticks = re.findall(r'\[FF\] (\d+\.\d+) (\d+)', text)[max(0, ready + warmup - 1):]
@@ -54,4 +77,35 @@ def summarize_frames(text, ready, resolution, warmup=120):
             values = sorted(r[key] for r in rows)
             report[key] = dict(median=median(values), p95=values[math.ceil(.95*len(rows))-1],
                                mean=fmean(values))
+    if '[FO2 PASS TIME]' in text:
+        report['passes'] = summarize_passes(text, {row['frame'] for row in rows})
     return report
+
+
+def summarize_passes(text, frames):
+    # Repeated encoders of one kind can span multiple submissions. Keep stages
+    # separate because vertex and fragment execution can overlap.
+    totals = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
+    pattern = (r'\[FO2 PASS TIME\] frame=(\d+) submission=\d+ '
+               r'vertex=(\d+) fragment=(\d+) name=([^\n]+)')
+    for frame, vertex, fragment, name in re.findall(pattern, text):
+        frame = int(frame)
+        if frame not in frames:
+            continue
+        # Keep the original HDR series comparable. Aggregate per frame
+        # before computing percentiles, including mixed attachment layouts.
+        labels = (name, 'hdr') if name in ('hdr-color', 'hdr-material', 'hdr-masks') else (name,)
+        for label in labels:
+            row = totals[label][frame]
+            row[0] += int(vertex)
+            row[1] += int(fragment)
+            row[2] += 1
+    result = {}
+    for name, samples in totals.items():
+        stats = dict(frames=len(samples))
+        for stage, values in zip(('vertex', 'fragment', 'encoders'), zip(*samples.values())):
+            scale = 1 if stage == 'encoders' else 1e6
+            stats[stage] = dict(median=median(values)/scale,
+                                p95=sorted(values)[math.ceil(.95*len(values))-1]/scale)
+        result[name] = stats
+    return result

@@ -6,8 +6,6 @@
 #include <cstdio>
 #include <limits>
 using namespace fo2offcamera;
-static thread_local int nativeRayOnly=0;
-extern "C" int fo2MetalSetRayOnly(int value){int old=nativeRayOnly;nativeRayOnly=value;return old;}
 struct Fixture {
   std::vector<uint8_t> bytes=std::vector<uint8_t>(0x700000);
   static constexpr uint32_t context=0x80000,camera=0x81000,car=0x50000;
@@ -187,10 +185,10 @@ int main(){
   provenance.enter();provenance.enter(false);assert(!provenance.rayOnly());provenance.leave();assert(provenance.rayOnly());provenance.leave();
   for(unsigned i=0;i<65;++i)provenance.enter();assert(!provenance.rayOnly());provenance.leave();assert(provenance.rayOnly());for(unsigned i=0;i<64;++i)provenance.leave();
   provenance.enter();provenance.enter();provenance.leave();assert(provenance.rayOnly());bool queuedTag=provenance.rayOnly();provenance.reset();assert(!provenance.rayOnly());
-  {fo2render::RayOnlyScope command(queuedTag);assert(nativeRayOnly);{fo2render::RayOnlyScope nested(false);assert(!nativeRayOnly);}assert(nativeRayOnly);}assert(!nativeRayOnly);
-  try{fo2render::RayOnlyScope command(queuedTag);throw std::runtime_error("test");}catch(...){}assert(!nativeRayOnly);
+  {fo2render::RayOnlyScope command(queuedTag);assert(fo2render::RayOnlyScope::active());{fo2render::RayOnlyScope nested(false);assert(!fo2render::RayOnlyScope::active());}assert(fo2render::RayOnlyScope::active());}assert(!fo2render::RayOnlyScope::active());
+  try{fo2render::RayOnlyScope command(queuedTag);throw std::runtime_error("test");}catch(...){}assert(!fo2render::RayOnlyScope::active());
   provenance.reset();provenance.add(0xa2080,2);provenance.setWorld(0xa2080);provenance.enter();assert(provenance.kind()==2);
   int partTag=int(provenance.kind());provenance.reset();
-  {fo2render::RayOnlyScope command(partTag);assert(nativeRayOnly==2);{fo2render::RayOnlyScope carCommand(1);assert(nativeRayOnly==1);}assert(nativeRayOnly==2);}assert(!nativeRayOnly);
+  {fo2render::RayOnlyScope command(partTag);assert(fo2render::RayOnlyScope::active()==2);{fo2render::RayOnlyScope carCommand(1);assert(fo2render::RayOnlyScope::active()==1);}assert(fo2render::RayOnlyScope::active()==2);}assert(!fo2render::RayOnlyScope::active());
   std::puts("Offcamera scene: current hierarchy, visible/hidden/range/ABI/bounds/cycle rejection, read-only selection and queued world provenance passed");
 }

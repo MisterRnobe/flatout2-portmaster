@@ -13,7 +13,7 @@ template<class T> struct NativeBinding {
     bool known=false;
     bool redundant(T* next) {
         if (known && storage.get()==next) return true;
-        storage=backendRetain(next);
+        storage=pinStorage(next);
         known=true;
         return false;
     }
@@ -54,7 +54,7 @@ public:
     const fo2render::GroupPacket* capture(const Shadow& sh,const fo2scene::MaterialBatch& batch,
                                          const fo2render::MaterialSampling* sampling=nullptr,
                                          const DriverPalette* palette=nullptr) {
-        using namespace gfx;
+
         using F=fo2render::StateField;
         using U=fo2render::StateUpdate;
         if (used==storage.size()) storage.emplace_back();
@@ -72,13 +72,13 @@ public:
         for (unsigned i=0;i<sh.textures.size();++i) resource(F::Texture,sh.textures[i],i);
         // Only the fields modeled by ObjectPipeline are object overrides.
         // Viewport, targets and remaining raster fields belong to the pass.
-        for (unsigned key:{D3DRS_SRCBLEND,D3DRS_DESTBLEND,D3DRS_ALPHABLENDENABLE,
-                           D3DRS_ZWRITEENABLE,D3DRS_ZFUNC,D3DRS_CULLMODE,
-                           D3DRS_ALPHATESTENABLE,D3DRS_ALPHAFUNC,D3DRS_ALPHAREF})
+        for (unsigned key:{keys::raster::SRCBLEND,keys::raster::DESTBLEND,keys::raster::ALPHABLENDENABLE,
+                           keys::raster::ZWRITEENABLE,keys::raster::ZFUNC,keys::raster::CULLMODE,
+                           keys::raster::ALPHATESTENABLE,keys::raster::ALPHAFUNC,keys::raster::ALPHAREF})
             if (sh.rsValid[key]) builder.append(U{F::Raster,0,key,sh.rs[key]});
         for (unsigned i=0;i<4;++i)
-            for (unsigned key:{D3DSAMP_ADDRESSU,D3DSAMP_ADDRESSV,D3DSAMP_ADDRESSW,
-                               D3DSAMP_MINFILTER,D3DSAMP_MAGFILTER,D3DSAMP_MIPFILTER})
+            for (unsigned key:{keys::sampler::ADDRESSU,keys::sampler::ADDRESSV,keys::sampler::ADDRESSW,
+                               keys::sampler::MINFILTER,keys::sampler::MAGFILTER,keys::sampler::MIPFILTER})
                 if (sh.ssValid[i][key]) builder.append(U{F::Sampler,i,key,sh.ss[i][key]});
 
         // Reserve both banks before exposing pointers to the packet builder.

@@ -65,7 +65,7 @@ auto refreshSun=[&]()->bool {
         if (impl->inventory.enabled) impl->inventory.declare("sun",{},{impl->sunMap},{},FramePlan::Operation::Render,true);
         id<MTLRenderCommandEncoder> shadowEncoder=nil;
         if (!impl->liveFrame.beginRender(impl->attachments("sun",pass),[&] {
-            shadowEncoder=[impl->command renderCommandEncoderWithDescriptor:pass];
+            shadowEncoder=impl->renderEncoder(pass,"sun");
             return shadowEncoder!=nil;
         })) {
             if (impl->inventory.enabled) impl->inventory.declarations.cancelStream();
@@ -115,7 +115,7 @@ auto refreshSun=[&]()->bool {
                 uint32_t stride,minimum,pad[2];
             };
             static_assert(sizeof(SunParams)==80);
-            InstanceBatch<SunParams> batch;
+            InstanceBatch<SunParams> batch(impl->caps.limits);
             for (size_t j=0;j<order.size();++j) {
                 size_t i=order[j];
                 const auto key=keyFor(i);

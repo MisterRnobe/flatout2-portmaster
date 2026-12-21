@@ -64,7 +64,15 @@ constexpr MaterialInputs materialInputs(Overlay pass) {
         // An orthographic fade can deliberately sample the default black image.
         case Overlay::Modulate: return {1,0,0,0,1};
         case Overlay::AlphaVisibility:
+        case Overlay::PostLuma:
+        case Overlay::PostCopy:
+        case Overlay::PostThreshold:
         case Overlay::Filter: return {1,0,1};
+        case Overlay::PostBox:
+        case Overlay::PostHighpass: return {15,0,15};
+        case Overlay::PostRemap: return {3,0,1};
+        case Overlay::PostCombine:
+        case Overlay::PostMask:
         case Overlay::Masked:
         case Overlay::Flare: return {3,0,3};
     }

@@ -1,3 +1,5 @@
+#include "../runtime/guest/graphics_state.h"
+#include "../runtime/guest/group_scope.h"
 #include "../runtime/guest/group_execution.h"
 #include "../runtime/guest/group_builder.h"
 #include "../runtime/render/object_graph.h"
@@ -10,6 +12,7 @@ struct Context : CommandContext {
     GraphicsState live;
     ObjectGraph graph;
     unsigned publications=0,bindings=0,draws=0,singles=0;
+    std::vector<uint32_t> order;
     bool reject=false,failLast=false;
 };
 
@@ -23,7 +26,7 @@ ResolvedObject backendResolveSingle(CommandContext* raw,const GroupPacket& group
     return {state,state.properties,group.objects.front().range};
 }
 
-fo2guest::GroupState fo2guest::bindGroupResources(CommandContext* raw,const ObjectMaterial&,
+fo2render::GroupState fo2render::bindGroupResources(CommandContext* raw,const ObjectMaterial&,
                                                   const ObjectGeometry&) {
     auto& c=*static_cast<Context*>(raw);
     ++c.bindings;
@@ -36,18 +39,58 @@ bool fo2DrawScene(CommandContext* raw,const ScenePacket& packet) {
         ++c.singles;
         return true;
     }
-    const auto& group=std::get<ObjectPacket>(packet).group;
+    const auto* objects=std::get_if<ObjectPacket>(&packet);
+    assert(objects);
+    const auto& group=objects->group;
     auto before=c.live.rs[D3DRS_ALPHAREF];
     c.graph.run(group,[](const auto& upload){upload.apply();},[](unsigned,const auto&){},
         [&](unsigned,const auto& item) {
             assert(c.live.rs[D3DRS_ALPHAREF]==before);
             ++c.draws;
+            c.order.push_back(item.range.start);
             if (c.failLast && item.range.start==18) throw std::runtime_error("last draw");
         });
     return !c.reject;
 }
 
+static void checkTraversal() {
+    using T=fo2scene::MaterialTraversal;
+    Context first,other;
+    fo2guest::GroupScope scope;
+    fo2guest::GroupBuilder builder;
+    std::vector<const GroupPacket*> packets;
+    auto seal=[&]{
+        if (auto* packet=builder.seal(scope.traversal())) packets.push_back(packet);
+    };
+    scope.begin(&first,1,seal);
+    assert(scope.accepts(&first,1,false) && !scope.accepts(&other,1,false));
+    assert(!scope.accepts(&first,2,false) && !scope.accepts(&first,1,true));
+    scope.traverse(T::Reverse,seal);
+    fo2scene::MaterialBatch batch{};
+    batch.triangles=1;
+    for (auto start:{3,2,1}) { batch.start=start; builder.append(batch); }
+    builder.append(StateUpdate{StateField::Raster,0,D3DRS_ALPHAREF,71});
+    try { scope.begin(&other,0,seal); assert(false); }
+    catch (const std::logic_error&) {}
+    assert(packets.empty());
+    try { scope.traverse(T::Forward,[]{throw std::runtime_error("barrier");}); assert(false); }
+    catch (const std::runtime_error&) {}
+    assert(scope.traversal()==T::Reverse);
+    scope.traverse(T::Forward,seal);
+    for (auto start:{4,5}) { batch.start=start; builder.append(batch); }
+    builder.append(StateUpdate{StateField::Raster,0,D3DRS_ALPHAREF,19});
+    scope.end(seal);
+    assert(!scope && scope.traversal()==T::Ordinary && !scope.rayOnly());
+    assert(packets.size()==2 && packets[0]->traversal==T::Reverse && packets[1]->traversal==T::Forward);
+    assert(fo2guest::executeObjects(&first,*packets[0],nullptr));
+    assert(first.live.rs[D3DRS_ALPHAREF]==71);
+    assert(fo2guest::executeObjects(&first,*packets[1],nullptr));
+    assert(first.live.rs[D3DRS_ALPHAREF]==19 && first.publications==2);
+    assert((first.order==std::vector<uint32_t>{3,2,1,4,5}));
+}
+
 int main() {
+    checkTraversal();
     Context c;
     c.live.rs[D3DRS_ALPHAREF]=23;
     MaterialChecks checks;

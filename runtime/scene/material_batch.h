@@ -11,8 +11,17 @@ enum class MaterialTraversal : uint8_t { Ordinary, Reverse, Forward };
 enum class GroupProgram : uint32_t {
     Unknown, Modulate, ShadowProjection, Static2x, Sheared, Glass, Diffuse, Specular, Lamp, Directional,
     DefaultStatic, Color, Masked, Flare, Visibility, AlphaVisibility, Filter,
-    ShadowMask, DriverMask, Window, FadedPaint, Driver, Scaled, Tinted2x, LitWindow, Texture, Water
+    ShadowMask, DriverMask, Window, FadedPaint, Driver, Scaled, Tinted2x, LitWindow, Texture, Water,
+    PostLuma, PostRemap, PostCopy, PostThreshold, PostBox, PostCombine, PostMask, PostHighpass
 };
+constexpr unsigned postStride(GroupProgram p) {
+    using G=GroupProgram;
+    switch (p) {
+        case G::PostLuma: case G::PostRemap: case G::PostCopy: case G::PostThreshold: return 24;
+        case G::PostBox: case G::PostCombine: case G::PostMask: case G::PostHighpass: return 48;
+        default: return 0;
+    }
+}
 
 // DefaultStatic also covers orthographic overlays. Final selection uses
 // the ordered clip matrix, so capture its defaults before either route.

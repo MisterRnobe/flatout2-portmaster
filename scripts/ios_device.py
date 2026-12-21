@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import time
 import uuid
-from ios_graphics_options import add_graphics_options, graphics_arguments
+from ios_graphics_options import add_graphics_options, graphics_arguments, pilot_motion
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'work/ios/device'
@@ -92,6 +92,14 @@ def race(args):
             continue
         if scenario.get('state') not in ('ready', 'failed', 'cancelled'):
             continue
+        if args.autopilot and scenario['state'] == 'ready':
+            log = OUT / f'race-{token}-pilot.log'
+            if copy_from(args, f'Documents/logs/{session}/session.log', log, 'poll-pilot', True):
+                continue
+            motion = pilot_motion(log.read_text(errors='replace'))
+            if not motion:
+                continue
+            scenario['autopilot'] = motion
         if args.benchmark and scenario['state'] == 'ready':
             destination = OUT / 'benchmarks' / token
             destination.mkdir(parents=True, exist_ok=True)
@@ -102,7 +110,7 @@ def race(args):
             for artifact in ('session.log', 'scenario.json', 'captures'):
                 copy_from(args, f'Documents/logs/{session}/{artifact}', destination / artifact, 'collect-benchmark')
             print(f'Benchmark artifacts: {destination}', flush=True)
-        else:
+        elif not args.autopilot:
             copy_from(args, 'Documents/logs', OUT / 'logs', 'collect-race-logs')
         print(json.dumps(dict(physical=True, run_id=token, session=session, scenario=scenario), indent=2), flush=True)
         if scenario['state'] != 'ready':

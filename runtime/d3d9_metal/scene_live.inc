@@ -539,6 +539,9 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         impl->inventory.tag(puddle ? "puddle" : body ? "body" : "mesh");
         if (hdr && e) impl->hdrOutput=target;
         if (!e) return false;
+        if (fo2scene::directLDR() && !enableHDR && raceVisible && texture &&
+            target.width==impl->width && target.height==impl->height)
+            fo2scene::seededPost=true;
         static const bool atmosphere=[] {
             auto s=std::getenv("FO2_SCENE_ATMOSPHERE");
             return !s || std::strcmp(s,"0");
@@ -575,8 +578,18 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
               [e setFragmentBytes:packet.camera.data() length:64 atIndex:2];
               impl->puddleDraws+=visibleItems;
           } else if (finish.roughness>0) impl->environmentDraws[unsigned(surface.environment)]+=visibleItems;
+          // Preserve lighting metadata for vehicle and driver submission.
+          // Only switch off the shader's lighting term in the A8 baseline.
+#ifdef FO2_COMPACT_GUEST_MEMORY
+          static const bool diffuseOnly=[] {
+              const auto flag=std::getenv("FO2_TEST_DIFFUSE_ONLY");
+              return flag && !std::strcmp(flag,"1");
+          }();
+#else
+          constexpr bool diffuseOnly=false;
+#endif
           const float lighting[20]={
-              l.toSun[0],l.toSun[1],l.toSun[2],readSun ? debugSun : float(l.valid && !packet.material.unlit),
+              l.toSun[0],l.toSun[1],l.toSun[2],readSun ? debugSun : float(!diffuseOnly && l.valid && !packet.material.unlit),
               l.sun[0],l.sun[1],l.sun[2],surface.roughness,
               l.ambient[0],l.ambient[1],l.ambient[2],surface.metallic,
               float(packet.material.tree),float(packet.material.cutout),float(hdr),float(readProbe),
@@ -608,7 +621,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
         [e setViewport:MTLViewport{impl->jitterX,impl->jitterY,double(rasterTarget.width),double(rasterTarget.height),0,1}];
         [e setScissorRect:MTLScissorRect{0,0,rasterTarget.width,rasterTarget.height}];
         static_assert(sizeof(Impl::SceneParams)==208);
-        InstanceBatch<Impl::SceneParams> sceneBatch;
+        InstanceBatch<Impl::SceneParams> sceneBatch(impl->caps.limits);
         size_t contiguous=0;
         runEnd=0;
         for (size_t i=0;i<packet.items.size();++i) {
@@ -681,7 +694,7 @@ fragment float4 nativeLinearFS(V v [[stage_in]]) {
               if (impl->measureBuffers) {
                   // Count calls the previous contiguous-only grouping would issue.
                   ++contiguous;
-                  if (!more || j!=i+1 || !(key==next) || contiguous==sceneBatch.capacity) {
+                  if (!more || j!=i+1 || !(key==next) || contiguous==sceneBatch.limit) {
                       ++impl->batches.contiguousCalls;
                       contiguous=0;
                   }

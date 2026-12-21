@@ -52,11 +52,38 @@ int main() {
         assert(spec.field!=F::None && !seen[unsigned(spec.field)]);
         seen[unsigned(spec.field)]=true;
     }
-    for (unsigned i=1;i<=unsigned(F::Indices);++i) assert(seen[i]);
-    assert(stateMethod(65).field==F::Texture && stateMethod(65).words==3);
-    assert(stateMethod(57).field==F::Raster && stateMethod(69).field==F::Sampler);
+    static_assert(!stateMethod(46).words && !stateMethod(75).words);
+    assert(!seen[unsigned(F::Scissor)]);
+#ifdef FO2_D3DX_LIFTED
+    static_assert(stateMethod(44).field==F::Transform && stateMethod(44).words==3);
+    static_assert(stateMethod(47).field==F::Viewport && stateMethod(47).words==2);
+    static_assert(stateMethod(49).field==F::Material && stateMethod(49).words==2);
+    static_assert(stateMethod(65).field==F::Texture && stateMethod(65).words==3);
+    static_assert(stateMethod(57).field==F::Raster && stateMethod(57).words==3);
+    static_assert(stateMethod(67).field==F::TextureStage && stateMethod(67).words==4);
+    static_assert(stateMethod(69).field==F::Sampler && stateMethod(69).words==4);
+#else
+    static_assert(!stateMethod(44).words);
+    static_assert(!stateMethod(47).words && !stateMethod(49).words && !stateMethod(65).words);
+    static_assert(!stateMethod(57).words && !stateMethod(67).words && !stateMethod(69).words);
+#endif
+    for (unsigned i=1;i<=unsigned(F::Indices);++i) {
+#ifndef FO2_D3DX_LIFTED
+        if (F(i)==F::ColorTarget || F(i)==F::DepthTarget || F(i)==F::Declaration ||
+            F(i)==F::VertexFloat || F(i)==F::PixelFloat || F(i)==F::Transform || F(i)==F::Viewport || F(i)==F::Material || F(i)==F::Texture || F(i)==F::Raster || F(i)==F::TextureStage || F(i)==F::Sampler) {
+            assert(!seen[i]);
+            continue;
+        }
+#endif
+        assert(seen[i] == (F(i)!=F::Scissor && F(i)!=F::MultiplyTransform));
+    }
+#ifdef FO2_D3DX_LIFTED
     assert(stateMethod(87).field==F::Declaration && stateMethod(89).field==F::VertexFormat);
     assert(stateMethod(94).field==F::VertexFloat && stateMethod(109).field==F::PixelFloat);
+#else
+    static_assert(!stateMethod(37).words && !stateMethod(39).words && !stateMethod(87).words);
+    static_assert(!stateMethod(94).words && !stateMethod(109).words);
+#endif
     assert(stateMethod(96).field==F::VertexInt && stateMethod(111).field==F::PixelInt);
     assert(stateMethod(98).field==F::VertexBool && stateMethod(113).field==F::PixelBool);
     assert(stateMethod(100).words==5 && stateMethod(104).words==2);

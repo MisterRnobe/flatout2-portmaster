@@ -12,7 +12,7 @@ def direct_model_calls(source):
     region, _, tail = rest.partition(end)
     # Includes the 16 independently lifted suffixes. Never discard unknown
     # instructions or a new dispatch entry when the private lift changes.
-    if not tail or hashlib.sha256(region.encode()).hexdigest() != '28a3eaf2eae1e2d26719609184b80a84b649d55fc4d6aff78707f0510c3cdac1':
+    if not tail or hashlib.sha256(region.encode()).hexdigest() != 'e4ad8995ca8c2c5893e748fc7c8c426bbae3d1fef3d41fad401802872653a655':
         raise ValueError('Unexpected Zoom constructor or dispatch entries')
     # Keep one ABI wrapper per exported address. RECOMP_ENTER depends on
     # a literal address for its x87 policy (notably the E058 suffix).

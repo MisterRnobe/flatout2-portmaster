@@ -1,10 +1,17 @@
-// Each Apple player binds all three game imports to host implementations.
 // Headless compilation and explicit reference checks use the lifted DLL.
 // Lifted code bakes absolute addresses, so each DLL is lifted (run_lift.py
 // --prefix) from a copy relocated to a fixed guest base (prepare_module.py) and
 // mapped here at that same base: the original file from the game folder, with
 // its base relocations applied for that base. The layout check below ties the
 // file to the generated code.
+#ifndef FO2_D3DX_LIFTED
+bool isGuestModuleName(const std::string&) { return false; }
+bool isGuestModule(uint32_t) { return false; }
+uint32_t guestModuleHandle(const std::string&) { return 0; }
+bool guestModuleExport(uint32_t,const std::string&,uint32_t&) { return false; }
+uint32_t loadGuestModule(const std::string&) { return 0; }
+bool freeGuestModule(uint32_t) { return false; }
+#else
 struct GuestModuleSpec {const char* name;uint32_t base,preferredBase,imageSize;};
 constexpr GuestModuleSpec guestModuleSpecs[]={
     {"d3dx9_30.dll",0x00a00000u,0x00400000u,0x260000u},  // between FlatOut2.exe (ends 0x941000) and the first heap arena
@@ -13,13 +20,6 @@ bool isGuestModuleName(const std::string& name){
     for(auto& spec:guestModuleSpecs)if(name==spec.name)return true;
     return false;
 }
-#ifndef FO2_D3DX_LIFTED
-bool isGuestModule(uint32_t) { return false; }
-uint32_t guestModuleHandle(const std::string&) { return 0; }
-bool guestModuleExport(uint32_t,const std::string&,uint32_t&) { return false; }
-uint32_t loadGuestModule(const std::string&) { return 0; }
-bool freeGuestModule(uint32_t) { return false; }
-#else
 struct GuestModule {
     const GuestModuleSpec* spec;uint32_t entry=0,references=0;
     std::map<std::string,uint32_t> exports;  // name or "#ordinal" -> VA
@@ -118,36 +118,13 @@ bool freeGuestModule(uint32_t handle){
     return true;
 }
 #endif
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 #include "effect_cache.inc"
 #endif
 // The exe's static imports from a lifted DLL (recorded by bindImports): mapped and DllMain'd once the guest stack
 // exists, then each IAT slot gets the export's own VA, so calls go straight into the lifted code.
 void bindGuestModuleImports(){
     for(auto& pending:pendingModuleImports){
-#if defined(FO2_METAL) && defined(NFS_R36S)
-        if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXSaveSurfaceToFileA") {
-            write32(pending.slot,importBase+uint32_t(imports.size())*16);
-            imports.push_back({pending.dll+"!"+pending.name,saveSurfaceBitmap});
-            continue;
-        }
-#endif
-#if defined(FO2_METAL) && defined(__APPLE__)
-        if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXLoadSurfaceFromMemory") {
-            write32(pending.slot,importBase+uint32_t(imports.size())*16);
-            imports.push_back({pending.dll+"!"+pending.name,loadGameSurface});
-            continue;
-        }
-#endif
-#if defined(FO2_METAL) && defined(__APPLE__)
-        if (pending.dll=="d3dx9_30.dll" && pending.name=="D3DXCreateEffect") {
-            // The game import now creates a prepared material directly.
-            write32(pending.slot,importBase+uint32_t(imports.size())*16);
-            imports.push_back({pending.dll+"!"+pending.name,createGameEffect});
-            installMaterialMethods();
-            continue;
-        }
-#endif
         uint32_t handle=guestModuleHandle(pending.dll);
         if(!handle&&!(handle=loadGuestModule(pending.dll))){
             // A build without the DLL's lifted code: the import stops with its name only if it is called.

@@ -18,6 +18,9 @@ struct MaterialState {
     std::array<float,219*4> bones{};
     Row intensity{},visibility{},filterWeight{};
     LitPixelParameters light{};
+    struct PostParameters {
+        Row scaleOrCutoff{},gain{},luminance{};
+    } post;
     Row waterTime{},waterEncoding{};
     std::array<float,8> waves{};
     std::array<float,16> waterFrustum{};

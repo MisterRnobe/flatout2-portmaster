@@ -1,7 +1,8 @@
+#include "../runtime/guest/graphics_state.h"
 #include "../runtime/guest/material_sampling.h"
 #include "../runtime/render/material_parity.h"
 #include "../runtime/render/object_graph.h"
-#include "../runtime/compat/command_queue.h"
+#include "../runtime/render/command_queue.h"
 #include "../runtime/guest/object_snapshot.h"
 #include <cassert>
 #include <vector>
@@ -410,6 +411,9 @@ static void checkIndependentObjects() {
     assert(!materialDifference(frozen,a.bindings,a.properties));
     assert(materialDifference(frozen,pass,defaults));
     auto changed=frozen;
+    changed.properties.post.gain[1]=3;
+    assert(materialDifference(frozen,changed.bindings,changed.properties));
+    changed=frozen;
     changed.properties.taps[15]=3;
     assert(materialDifference(frozen,changed.bindings,changed.properties));
     changed=frozen;

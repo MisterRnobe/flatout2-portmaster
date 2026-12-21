@@ -9,10 +9,9 @@
 namespace fo2render {
 inline constexpr uint32_t stuntPoolCollision=5033+1; // Observer reserves zero for unknown.
 inline bool traceLinearProgram(const Shader& shader,bool poolProps=false){
-  if(!(poolProps&&shader.propDiffuseUV)&&shader.hash!=11799442587878920358ull&&shader.hash!=3727128660738880625ull&&shader.hash!=2238934220545660713ull)return false;
-  for(unsigned k=0;k<4;++k){auto text=std::string("oPos.")+"xyzw"[k]+" = dot(v0, c"+std::to_string(k)+");";
-    auto p=shader.source.find(text);if(p==std::string::npos||shader.source.find(text,p+text.size())!=std::string::npos)return false;}
-  return true;
+  return shader.linearPosition && ((poolProps && shader.propDiffuseUV) ||
+      shader.hash == 11799442587878920358ull || shader.hash == 3727128660738880625ull ||
+      shader.hash == traceCarVS);
 }
 inline std::array<std::array<double,4>,4> tracePositionMatrix(const Draw& d,unsigned first=0){
   std::array<std::array<double,4>,4> rows{};std::array<bool,4> found{};size_t offset=0;

@@ -16,7 +16,7 @@ struct Buffer {
   bool streamed = false; // Versioned CPU storage updated by dynamic locks.
   Bytes bytes;
   uint64_t version = 1;
-  std::shared_ptr<void> gpu;
+  BackendStorage<GPUBuffer> allocation;
 };
 enum class Element {
   Float1,
@@ -49,17 +49,21 @@ struct Shader {
   bool driverSkin = false, nativeDriverParameters = false, traceMatrixPosition = false;
   bool propDiffuseUV = false, propVertexColor = false;
   uint8_t physicalWaterFamily = 0;
-  std::string source, entry;
+  // Backends publish immutable program code and expose only its metadata
+  // to CPU scheduling, material selection and geometry tracing.
+  std::shared_ptr<const ShaderCode> code;
+  bool linearPosition = false;
+  std::string entry;
   std::vector<Uniform> uniforms;
   std::vector<std::array<uint32_t, 3>> inputs;
   uint32_t floats = 0, ints = 0, bools = 0;
   uint32_t samplerMask = 0, cubeSamplerMask = 0;
   uint64_t hash = 0;
-  std::shared_ptr<void> gpu;
+  BackendStorage<GPUShader> allocation;
   std::shared_ptr<Shader> materialVariant,waterVariant,quadVariant;
   uint32_t capturedMaterialCues=0;
 };
-// One Metal library may expose several functions with identical source hashes.
+// One shader module may expose several functions with identical source hashes.
 inline std::string pipelineShaderIdentity(const Shader& shader){
   return std::to_string(shader.hash)+":"+(shader.vertex?"v:":"f:")+
       std::to_string(shader.entry.size())+":"+shader.entry;
@@ -133,7 +137,7 @@ struct Raster {
   uint32_t stencilRead = 255, stencilWrite = 255, stencilRef = 0;
   float depthBias = 0, slopeBias = 0;
 };
-// Constant buffers must match the packed MSL uniforms of each shader.
+// Constant buffers must match the packed uniforms of each shader.
 // Optional authored replacements. All maps share the body UVs. Parameters
 // store roughness, metallic and clearcoat in RGB. No model-specific defaults.
 struct VehicleMaps {
@@ -218,14 +222,4 @@ public:
   std::string deviceName() const;
   uint64_t frames() const;
 };
-#ifndef FO2_NATIVE_ONLY
-int checkMetalShaders(const char *directory, bool gpu);
-#endif
-int checkMetalRenderer();
-#ifndef FO2_NATIVE_ONLY
-int checkMetalWaterTrace();
-int checkMetalRayTracing(bool gpu=true);
-int checkMetalRayTracingScene(const char* directory,bool gpu=true);
-int replayTraceMismatch(const char* directory);
-#endif
 } // namespace fo2render

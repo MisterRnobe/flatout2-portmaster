@@ -1,7 +1,7 @@
 // Zoom retains ownership of strings, materials, stream arrays and buffers.
 // callGuest restores the stack and checks the callee's calling convention.
 // Preserve the argument registers we set before crossing that boundary.
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 namespace {
 struct ModelCalls {
     const uint32_t savedA=g_eax,savedC=g_ecx,savedD=g_edx,savedTarget=nfs_icall_va;
@@ -15,8 +15,7 @@ struct ModelCalls {
     uint32_t method(uint32_t receiver,uint32_t offset,const std::vector<uint32_t>& args) {
         if (!receiver) throw GuestStop("FAC1 missing buffer receiver");
         const auto table=read32(receiver);
-        const auto kind=fo2_descriptor_kind(table);
-        const auto target=kind ? fo2_method_token(kind,offset/4) : read32(table+offset);
+        const auto target=read32(table+offset);
         g_ecx=receiver;
         nfs_icall_va=target;
         return callGuest(target,args);
@@ -26,7 +25,7 @@ struct ModelCalls {
 #endif
 
 extern "C" void fo2_model_build_materials(uint32_t stack,uint32_t root) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     std::lock_guard<MachineMutex> guard(machine);
     ModelCalls calls;
     const auto& materials=nativeModel(stack).materials;
@@ -87,7 +86,7 @@ extern "C" void fo2_model_build_materials(uint32_t stack,uint32_t root) {
 }
 
 extern "C" void fo2_model_build_streams(uint32_t stack,uint32_t root,uint32_t row) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     std::lock_guard<MachineMutex> guard(machine);
     ModelCalls calls;
     constexpr uint32_t step=sizeof(fo2guest::ModelStream);

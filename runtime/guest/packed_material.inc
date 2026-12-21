@@ -1,5 +1,4 @@
-// The guest wrapper calls the same small loader interface, but a resolved
-// program pair never needs a guest effect, technique or parameter object.
+// Program bindings are rebuilt lazily on the first capture after reset.
 static void releasePackedMaterial(GameMaterial& material) {
     for (auto& texture:material.bound) fo2SetMaterialTexture(texture,0);
     material.bindings.reset();
@@ -32,14 +31,17 @@ extern "C" void fo2_capture_material(uint32_t proxy) {
     if (material.active) throw GuestStop("Overlapping material capture "+hex(proxy));
     preparePackedMaterial(proxy,material);
     if (material.programs.textures)
-        fo2MaterialBindings(material.device,material.bindings.get(),material.programs.textures,false);
+        fo2MaterialBindings(material.bindings.get(),material.programs.textures,false);
     material.active=true;
 }
+
+static thread_local uint32_t boundPostMaterial=0;
 
 extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active || pass) throw GuestStop("Invalid material selection "+hex(proxy));
-    fo2BindPackedMaterial(material.device,material.programs,material.bound,material.bindings.get());
+    fo2BindPackedMaterial(material.programs,material.bound,material.bindings.get());
+    boundPostMaterial=fo2scene::postStride(material.program) ? proxy : 0;
     static const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
     if (trace) {
         static thread_local uint64_t count=0;
@@ -51,7 +53,8 @@ extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
 extern "C" void fo2_restore_material(uint32_t proxy) {
     auto& material=gameMaterials.at(proxy);
     if (!material.active) throw GuestStop("Inactive material restore "+hex(proxy));
+    if (boundPostMaterial==proxy) boundPostMaterial=0;
     if (material.programs.textures)
-        fo2MaterialBindings(material.device,material.bindings.get(),material.programs.textures,true);
+        fo2MaterialBindings(material.bindings.get(),material.programs.textures,true);
     material.active=false;
 }

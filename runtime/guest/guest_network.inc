@@ -115,7 +115,7 @@ void joinLog(const char* format, ...) {
     // The iOS host sets this to a fresh directory under Documents/logs.
     static std::FILE* file = []() -> std::FILE* {
         const char* session = std::getenv("FO2_METAL_SESSION_DIR");
-        return session && *session ? std::fopen((std::filesystem::path(session) / "openspy.log").c_str(), "a") : nullptr;
+        return session && *session ? std::fopen((fo2fs::path(session) / "openspy.log").c_str(), "a") : nullptr;
     }();
 #else
     // The macOS launcher redirects stdout to the session's play.log.
@@ -190,9 +190,9 @@ void logJoinClose(const Socket& socket) {
     errno = savedError;
 }
 #endif
-std::filesystem::path traceFolder(){
+fo2fs::path traceFolder(){
     const char* directory=std::getenv("FO2_NET_TRACE_DIR");
-    return directory&&*directory?std::filesystem::path(directory):std::filesystem::path("work/macos/network-trace")/std::to_string(getpid());
+    return directory&&*directory?fo2fs::path(directory):fo2fs::path("work/macos/network-trace")/std::to_string(getpid());
 }
 void traceStream(uint32_t handle,Socket& socket,bool sent,const void* data,uint32_t requested,ssize_t result,int error,uint32_t flags){
 #ifdef __APPLE__
@@ -214,7 +214,7 @@ void traceStream(uint32_t handle,Socket& socket,bool sent,const void* data,uint3
     sockaddr_in peer{};size=sizeof peer;
     if(::getpeername(socket.fd,reinterpret_cast<sockaddr*>(&peer),&size)||peer.sin_family!=AF_INET||ntohs(peer.sin_port)!=28910)return;
     const auto folder=traceFolder();
-    std::error_code ec;std::filesystem::create_directories(folder,ec);
+    std::error_code ec;fo2fs::create_directories(folder,ec);
     char name[64];std::snprintf(name,sizeof name,"%08x-%s-%03u.bin",handle,sent?"send":"recv",packet);
     std::ofstream capture(folder/name,std::ios::binary);
     capture.write(static_cast<const char*>(data),std::min<ssize_t>(result,65536));
@@ -231,7 +231,7 @@ void traceDatagram(const Socket& socket,bool sent,const void* data,size_t length
     auto& sequence=sent?socket.qrTraceSend:socket.qrTraceRecv;
     if(sequence>=32)return;
     const auto* bytes=static_cast<const uint8_t*>(data);
-    const auto folder=traceFolder()/"qr2";std::error_code ec;std::filesystem::create_directories(folder,ec);
+    const auto folder=traceFolder()/"qr2";std::error_code ec;fo2fs::create_directories(folder,ec);
     char name[64];std::snprintf(name,sizeof name,"%08x-%s-%03u.bin",socket.traceId,sent?"tx":"rx",sequence++);
     std::ofstream capture(folder/name,std::ios::binary);capture.write(static_cast<const char*>(data),std::min<size_t>(length,2048));
     unsigned type=bytes[0];if(length>=3&&bytes[0]==0xfe&&bytes[1]==0xfd)type=bytes[2];

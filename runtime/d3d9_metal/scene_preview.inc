@@ -7,16 +7,18 @@ void fo2PreviewScene(const fo2render::TraceScene& scene,const char* path) {
     using namespace fo2render;
     auto hit=traceSceneReference(scene,TraceRay{{0,0,0,.1f},{0,0,-1,2000},{255}});
     std::fprintf(stderr,"[FO2 SCENE] center ray hit=%u distance=%.3f\n",hit.valid,hit.distance);
+#if FO2_ADVANCED_METAL
     const char* rt=std::getenv("FO2_SCENE_RAYS");
     if (rt && !std::strcmp(rt,"1")) {
         try {
-            auto output=std::filesystem::path(path).parent_path()/"scene-rays";
+            auto output=fo2fs::path(path).parent_path()/"scene-rays";
             auto result=checkPreparedTraceScene("guest-queues",true,&scene,@{@"source_frame":@60},&output);
             std::fprintf(stderr,"[FO2 SCENE] Metal ray check=%d\n",result);
         } catch (const std::exception& e) {
             std::fprintf(stderr,"[FO2 SCENE] Ray pass failed: %s\n",e.what());
         }
     }
+#endif
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
     NSError* error=nil;
     const char* source=R"(

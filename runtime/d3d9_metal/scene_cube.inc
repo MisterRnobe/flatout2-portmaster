@@ -74,7 +74,7 @@ void encodeCubeFace() {
     pass.depthAttachment.storeAction=MTLStoreActionDontCare;
     inventory.history(trackCube);
     if (inventory.enabled) inventory.declare("cube-face",{},{trackCube,cubeDepth},{},FramePlan::Operation::Render,true);
-    auto e=[command renderCommandEncoderWithDescriptor:pass];
+    auto e=renderEncoder(pass,"cube");
     e.label=@"Track cube face";
     inventory.render("cube-face",pass);
     [e setRenderPipelineState:cubePipeline];

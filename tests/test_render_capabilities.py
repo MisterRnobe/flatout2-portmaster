@@ -65,6 +65,13 @@ class CapabilitiesTest(unittest.TestCase):
         self.assertEqual(buffer_windows(log, True), [[2, 3, 4, 1200, 5, 600]])
         self.assertFalse(buffer_windows(log, False))
 
+    def test_target_profiles(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / 'profiles'
+            source = Path(__file__).with_name('render_profiles_check.cpp')
+            subprocess.run(['c++', '-std=c++17', source, '-o', exe], check=True)
+            subprocess.run([exe], check=True)
+
     def test_texture_selection(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / 'capabilities'

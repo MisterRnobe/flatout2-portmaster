@@ -4,7 +4,8 @@
 #include <cstdint>
 
 namespace fo2scene {
-enum class Overlay { None, Modulate, Color, Masked, Flare, Visibility, AlphaVisibility, Filter };
+enum class Overlay { None, Modulate, Color, Masked, Flare, Visibility, AlphaVisibility, Filter,
+    PostLuma, PostRemap, PostCopy, PostThreshold, PostBox, PostCombine, PostMask, PostHighpass };
 
 inline Overlay validateOverlay(Overlay kind,unsigned stride,const float* w,bool smallTarget) {
     using O=Overlay;

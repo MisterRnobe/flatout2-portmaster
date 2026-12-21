@@ -48,8 +48,8 @@ static EffectBytes compileGameEffect(uint32_t source,uint32_t length) {
     return bytes;
 }
 
-static void buildGameEffects(const std::filesystem::path& dir) {
-    for (const auto& entry:std::filesystem::directory_iterator(dir)) {
+static void buildGameEffects(const fo2fs::path& dir) {
+    for (const auto& entry:fo2fs::directory_iterator(dir)) {
         const auto& path=entry.path();
         if (path.extension()!=".fx") continue;
         const auto size=entry.file_size();
@@ -111,17 +111,8 @@ static EffectPack loadMaterialPack(const char* path) {
 
 #include "deferred_effect.inc"
 
-// The imported name is part of the game ABI. No D3DX effect is constructed.
-static void createGameEffect() {
-    const auto device=arg(0),text=arg(1),length=arg(2),out=arg(7),errors=arg(8);
-    if (!out || !memory->writable(out,4) || (errors && !memory->writable(errors,4)))
-        return ret(0x8876086c,9);
-    write32(out,0);
-    if (errors) write32(errors,0);
-    if (!materialTable || !device || arg(3) || arg(4) || arg(5) || arg(6) ||
-        !length || length>fxLimit || !memory->readable(text,length))
-        return ret(0x8876086c,9);
-
+extern "C" uint32_t fo2_load_material(uint32_t text,uint32_t length) {
+    if (!text || !length || length>fxLimit || !memory->readable(text,length)) return 0;
     static const auto records=loadMaterialPack(std::getenv("FO2_MATERIAL_PACK"));
     if (records.empty())
         throw GuestStop("Missing or invalid fo2-materials.bin. Run scripts/prepare_effects.py with the player and game directory.");
@@ -129,16 +120,16 @@ static void createGameEffect() {
     const auto it=records.find(source);
     if (it==records.end()) {
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"FO2 FX","unavailable source=%u sha256=%s",length,effectKey(source).c_str());
-        return ret(0x8876086c,9);
+        return 0;
     }
     auto record=fo2guest::MaterialRecord::read(it->second);
     const auto key=effectKey(source);
     if (!record.programs || (record.technique==2)!=(key==fo2guest::MaterialLayout::postProcess))
         throw GuestStop("Invalid prepared material "+key);
-    const auto program=fo2scene::materialProgram(key);
-    const auto proxy=installGameMaterial(device,program,std::move(record));
-    write32(out,proxy);
+    auto program=record.technique==2 ? fo2scene::GroupProgram::PostBox : fo2guest::postProgram(key);
+    if (program==fo2scene::GroupProgram::Unknown) program=fo2scene::materialProgram(key);
+    const auto proxy=installGameMaterial(program,std::move(record));
     if (std::getenv("FO2_D3DX_TRACE"))
         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 FX","source=%u program=%u object=%x prepared=1",length,unsigned(program),proxy);
-    ret(0,9);
+    return proxy;
 }

@@ -3,7 +3,18 @@
 
 #include <cmath>
 
-bool fo2GroupBindings(uint32_t device,uint32_t declaration,uint32_t mask,const uint32_t* textures,
+// Producer-side identity. A recycled guest key or native pointer must
+// never authorize a batch prepared before retirement.
+namespace fo2guest {
+struct GroupContext {
+    uint64_t generation=0;
+    uint64_t presentation=0;
+    explicit operator bool() const { return generation!=0; }
+};
+}
+fo2guest::GroupContext fo2GroupContext();
+bool fo2GroupCurrent(fo2guest::GroupContext);
+bool fo2GroupBindings(fo2guest::GroupContext context,uint32_t declaration,uint32_t mask,const uint32_t* textures,
                       const float*& clipW);
 bool fo2GroupBuffer(uint32_t handle,bool index,uint32_t offset,uint32_t bytes);
 
@@ -12,6 +23,8 @@ namespace fo2guest {
 // register at submission. Missing constants leave the decision to the consumer.
 inline bool acceptsRange(const fo2scene::MaterialBatch& batch,unsigned stride,const float* w,
                          const fo2scene::MaterialRoutes& routes=fo2scene::materialRoutes()) {
+    if (const auto expected=fo2scene::postStride(batch.program))
+        return stride==expected && !batch.indexed && batch.strip;
     if (batch.program==fo2scene::GroupProgram::Water ? stride!=16 : !routes.accepts(stride)) return false;
     if (w && stride!=12 && !(stride==36 && routes.shadows) &&
         !(routes.overlays && (stride==24 || stride==28)) &&

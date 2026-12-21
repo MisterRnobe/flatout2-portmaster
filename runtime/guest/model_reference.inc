@@ -1,7 +1,7 @@
 // Diagnostic reader for the original Zoom constructor. Never linked into the FAC1-only player.
 // The Zoom BFS reader refills a 16 KiB window for both read and seek.
 // Streams are owned by the open guest object, including across threads.
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 namespace {
 struct PreparedModelFile {
     fo2content::PreparedModel model;
@@ -32,7 +32,7 @@ void advanceModelFile(uint32_t file,uint32_t end) {
 // inside the model constructor so unrelated BFS files are never required
 // to have a model record. A loose file need not have the BFS layout.
 extern "C" void fo2_model_version(uint32_t stack) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     if (!strictModels() && !std::getenv("FO2_CONTENT_TRACE")) return;
     std::lock_guard<MachineMutex> guard(machine);
     const auto file=read32(stack+0x4c);
@@ -51,7 +51,7 @@ extern "C" void fo2_model_version(uint32_t stack) {
 #endif
 }
 static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     std::lock_guard<MachineMutex> guard(machine);
     if (closing) {
         auto it=preparedFiles.find(file);
@@ -77,7 +77,7 @@ static int modelFileIO(uint32_t file,int closing,uint32_t dest) {
         const auto offset=read32(file+0x4078);
         fo2content::Bytes input(packed);
         if (::pread(fd->second,input.data(),packed,offset)!=ssize_t(packed)) return 0;
-        auto model=fo2content::openModel<fo2content::AppleSHA256>(pack,raw,input);
+        auto model=fo2content::openModel<fo2content::AssetSHA256>(pack,raw,input);
         if (!model) return 0;
         it=preparedFiles.emplace(file,PreparedModelFile{std::move(*model)}).first;
         if (std::getenv("FO2_CONTENT_TRACE"))
@@ -128,7 +128,7 @@ extern "C" int fo2_model_scalar(uint32_t file,uint32_t dest) {
 // Feed four length-delimited strings to Zoom's own string assignment routine.
 // The invalidated BFS window is scratch space until the next file read.
 extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     static const bool compare=std::getenv("FO2_COMPARE_MODEL_MATERIALS")!=nullptr;
     if (lengths && compare) return 0;
     if (!lengths && !compare && !fo2content::verify() && !std::getenv("FO2_CONTENT_TRACE")) return 0;
@@ -177,7 +177,7 @@ extern "C" uint32_t fo2_model_material(uint32_t stack,uint32_t* lengths) {
 
 // Use the original allocation, lock and unlock calls. Phase 0 supplies
 // constructor inputs, 1 fills a locked buffer and 2 checks an original read.
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
 extern "C" int fo2_model_stream(uint32_t stack,uint32_t row,uint32_t kind,
                                 uint32_t dest,uint32_t length,int phase) {
     static const bool compare=std::getenv("FO2_COMPARE_MODEL_STREAMS")!=nullptr;
@@ -235,7 +235,7 @@ extern "C" int fo2_model_stream(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,int
 // allocation untouched for the original loop. In comparison mode the hook
 // runs after the original loop with EDI pointing just beyond the array.
 extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     static const bool compare=std::getenv("FO2_COMPARE_MODEL_SURFACES")!=nullptr;
     if (compare!=bool(after)) return 0;
     std::lock_guard<MachineMutex> guard(machine);
@@ -262,7 +262,7 @@ extern "C" int fo2_model_surfaces(uint32_t stack,uint32_t dest,int after) {
 // to the game's container code, phase 2 checks the resulting live object.
 extern "C" uint32_t fo2_model_node(uint32_t stack,uint32_t root,unsigned kind,
                                   unsigned phase,uint32_t* length) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(FO2_PACKED_ASSETS)
     static const bool compare=std::getenv("FO2_COMPARE_MODEL_OBJECTS")!=nullptr;
     if (kind>2 || (compare && phase!=2) || (phase==2 && !compare && !fo2content::verify())) return 0;
     std::lock_guard<MachineMutex> guard(machine);

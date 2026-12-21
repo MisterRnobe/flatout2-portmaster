@@ -4,7 +4,7 @@ void bindSprite(Draw& draw,fo2scene::Sprite kind,const SpriteParameters& paramet
         shader->vertex=true;
         shader->entry="sceneSpriteVS";
         shader->inputs={{0,unsigned(VertexSemantic::Position),0},{2,unsigned(VertexSemantic::Color),0},{3,unsigned(VertexSemantic::TexCoord),0}};
-        shader->source=R"MSL(#include <metal_stdlib>
+        std::string msl=R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct Vertex { float3 p [[attribute(0)]]; float4 bgra [[attribute(2)]]; float2 uv [[attribute(3)]]; };
 struct Sprite { float4 position [[position]]; float4 color [[user(color0)]]; float2 uv [[user(texcoord0)]]; };
@@ -30,7 +30,7 @@ vertex Sprite sceneQuadVS(uint id [[vertex_id]],device const SpriteQuad* quads [
     return transformSprite(v,material,fx);
 }
 )MSL";
-        shader->hash=shaderHash(shader->source.data(),shader->source.size());
+        setMetalSource(*shader, std::move(msl));
         shader->quadVariant=std::make_shared<Shader>(*shader);
         shader->quadVariant->entry="sceneQuadVS";
         shader->quadVariant->inputs.clear();
@@ -40,7 +40,7 @@ vertex Sprite sceneQuadVS(uint id [[vertex_id]],device const SpriteQuad* quads [
         auto shader=std::make_shared<Shader>();
         shader->entry=twice ? "sceneStatic2xFS" : "sceneModulateFS";
         shader->samplerMask=1;
-        shader->source=R"MSL(#include <metal_stdlib>
+        std::string msl=R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct Sprite { float4 color [[user(color0)]]; float2 uv [[user(texcoord0)]]; };
 struct fo2_fragment_Output { float4 oC0 [[color(0)]]; };
@@ -49,9 +49,9 @@ fragment fo2_fragment_Output )MSL"+shader->entry+R"MSL((Sprite v [[stage_in]],fl
     fo2_fragment_Output output;
     output.oC0=map.sample(smp,v.uv,bias(fo2fx[32]))*v.color;
 )MSL";
-        if (twice) shader->source+="output.oC0.rgb=saturate(output.oC0.rgb*2.0f);\n";
-        shader->source+=pixelEffects("output.oC0","pos")+"return output;\n}\n";
-        shader->hash=shaderHash(shader->source.data(),shader->source.size());
+        if (twice) msl+="output.oC0.rgb=saturate(output.oC0.rgb*2.0f);\n";
+        msl+=pixelEffects("output.oC0","pos")+"return output;\n}\n";
+        setMetalSource(*shader, std::move(msl));
         return shader;
     };
     static thread_local auto bright=fragment(true),normal=fragment(false);

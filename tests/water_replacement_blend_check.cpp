@@ -1,3 +1,4 @@
+#include "../runtime/d3d9_metal/water_shader.h"
 #include "../runtime/render/water_replacement.h"
 #include <cassert>
 #include <cstdio>

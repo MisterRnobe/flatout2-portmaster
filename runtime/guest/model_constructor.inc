@@ -1,6 +1,6 @@
 // The model builders share the guest frame with Zoom callbacks. A secondary
 // entry already owns that frame, the path session and any published resources.
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(__APPLE__)
 namespace {
 struct ModelConstructor {
     const uint32_t stack,root;
@@ -83,7 +83,7 @@ struct ModelConstructor {
 #endif
 
 extern "C" void fo2_construct_model(uint32_t entry) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     // These entries are inside the retired per-surface parser. Reject
     // them before accessing a potentially incomplete constructor frame.

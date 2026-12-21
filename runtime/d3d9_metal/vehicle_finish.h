@@ -1,6 +1,6 @@
 #pragma once
 #include "../render/commands.h"
-#include "../render/shader_capture.h"
+#include "shader_code.h"
 namespace fo2render {
 // Mirrors the float4-aligned blocks in render/material_parameters.h.
 inline constexpr char vehicleParametersMSL[]=R"MSL(
@@ -34,7 +34,7 @@ inline std::shared_ptr<Shader> makeVehicleGlassShader() {
     glassPS->entry="vehicleGlass";
     glassPS->rtSurface=MaterialCue::Glass;
     glassPS->samplerMask=glassPS->cubeSamplerMask=2;
-    glassPS->source=std::string(vehicleFinishMSL)+R"(
+    setMetalSource(*glassPS, std::string(vehicleFinishMSL)+R"(
 #include <metal_stdlib>
 using namespace metal;
 struct Glass {
@@ -54,8 +54,7 @@ fragment fo2_fragment_Output vehicleGlass(Glass v [[stage_in]],constant float* f
     output.oC0=float4(vehicleFog(rgb,v.position.w,fo2fx),saturate((1-edge)*v.specular.a));
     return output;
 }
-)";
-    glassPS->hash=shaderHash(glassPS->source.data(),glassPS->source.size());
+)");
     return glassPS;
 }
 }

@@ -1,6 +1,6 @@
 // The guest deletes arrays from the start of the allocation. Surface and
 // group rows follow a count word, matrix-bearing rows have a 16-byte prefix.
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(__APPLE__)
 namespace {
 enum class ModelArray : unsigned { Surface, Group, Mesh, Object };
 constexpr uint32_t modelStrides[]={sizeof(fo2guest::ModelSurface),60,288,240};
@@ -77,7 +77,7 @@ void checkModelArray(ModelArray kind,uint32_t prefix) {
 #endif
 
 extern "C" uint32_t fo2_model_array(uint32_t stack,unsigned section,uint32_t count,uint32_t resume) {
-#if defined(FO2_METAL) && defined(__APPLE__)
+#if defined(__APPLE__)
     std::lock_guard<MachineMutex> guard(machine);
     ModelCalls calls;
     if (g_esp!=stack || section>3 || !count || count>4096) fo2_model_failure(0x58d808);

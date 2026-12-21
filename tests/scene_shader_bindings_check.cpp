@@ -34,7 +34,12 @@ int main() {
             assert(data.unmapped.vs.size()==16);
             assert(data.properties.waves[0]==input[64*4] && data.properties.bones[(64-37)*4]==input[64*4]);
             assert(data.properties.tint[0]==input[32*4] && data.properties.taps[0]==input[32*4]);
-        } else assert(data.unmapped.ps.size()==252);
+        } else {
+            assert(data.unmapped.ps.size()==249);
+            assert(data.properties.post.scaleOrCutoff[0]==input[12]);
+            assert(data.properties.post.gain[2]==input[18]);
+            assert(data.properties.post.luminance[3]==input[23]);
+        }
         data.updateProperties(vertex,6,values,2);
         std::copy_n(values,8,input.begin()+24);
         assert(data.floatRows<256>(vertex)==input);

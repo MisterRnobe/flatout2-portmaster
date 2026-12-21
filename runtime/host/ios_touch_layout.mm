@@ -155,7 +155,7 @@ using namespace fo2ios;
     if (!(self = [super initWithFrame:frame])) return nil;
     _close = [close copy];
     _draft = [savedLayouts() mutableCopy];
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (@available(iOS 13.0,*)) self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.backgroundColor = [UIColor colorWithWhite:0.09 alpha:1];
     self.accessibilityViewIsModal = YES;
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -188,7 +188,8 @@ using namespace fo2ios;
     [self addSubview:_canvas];
 
     _choose = [UIButton buttonWithType:UIButtonTypeSystem];
-    _choose.showsMenuAsPrimaryAction = YES;
+    if (@available(iOS 14.0,*)) _choose.showsMenuAsPrimaryAction = YES;
+    else [_choose addTarget:self action:@selector(nextButton) forControlEvents:UIControlEventTouchUpInside];
     _choose.titleLabel.adjustsFontSizeToFitWidth = YES;
     _choose.titleLabel.minimumScaleFactor = 0.65;
     _choose.accessibilityIdentifier = @"touch-layout-select";
@@ -215,7 +216,8 @@ using namespace fo2ios;
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    const CGRect safe = self.safeAreaLayoutGuide.layoutFrame;
+    CGRect safe = self.bounds;
+    if (@available(iOS 11.0,*)) safe = self.safeAreaLayoutGuide.layoutFrame;
     const CGFloat x = CGRectGetMinX(safe) + 12;
     const CGFloat y = CGRectGetMinY(safe) + 4;
     const CGFloat width = CGRectGetWidth(safe) - 24;
@@ -223,7 +225,9 @@ using namespace fo2ios;
     _modes.frame = CGRectMake(x, y, width, 34);
     _visibility.frame = CGRectMake(x, y + 39, width, 34);
     _toolbar.frame = CGRectMake(x, bottom - 44, width, 44);
-    _gameArea = touchArea(self.bounds, self.safeAreaInsets);
+    UIEdgeInsets insets=UIEdgeInsetsZero;
+    if (@available(iOS 11.0,*)) insets=self.safeAreaInsets;
+    _gameArea = touchArea(self.bounds, insets);
     const CGRect available = CGRectMake(x, y + 79, width, bottom - y - 131);
     if (CGRectIsEmpty(_gameArea) || CGRectIsEmpty(available)) return;
     _previewScale = std::min(available.size.width / _gameArea.size.width,
@@ -271,22 +275,32 @@ using namespace fo2ios;
     [self selectButton:_buttons.firstObject];
 }
 
+- (void)nextButton {
+    for (NSUInteger i=0;i<_buttons.count;++i)
+        if (_buttons[i].tag==_selected) {
+            [self selectButton:_buttons[(i+1)%_buttons.count]];
+            return;
+        }
+}
+
 - (void)selectButton:(UIButton*)button {
     _selected = button.tag;
     [_canvas bringSubviewToFront:button];
     [_choose setTitle:button.accessibilityLabel forState:UIControlStateNormal];
-    NSMutableArray<UIAction*>* items = [NSMutableArray new];
+    NSMutableArray* items = [NSMutableArray new];
     __weak FO2TouchEditor* editor = self;
     for (UIButton* candidate in _buttons) {
         const bool selected = candidate == button;
         candidate.backgroundColor = selected ? [UIColor colorWithRed:0.13 green:0.37 blue:0.71 alpha:1]
                                              : [UIColor colorWithWhite:0.31 alpha:1];
-        UIAction* action = [UIAction actionWithTitle:candidate.accessibilityLabel image:nil identifier:nil
-                                           handler:^(UIAction*) { [editor selectButton:candidate]; }];
-        action.state = selected ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [items addObject:action];
+        if (@available(iOS 14.0,*)) {
+            UIAction* action = [UIAction actionWithTitle:candidate.accessibilityLabel image:nil identifier:nil
+                                               handler:^(UIAction*) { [editor selectButton:candidate]; }];
+            action.state = selected ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [items addObject:action];
+        }
     }
-    _choose.menu = [UIMenu menuWithTitle:NSLocalizedString(@"Button", nil) children:items];
+    if (@available(iOS 14.0,*)) _choose.menu = [UIMenu menuWithTitle:NSLocalizedString(@"Button", nil) children:items];
     [self placeButtons];
 }
 

@@ -24,6 +24,19 @@ class MaterialCallsTest(unittest.TestCase):
         for address in ('5ACEED', '5AD31F', '5AD33F', '5AD35F', '5AD37B',
                         '5B1074', '5B10A2', '5B10B8', '5B163A', '5B1663', '5B1674'):
             self.assertNotIn('0x00' + address + ': call', result)
+        self.assertEqual(result.count('fo2_load_material(ebx,edi)'), 3)
+        self.assertEqual(result.count('fo2_release_material(MEM32(esp + 0x10))'), 4)
+        self.assertEqual(result.count('fo2_release_material(eax)'), 1)
+        self.assertEqual(result.count('fo2_suspend_material(ecx)'), 1)
+        self.assertEqual(result.count('fo2_describe_material(edi,esi)'), 1)
+        for pc in ('005AC497', '005AC4AE', '005AC4BF', '005AC4CC', '005AC4E3', '005AC501',
+                   '005ACAFE', '005ACB4E', '005ACC55', '005ACCC5', '005ACD33', '005ACE17',
+                   '005AD3BF', '005AD3E0', '005AD3FA'):
+            self.assertNotIn('0x' + pc + ': call', result)
+        self.assertNotIn('MEM32(0x8DA788)', result)
+        self.assertNotIn('FO2_RESOURCE_REF(', result)
+        with self.assertRaisesRegex(ValueError, 'Changed material loader'):
+            direct_material_calls(source.replace('0x005AC501: call', '0x005AC501: changed', 1))
         # A device call with the same offset as End must remain intact.
         self.assertIn('0x005AF2BE: call dword ptr [edx + 0x10c]', result)
         with self.assertRaisesRegex(ValueError, 'Changed material'):
