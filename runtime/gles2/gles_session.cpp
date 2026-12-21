@@ -220,12 +220,48 @@ namespace {
 struct Snapshot final : StateSnapshot, StateEdits<gles2::State> {};
 
 bool frontend(FrameContext& context, const DrawState& state, const MaterialState& properties,
-              const DrawRange& range) {
+              const DrawRange& range, const fo2scene::MaterialBatch* batch=nullptr) {
     Draw draw;
-    const auto pass = fo2scene::prepareFrontend(state,properties.clip(),range,draw);
+    auto pass = fo2scene::frontendPass(state,properties.clip());
+    using Sprite=fo2scene::Sprite;
+    if (pass==fo2scene::FrontendPass::None && state.colorTarget && state.depthTarget &&
+        !state.pipeline.raster.stencilOn && !state.rates[0].nonDefault) {
+        // The producer can identify the program even if no shader bytecode
+        // is retained. Validate the ordered bindings just as Metal does.
+        MaterialSelection selected;
+        if (batch) {
+            state.bindTargets(draw);
+            state.bindRaster(draw);
+            const MaterialSelector selector(state,*batch,draw,properties.clip(),fo2scene::materialRoutes(),
+                                            false,false,racing.load(),true,false);
+            selected=selector.select();
+        }
+        if (selected.empty()) selected.sprite=sceneSprite(state,properties.clip(),true);
+        if (selected.sprite!=Sprite::None || selected.lit==fo2scene::LitMaterial::Texture) {
+            pass=fo2scene::FrontendPass::Modulate;
+            if (selected.sprite!=Sprite::None) {
+                auto params=properties.sprite(selected.sprite);
+                if (selected.sprite!=Sprite::Modulate)
+                    for (int c=0;c<3;++c) params.tint[c]*=2;
+                draw.streamKind=Draw::StreamKind::Sprites;
+                storeParameters(draw.vsConstants,params);
+            }
+        }
+    }
+    pass=fo2scene::prepareGeometry(state,pass,range,draw);
     if (state.colorTarget && pass != fo2scene::FrontendPass::None) {
         auto lease = activity.enter();
         if (context.drawable->drawFrontend(state.colorTarget != context.color->view,draw,pass,properties.clip())) return true;
+    }
+    if (racing.load() && batch) {
+        static bool reported[64]{};
+        const unsigned id=unsigned(batch->program);
+        if (id<64 && !reported[id]) {
+            reported[id]=true;
+            std::fprintf(stderr,"[FO2 GLES2] Unsupported scene material=%u stride=%u vs=%llx ps=%llx\n",
+                         id,state.strides[0],(unsigned long long)state.vertexProgram.hash,
+                         (unsigned long long)state.pixelProgram.hash);
+        }
     }
     if (++context.rejectedDraws <= 8) {
         std::fprintf(stderr,"[FO2 GLES2] Rejected draw pass=%u stride=%u vs=%llx ps=%llx\n",
@@ -324,7 +360,7 @@ bool fo2DrawScene(CommandContext* raw, const ScenePacket& packet) {
             return true;
         },
         [&](const auto& source,const auto&,const ResolvedObject& object) {
-            if (frontend(context,object.bindings,object.properties,materialRange(object.range))) {
+            if (frontend(context,object.bindings,object.properties,materialRange(object.range),&object.range)) {
                 if (source.checks) ++source.checks->frontend;
             } else if (source.checks) {
                 if (source.group.publishState) ++source.checks->groupFallbacks;

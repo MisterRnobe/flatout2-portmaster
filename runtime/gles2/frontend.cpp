@@ -28,6 +28,7 @@ attribute vec2 maskUV;
 uniform vec4 clip[4];
 uniform vec2 pixel;
 uniform vec2 flip;
+uniform vec4 spriteTint;
 varying mediump vec4 tint;
 varying mediump vec4 coords;
 void main() {
@@ -36,7 +37,7 @@ void main() {
     q.xy += pixel*q.w;
     q.z = 2.0*q.z - q.w;
     gl_Position = q;
-    tint = color.bgra;
+    tint = color.bgra * spriteTint;
     coords = vec4(uv,maskUV);
     coords.yw = mix(coords.yw,1.0-coords.yw,flip);
 }
@@ -143,6 +144,13 @@ bool Frontend::initialize() {
         return false;
     }
     glUseProgram(program);
+    spriteTint = glGetUniformLocation(program,"spriteTint");
+    const auto* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    if (ext && std::strstr(ext,"GL_EXT_texture_filter_anisotropic")) {
+        GLfloat limit=1;
+        glGetFloatv(0x84FF,&limit); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+        anisotropy=std::min(4.f,limit);
+    }
     glUniform1i(glGetUniformLocation(program,"atlas"),0);
     glUniform1i(glGetUniformLocation(program,"mask"),1);
     matrix = glGetUniformLocation(program,"clip[0]");
@@ -172,11 +180,12 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
     if (!image || image->faces != 1 || image->rgba.empty() || (!image->blocks && image->rgba[0].empty())) return false;
     // Use the next authored mip for large atlases. The guest still sees
     // the original dimensions and texture coordinates stay normalized.
-    const unsigned shift = std::max(image->width,image->height) > 1024 ? 1 : 0;
-    const unsigned first = shift && image->blocks && image->levels > 1 ? 1 : 0;
-    const auto w = std::max(1u,image->width >> shift), h = std::max(1u,image->height >> shift);
-    const auto levels = shift != first ? 1u : image->levels - first;
-    const bool pot = !(w&(w-1)) && !(h&(h-1));
+    const unsigned extent = std::max(image->width,image->height);
+    unsigned shift = extent > 1024 ? 1 : 0;
+    if (skyDrawn) {
+        const unsigned cap = draw.streamKind==Draw::StreamKind::Sprites ? 256u : 512u;
+        while ((extent>>shift)>cap) ++shift;
+    }
     glActiveTexture(GL_TEXTURE0+slot);
     auto found = cache.find(image.get());
     if (found != cache.end() && found->second.owner.expired()) {
@@ -185,6 +194,18 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
     }
     auto& entry = cache[image.get()];
     entry.touched = serial;
+    // Keep the storage dimensions stable when a second material shares the image.
+    if (entry.texture.name()) shift=entry.shift;
+    else entry.shift=shift;
+    // Some guest uploads arrive as a single decoded level. Use an authored
+    // level when present, otherwise downsample the full image once on upload.
+    const bool authored = shift<image->levels && shift<image->rgba.size() &&
+        (!image->rgba[shift].empty() ||
+         (image->blocks && shift<image->blocks->size() && !image->blocks->at(shift).empty()));
+    const unsigned first = authored ? shift : 0;
+    const auto w = std::max(1u,image->width >> shift), h = std::max(1u,image->height >> shift);
+    const auto levels = shift != first ? 1u : image->levels - first;
+    const bool pot = !(w&(w-1)) && !(h&(h-1));
     if (!entry.texture.name()) {
         size_t charge = size_t(w)*h*4;
         if (pot) for (unsigned i=1; i<levels; ++i)
@@ -196,6 +217,7 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
                 if (oldest == cache.end() || it->second.touched < oldest->second.touched) oldest = it;
             }
             if (oldest == cache.end()) return false;
+            ++evictions;
             resident -= oldest->second.bytes;
             cache.erase(oldest);
         }
@@ -224,11 +246,16 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
             if (base.size()!=size_t(image->width)*image->height*4) return false;
             reduced.resize(size_t(w)*h*4);
             for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
-                const auto* top = base.data() + (size_t(2*y)*image->width+2*x)*4;
-                const auto* bottom = image->height > 1 ? top+image->width*4 : top;
-                const unsigned dx = image->width > 1 ? 4 : 0;
+                const unsigned dx=std::min(image->width,1u<<shift);
+                const unsigned dy=std::min(image->height,1u<<shift);
+                unsigned sum[4]={};
+                for (unsigned j=0;j<dy;++j) {
+                    const auto* row=base.data()+(size_t(y*dy+j)*image->width+x*dx)*4;
+                    for (unsigned i=0;i<dx;++i) for (unsigned c=0;c<4;++c)
+                        sum[c]+=row[i*4+c];
+                }
                 for (unsigned c=0;c<4;++c)
-                    reduced[(size_t(y)*w+x)*4+c] = (top[c]+top[c+dx]+bottom[c]+bottom[c+dx]+2)/4;
+                    reduced[(size_t(y)*w+x)*4+c]=(sum[c]+dx*dy/2)/(dx*dy);
             }
         }
         const auto& upload = reduced.empty() ? base : reduced;
@@ -242,6 +269,12 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
             if (mw == 1 && mh == 1) entry.mipmapped = true;
         }
         if (glGetError() != GL_NO_ERROR) return false;
+        if (skyDrawn && !raceFrames && entry.bytes>=(512u<<10))
+            std::printf("[FO2 GLES2] texture=%ux%u stored=%ux%u levels=%u shadow=%d sprite=%d\n",
+                        image->width,image->height,w,h,levels,int(bool(image->blocks)),
+                        int(draw.streamKind==Draw::StreamKind::Sprites));
+        ++uploads;
+        uploadedBytes += entry.bytes;
         entry.version = image->version;
     }
     const auto& sampler = draw.samplers[slot];
@@ -250,6 +283,8 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
         if (sampler.mipLinear) min = sampler.minLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
         else min = sampler.minLinear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
     }
+    if (anisotropy>1)
+        glTexParameterf(GL_TEXTURE_2D,0x84FE,std::min(anisotropy,std::max(1.f,sampler.maxAnisotropy)));
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,min);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,sampler.magLinear ? GL_LINEAR : GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,wrap(sampler.address[0],pot));
@@ -317,10 +352,20 @@ bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
     return true;
 }
 
+void Frontend::endFrame() {
+    if (skyDrawn && (++raceFrames<=5 || raceFrames%120==0))
+        std::printf("[FO2 GLES2] scene=%u sprites=%u uploads=%u KiB=%zu evictions=%u residentKiB=%zu\n",
+                    raceFrames,sprites,uploads,uploadedBytes>>10,evictions,resident>>10);
+    skyDrawn=false;
+    sprites=uploads=evictions=0;
+    uploadedBytes=0;
+}
+
 bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool onscreen) {
     const auto& scene = *packet.submission;
     if (!program && !initialize()) return false;
     glUseProgram(program);
+    glUniform4f(spriteTint,1,1,1,1);
     Draw state;
     state.color = packet.pass.color;
     state.depth = packet.pass.depth;
@@ -378,14 +423,21 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
     state.textures[0] = scene.images.base;
     state.samplers[0].address[0] = state.samplers[0].address[1] = AddressMode::Repeat;
     state.samplers[0].mipEnabled = true;
+    if (scene.images.detail) {
+        state.samplers[0].address[0]=state.samplers[0].address[1]=AddressMode::ClampToEdge;
+        state.samplers[0].mipLinear=true;
+    }
     ++serial;
     const bool textured = state.textures[0] && bind(state,0,limits,0);
     state.textures[1] = scene.images.detail;
     state.samplers[1] = state.samplers[0];
+    state.samplers[1].address[0]=state.samplers[1].address[1]=AddressMode::Repeat;
+    state.samplers[1].maxAnisotropy=anisotropy;
     const bool terrain = textured && state.textures[1] && bind(state,1,limits,0);
     glUniform2f(offset,0,0);
     glUniform2f(flip,0,0);
-    glUniform2f(alpha,material.tree || material.cutout ? 7.f : 0.f,96.f);
+    // alphaTest.y is normalized. Match Metal's cutoff at half opacity.
+    glUniform2f(alpha,material.tree || material.cutout ? 7.f : 0.f,128.f/255.f);
     glDisableVertexAttribArray(1);
     glVertexAttrib4f(1,1,1,1,1);
     glDisableVertexAttribArray(3);
@@ -453,6 +505,13 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
     ++serial;
     glUniform2f(flip, sampled[0] ? 1.f : 0.f, sampled[1] ? 1.f : 0.f);
     if (!raster(draw) || (kind && !bind(draw,0,limits,sampled[0])) || (kind >= 2 && !bind(draw,1,limits,sampled[1]))) return false;
+    SpriteParameters params{};
+    if (draw.streamKind==Draw::StreamKind::Sprites) {
+        if (draw.vsConstants.size()!=sizeof params) return false;
+        ++sprites;
+        std::memcpy(&params,draw.vsConstants.data(),sizeof params);
+    }
+    glUniform4fv(spriteTint,1,params.tint);
     glUniform4fv(matrix,4,clip);
     glUniform2f(offset,draw.effects[20],draw.effects[21]);
     glUniform1i(mode,kind);
@@ -493,8 +552,10 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
         glVertexAttribPointer(index,n,type,type == GL_UNSIGNED_BYTE,stride,reinterpret_cast<const void*>(start));
     };
     attribute(0,3,GL_FLOAT,0);
-    if (kind != 2) attribute(1,4,GL_UNSIGNED_BYTE,12);
-    if (kind) attribute(2,2,GL_FLOAT,kind == 2 ? 12 : 16);
+    const bool plain=kind==1 && stride==20;
+    if (plain) glVertexAttrib4f(1,1,1,1,1);
+    else if (kind != 2) attribute(1,4,GL_UNSIGNED_BYTE,12);
+    if (kind) attribute(2,2,GL_FLOAT,kind == 2 || plain ? 12 : 16);
     if (kind == 2) attribute(3,2,GL_FLOAT,20);
     const auto topology = draw.primitive == Primitive::Triangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
     if (draw.indices) glDrawElements(topology,draw.count,GL_UNSIGNED_SHORT,nullptr);

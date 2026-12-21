@@ -14,10 +14,12 @@ def frame(path):
     return w, h, 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
 
 
-def compare(reference, device, caption):
+def compare(reference, device, caption, before=False):
     w, h, ref = frame(reference)
     x, y, test = frame(device)
     aspect = min(w/h,x/y)
+    left = 'iPad 4 · До' if before else 'Metal · Mac'
+    right = 'iPad 4 · После' if before else 'GLES2 · iPad 4'
     return f"""<!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>FlatOut 2 · Сравнение кадров</title>
@@ -32,8 +34,8 @@ input{{width:100%;margin:16px 0;accent-color:#ffc344}}
 p{{color:#c3cdd8;line-height:1.55}}
 </style>
 <h2>FlatOut 2 · Сравнение кадров</h2>
-<header><b>Metal · Mac · {w}×{h}</b><b>GLES2 · iPad 4 · {x}×{y}</b></header>
-<main id="view"><img src="{test}" alt="iPad"><img id="left" src="{ref}" alt="Mac"></main>
+<header><b>{left} · {w}×{h}</b><b>{right} · {x}×{y}</b></header>
+<main id="view"><img src="{test}" alt="iPad"><img id="left" src="{ref}" alt="{left}"></main>
 <input type="range" min="0" max="100" step="0.1" value="50" aria-label="Граница сравнения"
  oninput="document.querySelector('main').style.setProperty('--cut',this.value+'%')">
 <p>{html.escape(caption)}</p>
@@ -43,9 +45,10 @@ p{{color:#c3cdd8;line-height:1.55}}
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('metal', type=Path)
+    parser.add_argument('reference', type=Path)
+    parser.add_argument('--before', action='store_true', help='Use an earlier iPad capture as reference')
     parser.add_argument('ipad', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--caption', required=True)
     args = parser.parse_args()
-    args.output.write_text(compare(args.metal, args.ipad, args.caption), encoding='utf-8')
+    args.output.write_text(compare(args.reference, args.ipad, args.caption, args.before), encoding='utf-8')

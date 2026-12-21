@@ -15,13 +15,15 @@ class Frontend {
         std::weak_ptr<Image> owner;
         uint64_t version = 0, touched = 0;
         size_t bytes = 0;
+        unsigned shift = 0;
         bool mipmapped = false;
     };
     std::unordered_map<Image*,Entry> cache;
     uint64_t serial = 0;
     size_t resident = 0;
     GLuint program = 0;
-    GLint matrix, offset, mode, alpha, flip;
+    GLint matrix, offset, mode, alpha, flip, spriteTint;
+    float anisotropy = 1;
     struct Geometry {
         BufferStorage buffer;
         std::weak_ptr<const fo2scene::Resource> owner;
@@ -33,12 +35,14 @@ class Frontend {
     bool bindStatic(GLenum, const std::shared_ptr<const fo2scene::Resource>&);
     BufferStorage vertices, indices;
     std::vector<uint16_t> rebased;
+    unsigned uploads = 0, evictions = 0, sprites = 0, raceFrames = 0;
+    size_t uploadedBytes = 0;
     bool skyDrawn = false;
     bool initialize();
     bool bind(const Draw&, unsigned slot, const RenderLimits&, GLuint);
 public:
     ~Frontend();
-    void endFrame() { skyDrawn = false; }
+    void endFrame();
     bool meshes(const MeshPacket&, const RenderLimits&, bool onscreen = true);
     bool draw(const Draw&, fo2scene::FrontendPass, const float* clip, const RenderLimits&, std::array<GLuint,2> sampled = {});
 };

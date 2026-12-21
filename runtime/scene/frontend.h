@@ -61,13 +61,13 @@ inline FrontendPass frontendPass(const fo2render::DrawState& s,const float* clip
     return FrontendPass::None;
 }
 
-inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* clip,
+inline FrontendPass prepareGeometry(const fo2render::DrawState& s,FrontendPass pass,
                                const fo2render::DrawRange& range,fo2render::Draw& draw) {
     using namespace fo2render;
     if (!s.colorTarget || range.fan || range.count<3 ||
         (range.primitive!=Primitive::Triangles && range.primitive!=Primitive::TriangleStrip) ||
         (range.primitive==Primitive::Triangles && range.count%3)) return FrontendPass::None;
-    const auto pass=frontendPass(s,clip);
+
     if (pass==FrontendPass::None) return pass;
     const auto geometry=s.materialGeometry(range.indexed);
     if (!geometry.vertices || geometry.offset>geometry.vertices->bytes.size()) return FrontendPass::None;
@@ -96,5 +96,9 @@ inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* c
         draw.baseVertex=range.base;
     } else draw.vertexStart=range.start;
     return pass;
+}
+inline FrontendPass prepareFrontend(const fo2render::DrawState& s,const float* clip,
+                                    const fo2render::DrawRange& range,fo2render::Draw& draw) {
+    return prepareGeometry(s,frontendPass(s,clip),range,draw);
 }
 }

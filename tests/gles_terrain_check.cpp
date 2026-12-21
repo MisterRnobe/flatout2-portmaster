@@ -52,7 +52,7 @@ int main() {
         assert(frontend.meshes({&scene,nullptr,pass},profileLimits(RenderProfile::GLES2)));
         unsigned char pixel[4];
         glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
-        assert(pixel[0]==red && pixel[1]==green && pixel[3]==255);
+        assert(pixel[0]==red && pixel[1]==green && pixel[3]==(scene.material.cutout ? 128 : 255));
     };
     check(0,255);
     check(0,255);
@@ -66,4 +66,72 @@ int main() {
     scene.images.detail.reset();
     check(128,255);
     puts("Terrain UV sets, static offsets, revision change and streamed fallback passed");
+
+    Draw sprite;
+    sprite.color=pass.color;
+    sprite.raster.viewport[2]=sprite.raster.viewport[3]=16;
+    sprite.streamKind=Draw::StreamKind::Sprites;
+    sprite.strides[0]=24;
+    sprite.count=3;
+    struct Leaf { float x,y,z; uint32_t bgra; float u,v; };
+    Leaf leaves[]={{-1,-1,0,0xff804020,0,0},{3,-1,0,0xff804020,0,0},{-1,3,0,0xff804020,0,0}};
+    sprite.streams[0]=std::make_shared<Buffer>();
+    sprite.streams[0]->bytes.resize(sizeof leaves);
+    memcpy(sprite.streams[0]->bytes.data(),leaves,sizeof leaves);
+    SpriteParameters params{};
+    params.tint[0]=params.tint[1]=params.tint[2]=2;
+    storeParameters(sprite.vsConstants,params);
+    sprite.textures[0]=std::make_shared<Image>();
+    sprite.textures[0]->rgba={{255,255,255,128}};
+    sprite.effects[0]=1;
+    sprite.effects[1]=7;
+    sprite.effects[2]=192.f/255;
+    auto leaf=[&](int red,int green) {
+        assert(frontend.draw(sprite,fo2scene::FrontendPass::Modulate,fo2scene::identity.data(),
+                             profileLimits(RenderProfile::GLES2)));
+        unsigned char pixel[4];
+        glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+        assert(pixel[0]==red && pixel[1]==green);
+    };
+    glClear(GL_COLOR_BUFFER_BIT);
+    leaf(0,0);
+    sprite.effects[2]=64.f/255;
+    sprite.raster.depthWrite=false;
+    sprite.raster.blendOn=true;
+    sprite.raster.src=Blend::SrcAlpha;
+    sprite.raster.dst=Blend::InvSrcAlpha;
+    leaf(128,64);
+    sprite.raster.blendOn=false;
+    leaf(255,128);
+    scene.material.tree=true;
+    scene.material.cutout=true;
+    scene.images.base->rgba[0][3]=127;
+    ++scene.images.base->version;
+    glClear(GL_COLOR_BUFFER_BIT);
+    assert(frontend.meshes({&scene,nullptr,pass},profileLimits(RenderProfile::GLES2)));
+    unsigned char clear[4];
+    glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,clear);
+    assert(!clear[0] && !clear[1] && !clear[3]);
+    scene.images.base->rgba[0][3]=128;
+    ++scene.images.base->version;
+    check(128,255);
+    puts("Leaf alpha cutoff, edge blending, RGB gain and tint reset passed");
+
+    scene.raceVisible=true;
+    scene.material.tree=scene.material.cutout=false;
+    scene.images.base=std::make_shared<Image>();
+    auto& ground=*scene.images.base;
+    ground.width=1024;
+    ground.levels=2;
+    ground.rgba={Bytes(1024*4,11),Bytes(512*4,255)};
+    check(255,255); // Prefer the existing decoded mip.
+    sprite.textures[0]=std::make_shared<Image>();
+    auto& atlas=*sprite.textures[0];
+    atlas.width=1024;
+    atlas.rgba={Bytes(1024*4,255)};
+    for (unsigned i=0;i<1024;++i)
+        atlas.rgba[0][4*i]=i%4 ? 0 : 255;
+    leaf(64,128); // A 4:1 reduction also works on single-row images.
+    frontend.endFrame();
+    puts("Decoded race mip and sprite filtering passed");
 }

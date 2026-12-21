@@ -26,6 +26,14 @@ struct TestDrawable final : Drawable {
     void drain() override { ++drains; }
     bool drawMeshes(bool, const MeshPacket&) override { return false; }
     bool drawFrontend(bool offscreen, const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+        if (draw.streamKind==Draw::StreamKind::Sprites) {
+            SpriteParameters params{};
+            assert(draw.vsConstants.size()==sizeof params);
+            std::memcpy(&params,draw.vsConstants.data(),sizeof params);
+            return pass==fo2scene::FrontendPass::Modulate && params.tint[0]==2 &&
+                   params.tint[3]==1 && draw.raster.depthWrite!=draw.raster.blendOn &&
+                   draw.effects[2]==float(192)/255;
+        }
         return pass == fo2scene::FrontendPass::Modulate && draw.count == 3 && clip[15] == 1 &&
                draw.textures[0]->rgba[0][0] == 42 && draw.raster.blendOn;
     }
@@ -130,6 +138,20 @@ int main() {
     object.properties.projectionMatrix[15] = 1;
     MaterialChecks checks{};
     assert(fo2DrawScene(context,SinglePacket{group,object,&checks}) && checks.frontend == 1);
+
+    object.properties.projectionMatrix[14]=1;
+    object.range.program=fo2scene::GroupProgram::Static2x;
+    state.pixelProgram={0x1b4eadc83a994796ull,48};
+    state.depthTarget=std::make_shared<Image>();
+    state.pipeline.raster.depthOn=true;
+    state.pipeline.alpha.enabled=true;
+    state.pipeline.alpha.reference=float(192)/255;
+    for (bool write:{true,false}) {
+        state.pipeline.raster.depthWrite=write;
+        state.pipeline.raster.blendOn=!write;
+        MaterialChecks foliage{};
+        assert(fo2DrawScene(context,SinglePacket{group,object,&foliage}) && foliage.frontend==1);
+    }
 
     const auto& controls = backendControls();
     controls.setAppActive(false);
