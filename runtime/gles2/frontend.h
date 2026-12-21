@@ -33,11 +33,13 @@ class Frontend {
     bool bindStatic(GLenum, const std::shared_ptr<const fo2scene::Resource>&);
     BufferStorage vertices, indices;
     std::vector<uint16_t> rebased;
+    bool skyDrawn = false;
     bool initialize();
     bool bind(const Draw&, unsigned slot, const RenderLimits&, GLuint);
 public:
     ~Frontend();
-    bool meshes(const MeshPacket&, const RenderLimits&);
+    void endFrame() { skyDrawn = false; }
+    bool meshes(const MeshPacket&, const RenderLimits&, bool onscreen = true);
     bool draw(const Draw&, fo2scene::FrontendPass, const float* clip, const RenderLimits&, std::array<GLuint,2> sampled = {});
 };
 }

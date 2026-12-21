@@ -1,3 +1,4 @@
+#include "sky.h"
 #include "../render/pixel_input.h"
 #include "../render/dxt_shadow.h"
 #include <mutex>
@@ -66,6 +67,7 @@ struct Texture final : BackendTexture {
                 const auto mode = spec.encoding == PixelEncoding::BC1 ? 1 :
                     spec.encoding <= PixelEncoding::BC2 ? 3 : 5;
                 dst = decodeDXT(mode, width(level), height(level), src.data(), src.size());
+                if (!level && mode==1) gles2::skies.observe(image,src,dst.data());
             } else {
                 dst.resize(size_t(width(level))*height(level)*4);
                 convertRowToRGBA8(spec.encoding, src.data(), dst.data(), width(level)*height(level));
@@ -102,6 +104,7 @@ struct Texture final : BackendTexture {
         if (guestDXT && image->faces == 1 && guestDXT->width == image->width &&
             guestDXT->height == image->height && guestDXT->levels == image->levels) {
             useShadow();
+            if (!level && guestDXT->mode()==1) gles2::skies.observe(image,guestDXT->bytes(0,0),data);
             Bytes().swap(image->rgba[level]);
             ++image->version;
             return true;

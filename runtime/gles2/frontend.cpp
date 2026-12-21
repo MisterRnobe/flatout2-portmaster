@@ -1,3 +1,4 @@
+#include "sky.h"
 #include "frontend.h"
 #include "../render/dxt_decode.h"
 #include "../scene/prepared_geometry.h"
@@ -316,7 +317,7 @@ bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
     return true;
 }
 
-bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits) {
+bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool onscreen) {
     const auto& scene = *packet.submission;
     if (!program && !initialize()) return false;
     glUseProgram(program);
@@ -333,6 +334,45 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits) {
         const auto& s = packet.pass.scissor;
         glEnable(GL_SCISSOR_TEST);
         glScissor(s.left,int(vp.height)-s.bottom,std::max(0,s.right-s.left),std::max(0,s.bottom-s.top));
+    }
+    if (!skyDrawn && onscreen && scene.raceVisible.value_or(false) &&
+        vp.width==state.color->width && vp.height==state.color->height) {
+        skyDrawn=true;
+        const auto faces=skies.current();
+        if (faces[0]) {
+            static const GLfloat corners[][5]={
+                {-1,1,1,0,0},{-1,-1,1,0,2},{1,1,1,1,0},{1,-1,1,1,2},
+                {1,1,1,0,0},{1,-1,1,0,2},{1,1,-1,1,0},{1,-1,-1,1,2},
+                {1,1,-1,0,0},{1,-1,-1,0,2},{-1,1,-1,1,0},{-1,-1,-1,1,2},
+                {-1,1,-1,0,0},{-1,-1,-1,0,2},{-1,1,1,1,0},{-1,-1,1,1,2},
+                {-1,1,-1,0,0},{-1,1,1,0,1},{1,1,-1,1,0},{1,1,1,1,1}
+            };
+            auto world=fo2scene::identity;
+            std::copy_n(scene.camera.begin()+12,3,world.begin()+12);
+            auto rows=clipRows(scene,world);
+            std::copy_n(rows.begin()+12,4,rows.begin()+8); // far plane
+            glUniform4fv(matrix,4,rows.data());
+            glUniform2f(offset,0,0);
+            glUniform2f(flip,0,0);
+            glUniform2f(alpha,0,0);
+            glUniform1i(mode,1);
+            glDepthMask(GL_FALSE);
+            glDisableVertexAttribArray(1);
+            glVertexAttrib4f(1,1,1,1,1);
+            glDisableVertexAttribArray(3);
+            glBindBuffer(GL_ARRAY_BUFFER,0);
+            glEnableVertexAttribArray(0);
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof corners[0],corners);
+            glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof corners[0],&corners[0][3]);
+            state.samplers[0].address[0]=state.samplers[0].address[1]=AddressMode::ClampToEdge;
+            ++serial;
+            for (unsigned i=0;i<5;++i) {
+                state.textures[0]=faces[i];
+                if (bind(state,0,limits,0)) glDrawArrays(GL_TRIANGLE_STRIP,4*i,4);
+            }
+            glDepthMask(GL_TRUE);
+        }
     }
     const auto& material = scene.material;
     state.textures[0] = scene.images.base;

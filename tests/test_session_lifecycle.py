@@ -13,7 +13,7 @@ class SessionLifecycle(unittest.TestCase):
             exe = Path(work) / 'gles-session'
             subprocess.run(['c++', '-std=c++17', '-pthread', 'tests/gles_session_check.cpp',
                             'runtime/gles2/gles_session.cpp', 'runtime/gles2/pixels.cpp',
-                            'runtime/gles2/programs.cpp', 'runtime/guest/state_input.cpp',
+                            'runtime/gles2/programs.cpp', '-lz', 'runtime/guest/state_input.cpp',
                             'runtime/host/display.cpp', 'runtime/host/frame_stats.cpp',
                             '-o', exe], cwd=ROOT, check=True)
             subprocess.run([exe], check=True, timeout=15)

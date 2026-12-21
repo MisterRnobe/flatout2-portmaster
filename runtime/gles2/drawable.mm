@@ -1,3 +1,5 @@
+#include "../host/frame_stats.h"
+#include <chrono>
 #include "drawable.h"
 #include "frontend.h"
 #include "../render/host_window.h"
@@ -36,6 +38,7 @@ namespace fo2render::gles2 {
 struct WindowView {
     FO2GLESView* view;
     CAEAGLLayer* layer;
+    UILabel* fps;
 
     ~WindowView() { [view removeFromSuperview]; }
 };
@@ -60,6 +63,17 @@ WindowViewPtr attachWindowView(void* sdlWindow) {
         kEAGLDrawablePropertyRetainedBacking: @NO,
         kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8,
     };
+    UILabel* fps = [[UILabel alloc] initWithFrame:CGRectMake(12,10,86,26)];
+    fps.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    fps.textColor = UIColor.whiteColor;
+    fps.textAlignment = NSTextAlignmentCenter;
+    fps.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
+    fps.layer.cornerRadius = 5;
+    fps.clipsToBounds = YES;
+    fps.hidden = YES;
+    fps.userInteractionEnabled = NO;
+    view->fps = fps;
+    [view->view addSubview:fps];
     [parent insertSubview:view->view atIndex:0];
     [view->view setNeedsLayout];
     [view->view layoutIfNeeded];
@@ -139,6 +153,30 @@ class EAGLDrawable final : public Drawable {
     std::unique_ptr<Frontend> frontend_;
     GLint drawableWidth_ = 0, drawableHeight_ = 0;
     uint64_t drawableSize_ = 0;
+
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point sampleStart_{};
+    unsigned shownFrames_ = 0;
+    void updateFPS() {
+        const auto now = Clock::now();
+        const double seconds = std::chrono::duration<double>(now-sampleStart_).count();
+        if (seconds > 2.0 || sampleStart_ == Clock::time_point{}) {
+            sampleStart_ = now;
+            shownFrames_ = 0;
+            return;
+        }
+        ++shownFrames_;
+        if (seconds < 0.5) return;
+        const double rate = shownFrames_/seconds;
+        shownFrames_ = 0;
+        sampleStart_ = now;
+        UILabel* label = view_->fps;
+        const bool visible = fo2host::fpsVisible();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            label.hidden = !visible;
+            if (visible) label.text = [NSString stringWithFormat:@"%.1f FPS",rate];
+        });
+    }
 
     bool resizeDrawable() {
         const auto size = [view_->view pixelSize];
@@ -302,7 +340,7 @@ public:
         Frame* surface = attachment(offscreen ? packet.pass.color : nullptr);
         if (!surface || !surface->depth) return false;
         glBindFramebuffer(GL_FRAMEBUFFER,surface->fbo);
-        return frontend_->meshes(packet,limits_);
+        return frontend_->meshes(packet,limits_,!offscreen);
     }
 
     bool drawFrontend(bool offscreen, const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
@@ -345,6 +383,7 @@ public:
 
     bool present() override {
         CurrentContext current(context_);
+        if (frontend_) frontend_->endFrame();
         // Capture only the game framebuffer, before letterboxing and UIKit overlays.
         if (takeScreenshotRequest()) @autoreleasepool {
             Bytes pixels;
@@ -392,6 +431,7 @@ public:
             glBindRenderbuffer(GL_RENDERBUFFER, windowColor_);
             shown = [context_ presentRenderbuffer:GL_RENDERBUFFER];
             if (!shown) drawableSize_ = 0;
+            else updateFPS();
         }
         glBindFramebuffer(GL_FRAMEBUFFER, frame_->fbo);
         return shown;
