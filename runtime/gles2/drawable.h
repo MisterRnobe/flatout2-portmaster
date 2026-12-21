@@ -1,0 +1,27 @@
+#pragma once
+
+#include "../render/capabilities.h"
+#include "../render/frame_commands.h"
+#include "../render/presentation.h"
+#include "../render/view.h"
+
+namespace fo2render::gles2 {
+
+// Attach to an SDL UIKit window on the UI thread, before the touch overlays.
+// Release the view on the UI thread after the render session has drained.
+struct WindowView;
+using WindowViewPtr = std::shared_ptr<WindowView>;
+WindowViewPtr attachWindowView(void* sdlWindow);
+
+// The ordered render consumer owns the current EAGL context and all GL objects.
+// The drawable backs logical formats with RGBA8 and optional depth-only D16.
+// Callers must rebind the draw state after a clear or present.
+class Drawable : public CommandContext {
+public:
+    virtual uint32_t frameBuffer() const = 0;
+    virtual const RenderLimits& limits() const = 0;
+    virtual bool clearFrame(const ClearRegion&, const Viewport&, const Scissor*) = 0;
+};
+std::unique_ptr<Drawable> openDrawable(const WindowViewPtr&, const Presentation&);
+
+}
