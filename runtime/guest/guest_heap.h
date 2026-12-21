@@ -19,13 +19,12 @@ public:
 #elif UINTPTR_MAX > 0xffffffffu
     static constexpr uint32_t firstArena=0x10000000u,firstArenaEnd=0x1f000000u,secondArena=0x30000000u,secondArenaSize=0x40000000u;
 #else
-    // 32-bit host: two ~480 MB arenas around the 16 MB stack at 0x20000000,
-    // all inside GuestMemory's 1 GB.
-    static constexpr uint32_t firstArena=0x01000000u,firstArenaEnd=0x1f000000u,secondArena=0x22000000u,secondArenaSize=0x1e000000u;
+    // The second arena ends where VirtualAlloc begins.
+    static constexpr uint32_t firstArena=0x01000000u,firstArenaEnd=0x1f000000u,secondArena=0x22000000u,secondArenaSize=GuestMemory::virtualAllocBase-secondArena;
 #endif
     static constexpr bool containsThunkAddress(uint32_t address) {
         const bool inFirstArena = address >= firstArena && address < firstArenaEnd;
-#ifdef FO2_COMPACT_GUEST_MEMORY
+#if defined(FO2_COMPACT_GUEST_MEMORY) || UINTPTR_MAX == 0xffffffffu
         // Best fit starts with the smaller second arena in this layout.
         return inFirstArena || (address >= secondArena && address - secondArena < secondArenaSize);
 #else

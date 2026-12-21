@@ -418,6 +418,7 @@ void showLauncher() {
     fpsControl.selectedSegmentIndex = savedOption(fpsLimits, fpsPreference);
     fpsControl.accessibilityIdentifier = @"launcher-fps";
 
+#ifndef FO2_GLES2
     ssrControl = [UISwitch new];
     ssrControl.on = [NSUserDefaults.standardUserDefaults boolForKey:ssrPreference];
     ssrControl.accessibilityLabel = NSLocalizedString(@"Reflections (SSR)", nil);
@@ -432,12 +433,17 @@ void showLauncher() {
     UIStackView* reflections = [[UIStackView alloc] initWithArrangedSubviews:@[ssrLabel, spacer, ssrControl]];
     reflections.alignment = UIStackViewAlignmentCenter;
     reflections.spacing = 8;
+#endif
 
     UIButton* play = button(NSLocalizedString(@"Play", nil), 0, CGRectZero, false);
     play.accessibilityIdentifier = @"launcher-play";
     [play.heightAnchor constraintEqualToConstant:46].active = YES;
 
     UIStackView* rate = launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl);
+#ifdef FO2_GLES2
+    launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
+        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), rate, play]];
+#else
     NSMutableArray* modes=[NSMutableArray array];
     for (auto name:aaModes) [modes addObject:[NSString stringWithUTF8String:name.data()]];
     aaControl = [[UISegmentedControl alloc] initWithItems:modes];
@@ -463,6 +469,7 @@ void showLauncher() {
     rate.distribution = UIStackViewDistributionFillProportionally;
     launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
         launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), rate, reflections, play]];
+#endif
     launcherOptions.axis = UILayoutConstraintAxisVertical;
     launcherOptions.spacing = 12;
     UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
@@ -769,10 +776,13 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         mode = "play";
         renderIndex = renderControl.selectedSegmentIndex;
         fpsIndex = fpsControl.selectedSegmentIndex;
+#ifndef FO2_GLES2
         ssr = ssrControl.isOn;
+#endif
         NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
         [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
         [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
+#ifndef FO2_GLES2
         if (ssrControl.enabled) [defaults setBool:ssr forKey:ssrPreference];
         auto aa=aaControl.selectedSegmentIndex;
         if (aa>=0 && size_t(aa)<aaModes.size()) {
@@ -786,7 +796,14 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             setenv("FO2_SCENE_TAA",aa==1 ? "1" : "0",1);
             std::printf("[FO2 IOS] scene AA: %s\n",aaModes[aa].data());
         }
+#endif
     }
+#ifdef FO2_GLES2
+    ssr = false;
+    for (auto key : {"FO2_SCENE_TAA","FO2_SCENE_SMAA","FO2_SCENE_SHADOWS","FO2_SCENE_HDR",
+                     "FO2_SCENE_BLOOM","FO2_SCENE_AO","FO2_SCENE_CUBE","FO2_SCENE_MOTION"})
+        setenv(key,"0",1);
+#endif
     writeResult(mode,"running",-1);
     CheckJob job;
     if(mode=="runtime"){

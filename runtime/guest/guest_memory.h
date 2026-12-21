@@ -31,6 +31,9 @@ public:
     static constexpr uint64_t size = uint64_t{1} << 32;
 #else
     static constexpr uint64_t size = uint64_t{1} << 30;
+    // Keep the 128 MiB VirtualAlloc range inside the translated window.
+    static constexpr uint32_t virtualAllocBase = 0x38000000u;
+    static constexpr uint32_t virtualAllocEnd = uint32_t(size);
 #endif
 private:
     void* base_ = MAP_FAILED;

@@ -217,7 +217,10 @@ def check_armv7(dev, build):
     layout = """#include "runtime/guest/guest_heap.h"
 static_assert(sizeof(void*) == 4);
 static_assert(GuestMemory::size == (1ULL << 30));
-static_assert(GuestHeaps::secondArena + GuestHeaps::secondArenaSize <= GuestMemory::size);
+static_assert(GuestHeaps::secondArena + GuestHeaps::secondArenaSize == GuestMemory::virtualAllocBase);
+static_assert(GuestMemory::virtualAllocEnd == GuestMemory::size);
+static_assert(GuestHeaps::containsThunkAddress(GuestHeaps::secondArena));
+static_assert(!GuestHeaps::containsThunkAddress(GuestMemory::virtualAllocBase));
 """
     subprocess.run([tools/'clang++', *flags, '-std=c++17', '-x', 'c++', '-'],
                    input=layout, text=True, check=True)

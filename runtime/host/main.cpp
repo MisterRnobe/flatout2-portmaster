@@ -658,7 +658,7 @@ int main(int argc, char** argv) {
     // Test guest virtual memory reservation
     try {
         testGuestMemory();
-        std::printf("[NFSU2] Guest memory 4GB virtual space initialized.\n");
+        std::printf("[NFSU2] Guest virtual memory initialized.\n");
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "[NFSU2] Guest memory initialization error: %s\n", ex.what());
         fo2render::setHostWindow(nullptr);

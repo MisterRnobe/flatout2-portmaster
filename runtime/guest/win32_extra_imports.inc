@@ -134,14 +134,14 @@ void mulDiv(){
 
 // --- kernel32: memory --------------------------------------------------------------------------------------
 // VirtualAlloc hands out 64 KB-aligned blocks from a region no other guest allocator uses
-#ifdef FO2_COMPACT_GUEST_MEMORY
+#if defined(FO2_COMPACT_GUEST_MEMORY) || UINTPTR_MAX == 0xffffffffu
 constexpr uint32_t virtualBase=GuestMemory::virtualAllocBase,virtualEnd=GuestMemory::virtualAllocEnd;
 #else
 constexpr uint32_t virtualBase=0x72000000u,virtualEnd=0x7a000000u;
 #endif
 uint32_t virtualNext=virtualBase;
 void virtualAlloc(){  // (address, size, type, protect)
-#ifdef FO2_COMPACT_GUEST_MEMORY
+#if defined(FO2_COMPACT_GUEST_MEMORY) || UINTPTR_MAX == 0xffffffffu
     // Validate before rounding to guest pages or accepting a fixed-address request.
     if (!arg(1) || uint64_t(arg(0)) + arg(1) > GuestMemory::size) {
         lastError=8;ret(0,4);return;
