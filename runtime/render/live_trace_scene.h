@@ -1,5 +1,6 @@
 #pragma once
 #include "trace_mesh_cache.h"
+#include "material_parameters.h"
 #include "trace_prop_material.h"
 #include "trace_scene.h"
 #include "trace_car_material.h"
@@ -8,13 +9,21 @@
 namespace fo2render {
 inline constexpr uint32_t stuntPoolCollision=5033+1; // Observer reserves zero for unknown.
 inline bool traceLinearProgram(const Shader& shader,bool poolProps=false){
-  if(!(poolProps&&shader.propDiffuseUV)&&shader.hash!=11799442587878920358ull&&shader.hash!=3727128660738880625ull&&shader.hash!=2238934220545660713ull)return false;
-  for(unsigned k=0;k<4;++k){auto text=std::string("oPos.")+"xyzw"[k]+" = dot(v0, c"+std::to_string(k)+");";
-    auto p=shader.source.find(text);if(p==std::string::npos||shader.source.find(text,p+text.size())!=std::string::npos)return false;}
-  return true;
+  return shader.linearPosition && ((poolProps && shader.propDiffuseUV) ||
+      shader.hash == 11799442587878920358ull || shader.hash == 3727128660738880625ull ||
+      shader.hash == traceCarVS);
 }
 inline std::array<std::array<double,4>,4> tracePositionMatrix(const Draw& d,unsigned first=0){
   std::array<std::array<double,4>,4> rows{};std::array<bool,4> found{};size_t offset=0;
+  if(d.nativeTraceClip){
+    if(first||d.vsConstants.size()<64)throw std::runtime_error("Missing native clip matrix");
+    float values[4][4];std::memcpy(values,d.vsConstants.data(),64);
+    for(unsigned i=0;i<4;++i)for(unsigned j=0;j<4;++j){
+      if(!std::isfinite(values[i][j]))throw std::runtime_error("Nonfinite native clip matrix");
+      rows[i][j]=values[i][j];
+    }
+    return rows;
+  }
   for(auto u:d.vs->uniforms)if(u.kind==0){
     if(!u.count||u.index>=256||u.count>256-u.index||offset+size_t(u.count)*16>d.vsConstants.size())throw std::runtime_error("Invalid live RT packed constants");
     for(unsigned r=std::max(u.index,first);r<std::min(first+4,u.index+u.count);++r){
@@ -29,7 +38,8 @@ inline std::array<std::array<double,4>,4> tracePositionMatrix(const Draw& d,unsi
 // c33..36. Only the raw mesh is cached; palette, indices and weights are read
 // from the submitted draw before any buffer can be reused by the next frame.
 inline std::shared_ptr<const TraceMesh> traceDriverPose(const Draw& d,const TraceMesh& raw){
-  if(d.vsConstants.size()!=256*16 || raw.positions.size()>16384)
+  const bool native=d.vs && d.vs->nativeDriverParameters;
+  if(d.vsConstants.size()!=(native ? sizeof(DriverParameters) : 256*16) || raw.positions.size()>16384)
     throw std::runtime_error("Unexpected driver palette or vertex count");
   const Attribute* color=nullptr;
   for(const auto& a:d.attributes)if(a.slot==2)color=&a;
@@ -37,8 +47,14 @@ inline std::shared_ptr<const TraceMesh> traceDriverPose(const Draw& d,const Trac
     throw std::runtime_error("Missing driver bone attributes");
   const auto stride=d.strides[color->stream];
   if(uint64_t(color->offset)+4>stride)throw std::runtime_error("Invalid driver bone stride");
-  std::array<std::array<float,4>,256> registers;
-  std::memcpy(registers.data(),d.vsConstants.data(),sizeof registers);
+  DriverParameters pose{};
+  if (native) {
+    std::memcpy(&pose,d.vsConstants.data(),sizeof pose);
+  } else {
+    // The translated RT program still supplies its original register file.
+    std::memcpy(pose.boneScale,d.vsConstants.data()+32*16,sizeof pose.boneScale);
+    std::memcpy(pose.bones,d.vsConstants.data()+37*16,sizeof pose.bones);
+  }
   auto posed=std::make_shared<TraceMesh>(raw);
   auto sources=traceSourceIndices(d,raw.positions.size());
   const auto& bytes=d.streams[color->stream]->bytes;
@@ -46,16 +62,16 @@ inline std::shared_ptr<const TraceMesh> traceDriverPose(const Draw& d,const Trac
     uint64_t at=uint64_t(d.offsets[color->stream])+color->offset+uint64_t(sources[i])*stride;
     if(at>bytes.size()||bytes.size()-at<4)throw std::runtime_error("Invalid driver bone vertex");
     const auto* bgra=bytes.data()+at;
-    const auto& scale=registers[32];
+    const auto& scale=pose.boneScale;
     // Match the translated VS's D3DCOLOR swizzle and truncating address register.
     const float offsets[]={float(bgra[0])/255*scale[2],float(bgra[2])/255*scale[0]};
     const float weights[]={float(bgra[1])/255*scale[1],float(bgra[3])/255*scale[3]};
     std::array<float,4> world{};
     for(unsigned bone=0;bone<2;++bone){
       if(!(offsets[bone]>=0 && offsets[bone]<216))throw std::runtime_error("Driver bone address out of range");
-      unsigned base=37+unsigned(offsets[bone]);
+      unsigned base=unsigned(offsets[bone]);
       for(unsigned r=0;r<4;++r){
-        const auto& row=registers[base+r];
+        const auto& row=pose.bones[base+r];
         const auto& v=raw.positions[i];
         world[r]+=weights[bone]*(v[0]*row[0]+v[1]*row[1]+v[2]*row[2]+row[3]);
       }
@@ -96,11 +112,11 @@ struct LiveTracePart {
   std::shared_ptr<const TraceMesh> mesh;
   std::array<std::array<double,4>,4> rows;
   std::array<float,4> projection;uint32_t meshId=0;
-  std::shared_ptr<const TraceCarMaterial> car;
+  std::shared_ptr<const TraceCarMaterial> car{};
   bool rayOnly=false;
   bool detached=false;
   bool driver=false;
-  std::shared_ptr<const TracePropMaterial> prop;
+  std::shared_ptr<const TracePropMaterial> prop{};
   bool poolTile=false;
 };
 struct LiveTraceCarRange {std::shared_ptr<const TraceCarMaterial> material;uint32_t firstTriangle=0,triangles=0,baseVertex=0,vertices=0;};
@@ -166,7 +182,14 @@ struct LiveTraceLimits {uint32_t draws=traceSceneMaxDraws,inputElements=1500000,
 // Each frame starts empty. Immutable raw meshes and copied draw matrices may
 // be merged/transformed later by the worker; no game buffers cross threads.
 class LiveTraceScene {
-  struct Group {std::shared_ptr<Image> color,depth;TraceScene scene;std::vector<LiveTracePart> parts;size_t triangles=0;};
+  struct CollectionTimer {
+    uint64_t& total;
+    std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
+    ~CollectionTimer(){
+      total+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+    }
+  };
+  struct Group {std::shared_ptr<Image> color,depth;TraceScene scene;std::vector<LiveTracePart> parts{};size_t triangles=0;};
   bool on=false,armed=false;uint32_t warmup=0,completed=0,interval=120,sampleLimit=3;
   uint32_t initialWarmup=120;bool warming=true;LiveTraceLimits limits;
   uint32_t inputWork=0,vertexWork=0,triangleWork=0;
@@ -188,16 +211,17 @@ class LiveTraceScene {
   void forgetPoolTiles(){poolTiles.clear();poolTileVertices=poolTileIndices=0;}
   uint64_t displayFrame=0;bool displayArmed=false;
   void clear(){displayArmed=false;armed=false;inputWork=vertexWork=triangleWork=0;carBytes=0;carDraws=0;stats={};groups.clear();}
-  std::shared_ptr<const TraceCarMaterial> retainCarMaterial(const Draw& d,const TraceMesh& mesh,
-      const std::array<std::array<double,4>,4>& rows,const std::array<float,4>& projection){
-    if(!collectCarMaterials||!traceCarDrawEligible(d))return {};
+  template<class Prepare>
+  std::shared_ptr<const TraceCarMaterial> retainCarMaterial(bool rayOnly,bool detached,const TraceMesh& mesh,
+      const std::array<std::array<double,4>,4>& rows,const std::array<float,4>& projection,Prepare prepare){
+    if(!collectCarMaterials)return {};
     if(mesh.positions.size()>16384){++stats.carMaterialInvalid;return {};}
     constexpr size_t byteLimit=8*1024*1024;size_t bytes=mesh.positions.size()*64;
     double clip[4]{};for(unsigned r=0;r<4;++r){clip[r]=rows[r][3];for(unsigned k=0;k<3;++k)clip[r]+=rows[r][k]*(double(mesh.minimum[k])+mesh.maximum[k])*.5;}
     float distance=float(std::sqrt(std::pow(clip[0]/projection[0],2)+std::pow(clip[1]/projection[1],2)+clip[3]*clip[3]));
     if(!std::isfinite(distance)){++stats.carMaterialInvalid;return {};}
-    bool nearVisible=!d.rayOnly&&distance<=8;
-    unsigned priority=traceCarPriority(d.rayOnly,d.rayOnlyDetached,nearVisible);
+    bool nearVisible=!rayOnly&&distance<=8;
+    unsigned priority=traceCarPriority(rayOnly,detached,nearVisible);
     std::vector<LiveTracePart*> candidates,evictions;
     size_t remainingBytes=carBytes;uint32_t remainingDraws=carDraws;
     if(remainingDraws>=64||bytes>byteLimit-remainingBytes){
@@ -216,10 +240,21 @@ class LiveTraceScene {
     }
     // Validate and copy before eviction: a malformed late draw must not remove
     // an earlier material. Geometry is retained regardless of material priority.
-    auto material=prepareTraceCarMaterial(d,mesh,distance);if(!material){++stats.carMaterialInvalid;return {};}
+    auto material=prepare(distance);if(!material){++stats.carMaterialInvalid;return {};}
     for(auto part:evictions)part->car.reset();
     stats.carMaterialEvictions+=uint32_t(evictions.size());
     carBytes=remainingBytes+bytes;carDraws=remainingDraws+1;return material;
+  }
+  Group* targetGroup(const std::shared_ptr<Image>& color,const std::shared_ptr<Image>& depth,
+                     const std::array<float,4>& projection){
+    for(auto& group:groups)if(group.color==color&&group.depth==depth){
+      if(traceProjectionMatches(projection,group.scene.projection))return &group;
+      ++stats.otherProjection;return nullptr;
+    }
+    if(groups.size()>=4){++stats.otherTarget;return nullptr;}
+    groups.push_back({color,depth,{}});
+    groups.back().scene.projection=projection;
+    return &groups.back();
   }
 public:
   explicit LiveTraceScene(bool enabled=false,uint32_t frames=120,uint32_t samples=3,LiveTraceLimits budget={},uint32_t initial=0,bool deferred=false,bool carMaterials=false,bool captureScene=false):on(enabled),interval(frames),sampleLimit(samples),initialWarmup(initial?initial:frames),limits(budget),deferPreparation(deferred),collectCarMaterials(carMaterials),wholeScene(captureScene){}
@@ -273,36 +308,119 @@ public:
       const std::shared_ptr<Image>& depth,const std::array<float,4>& projection){
     auto result=copyDisplayFrame(frame,color,depth,projection);if(result)++completed;clear();return result;
   }
+  // Scene packets already own the current vertex/index revisions. Build the
+  // same unjittered clip rows as nativeVS, without consulting shader bytecode.
+  template<class Packet,class Item>
+  void recordScene(const Packet& packet,const Item& item,const std::shared_ptr<Image>& color,
+                   const std::shared_ptr<Image>& depth){
+    if(!collecting()||!wholeScene||!color||!depth)return;
+    CollectionTimer timer{stats.collectNs};
+    const auto& m=item.mesh;
+    if(stats.attempts>=limits.draws||item.count()>limits.inputElements-inputWork||
+       m.vertices>limits.vertices-vertexWork||m.triangles>limits.triangles-triangleWork){
+      ++stats.limited;return;
+    }
+    ++stats.attempts;
+    if(!item.validRanges()){++stats.invalid;return;}
+    inputWork+=item.count();
+    const auto& p=packet.projection;
+    std::array<float,4> projection{p[0],p[5],std::abs(p[10]),p[14]};
+    if(!std::all_of(p.begin(),p.end(),[](float v){return std::isfinite(v);})||
+       p[0]<=0||p[5]<=0||p[14]>=0||p[10]*p[11]<.99999f||
+       std::abs(p[11])!=1||p[8]!=0||p[9]!=0){++stats.invalid;return;}
+    std::array<std::array<double,4>,4> rows{};
+    for(unsigned col=0;col<4;++col){
+      double view[4]={0,0,0,double(col==3)};
+      for(unsigned j=0;j<3;++j)for(unsigned k=0;k<3;++k)
+        view[j]+=(double(m.world[4*col+k])-(col==3?packet.camera[12+k]:0))*packet.camera[4*j+k];
+      view[2]*=p[11];
+      for(unsigned r=0;r<4;++r)for(unsigned j=0;j<4;++j)rows[r][col]+=p[4*j+r]*view[j];
+    }
+    auto mesh=std::make_shared<TraceMesh>();
+    auto image=packet.images.base;
+    std::shared_ptr<TracePropMaterial> prop;
+    if(image&&image!=color&&!image->depth&&!image->parent&&image->faces==1&&
+       !image->rgba.empty()&&!image->rgba[0].empty()&&m.uvOffset&&m.uvOffset<=m.stride-8){
+      prop=std::make_shared<TracePropMaterial>();
+      prop->image=image;prop->version=image->version;prop->vertices.reserve(m.vertices);
+    }
+    mesh->positions.resize(m.vertices);
+    for(unsigned i=0;i<m.vertices;++i){
+      auto vertex=item.vertices().data()+size_t(item.first()+i)*m.stride;
+      auto& pos=mesh->positions[i];
+      std::memcpy(pos.data(),vertex,12);
+      for(float v:pos)if(!std::isfinite(v)){++stats.invalid;return;}
+      if(prop){
+        TracePropVertex uv;
+        std::memcpy(&uv.u,vertex+m.uvOffset,4);
+        std::memcpy(&uv.v,vertex+m.uvOffset+4,4);
+        if(std::isfinite(uv.u)&&std::isfinite(uv.v))prop->vertices.push_back(uv);
+        else prop.reset();
+      }
+    }
+    mesh->indices.reserve(size_t(m.triangles)*3);
+    uint32_t tri[3]{};
+    for(unsigned i=0;i<item.count();++i){
+      uint16_t index;
+      std::memcpy(&index,item.indices().data()+2ull*(m.start+i),2);
+      if(index<m.minimum||index-m.minimum>=m.vertices){++stats.invalid;return;}
+      tri[i%3]=index-m.minimum;
+      if(i<2||(!m.strip&&i%3!=2))continue;
+      auto a=tri[(i-2)%3],b=tri[(i-1)%3],c=tri[i%3];
+      if(mesh->positions[a]==mesh->positions[b]||mesh->positions[b]==mesh->positions[c]||
+         mesh->positions[a]==mesh->positions[c])continue;
+      if(m.strip&&(i&1))std::swap(a,b);
+      mesh->indices.insert(mesh->indices.end(),{a,b,c});
+    }
+    if(mesh->indices.empty())return;
+    auto* group=targetGroup(color,depth,projection);
+    if(!group)return;
+    std::shared_ptr<const TraceCarMaterial> car;
+    if(packet.material.surface.layered){
+      mesh->minimum=mesh->maximum=mesh->positions.front();
+      for(auto& pos:mesh->positions)for(unsigned j=0;j<3;++j){
+        mesh->minimum[j]=std::min(mesh->minimum[j],pos[j]);
+        mesh->maximum[j]=std::max(mesh->maximum[j],pos[j]);
+      }
+      car=retainCarMaterial(false,false,*mesh,rows,projection,
+          [&](float distance){return nativeTracePaint(packet,item,distance);});
+    }
+    group->parts.push_back({mesh,rows,projection,stats.accepted++,car,false,false,false,prop});
+    group->triangles+=mesh->indices.size()/3;
+    vertexWork+=m.vertices;triangleWork+=uint32_t(mesh->indices.size()/3);
+  }
   void record(const Draw& d,bool verifiedWorldTile=false){
     if(!collecting())return;
-    struct Timer {uint64_t& total;std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();~Timer(){total+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();}} timer{stats.collectNs};
+    CollectionTimer timer{stats.collectNs};
     if(stats.attempts>=limits.draws||inputWork>=limits.inputElements){++stats.limited;return;}
     ++stats.attempts;
-    if(!d.vs||(!d.vs->driverSkin&&!(wholeScene&&d.vs->traceMatrixPosition)&&!traceLinearProgram(*d.vs,wholeScene||d.physicalWaterAsset==stuntPoolCollision))){++stats.unknown;return;}
+    if(!d.vs||(!d.vs->driverSkin&&!(wholeScene&&(d.nativeTraceClip||d.vs->traceMatrixPosition))&&
+               !traceLinearProgram(*d.vs,wholeScene||d.physicalWaterAsset==stuntPoolCollision))){
+      ++stats.unknown;return;
+    }
     if(!d.debugProjection.valid){++stats.invalid;return;}
     try{
-      auto rows=tracePositionMatrix(d,d.vs->driverSkin?33:0);auto projection=traceMatrixProjection(rows);
+      auto rows=tracePositionMatrix(d,d.vs->driverSkin && !d.vs->nativeDriverParameters ? 33 : 0);auto projection=traceMatrixProjection(rows);
       if(!traceProjectionMatches(projection,d.debugProjection.values)){++stats.otherProjection;return;}
-      size_t group=0;while(group<groups.size()&&(groups[group].color!=d.color||groups[group].depth!=d.depth))++group;
-      if(group==groups.size()){
-        if(groups.size()>=4){++stats.otherTarget;return;}
-        groups.push_back({d.color,d.depth,{}});groups.back().scene.projection=projection;
-      }else if(!traceProjectionMatches(projection,groups[group].scene.projection)){++stats.otherProjection;return;}
+      auto* group=targetGroup(d.color,d.depth,projection);
+      if(!group)return;
       auto raw=cache.prepare(d,{limits.inputElements-inputWork,limits.vertices-vertexWork,limits.triangles-triangleWork});
       inputWork+=std::min(d.count,limits.inputElements-inputWork);
       if(raw.status!=TraceMeshStatus::Ready){if(raw.status==TraceMeshStatus::Limit)++stats.limited;else ++stats.invalid;return;}
       if(d.vs->driverSkin)raw.mesh=traceDriverPose(d,*raw.mesh);
       const auto& mesh=*raw.mesh;if(raw.hit)++stats.cacheHits;else ++stats.cacheMisses;
-      auto car=retainCarMaterial(d,mesh,rows,projection);
-      groups[group].parts.push_back({raw.mesh,rows,projection,stats.accepted,car,d.rayOnly,d.rayOnly&&d.rayOnlyDetached,d.vs->driverSkin});
+      std::shared_ptr<const TraceCarMaterial> car;
+      if(traceCarDrawEligible(d))car=retainCarMaterial(d.rayOnly,d.rayOnlyDetached,mesh,rows,projection,
+          [&](float distance){return prepareTraceCarMaterial(d,mesh,distance);});
+      group->parts.push_back({raw.mesh,rows,projection,stats.accepted,car,d.rayOnly,d.rayOnly&&d.rayOnlyDetached,d.vs->driverSkin});
       if(wholeScene && d.physicalWaterAsset==stuntPoolCollision && d.material.cue==MaterialCue::PoolTile){
-        groups[group].parts.back().poolTile=true;
+        group->parts.back().poolTile=true;
         if(verifiedWorldTile)rememberPoolTile(raw.mesh);
       }
       if(d.physicalWaterAsset==stuntPoolCollision)stats.pool=true;
       if(collectCarMaterials&&!car&&(wholeScene||d.physicalWaterAsset==stuntPoolCollision))
-        groups[group].parts.back().prop=tracePropMaterial(d,mesh);
-      ++stats.accepted;groups[group].triangles+=mesh.indices.size()/3;
+        group->parts.back().prop=tracePropMaterial(d,mesh);
+      ++stats.accepted;group->triangles+=mesh.indices.size()/3;
       if(d.rayOnly)++stats.rayOnlyDraws;
       vertexWork+=uint32_t(mesh.positions.size());triangleWork+=uint32_t(mesh.indices.size()/3);
     }catch(const std::exception&){++stats.invalid;}

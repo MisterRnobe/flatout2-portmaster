@@ -1,11 +1,11 @@
-#include "../runtime/guest/offcamera_car_scene.h"
+#include "scene_bucket_fixture.h"
+#include "../runtime/guest/offcamera_draws.h"
+#include "../runtime/guest/scene_shadows.h"
 #include "../runtime/render/ray_only_scope.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
 using namespace fo2offcamera;
-static thread_local int nativeRayOnly=0;
-extern "C" int fo2MetalSetRayOnly(int value){int old=nativeRayOnly;nativeRayOnly=value;return old;}
 struct Fixture {
   std::vector<uint8_t> bytes=std::vector<uint8_t>(0x700000);
   static constexpr uint32_t context=0x80000,camera=0x81000,car=0x50000;
@@ -23,9 +23,123 @@ struct Fixture {
     node(0x63000,0x64000,90);node(0x64000,0x65000);put(0x64118,1);node(0x65000);
   }
 };
+static void shadowCheck(){
+  Fixture f;
+  f.put(f.context+0x1b4,0x90000);
+  f.put(0x650f0,0x70000);
+  f.put(0x70030,0x71000); f.put(0x70034,0x71004); f.put(0x71000,0x72000);
+  f.put(0x72000,0x73000); f.put(0x72010,12); f.put(0x72014,4);
+  f.put(0x72018,(1<<16)|3); f.put(0x7201c,3);
+  f.put(0x7202c,0x74000); f.put(0x72030,0x75000);
+  f.put(0x75000,1<<16); f.put(0x75004,2);
+  fo2scene::Lighting light;
+  light.valid=true; light.toSun={0,1,0};
+  auto read=[&](uint32_t a,void* out,size_t n){return f.read(a,out,n);};
+  auto gather=[&]{return fo2guest::shadowView(read,0x90000,fo2scene::identity,light,f.context,f.camera);};
+  auto before=f.bytes;
+  auto view=gather();
+  assert(f.bytes==before && view && view->offscreen==1);
+  assert(view->draws[0].size()==1 && view->draws[1].empty());
+  f.matrix(0x65080,14);
+  view=gather();
+  assert(view && view->draws[0].size()==1 && view->draws[1].size()==1);
+  f.matrix(0x65080,40);
+  view=gather();
+  assert(view && view->draws[0].empty() && view->draws[1].size()==1);
+  f.matrix(0x65080,70);
+  assert(!gather());
+  f.matrix(0x65080,10);
+  f.put(0x72008,0x10000);
+  assert(!gather());
+  f.put(0x72008,0);
+  f.put(0x6510c,UINT32_MAX); f.put(0x65108,2); f.put(0x650fc,0x40a00000);
+  uint32_t range[2];
+  assert(fo2guest::shadowModel(read,0x65000,5,range));
+  assert(!fo2guest::shadowModel(read,0x65000,6,range));
+  f.put(0x6510c,2);
+  assert(!fo2guest::shadowModel(read,0x65000,1,range));
+}
+static void rayListCheck(){
+  Fixture f;
+  f.part();
+  f.put(f.context+0x1b4,0x90000);
+  f.put(0x650f0,0x70000);
+  f.put(0xa20f0,0x70000);
+  f.put(0x70030,0x71000);
+  f.put(0x70034,0x71008);
+  f.put(0x71000,0x72000);
+  f.put(0x71004,0x72100);
+  f.put(0x72000,0x73000);
+  f.put(0x72008,2);
+  f.put(0x72100,0x73000);
+  f.put(0x72108,0x10002); // hidden mesh
+  f.put(0x6500c,0xabcdefff);
+  auto read=[&](uint32_t a,void* out,size_t n){return f.read(a,out,n);};
+  Draws list;
+  struct Sink {
+    std::vector<uint32_t> worlds,flags;
+    uint32_t groups=0;
+    uint32_t begin(uint32_t material){assert(material==0x73000);++groups;return 1;}
+    void pass(uint32_t p){assert(!p);}
+    void world(uint32_t w){worlds.push_back(w);}
+    void draw(uint32_t,const fo2scene::Instance& i){assert(i.object==0x72000);flags.push_back(i.flags);}
+    void end(){}
+  } sink;
+  auto before=f.bytes;
+  list.build(f.select(0x90000),f.camera,read);
+  assert(list.submit(sink)==2 && sink.groups==1 && f.bytes==before);
+  assert(sink.worlds==std::vector<uint32_t>({0x65080,0xa2080}));
+  assert(sink.flags==std::vector<uint32_t>({0xabcd0001,0}));
+  // An ordinary entry wins. The remaining detached part has a new pose.
+  f.put(0x90000,0x91000);f.put(0x90004,0x91010);f.put(0x90008,0x91020);
+  f.put(0x91004,0x65080);
+  f.matrix(0xa2080,17);
+  sink={};
+  list.build(f.select(0x90000),f.camera,read);
+  assert(list.submit(sink)==1 && sink.worlds.front()==0xa2080);
+  assert(list.mirror.view.nodes.front().world[12]==17);
+  f.put(0xa1010,0);
+  list.build(f.select(0x90000),f.camera,read);
+  assert(!list.submit(sink));
+}
+
 int main(){
+  {
+    Fixture f;
+    auto reference=f.select();
+    f.put(f.context+0x1ac,0);
+    std::vector<fo2scene::ViewTraversal::Pair> primary{{0x61000,63}};
+    auto native=fo2offcamera::select(f.context,f.camera,[&](uint32_t a,void* out,size_t n){
+      assert(a!=f.context+0x1ac && a!=f.context+0x1a8);
+      return f.read(a,out,n);
+    },0,nullptr,nullptr,&primary);
+    assert(native.visible==reference.visible && native.nodes.size()==reference.nodes.size());
+  }
+  {
+    Fixture ownersFixture;
+    ownersFixture.part();
+    ownersFixture.put(0x10018,0x11008);
+    ownersFixture.put(0x11004,0x41000);
+    ownersFixture.put(0x4133c,0x54000);
+    ownersFixture.put(0x54338,0x68000);
+    ownersFixture.node(0x68000);
+    std::unordered_map<uint32_t,uint8_t> owners;
+    fo2offcamera::select(ownersFixture.context,ownersFixture.camera,
+        [&](uint32_t a,void* out,size_t n){return ownersFixture.read(a,out,n);},0,&owners);
+    assert(owners.at(0x61080)==1 && owners.at(0xa2080)==1 && owners.at(0x68080)==2);
+    assert(!owners.count(0x62080));
+  }
+  rayListCheck();
+  shadowCheck();
   Fixture f;auto s=f.select();assert(s.cars==1&&s.visited==6&&s.visible==1&&s.hidden==1&&s.distant==1&&s.unsupported==1);
   assert(s.nodes.size()==1&&s.nodes[0].address==0x65000&&s.nodes[0].world==0x65080&&s.nodes[0].car==f.car);
+  fo2guest::SceneRecords pending;
+  BucketFixture fixture; fixture.add({1,0x65080,0,0}); pending[1]=fixture.view();
+  auto native=[&]{return fo2offcamera::select(f.context,f.camera,
+      [&](uint32_t a,void* out,size_t n){return f.read(a,out,n);},0,nullptr,&pending);};
+  assert(native().nodes.empty());
+  pending[1].clear();
+  assert(native().nodes.size()==1);
   auto unchanged=f.bytes;s=f.select();assert(f.bytes==unchanged); // Selection never changes original lists/flags.
   f.matrix(0x65080,20);s=f.select();assert(s.nodes.size()==1);f.matrix(0x65080,81);assert(f.select().nodes.empty());
   f=Fixture();f.put(0x60010,2);assert(f.select().nodes.empty()); // Hidden ancestors remain hidden.
@@ -71,10 +185,10 @@ int main(){
   provenance.enter();provenance.enter(false);assert(!provenance.rayOnly());provenance.leave();assert(provenance.rayOnly());provenance.leave();
   for(unsigned i=0;i<65;++i)provenance.enter();assert(!provenance.rayOnly());provenance.leave();assert(provenance.rayOnly());for(unsigned i=0;i<64;++i)provenance.leave();
   provenance.enter();provenance.enter();provenance.leave();assert(provenance.rayOnly());bool queuedTag=provenance.rayOnly();provenance.reset();assert(!provenance.rayOnly());
-  {fo2render::RayOnlyScope command(queuedTag);assert(nativeRayOnly);{fo2render::RayOnlyScope nested(false);assert(!nativeRayOnly);}assert(nativeRayOnly);}assert(!nativeRayOnly);
-  try{fo2render::RayOnlyScope command(queuedTag);throw std::runtime_error("test");}catch(...){}assert(!nativeRayOnly);
+  {fo2render::RayOnlyScope command(queuedTag);assert(fo2render::RayOnlyScope::active());{fo2render::RayOnlyScope nested(false);assert(!fo2render::RayOnlyScope::active());}assert(fo2render::RayOnlyScope::active());}assert(!fo2render::RayOnlyScope::active());
+  try{fo2render::RayOnlyScope command(queuedTag);throw std::runtime_error("test");}catch(...){}assert(!fo2render::RayOnlyScope::active());
   provenance.reset();provenance.add(0xa2080,2);provenance.setWorld(0xa2080);provenance.enter();assert(provenance.kind()==2);
   int partTag=int(provenance.kind());provenance.reset();
-  {fo2render::RayOnlyScope command(partTag);assert(nativeRayOnly==2);{fo2render::RayOnlyScope carCommand(1);assert(nativeRayOnly==1);}assert(nativeRayOnly==2);}assert(!nativeRayOnly);
+  {fo2render::RayOnlyScope command(partTag);assert(fo2render::RayOnlyScope::active()==2);{fo2render::RayOnlyScope carCommand(1);assert(fo2render::RayOnlyScope::active()==1);}assert(fo2render::RayOnlyScope::active()==2);}assert(!fo2render::RayOnlyScope::active());
   std::puts("Offcamera scene: current hierarchy, visible/hidden/range/ABI/bounds/cycle rejection, read-only selection and queued world provenance passed");
 }

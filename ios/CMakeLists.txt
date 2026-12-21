@@ -9,29 +9,31 @@ set(ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 get_filename_component(ROOT "${ROOT}" ABSOLUTE)
 set(RT "${ROOT}/runtime")
 set(SDK "${RT}/sdk/include")
-set(DX "${SDK}/dxvk/native")
 set(GEN "${ROOT}/work/gen")
-set(MOJO "${ROOT}/third_party/mojoshader")
+set(FO2_GUEST_BASE "0x7000000000" CACHE STRING "Fixed base shared by every host/guest translation unit")
+include("${CMAKE_CURRENT_LIST_DIR}/Renderer.cmake")
+if(NOT FO2_BACKEND_SOURCES)
+  message(FATAL_ERROR "ARMv7 requires a GLES 2 backend. No GLES 2 implementation is available in this tree.")
+endif()
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
 set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
-set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+set(SDL_OPENGLES ${FO2_SDL_GLES} CACHE BOOL "" FORCE)
 set(SDL_RENDER_METAL OFF CACHE BOOL "" FORCE)
-set(SDL_METAL ON CACHE BOOL "" FORCE)
+set(SDL_METAL ${FO2_SDL_METAL} CACHE BOOL "" FORCE)
 add_subdirectory("${ROOT}/work/ios/SDL" "sdl")
-set(FO2_GUEST_BASE "0x7000000000" CACHE STRING "Fixed base shared by every host/guest translation unit")
 option(FO2_EXTENDED_MEMORY "Request extended addressing/increased memory capabilities" OFF)
 if(FO2_EXTENDED_MEMORY)
   set(IOS_ENTITLEMENTS "${CMAKE_CURRENT_LIST_DIR}/FlatOut2.entitlements")
 else()
   set(IOS_ENTITLEMENTS "${CMAKE_CURRENT_LIST_DIR}/FlatOut2.standard.entitlements")
 endif()
-set(COMMON_DEFINES NFS_FIXED_GUEST_BASE=${FO2_GUEST_BASE}ULL RECOMP_TLS=__thread
+set(COMMON_DEFINES FO2_DIRECT_MODELS ${FO2_MEMORY_DEFINES} RECOMP_TLS=__thread
     RECOMP_TLS_STRUCT RECOMP_STRICT_ICALL RECOMP_X87_WINDOW)
-file(GLOB GUEST CONFIGURE_DEPENDS "${GEN}/*recomp_*.c")
+file(GLOB GUEST CONFIGURE_DEPENDS "${GEN}/recomp_*.c")
 if(NOT GUEST)
   message(FATAL_ERROR "Private generated guest C is missing")
 endif()
@@ -48,48 +50,73 @@ foreach(UNIT recomp_0004.c recomp_0010.c recomp_0012.c recomp_0013.c recomp_0014
   list(REMOVE_ITEM GUEST "${INPUT}")
   list(APPEND GUEST "${OUTPUT}")
 endforeach()
+set(MODEL_SCRIPT "${ROOT}/scripts/model_calls.py")
+set(MODEL_INPUT "${GEN}/recomp_0023.c")
+set(MODEL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0023.c")
+add_custom_command(OUTPUT "${MODEL_OUTPUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${MODEL_SCRIPT}" "${MODEL_INPUT}" "${MODEL_OUTPUT}"
+  DEPENDS "${MODEL_SCRIPT}" "${MODEL_INPUT}"
+  VERBATIM)
+list(REMOVE_ITEM GUEST "${MODEL_INPUT}")
+list(APPEND GUEST "${MODEL_OUTPUT}")
+set(MATERIAL_SCRIPT "${ROOT}/scripts/material_calls.py")
+set(MATERIAL_INPUT "${GEN}/recomp_0024.c")
+set(MATERIAL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0024.c")
+add_custom_command(OUTPUT "${MATERIAL_OUTPUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${MATERIAL_SCRIPT}" "${MATERIAL_INPUT}" "${MATERIAL_OUTPUT}"
+  DEPENDS "${MATERIAL_SCRIPT}" "${MATERIAL_INPUT}"
+  VERBATIM)
+list(REMOVE_ITEM GUEST "${MATERIAL_INPUT}")
+list(APPEND GUEST "${MATERIAL_OUTPUT}")
 add_library(fo2_guest STATIC ${GUEST})
 target_compile_definitions(fo2_guest PRIVATE ${COMMON_DEFINES} RECOMP_LOCAL_REGS
-    RECOMP_MEM_QUAL= NFS_X87_LOCAL)
+    RECOMP_MEM_QUAL= NFS_X87_LOCAL FO2_STATE_HOOKS=1)
 target_compile_options(fo2_guest PRIVATE -O2 -fno-strict-aliasing -ffp-contract=off
     -fno-math-errno -fno-stack-protector -w -fwrapv -fexceptions -g0
     -fvisibility=hidden -include "${RT}/guest/arm64_guest.h")
 foreach(SOURCE IN LISTS GUEST)
   get_filename_component(NAME "${SOURCE}" NAME)
-  if(NAME MATCHES "^d3dx_")
-    set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_NATIVE_TAIL)
+  if(NAME STREQUAL "recomp_0010.c" OR NAME STREQUAL "recomp_0020.c" OR NAME STREQUAL "recomp_0022.c" OR NAME STREQUAL "recomp_0023.c")
+    set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS "NFS_X87_LW;FO2_RT_SCENE_OBSERVER=1")
   else()
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_X87_LW)
   endif()
+  if(NAME STREQUAL "recomp_0023.c" OR NAME STREQUAL "recomp_0024.c")
+    set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS FO2_SPRITE_BATCHES=1)
+  endif()
 endforeach()
 target_include_directories(fo2_guest PRIVATE "${ROOT}/work/ios/include" "${SDK}/recomp32" "${GEN}")
-set(MOJO_DEFINES SUPPORT_PROFILE_METAL=1 MOJOSHADER_DEPTH_CLIPPING MOJOSHADER_FLIP_RENDERTARGET)
-foreach(PROFILE ARB1 ARB1_NV HLSL D3D BYTECODE SPIRV GLSPIRV GLSL GLSL120 GLSLES GLSLES3)
-  list(APPEND MOJO_DEFINES "SUPPORT_PROFILE_${PROFILE}=0")
-endforeach()
-add_library(fo2_mojo STATIC "${MOJO}/mojoshader.c" "${MOJO}/mojoshader_common.c"
-    "${MOJO}/profiles/mojoshader_profile_common.c" "${MOJO}/profiles/mojoshader_profile_metal.c")
-target_compile_definitions(fo2_mojo PRIVATE ${MOJO_DEFINES})
-target_include_directories(fo2_mojo PRIVATE "${MOJO}")
 add_executable(FlatOut2 MACOSX_BUNDLE
     "${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/ios_touch_icons.mm" "${RT}/host/main.cpp"
-    "${RT}/guest/guest_runtime.cpp" "${RT}/guest/d3d9_bridge.cpp"
+    "${RT}/host/display.cpp" "${RT}/guest/session.cpp" "${RT}/guest/images.cpp"
+    "${RT}/guest/geometry.cpp" "${RT}/guest/registers.cpp" "${RT}/guest/state_input.cpp"
+    "${RT}/host/thread_stats.cpp" "${RT}/host/frame_stats.cpp"
+    "${RT}/guest/guest_runtime.cpp" "${RT}/guest/command_stream.cpp" "${RT}/render/command_consumer.cpp"
     "${RT}/native/port_native.c" "${RT}/native/fo2_video.c"
-    "${RT}/d3d9_metal/adapter.cpp" "${RT}/d3d9_metal/shaders.cpp"
-    "${RT}/d3d9_metal/renderer.mm" "${RT}/d3d9_metal/checks.cpp")
-target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES} ${MOJO_DEFINES}
-    FO2_IOS FO2_PRODUCTION FO2_STATIC_VP3 FO2_METAL FO2_D3DX_LIFTED NFS_PARALLEL_GUEST NFS_R36S NFS_D3D9_BACKEND NFS_SDL_AUDIO)
+    ${FO2_BACKEND_SOURCES})
+set_target_properties(FlatOut2 PROPERTIES XCODE_ATTRIBUTE_LD_GENERATE_MAP_FILE YES
+    XCODE_ATTRIBUTE_LD_MAP_FILE_PATH "$(TARGET_BUILD_DIR)/FlatOut2.map")
+target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES}
+    ${FO2_BACKEND_DEFINES} FO2_IOS FO2_NO_GRAPHICS_FIXTURES FO2_NATIVE_ONLY FO2_PRODUCTION FO2_STATIC_VP3 NFS_PARALLEL_GUEST NFS_R36S FO2_RENDER_HOST NFS_SDL_AUDIO)
 target_compile_options(FlatOut2 PRIVATE -O2 -gline-tables-only -fno-strict-aliasing -ffp-contract=off
     -D_DARWIN_C_SOURCE -include "${RT}/host/macos_compat.h")
+if(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 13)
+  # Recompilation globals are weak definitions in both the generated code
+  # and its host providers. The legacy linker needs identical visibility.
+  target_compile_options(FlatOut2 PRIVATE -fvisibility=hidden)
+endif()
 # Xcode's per-language generator expressions do not reliably emit ARC for .mm
 # sources. These explicit source settings are required by the Metal ownership ABI.
 set_source_files_properties("${RT}/host/ios_host.mm" "${RT}/host/ios_touch_layout.mm" "${RT}/host/ios_touch_icons.mm"
-    "${RT}/d3d9_metal/renderer.mm"
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_include_directories(FlatOut2 PRIVATE "${SDK}/dxvk" "${RT}/host" "${RT}/guest"
-    "${RT}/native" "${ROOT}/work/ios/include" "${ROOT}/work/metal/include"
-    "${SDK}/recomp32" "${SDK}/win32hle" "${SDK}" "${GEN}" "${MOJO}")
-target_include_directories(FlatOut2 SYSTEM PRIVATE "${DX}" "${DX}/windows" "${DX}/directx")
+foreach(source IN LISTS FO2_BACKEND_SOURCES)
+  if(source MATCHES "[.]mm$")
+    set_source_files_properties("${source}" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  endif()
+endforeach()
+target_include_directories(FlatOut2 PRIVATE "${RT}/host" "${RT}/guest"
+    "${RT}/native" "${ROOT}/work/ios/include"
+    "${SDK}/recomp32" "${SDK}/win32hle" "${SDK}" "${GEN}")
 # The compatibility SDK also vendors Linux SDL headers. Always select the
 # headers/configuration of the SDL library built for this exact iOS SDK.
 target_include_directories(FlatOut2 BEFORE PRIVATE
@@ -97,16 +124,15 @@ target_include_directories(FlatOut2 BEFORE PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include-config-$<LOWER_CASE:$<CONFIG>>/SDL2"
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include"
     "${CMAKE_CURRENT_BINARY_DIR}/sdl/include/SDL2")
-target_link_libraries(FlatOut2 PRIVATE fo2_guest fo2_mojo SDL2::SDL2main SDL2::SDL2-static
-    "-framework Metal" "-framework Foundation" "-framework QuartzCore"
+target_link_libraries(FlatOut2 PRIVATE fo2_guest SDL2::SDL2main SDL2::SDL2-static
+    ${FO2_BACKEND_LIBS} "-framework Foundation" "-framework QuartzCore"
     "-framework UIKit" "-framework AVFoundation" "-framework CoreGraphics" "-framework GameController" z)
 set(VIDEO "${CMAKE_CURRENT_BINARY_DIR}/video/install")
 target_include_directories(FlatOut2 PRIVATE "${VIDEO}/include")
 target_link_libraries(FlatOut2 PRIVATE "${VIDEO}/lib/libavcodec.a" "${VIDEO}/lib/libavutil.a")
 configure_file("${ROOT}/work/ios/SDL/LICENSE.txt" "${CMAKE_CURRENT_BINARY_DIR}/SDL2-license.txt" COPYONLY)
-configure_file("${MOJO}/LICENSE.txt" "${CMAKE_CURRENT_BINARY_DIR}/MojoShader-license.txt" COPYONLY)
 configure_file("${ROOT}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/Port-license.txt" COPYONLY)
-set(LICENSES "${CMAKE_CURRENT_BINARY_DIR}/SDL2-license.txt" "${CMAKE_CURRENT_BINARY_DIR}/MojoShader-license.txt"
+set(LICENSES "${CMAKE_CURRENT_BINARY_DIR}/SDL2-license.txt"
     "${CMAKE_CURRENT_BINARY_DIR}/Port-license.txt" "${ROOT}/THIRD_PARTY_NOTICES.md")
 if(EXISTS "${VIDEO}/FFmpeg-license.txt")
   list(APPEND LICENSES "${VIDEO}/FFmpeg-license.txt")
@@ -132,7 +158,27 @@ set_target_properties(FlatOut2 PROPERTIES
     XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT dwarf-with-dsym)
 set_target_properties(FlatOut2 PROPERTIES XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS YES)
 set(FO2_APP_ICON_CATALOG "" CACHE PATH "Optional local icon catalog generated from the game executable")
-if(FO2_APP_ICON_CATALOG)
+if(FO2_APP_ICON_CATALOG AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 13)
+  # Xcode 13 actool expects an older CoreSimulator. Compile only the
+  # catalog with the host tool, keeping the target deployment floor.
+  set(icon_dir "${CMAKE_CURRENT_BINARY_DIR}/LegacyIcons")
+  file(MAKE_DIRECTORY "${icon_dir}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=DEVELOPER_DIR --unset=SDKROOT
+      /usr/bin/xcrun actool "${FO2_APP_ICON_CATALOG}" --compile "${icon_dir}"
+      --app-icon AppIcon --output-partial-info-plist "${icon_dir}/partial.plist"
+      --platform iphoneos --minimum-deployment-target "${CMAKE_OSX_DEPLOYMENT_TARGET}"
+      --target-device iphone --target-device ipad
+      COMMAND_ERROR_IS_FATAL ANY)
+  set(legacy_info "${CMAKE_CURRENT_BINARY_DIR}/LegacyInfo.plist")
+  configure_file("${CMAKE_CURRENT_LIST_DIR}/Info.plist" "${legacy_info}" COPYONLY)
+  execute_process(COMMAND /usr/libexec/PlistBuddy -c "Merge partial.plist" "${legacy_info}"
+      WORKING_DIRECTORY "${icon_dir}" COMMAND_ERROR_IS_FATAL ANY)
+  set_target_properties(FlatOut2 PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${legacy_info}")
+  foreach(icon Assets.car AppIcon60x60@2x.png AppIcon76x76@2x~ipad.png)
+    set_source_files_properties("${icon_dir}/${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(FlatOut2 PRIVATE "${icon_dir}/${icon}")
+  endforeach()
+elseif(FO2_APP_ICON_CATALOG)
   set_source_files_properties("${FO2_APP_ICON_CATALOG}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   target_sources(FlatOut2 PRIVATE "${FO2_APP_ICON_CATALOG}")
   set_target_properties(FlatOut2 PROPERTIES XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon)
@@ -151,6 +197,9 @@ endif()
 # establishes whether a full fixed guest window can fit without capabilities.
 add_executable(FlatOut2MemoryProbe MACOSX_BUNDLE memory_probe.mm)
 target_compile_options(FlatOut2MemoryProbe PRIVATE -fobjc-arc)
+if(FO2_MEMORY_DEFINES STREQUAL "FO2_COMPACT_GUEST_MEMORY")
+  target_compile_definitions(FlatOut2MemoryProbe PRIVATE FO2_COMPACT_GUEST_MEMORY)
+endif()
 target_link_libraries(FlatOut2MemoryProbe PRIVATE "-framework UIKit" "-framework Foundation" "-framework CoreGraphics")
 set_target_properties(FlatOut2MemoryProbe PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_LIST_DIR}/Info.plist"

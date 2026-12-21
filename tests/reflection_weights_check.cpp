@@ -1,4 +1,4 @@
-#include "../runtime/render/reflection_weights.h"
+#include "../runtime/d3d9_metal/reflection_weights.h"
 #include "../runtime/d3d9_metal/ssr.h"
 #include <cassert>
 #include <cstdio>
@@ -8,6 +8,7 @@ int main(){
   for(unsigned mode=0;mode<2;++mode){
     auto derived=reflectionWeightSource(original,mode);
     assert(derived.find("fragment float4 ssrCompositeWeightsPS(")!=std::string::npos);
+    assert(derived.find("if(!water && hit.a==0)return original;")==std::string::npos);
     assert(derived.find(mode?"return fo2BlendWeights;":"return fo2TraceWeights;")!=std::string::npos);
     assert(derived.find("fo2BlendWeights.y=confidence*agreement*overlay;fo2BlendWeights.z=0.0;")!=std::string::npos);
   }

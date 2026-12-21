@@ -1,12 +1,17 @@
-// Game DLLs that run as lifted code next to the exe. NFSU2 had server.dll (LoadLibrary'd for LAN races);
-// FlatOut 2 imports d3dx9_30.dll statically (D3DXCreateEffect compiles its HLSL effects at run time), so
-// its IAT slots are bound to the lifted DLL's exports once the guest stack exists (bindGuestModuleImports).
-//
+// Headless compilation and explicit reference checks use the lifted DLL.
 // Lifted code bakes absolute addresses, so each DLL is lifted (run_lift.py
 // --prefix) from a copy relocated to a fixed guest base (prepare_module.py) and
 // mapped here at that same base: the original file from the game folder, with
 // its base relocations applied for that base. The layout check below ties the
 // file to the generated code.
+#ifndef FO2_D3DX_LIFTED
+bool isGuestModuleName(const std::string&) { return false; }
+bool isGuestModule(uint32_t) { return false; }
+uint32_t guestModuleHandle(const std::string&) { return 0; }
+bool guestModuleExport(uint32_t,const std::string&,uint32_t&) { return false; }
+uint32_t loadGuestModule(const std::string&) { return 0; }
+bool freeGuestModule(uint32_t) { return false; }
+#else
 struct GuestModuleSpec {const char* name;uint32_t base,preferredBase,imageSize;};
 constexpr GuestModuleSpec guestModuleSpecs[]={
     {"d3dx9_30.dll",0x00a00000u,0x00400000u,0x260000u},  // between FlatOut2.exe (ends 0x941000) and the first heap arena
@@ -54,16 +59,9 @@ uint32_t loadGuestModule(const std::string& name){
     const GuestModuleSpec* spec=nullptr;
     for(auto& candidate:guestModuleSpecs)if(name==candidate.name)spec=&candidate;
     if(!spec)return 0;
-#ifndef FO2_D3DX_LIFTED
-    NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","%s: this build has no lifted code for it",name.c_str());
-    return 0;
-#endif
     std::ifstream stream(gamePath(std::string("C:\\nfsu2\\")+name),std::ios::binary);
     if(!stream){NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","%s is missing from the game folder",name.c_str());return 0;}
     std::vector<unsigned char> file((std::istreambuf_iterator<char>(stream)),{});
-#if defined(FO2_METAL) && defined(__APPLE__)
-    if(name=="d3dx9_30.dll")startupSurfaceModuleDigest=startupSurfaceDigest(file.data(),file.size());
-#endif
     auto dos=fileStruct<pe_dos_header>(file,0);
     if(dos.e_magic!=0x5a4d||dos.e_lfanew<0)throw GuestStop(name+": invalid DOS header");
     auto nt=fileStruct<pe_nt_headers32>(file,dos.e_lfanew);auto opt=nt.OptionalHeader;
@@ -119,6 +117,10 @@ bool freeGuestModule(uint32_t handle){
     guestModules.erase(handle);
     return true;
 }
+#endif
+#if defined(FO2_PACKED_ASSETS)
+#include "effect_cache.inc"
+#endif
 // The exe's static imports from a lifted DLL (recorded by bindImports): mapped and DllMain'd once the guest stack
 // exists, then each IAT slot gets the export's own VA, so calls go straight into the lifted code.
 void bindGuestModuleImports(){
@@ -131,18 +133,10 @@ void bindGuestModuleImports(){
         }
         uint32_t va;
         if(!guestModuleExport(handle,pending.name,va))throw GuestStop(pending.dll+" has no export "+pending.name);
-#if defined(FO2_METAL) && defined(__APPLE__)
-        if(pending.dll=="d3dx9_30.dll"&&pending.name=="D3DXLoadSurfaceFromMemory"&&
-           va==0x00abe805u&&startupSurfaceCacheEnabled()){
-            liftedLoadSurface=va;
-            va=importBase+uint32_t(imports.size())*16;
-            imports.push_back({pending.dll+"!"+pending.name,loadStartupSurface});
-        }
-#endif
         write32(pending.slot,va);
     }
     if(!pendingModuleImports.empty())
-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","%zu imports bound to lifted DLL exports",pendingModuleImports.size());
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","%zu guest module imports resolved",pendingModuleImports.size());
     pendingModuleImports.clear();
 }
 

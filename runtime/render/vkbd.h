@@ -1,7 +1,7 @@
 #pragma once
 // On-screen virtual keyboard for text entry on handhelds without a keyboard (profile names etc.).
 // Input (main.cpp) moves the cursor and injects DirectInput scan codes into the game with setGuestKey();
-// drawing happens in IDirect3DDevice9GLES::Present just before the swap (drawOverlay below).
+// The Metal overlay draws the keyboard before presentation.
 // Toggle: L3 or R3 (stick click). While open: D-pad/stick move, South=type, West=backspace,
 // North=shift, Start=Enter (and close), East/L3/R3=close. Game input is suspended while it is open.
 

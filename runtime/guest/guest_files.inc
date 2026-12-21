@@ -7,32 +7,32 @@ uint32_t fileError(){switch(errno){case ENOENT:return 2;case EACCES:case EPERM:r
 // way and canonicalised the result (~2% of the game thread in the VM, more on an SD card). Only paths whose every
 // component exists are kept, so creating files cannot make an entry wrong; deleting, removing or moving clears it.
 std::mutex resolvedGamePathsMutex;
-std::unordered_map<std::string,std::filesystem::path> resolvedGamePaths;
+std::unordered_map<std::string,fo2fs::path> resolvedGamePaths;
 void forgetResolvedGamePaths(){std::lock_guard<std::mutex> lock(resolvedGamePathsMutex);resolvedGamePaths.clear();}
-std::filesystem::path gameRelativePath(const std::filesystem::path& path) {
+fo2fs::path gameRelativePath(const fo2fs::path& path) {
 #ifdef FO2_IOS
     if (!hostSaveRoot.empty()) {
         auto relative = path.lexically_relative(hostSaveRoot);
         if (!relative.empty() && *relative.begin() != "..")
-            return relative == "." ? std::filesystem::path("Savegame") : "Savegame" / relative;
+            return relative == "." ? fo2fs::path("Savegame") : "Savegame" / relative;
     }
 #endif
-    return path.lexically_relative(std::filesystem::weakly_canonical(hostGameRoot));
+    return path.lexically_relative(fo2fs::weakly_canonical(hostGameRoot));
 }
-std::filesystem::path gamePath(std::string guest){
+fo2fs::path gamePath(std::string guest){
     std::replace(guest.begin(),guest.end(),'\\','/');auto normalized=lower(guest);
     if(normalized=="c:/nfsu2")guest.clear();
     else if(normalized.rfind("c:/nfsu2/",0)==0)guest=guest.substr(9);
     else if(guest.find(':')!=std::string::npos||guest.rfind("//",0)==0)throw GuestStop("Unsupported guest path: "+guest);
     else {if(!guest.empty()&&guest.front()=='/')guest.erase(0,1);else{auto current=guestWorkingDirectory.substr(8);std::replace(current.begin(),current.end(),'\\','/');if(!current.empty())guest=current+"/"+guest;}}
-    auto relative=std::filesystem::path(guest).lexically_normal();for(const auto& part:relative)if(part=="..")throw GuestStop("Guest path leaves nfsu2: "+guest);
+    auto relative=fo2fs::path(guest).lexically_normal();for(const auto& part:relative)if(part=="..")throw GuestStop("Guest path leaves nfsu2: "+guest);
     const std::string cacheKey=lower(relative.generic_string());
     {std::lock_guard<std::mutex> lock(resolvedGamePathsMutex);auto cached=resolvedGamePaths.find(cacheKey);if(cached!=resolvedGamePaths.end())return cached->second;}
-    auto root=std::filesystem::path(hostGameRoot);
+    auto root=fo2fs::path(hostGameRoot);
 #ifdef FO2_IOS
     // Keep game assets in the signed bundle and route the guest's Savegame directory to Documents.
-    if (!hostSaveRoot.empty() && relative.has_relative_path() && lower(relative.begin()->string()) == "savegame") {
-        std::filesystem::path saveRelative;
+    if (!hostSaveRoot.empty() && relative.has_relative_path() && lower((*relative.begin()).string()) == "savegame") {
+        fo2fs::path saveRelative;
         for (auto part = std::next(relative.begin()); part != relative.end(); ++part) saveRelative /= *part;
         relative = std::move(saveRelative);
         root = hostSaveRoot;
@@ -40,10 +40,10 @@ std::filesystem::path gamePath(std::string guest){
 #endif
     auto result=root;bool everyPartExists=true;
     for(const auto& part:relative){if(part==".")continue;std::error_code error;bool found=false;
-        for(auto& entry:std::filesystem::directory_iterator(result,error))if(lower(entry.path().filename().string())==lower(part.string())){result=entry.path();found=true;break;}
+        for(auto& entry:fo2fs::directory_iterator(result,error))if(lower(entry.path().filename().string())==lower(part.string())){result=entry.path();found=true;break;}
         if(!found){result/=part;everyPartExists=false;}
     }
-    root=std::filesystem::weakly_canonical(root);auto resolved=std::filesystem::weakly_canonical(result);
+    root=fo2fs::weakly_canonical(root);auto resolved=fo2fs::weakly_canonical(result);
     auto check=resolved.lexically_relative(root);for(const auto& part:check)if(part=="..")throw GuestStop("Guest symlink leaves data root");
     if(everyPartExists){std::lock_guard<std::mutex> lock(resolvedGamePathsMutex);resolvedGamePaths.emplace(cacheKey,resolved);}
     return resolved;
@@ -52,10 +52,10 @@ std::map<uint32_t,int> fileHandles;uint32_t nextFileHandle=0xf0060000;
 // The game skips its CD-drive check when the game folder holds a file named
 // "foobar" (its developer switch, 0x0057CAC0("foobar")). Copies made without
 // it showed the insert-disc MessageBoxA. Present it as an empty file when absent.
-bool discCheckSwitch(const std::filesystem::path& path){
+bool discCheckSwitch(const fo2fs::path& path){
     std::error_code error;
-    return lower(path.filename().string())=="foobar"&&!std::filesystem::exists(path,error)&&
-        std::filesystem::weakly_canonical(path.parent_path())==std::filesystem::weakly_canonical(hostGameRoot);
+    return lower(path.filename().string())=="foobar"&&!fo2fs::exists(path,error)&&
+        fo2fs::weakly_canonical(path.parent_path())==fo2fs::weakly_canonical(hostGameRoot);
 }
 bool closeGuestFile(uint32_t handle){auto file=fileHandles.find(handle);if(file==fileHandles.end())return false;::close(file->second);fileHandles.erase(file);return true;}
 void fileType(){
@@ -65,7 +65,7 @@ void fileType(){
     lastError=6;ret(0,1);
 }
 void longPath(){
-    auto path=gamePath(guestString(arg(0)));std::error_code error;if(!std::filesystem::exists(path,error)){lastError=2;ret(0,3);return;}
+    auto path=gamePath(guestString(arg(0)));std::error_code error;if(!fo2fs::exists(path,error)){lastError=2;ret(0,3);return;}
     auto relative=gameRelativePath(path).string();
     std::string result="C:\\nfsu2";if(relative!="."&&!relative.empty())result+="\\"+relative;std::replace(result.begin(),result.end(),'/','\\');
     if(arg(2)<=result.size()){ret(result.size()+1,3);return;}std::memcpy(ptr(arg(1),result.size()+1),result.c_str(),result.size()+1);ret(result.size(),3);
@@ -74,7 +74,7 @@ void createFile(){
     auto path=gamePath(guestString(arg(0)));uint32_t access=arg(1),disposition=arg(4),flags=arg(5);
     int options=access&0x40000000u?(access&0x80000000u?O_RDWR:O_WRONLY):O_RDONLY;
     switch(disposition){case 1:options|=O_CREAT|O_EXCL;break;case 2:options|=O_CREAT|O_TRUNC;break;case 3:break;case 4:options|=O_CREAT;break;case 5:options|=O_TRUNC;break;default:lastError=87;ret(UINT32_MAX,7);return;}
-    bool existed=std::filesystem::exists(path);
+    bool existed=fo2fs::exists(path);
     int descriptor=disposition==3&&!(access&0x40000000u)&&discCheckSwitch(path) ? ::open("/dev/null",O_RDONLY|O_CLOEXEC) : ::open(path.c_str(),options|O_CLOEXEC,0600);
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Guest file %s access=%x disposition=%u",path.filename().string().c_str(),access,disposition);
     if(descriptor<0){lastError=fileError();ret(UINT32_MAX,7);return;}uint32_t handle=nextFileHandle++;fileHandles.emplace(handle,descriptor);lastError=(disposition==2||disposition==4)&&existed?183:0;ret(handle,7);
@@ -142,13 +142,13 @@ void shellFolderPath(){
     if(arg(2)||arg(3)>1||(folder&~0xc0ffu)){ret(0x80070057u,5);return;}
     std::string suffix;switch(folder&0xff){case 0x1c:suffix="AppData\\Local";break;case 0x1a:suffix="AppData\\Roaming";break;case 5:suffix="Documents";break;default:ret(0x80070057u,5);return;}
     std::string logical="C:\\nfsu2\\"+suffix;auto path=gamePath(logical);std::error_code error;
-    if(folder&0x8000)std::filesystem::create_directories(path,error);
+    if(folder&0x8000)fo2fs::create_directories(path,error);
     if(error){ret(0x80070005u,5);return;}
-    if(!(folder&0x4000)&&!std::filesystem::is_directory(path,error)){ret(0x80070003u,5);return;}
+    if(!(folder&0x4000)&&!fo2fs::is_directory(path,error)){ret(0x80070003u,5);return;}
     std::memcpy(ptr(out,logical.size()+1),logical.c_str(),logical.size()+1);
     NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Guest profile folder %s",logical.c_str());ret(0,5);
 }
-struct GuestFileSearch {std::vector<std::filesystem::path> paths;size_t next=0;};
+struct GuestFileSearch {std::vector<fo2fs::path> paths;size_t next=0;};
 std::map<uint32_t,GuestFileSearch> fileSearches;uint32_t nextSearchHandle=0xf0070000;
 bool filePatternMatches(std::string pattern,std::string name){
     pattern=lower(pattern);name=lower(name);if(pattern=="*.*")pattern="*";
@@ -159,7 +159,7 @@ bool filePatternMatches(std::string pattern,std::string name){
         else if(star!=std::string::npos){p=star+1;n=++retry;}else return false;
     }while(p<pattern.size()&&pattern[p]=='*')++p;return p==pattern.size();
 }
-bool writeFindData(uint32_t out,const std::filesystem::path& path){
+bool writeFindData(uint32_t out,const fo2fs::path& path){
     if(!out||!memory->writable(out,320)){lastError=87;return false;}
     struct stat status{};if(::stat(path.c_str(),&status)){lastError=fileError();return false;}
     auto name=path.filename().string();if(name.size()>=260){lastError=206;return false;}
@@ -175,15 +175,15 @@ void findFirstFile(){
     auto separator=requested.find_last_of('/');auto pattern=requested.substr(separator==std::string::npos?0:separator+1);
     auto directory=gamePath(separator==std::string::npos?".":requested.substr(0,separator));
     std::error_code error;GuestFileSearch search;
-    if(std::filesystem::is_directory(directory,error))for(const char* dot:{".",".."})if(filePatternMatches(pattern,dot))search.paths.push_back(directory/dot);
-    for(auto& entry:std::filesystem::directory_iterator(directory,error)){
+    if(fo2fs::is_directory(directory,error))for(const char* dot:{".",".."})if(filePatternMatches(pattern,dot))search.paths.push_back(directory/dot);
+    for(auto& entry:fo2fs::directory_iterator(directory,error)){
         if(!filePatternMatches(pattern,entry.path().filename().string()))continue;
         // Apply the same containment check used for ordinary file opens.
         auto logical="C:/nfsu2/"+gameRelativePath(entry.path()).string();
         gamePath(logical);search.paths.push_back(entry.path());
     }
 #ifdef FO2_IOS
-    if (!hostSaveRoot.empty() && directory == std::filesystem::weakly_canonical(hostGameRoot) &&
+    if (!hostSaveRoot.empty() && directory == fo2fs::weakly_canonical(hostGameRoot) &&
         filePatternMatches(pattern, "Savegame")) search.paths.push_back(hostSaveRoot);
 #endif
     if(error){lastError=error==std::errc::no_such_file_or_directory?3:5;ret(UINT32_MAX,2);return;}

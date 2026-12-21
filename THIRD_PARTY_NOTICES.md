@@ -6,6 +6,7 @@ This project builds on the work of others. FlatOut 2 itself belongs to its right
 - **MojoShader** (`third_party/mojoshader`, zlib license, see its `LICENSE.txt`), distributed unmodified.
 - **stb** (`third_party/stb`), public domain or MIT.
 - **SDL2 and other headers** in `runtime/sdk`, under their own licenses.
+- [Arm ASTC Encoder 5.3.0](https://github.com/ARM-software/astc-encoder/tree/5.3.0) (Apache License 2.0) is an optional build tool for preparing textures. It runs only on the build host.
 - **pcrecomp** (https://github.com/sp00nznet/pcrecomp) is used to build the port. Its license:
 
 ```

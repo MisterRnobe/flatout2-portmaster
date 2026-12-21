@@ -12,13 +12,26 @@ class GuestHeaps {
     struct Heap { uint32_t options, maximum; uint64_t live{}; std::map<uint32_t,Block> blocks; };
     GuestMemory& memory_;
 public:
-#if UINTPTR_MAX > 0xffffffffu
+#if defined(FO2_COMPACT_GUEST_MEMORY)
+    // Keep the images below 16 MiB and the stack/TIB between the two heap arenas.
+    static constexpr uint32_t firstArena=0x01000000u,firstArenaEnd=0x1f000000u,secondArena=0x22000000u;
+    static constexpr uint32_t secondArenaSize=GuestMemory::virtualAllocBase-secondArena;
+#elif UINTPTR_MAX > 0xffffffffu
     static constexpr uint32_t firstArena=0x10000000u,firstArenaEnd=0x1f000000u,secondArena=0x30000000u,secondArenaSize=0x40000000u;
 #else
     // 32-bit host: two ~480 MB arenas around the 16 MB stack at 0x20000000,
     // all inside GuestMemory's 1 GB.
     static constexpr uint32_t firstArena=0x01000000u,firstArenaEnd=0x1f000000u,secondArena=0x22000000u,secondArenaSize=0x1e000000u;
 #endif
+    static constexpr bool containsThunkAddress(uint32_t address) {
+        const bool inFirstArena = address >= firstArena && address < firstArenaEnd;
+#ifdef FO2_COMPACT_GUEST_MEMORY
+        // Best fit starts with the smaller second arena in this layout.
+        return inFirstArena || (address >= secondArena && address - secondArena < secondArenaSize);
+#else
+        return inFirstArena;
+#endif
+    }
 private:
     // Free ranges by address (coalescing) and by size (best fit in O(log n): a first-fit walk over the
     // address map took a third of a game thread once its heap was fragmented).
@@ -31,6 +44,9 @@ private:
         bySize_.erase({it->second,it->first}); return free_.erase(it);
     }
     void release(uint32_t address,uint32_t capacity) {
+#ifdef FO2_COMPACT_GUEST_MEMORY
+        memory_.discardFreedHeapPages(address,capacity);
+#endif
         auto next=free_.lower_bound(address);
         if (next!=free_.begin()) {
             auto before=std::prev(next);
@@ -45,6 +61,9 @@ private:
         addFree(address,capacity);
     }
 public:
+    // A compiler can serialize alignment bytes from its scratch storage.
+    // Zero new storage only on the thread building or verifying an FX pack.
+    inline static thread_local bool zeroScratch=false;
     static constexpr uint32_t process=0xf0000100u;
     explicit GuestHeaps(GuestMemory& memory):memory_(memory) {
         heaps_.emplace(process,Heap{0,0,0,{}});
@@ -60,6 +79,7 @@ public:
         heaps_.erase(h); return true;
     }
     uint32_t alloc(uint32_t heap,uint32_t flags,uint32_t bytes) {
+        if (zeroScratch) flags|=8;
         auto h=heaps_.find(heap); if(h==heaps_.end()) return 0;
         uint64_t capacity=(uint64_t(std::max(bytes,1u))+15)&~uint64_t(15);
         if (capacity>UINT32_MAX || (h->second.maximum &&
@@ -87,6 +107,7 @@ public:
         auto b=h->second.blocks.find(address); return b==h->second.blocks.end()?UINT32_MAX:b->second.capacity;
     }
     uint32_t realloc(uint32_t heap,uint32_t flags,uint32_t address,uint32_t bytes) {
+        if (zeroScratch) flags|=8;
         auto h=heaps_.find(heap); if(h==heaps_.end()) return 0;
         auto b=h->second.blocks.find(address); if(b==h->second.blocks.end()) return 0;
         auto old=b->second;

@@ -38,14 +38,4 @@ inline bool waterViewBasis(const float* matrix,std::array<float,9>& basis){
   }
   return true;
 }
-inline std::string waterNormalSource(std::string source){
-  // Save the decoded normal before the shader overwrites r1 with N.V.
-  const auto normal=source.find("r0 = clamp(float4(dot(((v0.xyz - 0.5)");
-  const auto ret=source.rfind("return output;");
-  if(normal==std::string::npos||ret==std::string::npos||normal>=ret)
-    throw std::runtime_error("WorldWater normal capture shader shape changed");
-  source.insert(ret,"float3 fo2n=float3(dot(float3(fo2fx[48],fo2fx[49],fo2fx[50]),fo2wave),dot(float3(fo2fx[51],fo2fx[52],fo2fx[53]),fo2wave),dot(float3(fo2fx[54],fo2fx[55],fo2fx[56]),fo2wave));\nfloat fo2len=dot(fo2n,fo2n);\noutput.oC0=float4((isfinite(fo2len)&&fo2len>1e-12?fo2n*rsqrt(fo2len):float3(0,1,0))*.5+.5,1);\n");
-  source.insert(normal,"float3 fo2wave=r1.xzy;\n");
-  return source;
-}
 }

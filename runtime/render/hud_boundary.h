@@ -13,11 +13,14 @@ inline bool knownHudVertex(uint64_t hash,size_t bytes){
 // Orthographic use + texture*vertex-color PS identifies a possible HUD boundary.
 // The game keeps depth testing enabled for native orthographic HUD draws.
 // Texture render targets/full-size postprocess inputs are deliberately excluded.
+inline bool hudTextureBoundary(bool alphaBlend,bool sampledTarget,bool ordinaryTexture){
+  return alphaBlend && !sampledTarget && ordinaryTexture;
+}
 inline bool knownHudBoundary(uint64_t vs,size_t vsBytes,uint64_t ps,size_t psBytes,
                              const float* wRow,bool /*depth*/,bool alphaBlend,bool sampledTarget,
                              bool ordinaryTexture){
   if(!knownHudVertex(vs,vsBytes)||ps!=0x12ac2783e5b09938ull||psBytes!=32||
-     !alphaBlend||sampledTarget||!ordinaryTexture)return false;
+     !hudTextureBoundary(alphaBlend,sampledTarget,ordinaryTexture))return false;
   for(unsigned i=0;i<4;++i)if(!std::isfinite(wRow[i]))return false;
   return std::abs(wRow[0])+std::abs(wRow[1])+std::abs(wRow[2])<1e-6f&&std::abs(wRow[3]-1)<1e-6f;
 }

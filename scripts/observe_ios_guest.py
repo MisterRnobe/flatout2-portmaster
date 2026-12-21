@@ -4,9 +4,37 @@ from pathlib import Path
 import sys
 
 
+def with_autopilot(code):
+    # Zoom single-player factory. Keep the local registration and the chosen
+    # car. Only the isolated test runner may select the full AI subclass.
+    alloc = "PUSH32(esp, 0x6E0u); /* 0x0045DCE6: push 0x6e0 */"
+    ctor = "RECOMP_CALL(sub_0046A400); /* 0x0045DCFD: call 0x46a400 */"
+    if code.count(alloc) != 1 or code.count(ctor) != 1:
+        raise SystemExit("Unexpected local player factory")
+    code = code.replace(alloc, """extern int fo2IosAutopilot(void);
+    const int pilot = fo2IosAutopilot() && edi == 0 && ebp == 0;
+    PUSH32(esp, pilot ? 0xF50u : 0x6E0u);""")
+    # Match the allocation and calling convention of 45DD90. The local
+    # constructor's stacked player number becomes EAX. Bot profile 1 uses
+    # the race difficulty, then the original factory installs the local name.
+    return code.replace(ctor, """if (pilot) {
+        eax = MEM32(esp);
+        ecx = esi;
+        unsigned level = MEM32(ebx + 0x470);
+        MEM32(esp) = level ? level - 1 : 0;
+        PUSH32(esp, 1);
+        RECOMP_CALL(sub_004088C0);
+        MEM32(eax + 0x36C) = 1;
+    } else {
+        RECOMP_CALL(sub_0046A400);
+    }""")
+
+
 def main():
     source, output = map(Path, sys.argv[1:])
     code = source.read_text()
+    if source.name == "recomp_0004.c":
+        code = with_autopilot(code)
     # The lifter can emit the same guest block in multiple dispatch entries.
     sites = {
         "recomp_0004.c": {

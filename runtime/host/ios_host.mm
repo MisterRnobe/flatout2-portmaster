@@ -1,40 +1,89 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
+#if !defined(FO2_GLES2) && !defined(__arm__)
 #import <Metal/Metal.h>
+#define FO2_IOS_METAL_DEVICE 1
+#endif
+#import <TargetConditionals.h>
+#if defined(FO2_IOS_METAL_DEVICE) && !TARGET_OS_SIMULATOR && __has_include(<MetalFX/MetalFX.h>) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 160000
+#define FO2_HAS_METALFX 1
+#import <MetalFX/MetalFX.h>
+#endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
 #include "ios_host.h"
 #include "ios_bindings.h"
 #include "ios_touch_layout.h"
-#include "../d3d9_metal/app_activity.h"
+#include "../render/backend_controls.h"
 #include <unistd.h>
+#ifdef FO2_COMPACT_GUEST_MEMORY
+#include <mach/mach.h>
+#endif
 #include "../guest/guest_runtime.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <string_view>
 #include <cstdio>
-#include <filesystem>
+#include "../platform/files.h"
 #include <fstream>
 #include <sys/stat.h>
+#if __has_include(<os/proc.h>)
 #include <os/proc.h>
+#endif
 #include <pthread.h>
 #include <map>
 #include <string>
 #include <vector>
 
+// Set once before the guest starts, exclusively for an isolated race.
+static bool raceAutopilot = false;
+extern "C" int fo2IosAutopilot(void) { return raceAutopilot; }
 int fo2HostMain(int argc, char** argv);
 extern "C" void nfsInstallCrashHandler();
 namespace {
 UIWindow* launcher;
+#if __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 130000
+#define FO2_WINDOW_SCENE 1
 UIWindowScene* windowScene;
+#endif
+UILayoutGuide* layoutGuide(UIView* view) {
+    if (@available(iOS 11.0,*)) return view.safeAreaLayoutGuide;
+    return view.layoutMarginsGuide;
+}
 bool lifecycleReady=false;
 UILabel* statusLabel;
 UIStackView* launcherOptions;
 UISegmentedControl* renderControl;
 UISegmentedControl* fpsControl;
 UISwitch* ssrControl;
+UISegmentedControl* aaControl;
+#ifdef FO2_COMPACT_GUEST_MEMORY
+constexpr std::array<std::string_view,3> aaModes{"SMAA","TAA","Lite"};
+void applyLegacyProfile(const std::string& profile) {
+    const bool full=profile.empty() || profile=="full";
+    const bool aa=profile=="smaa";
+    const bool hdr=aa || profile=="hdr";
+    const bool direct=profile=="base" || profile=="lit";
+    if (!full && !hdr && !direct && profile!="legacy-base" && profile!="legacy-lit")
+        throw std::runtime_error("Invalid test profile");
+    if (!full) {
+        for (auto key:{"FO2_SCENE_AO","FO2_SCENE_BOUNCE","FO2_SCENE_BLOOM",
+                      "FO2_SCENE_AUTO_EXPOSURE","FO2_SCENE_ATMOSPHERE","FO2_SCENE_SKY",
+                      "FO2_SCENE_HAZE","FO2_SCENE_ENVIRONMENT","FO2_SCENE_PUDDLES",
+                      "FO2_SCENE_CUBE","FO2_SCENE_FAR_TREES","FO2_SCENE_MOTION"})
+            setenv(key,"0",1);
+        setenv("FO2_SCENE_DIRECT_LDR",direct ? "1" : "0",1);
+        setenv("FO2_TEST_DIFFUSE_ONLY",profile=="base" || profile=="legacy-base" ? "1" : "0",1);
+        setenv("FO2_SCENE_HDR",hdr ? "1" : "0",1);
+        setenv("FO2_SCENE_SMAA",aa ? "1" : "0",1);
+    }
+}
+#else
+constexpr std::array<std::string_view,3> aaModes{"SMAA","TAA","MetalFX"};
+#endif
+NSString* const aaPreference = @"FO2SceneAA";
 constexpr std::array<std::string_view, 3> renderSizes{"960x540", "1280x720", "1920x1080"};
 constexpr std::array<std::string_view, 2> fpsLimits{"30", "60"};
 NSString* const renderPreference = @"FO2RenderSize";
@@ -89,14 +138,14 @@ UIView* layoutEditor;
 CGSize controlsSize{};
 UIEdgeInsets controlsInsets{};
 std::string gamePath, sessionPath;
-std::filesystem::path savePath;
+fo2fs::path savePath;
 std::string resultPath,runID;
-namespace fs = std::filesystem;
+namespace fs = fo2fs;
 NSString* const missingGameFiles = @"The app is missing its bundled game files. Install a full build.";
 
 std::vector<std::string> gameFileNames(const fs::path& directory) {
     std::ifstream manifest(directory / "filesystem");
-    std::vector<std::string> names{"FlatOut2.exe", "d3dx9_30.dll", "filesystem"};
+    std::vector<std::string> names{"FlatOut2.exe", "fo2-materials.bin", "filesystem"};
     std::string line;
     bool first = true;
     while (std::getline(manifest, line)) {
@@ -209,13 +258,13 @@ void suspendHost(bool pause) {
     if(pause) {
         closeLobbyChat();
         setGuestPaused(true);
-        fo2MetalSetAppActive(false);
+        fo2render::backendControls().setAppActive(false);
         releaseControls();
         for(unsigned scan=0;scan<256;++scan)setGuestKey(scan,false);
         // Never wait for a user-level save to finish during UIKit suspension.
         flushGuestFiles();
     } else {
-        fo2MetalSetAppActive(true);
+        fo2render::backendControls().setAppActive(true);
         setGuestPaused(false);
     }
     std::printf("[FO2 IOS] app %s\n",pause?"inactive":"active");
@@ -226,6 +275,15 @@ void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
 @interface FO2Actions : NSObject <UITextFieldDelegate>
 @end
 @implementation FO2Actions
+#ifdef FO2_COMPACT_GUEST_MEMORY
+- (void)qualityChanged {
+    static BOOL previousSSR;
+    BOOL lite = aaControl.selectedSegmentIndex == 2;
+    if (lite && ssrControl.enabled) { previousSSR=ssrControl.on; ssrControl.on=NO; }
+    if (!lite && !ssrControl.enabled) ssrControl.on=previousSSR;
+    ssrControl.enabled = !lite;
+}
+#endif
 - (void)play { playSelected = true; }
 - (void)openLobbyChat {
     if (inactive || !fo2LobbyChatAvailable() || !controlsView.window || lobbyChatComposer) return;
@@ -233,7 +291,7 @@ void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
     lobbyChatComposer = [[UIView alloc] initWithFrame:controlsView.bounds];
     lobbyChatComposer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     lobbyChatComposer.backgroundColor = [UIColor colorWithWhite:0 alpha:0.38];
-    lobbyChatComposer.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (@available(iOS 13.0,*)) lobbyChatComposer.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     lobbyChatComposer.accessibilityViewIsModal = YES;
     lobbyChatField = [UITextField new];
     lobbyChatField.borderStyle = UITextBorderStyleRoundedRect;
@@ -254,7 +312,7 @@ void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [lobbyChatComposer addSubview:row];
     [controlsView addSubview:lobbyChatComposer];
-    UILayoutGuide* safe = lobbyChatComposer.safeAreaLayoutGuide;
+    UILayoutGuide* safe = layoutGuide(lobbyChatComposer);
     NSLayoutConstraint* preferredWidth = [row.widthAnchor constraintEqualToConstant:500];
     preferredWidth.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
@@ -294,6 +352,7 @@ void pump() { CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.01,true); }
 @end
 static FO2Actions* actions;
 
+#ifdef FO2_WINDOW_SCENE
 @interface FO2SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @end
 @implementation FO2SceneDelegate
@@ -303,6 +362,7 @@ static FO2Actions* actions;
 - (void)sceneWillResignActive:(UIScene*)scene { if(lifecycleReady)suspendHost(true); }
 - (void)sceneDidBecomeActive:(UIScene*)scene { if(lifecycleReady)suspendHost(false); }
 @end
+#endif
 
 namespace {
 UIButton* button(NSString* title, NSInteger tag, CGRect frame, bool touch) {
@@ -332,11 +392,15 @@ UIStackView* launcherSetting(NSString* name, UISegmentedControl* picker) {
 }
 
 void showLauncher() {
+#ifdef FO2_WINDOW_SCENE
     while(!windowScene)pump();
     launcher = [[UIWindow alloc] initWithWindowScene:windowScene];
+#else
+    launcher = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+#endif
     UIViewController* controller = [UIViewController new];
     launcher.rootViewController = controller;
-    launcher.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (@available(iOS 13.0,*)) launcher.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     UIView* view = controller.view;
     view.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1];
 
@@ -360,7 +424,8 @@ void showLauncher() {
     ssrControl.accessibilityIdentifier = @"launcher-ssr";
     UILabel* ssrLabel = [UILabel new];
     ssrLabel.text = ssrControl.accessibilityLabel;
-    ssrLabel.textColor = UIColor.labelColor;
+    if (@available(iOS 13.0,*)) ssrLabel.textColor = UIColor.labelColor;
+    else ssrLabel.textColor = UIColor.whiteColor;
     ssrLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     ssrLabel.isAccessibilityElement = NO;
     UIView* spacer = [UIView new];
@@ -372,8 +437,32 @@ void showLauncher() {
     play.accessibilityIdentifier = @"launcher-play";
     [play.heightAnchor constraintEqualToConstant:46].active = YES;
 
+    UIStackView* rate = launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl);
+    NSMutableArray* modes=[NSMutableArray array];
+    for (auto name:aaModes) [modes addObject:[NSString stringWithUTF8String:name.data()]];
+    aaControl = [[UISegmentedControl alloc] initWithItems:modes];
+    aaControl.accessibilityIdentifier = @"launcher-aa";
+#if !defined(FO2_HAS_METALFX)
+    constexpr bool supported = false;
+#else
+    bool supported = [MTLFXTemporalScalerDescriptor supportsDevice:MTLCreateSystemDefaultDevice()];
+#endif
+#ifdef FO2_COMPACT_GUEST_MEMORY
+    (void)supported;
+    aaControl.selectedSegmentIndex = savedOption(aaModes,aaPreference);
+    [aaControl addTarget:actions action:@selector(qualityChanged) forControlEvents:UIControlEventValueChanged];
+    [actions qualityChanged];
+#else
+    [aaControl setEnabled:supported forSegmentAtIndex:2];
+    NSInteger saved = savedOption(aaModes, aaPreference);
+    aaControl.selectedSegmentIndex = saved==2 && !supported ? 0 : saved;
+#endif
+    UIStackView* quality = launcherSetting(NSLocalizedString(@"Anti-aliasing", nil), aaControl);
+    rate = [[UIStackView alloc] initWithArrangedSubviews:@[rate, quality]];
+    rate.spacing = 12;
+    rate.distribution = UIStackViewDistributionFillProportionally;
     launcherOptions = [[UIStackView alloc] initWithArrangedSubviews:@[
-        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), launcherSetting(NSLocalizedString(@"FPS limit", nil), fpsControl), reflections, play]];
+        launcherSetting(NSLocalizedString(@"Resolution", nil), renderControl), rate, reflections, play]];
     launcherOptions.axis = UILayoutConstraintAxisVertical;
     launcherOptions.spacing = 12;
     UIStackView* layout = [[UIStackView alloc] initWithArrangedSubviews:@[statusLabel, launcherOptions]];
@@ -381,7 +470,7 @@ void showLauncher() {
     layout.spacing = 14;
     layout.translatesAutoresizingMaskIntoConstraints = NO;
     [view addSubview:layout];
-    UILayoutGuide* safe = view.safeAreaLayoutGuide;
+    UILayoutGuide* safe = layoutGuide(view);
     NSLayoutConstraint* preferredWidth = [layout.widthAnchor constraintEqualToConstant:490];
     preferredWidth.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
@@ -410,8 +499,10 @@ void fo2IOSAttachControls(SDL_Window* window, bool gamepadConnected) {
     SDL_SysWMinfo info{};SDL_VERSION(&info.version);
     if(!SDL_GetWindowWMInfo(window,&info))return;
     UIWindow* nativeWindow=info.info.uikit.window;
+#ifdef FO2_WINDOW_SCENE
     nativeWindow.windowScene=windowScene;
     nativeWindow.frame=windowScene.coordinateSpace.bounds;
+#endif
     [nativeWindow makeKeyAndVisible];
     [nativeWindow.rootViewController.view layoutIfNeeded];
     UIView* view=nativeWindow.rootViewController.view;
@@ -425,8 +516,8 @@ void fo2IOSAttachControls(SDL_Window* window, bool gamepadConnected) {
     lobbyChatButton.hidden = YES;
     [view addSubview:lobbyChatButton];
     [NSLayoutConstraint activateConstraints:@[
-        [lobbyChatButton.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-12],
-        [lobbyChatButton.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
+        [lobbyChatButton.trailingAnchor constraintEqualToAnchor:layoutGuide(view).trailingAnchor constant:-12],
+        [lobbyChatButton.topAnchor constraintEqualToAnchor:layoutGuide(view).topAnchor constant:8],
         [lobbyChatButton.widthAnchor constraintEqualToConstant:94],
         [lobbyChatButton.heightAnchor constraintEqualToConstant:42],
     ]];
@@ -447,7 +538,8 @@ void fo2IOSKeyboardKey(unsigned scan, bool down) {
 void fo2IOSTick(bool gamepadConnected) {
     if (!inactive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         fo2ServiceGuestAudio();
-    const bool hasKeyboard = GCKeyboard.coalescedKeyboard != nil;
+    bool hasKeyboard=false;
+    if (@available(iOS 14.0,*)) hasKeyboard = GCKeyboard.coalescedKeyboard != nil;
     if (keyboardConnected && !hasKeyboard) {
         keyboardKeys.fill(false);
         publishKeys();
@@ -484,7 +576,8 @@ void fo2IOSTick(bool gamepadConnected) {
                     int(touchHidden), int(keyboardConnected), int(gamepadConnected));
     }
     const CGSize size=controlsView.bounds.size;
-    const UIEdgeInsets safe=controlsView.safeAreaInsets;
+    UIEdgeInsets safe=UIEdgeInsetsZero;
+    if (@available(iOS 11.0,*)) safe=controlsView.safeAreaInsets;
     if(controlsView&&!layoutEditor&&(controlsDirty||mode!=controlsMode||!CGSizeEqualToSize(size,controlsSize)||!UIEdgeInsetsEqualToEdgeInsets(safe,controlsInsets))){
         // Release old touches before hiding their views: UIKit may no longer
         // deliver their touch-up. Never carry throttle into menu confirmation.
@@ -537,18 +630,32 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         setenv("FO2_STARTUP_SURFACE_CACHE_DIR", cache.c_str(), 1);
     }
     gamePath = (fs::path(NSBundle.mainBundle.resourcePath.fileSystemRepresentation) / "gamedata").string();
+    setenv("FO2_CONTENT_PACK", (fs::path(gamePath) / "fo2-content.bin").c_str(), 0);
+    setenv("FO2_MATERIAL_PACK", (fs::path(gamePath) / "fo2-materials.bin").c_str(), 1);
     resultPath = (documents / "ios-last-result.json").string();
     NSString* stamp=[NSString stringWithFormat:@"%lld-%d",(long long)NSDate.date.timeIntervalSince1970,getpid()];
     sessionPath = (documents / "logs" / stamp.UTF8String).string();
-    std::filesystem::create_directories(sessionPath);
+    fo2fs::create_directories(sessionPath);
     if(chdir(sessionPath.c_str()))throw std::runtime_error("Cannot enter sandbox log directory");
     std::freopen((sessionPath+"/session.log").c_str(),"a",stdout);dup2(fileno(stdout),fileno(stderr));
     setvbuf(stdout,nullptr,_IOLBF,0);setvbuf(stderr,nullptr,_IOLBF,0);
+    const char* gpuName="none";
+#ifdef FO2_IOS_METAL_DEVICE
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
-    std::printf("[FO2 IOS] device=%s OS=%s GPU=%s guest-base=0x%llx size=4GiB\n",
-        UIDevice.currentDevice.model.UTF8String,UIDevice.currentDevice.systemVersion.UTF8String,
-        gpu?gpu.name.UTF8String:"none",(unsigned long long)NFS_FIXED_GUEST_BASE);
+    if (gpu) gpuName=gpu.name.UTF8String;
+#endif
+    std::printf("[FO2 IOS] device=%s OS=%s GPU=%s ",
+        UIDevice.currentDevice.model.UTF8String,UIDevice.currentDevice.systemVersion.UTF8String,gpuName);
+#ifdef NFS_FIXED_GUEST_BASE
+    std::printf("guest-base=0x%llx size=4GiB\n",(unsigned long long)NFS_FIXED_GUEST_BASE);
+#elif defined(FO2_COMPACT_GUEST_MEMORY)
+    std::printf("guest-base=dynamic size=768MiB\n");
+#else
+    std::printf("guest-base=dynamic size=%uGiB\n",unsigned(sizeof(void*)==4 ? 1 : 4));
+#endif
+#if __has_include(<os/proc.h>) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 130000
     std::printf("[FO2 IOS] available process memory=%llu bytes\n",(unsigned long long)os_proc_available_memory());
+#endif
     // Explicit initial baseline; desktop launch environment cannot enable experiments.
     for(auto name:{"FO2_RT_WATER","FO2_RT_CAR_SCENE","FO2_SSR_MATERIALS","FO2_RT_UPDATES","FO2_RT_LIVE_DIAGNOSTIC","FO2_RT_GEOMETRY_CAPTURE"})setenv(name,"0",1);
     setenv("FO2_REFLECTION_MODE","standard",1);
@@ -574,7 +681,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
     savePath = prepareSaveDirectory(documents);
     std::string mode;
     size_t renderIndex = 0, fpsIndex = 0;
-    bool benchmark = false;
+    bool benchmark = false, autopilot = false;
     bool ssr = false;
     std::string benchmarkDrawables;
     bool hasLaunchOptions = false;
@@ -590,6 +697,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             fpsIndex = optionIndex(fpsLimits, std::string_view(arg).substr(10));
             hasLaunchOptions = true;
         }
+        if (arg == "--ios-autopilot") autopilot = true;
         if (arg == "--ios-benchmark") benchmark = true;
         if (arg == "--ios-ssr") {
             ssr = true;
@@ -597,8 +705,49 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         }
         if (arg.rfind("--ios-drawables=", 0) == 0) benchmarkDrawables = arg.substr(16);
     }
+#ifdef FO2_COMPACT_GUEST_MEMORY
+    // Leave room for race geometry under the A8 process memory limit.
+    setenv("FO2_SCENE_SHADOWS","0",1);
+    // uiopen does not pass arguments. Consume a single, fixed request
+    // before loading the game so a crash cannot trigger a restart loop.
+    const auto request=documents/"fo2-auto-race.once";
+    if (mode.empty() && fs::is_regular_file(fs::symlink_status(request))) {
+        // Only fixed presets can be selected by the one-shot test file.
+        NSString* preset=[NSString stringWithContentsOfFile:[NSString stringWithUTF8String:request.c_str()]
+                                                  encoding:NSUTF8StringEncoding error:nil];
+        if (unlink(request.c_str())!=0) throw std::runtime_error("Cannot consume test request");
+        const std::string profile=preset.UTF8String ?: "";
+        applyLegacyProfile(profile);
+        mode="race";
+        runID=stamp.UTF8String;
+        autopilot=true;
+        setenv("FO2_SCENE_TAA","0",1);
+        setenv("FO2_SCENE_METALFX","0",1);
+        setenv("FO2_TEXTURE_STATS","1",1);
+        std::printf("[FO2 IOS] one-shot race with autopilot, 960x540 30 FPS profile=%s\n",
+                    profile.empty() ? "full" : profile.c_str());
+        static dispatch_source_t memoryTimer;
+        memoryTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,
+                                            dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+        dispatch_source_set_timer(memoryTimer,DISPATCH_TIME_NOW,NSEC_PER_SEC/4,NSEC_PER_SEC/20);
+        dispatch_source_set_event_handler(memoryTimer,^{
+            task_vm_info_data_t info{};
+            mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+            if (task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&info),&count)==KERN_SUCCESS
+                && count>=TASK_VM_INFO_REV1_COUNT) {
+                static uint64_t last=0;
+                const uint64_t mib=info.phys_footprint>>20;
+                if (mib>=last+4 || last>=mib+4) {
+                    std::printf("[FO2 MEMORY] footprint=%llu MiB\n",(unsigned long long)mib);
+                    last=mib;
+                }
+            }
+        });
+        dispatch_resume(memoryTimer);
+    }
+#endif
     if (renderIndex >= renderSizes.size() || fpsIndex >= fpsLimits.size() ||
-        (hasLaunchOptions && mode != "play" && mode != "race") || (benchmark && mode != "race") ||
+        (hasLaunchOptions && mode != "play" && mode != "race") || ((benchmark || autopilot) && mode != "race") ||
         (!benchmarkDrawables.empty() &&
          (!benchmark || (benchmarkDrawables != "2" && benchmarkDrawables != "3")))) {
         std::fprintf(stderr, "[FO2 IOS] Invalid graphics arguments or launch mode\n");
@@ -624,7 +773,19 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
         [defaults setObject:[NSString stringWithUTF8String:renderSizes[renderIndex].data()] forKey:renderPreference];
         [defaults setObject:[NSString stringWithUTF8String:fpsLimits[fpsIndex].data()] forKey:fpsPreference];
-        [defaults setBool:ssr forKey:ssrPreference];
+        if (ssrControl.enabled) [defaults setBool:ssr forKey:ssrPreference];
+        auto aa=aaControl.selectedSegmentIndex;
+        if (aa>=0 && size_t(aa)<aaModes.size()) {
+            [defaults setObject:[NSString stringWithUTF8String:aaModes[aa].data()] forKey:aaPreference];
+#ifdef FO2_COMPACT_GUEST_MEMORY
+            if (aa==2) applyLegacyProfile("lit");
+            setenv("FO2_SCENE_METALFX","0",1);
+#else
+            setenv("FO2_SCENE_METALFX",aa==2 ? "1" : "0",1);
+#endif
+            setenv("FO2_SCENE_TAA",aa==1 ? "1" : "0",1);
+            std::printf("[FO2 IOS] scene AA: %s\n",aaModes[aa].data());
+        }
     }
     writeResult(mode,"running",-1);
     CheckJob job;
@@ -641,7 +802,23 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             if(!fs::is_directory(seed)){statusLabel.text=@"Import a local test profile into Documents/scenario-seed first.";writeResult(mode,"failed",2);return 2;}
             savePath = documents / "scenarios" / stamp.UTF8String / "Savegame";
             fs::create_directories(savePath.parent_path());
-            fs::copy(seed, savePath, fs::copy_options::recursive);
+            fs::copy(seed, savePath, fs::copy_options::recursive | fs::copy_options::skip_symlinks);
+#if TARGET_OS_SIMULATOR
+            // Keep the isolated level copy out of saves and exported logs.
+            const char* level=std::getenv("FO2_TEST_LEVEL");
+            if (level && std::string_view(level)=="stone-skipping") {
+                const auto scenario=fs::path(NSTemporaryDirectory().fileSystemRepresentation)/stamp.UTF8String;
+                fs::create_directories(scenario);
+                const auto assets=scenario/"gamedata";
+                NSError* error=nil;
+                if (![NSFileManager.defaultManager copyItemAtPath:[NSString stringWithUTF8String:gamePath.c_str()]
+                          toPath:[NSString stringWithUTF8String:assets.c_str()] error:&error])
+                    throw std::runtime_error("Cannot copy isolated Stunt data: "+std::string(error.localizedDescription.UTF8String ?: "unknown error"));
+                gamePath=assets.string();
+                setenv("FO2_METAL_SESSION_DIR",scenario.c_str(),1);
+            }
+#endif
+            raceAutopilot = autopilot;
             setenv("FO2_TEST_SCENARIO","auto-race",1);
         }
         setGuestSaveDirectory(savePath.string());

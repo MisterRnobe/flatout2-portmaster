@@ -1,18 +1,38 @@
+#include "../render/backend_controls.h"
+#include "trace_car_shader.h"
+#include "../scene/opaque_order.h"
 #include "../render/commands.h"
+#include "../render/geometry_storage.h"
+#include "../render/material_geometry.h"
+#include "../scene/live.h"
+#include "../scene/sprites.h"
+#include "../scene/lit_material.h"
 #include "../render/particle_strip.h"
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
-#include "../render/material_shader.h"
+#include "material_shader.h"
 #include "../render/material_inspection.h"
 #include "../render/water.h"
 #include "../render/physical_water.h"
 #include "../render/water_replacement.h"
-#include "../render/reflection_weights.h"
+#include "water_shader.h"
+#include "shader_code.h"
+#include "reflection_weights.h"
 #include "../render/terrain_specular.h"
+#include "vehicle_pass.h"
+#include "scene_program.h"
+#include "../guest/material_parameters.h"
+#include "../guest/driver_palette.h"
+#include "material_draw.h"
+#include "overlay.h"
+#include "projected_post.h"
 #include "debug_views.h"
 #include "car_probe.h"
 #include "ssr.h"
+#ifndef FO2_NATIVE_ONLY
+#include "shader_translation.h"
 #include "trace_car_fixture.h"
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
@@ -22,12 +42,18 @@
 #include <limits>
 #include <stdexcept>
 extern int fo2CheckMetalAdapter();
+extern bool fo2CheckMeshPass(fo2render::Renderer&,const fo2scene::Submission&,
+                             const std::shared_ptr<fo2render::Image>&,
+                             const std::shared_ptr<fo2render::Image>&);
+extern void fo2BindLitFixture(fo2render::Draw&,fo2scene::LitMaterial,const float*,const float*);
+extern void fo2BindSpriteFixture(fo2render::Draw&,fo2scene::Sprite);
 extern int fo2CheckMetalFixedShaders(fo2render::Renderer *);
 namespace fo2render {
 static void require(bool ok, const char *text) {
   if (!ok)
     throw std::runtime_error(text);
 }
+#ifndef FO2_NATIVE_ONLY
 // The water-layer GPU fixture uses the same named output interface as the
 // translated normal shaders, so the optional metadata attachment can be added.
 static constexpr const char* waterNormalTestSource=R"MSL(#include <metal_stdlib>
@@ -38,8 +64,8 @@ fragment fo2_fragment_Output waterNormalTestPS(){
 }
 )MSL";
 static std::shared_ptr<Shader> testWaterNormalPS(){
-  auto shader=std::make_shared<Shader>();shader->source=waterNormalTestSource;
-  shader->entry="waterNormalTestPS";shader->hash=shaderHash(shader->source.data(),shader->source.size());return shader;
+  auto shader=std::make_shared<Shader>();setMetalSource(*shader, waterNormalTestSource);
+  shader->entry="waterNormalTestPS";return shader;
 }
 static Bytes bytecode(std::initializer_list<uint32_t> words) {
   Bytes b(words.size() * 4);
@@ -82,13 +108,13 @@ static void checkLegacyShaders(Renderer *renderer) {
               "Legacy sampler reflection mismatch");
       require(shader->cubeSamplerMask == (op == 82 ? 2u : 0u),
               "Legacy cube sampler reflection mismatch");
-      require(shader->source.find("t0 [[user(texcoord0)]]") !=
+      require(metalSource(*shader).find("t0 [[user(texcoord0)]]") !=
                   std::string::npos,
               "Legacy texture input missing");
       if (op) {
-        require(shader->source.find("input.t1") == std::string::npos,
+        require(metalSource(*shader).find("input.t1") == std::string::npos,
                 "Dependent read uses an unwritten interpolator");
-        require(shader->source.find(op == 82 ? "s1_texture.sample(s1, t1.xyz"
+        require(metalSource(*shader).find(op == 82 ? "s1_texture.sample(s1, t1.xyz"
                                              : "s1_texture.sample(s1, t1.xy") !=
                     std::string::npos,
                 "Dependent texture sampler/coordinates mismatch");
@@ -110,9 +136,9 @@ static void checkMatrixShaders(Renderer *renderer) {
   for (unsigned op : {20u, 21u, 22u, 23u, 24u})
     for (bool alias : {false, true}) {
       auto shader = testMatrixVS(op, alias);
-      require(shader->source.find("r0.x = dot(") != std::string::npos,
+      require(metalSource(*shader).find("r0.x = dot(") != std::string::npos,
               "Matrix was not lowered to scalar dots");
-      require(shader->source.find("#define c0 uniforms.uniforms_float4[0];") ==
+      require(metalSource(*shader).find("#define c0 uniforms.uniforms_float4[0];") ==
                   std::string::npos,
               "Uniform alias has a statement terminator");
       if (renderer)
@@ -131,13 +157,13 @@ static void cpuChecks(const char* directory = nullptr) {
       require(terrainSpecularProgram(shaderHash(bytes.data(),bytes.size()),bytes.size()),"Authored terrain program identity mismatch");
       auto shader=translateShader(bytes,false);
       require(shader->terrainSpecularMask,"Authored terrain mask not attached to translated shader");
-      auto variant=materialOutputSource(shader->source,true);
+      auto variant=materialOutputSource(metalSource(*shader),true);
       require(variant.find("clamp(t0.a*t1.a,0.0,1.0)")!=std::string::npos&&
-        variant.find("discard_fragment")!=std::string::npos&&shader->source.find("fo2material")==std::string::npos,
+        variant.find("discard_fragment")!=std::string::npos&&metalSource(*shader).find("fo2material")==std::string::npos,
         "Terrain mask lost authored alpha, alpha test or original shader preservation");
       require(!translateShader(bytes,false,0,1)->terrainSpecularMask,"Cube variant accepted as 2D terrain mask");
     }
-    bool rejected=false;try{materialOutputSource(testPS()->source,true);}catch(...){rejected=true;}
+    bool rejected=false;try{materialOutputSource(metalSource(*testPS()),true);}catch(...){rejected=true;}
     require(rejected,"Unknown terrain shader layout accepted");
     std::puts("[Metal check] CPU terrain: render-state and material layout guards passed");
   }
@@ -158,9 +184,9 @@ static void cpuChecks(const char* directory = nullptr) {
             "Unknown cube shader received SSR");
     auto fixed=classifyMaterial(0,false,true,.5f,.3f,.2f,30);require(fixed.cue==MaterialCue::FixedSpecular&&fixed.reflectivity==.5f&&fixed.roughness==.25f,"Fixed specular material mapping failed");
     require(classifyMaterial(0,false,true,1,1,1,std::numeric_limits<float>::quiet_NaN()).cue==MaterialCue::Unknown,"Nonfinite material accepted");
-    auto original=testPS();auto augmented=materialOutputSource(original->source);
+    auto original=testPS();auto augmented=materialOutputSource(metalSource(*original));
     require(augmented.find("[[color(1)]]")!=std::string::npos&&augmented.find("discard_fragment")!=std::string::npos,"Material output lost alpha-test handling");
-    require(original->source.find("fo2material")==std::string::npos,"Material variant mutated original shader");
+    require(metalSource(*original).find("fo2material")==std::string::npos,"Material variant mutated original shader");
     std::string fixedSource="fragment float4 fo2_fragment(constant float* fo2fx [[buffer(30)]]){float4 cur(1);return cur;}";
     require(materialOutputSource(fixedSource).find("Fo2MaterialOutput{cur,")!=std::string::npos,"Fixed material output unsupported");
     bool rejected=false;try{materialOutputSource("fragment float4 other(){return float4(0);}");}catch(...){rejected=true;}
@@ -319,11 +345,11 @@ static void cpuChecks(const char* directory = nullptr) {
   auto vs = testVS(), ps = testPS();
   for (bool fog : {false, true}) {
     auto literal = testLiteralPS(fog);
-    auto entry = literal->source.find("fo2_fragment (");
-    auto opening = literal->source.find('(', entry);
-    auto first = literal->source.find_first_not_of(" \t\r\n", opening + 1);
+    auto entry = metalSource(*literal).find("fo2_fragment (");
+    auto opening = metalSource(*literal).find('(', entry);
+    auto first = metalSource(*literal).find_first_not_of(" \t\r\n", opening + 1);
     require(entry != std::string::npos && first != std::string::npos &&
-                literal->source[first] != ',',
+                metalSource(*literal)[first] != ',',
             "Literal-only pixel shader has an invalid leading comma");
     require(literal->floats == 0 && literal->ints == 0 && literal->bools == 0,
             "Literal-only shader unexpectedly requires constants");
@@ -352,11 +378,11 @@ static void cpuChecks(const char* directory = nullptr) {
       bytecode({0xfffe0200, 0x0200001f, 0x8000000a, 0x900f0000, 0x02000001,
                 0x800f0000, 0x90e40000, 0x02000001, 0xc00f0000, 0x80e40000, 0x0000ffff}),
       true, 1);
-  require(color->source.find("input.v0.zyxw") != std::string::npos,
+  require(metalSource(*color).find("input.v0.zyxw") != std::string::npos,
           "BGRA vertex input swizzle missing");
   // Exercise this exact fixture transformation even without a Metal device;
   // otherwise the opaque-output mismatch is discovered only in GPU preflight.
-  auto fixtureMetadata=waterLegacyZeroSource(testWaterNormalPS()->source);
+  auto fixtureMetadata=waterLegacyZeroSource(metalSource(*testWaterNormalPS()));
   require(fixtureMetadata.find("float4 fo2legacy [[color(1)]];")!=std::string::npos&&
           fixtureMetadata.find("output.fo2legacy=float4(.5,.5,.5,0);")!=std::string::npos,
           "Water normal fixture does not support the metadata attachment");
@@ -402,18 +428,18 @@ int checkMetalShaders(const char *directory, bool gpu) {
           throw std::runtime_error("Unknown shader stage");
         auto shader = translateShader(bytes, (version >> 16) == 0xfffe);
         std::ofstream(output / (file.path().stem().string() + ".metal"))
-            << shader->source;
+            << metalSource(*shader);
         if (renderer)
           renderer->validateShader(shader);
         if(shader->propDiffuseUV){
-          require(shader->traceMatrixPosition&&traceLinearProgram(*shader,true)&&shader->source.find("oT0.xy = v3.xy;")!=std::string::npos,
+          require(shader->traceMatrixPosition&&traceLinearProgram(*shader,true)&&metalSource(*shader).find("oT0.xy = v3.xy;")!=std::string::npos,
                   "Pool prop requires rigid positions and unmodified diffuse coordinates");
-          if(shader->propVertexColor)require(shader->source.find("oD0 = v2;")!=std::string::npos,
+          if(shader->propVertexColor)require(metalSource(*shader).find("oD0 = v2;")!=std::string::npos,
                                              "Static prop vertex color changed");
         }
         if(shaderHash(bytes.data(),bytes.size())==0x04cd46f44722a583ull){
           auto skin=translateShader(bytes,true,4);
-          require(skin->driverSkin && skin->floats==256 && skin->source.find("#define v2 (input.v2.zyxw)")!=std::string::npos,"Driver skin shader mismatch");
+          require(skin->driverSkin && skin->floats==256 && metalSource(*skin).find("#define v2 (input.v2.zyxw)")!=std::string::npos,"Driver skin shader mismatch");
         }
         if(!shader->vertex){
           struct SurfaceFixture {uint64_t hash;uint32_t cubes;MaterialCue cue;const char* mask;};
@@ -429,8 +455,8 @@ int checkMetalShaders(const char *directory, bool gpu) {
             auto cube=translateShader(bytes,false,0,expected.cubes);
             require(shader->rtSurface==MaterialCue::Unknown && cube->rtSurface==expected.cue,"RT surface program or cube layout mismatch");
             auto variant=std::make_shared<Shader>(*cube);
-            variant->source=materialOutputSource(cube->source,false,cube->rtSurface);
-            auto write=variant->source.substr(variant->source.rfind("output.fo2material="));
+            setMetalSource(*variant, materialOutputSource(metalSource(*cube),false,cube->rtSurface));
+            auto write=metalSource(*variant).substr(metalSource(*variant).rfind("output.fo2material="));
             if(expected.mask)require(write.find(std::string("fo2fx[24]*clamp(")+expected.mask+",")!=std::string::npos,"Authored RT gloss mask missing");
             const auto ssr=classifyMaterial(cube->samplerMask&cube->cubeSamplerMask,true,true,1,1,1,32,cube->rtSurface);
             require(ssr.cue==expected.cue && ssr.reflectivity==(expected.cue==MaterialCue::DiffuseLighting?0.f:.3f),
@@ -439,57 +465,53 @@ int checkMetalShaders(const char *directory, bool gpu) {
               require(ssr.reflectivity==0,"Skinned driver receives SSR");
             auto hint=rtSurfaceMaterial(expected.cue);
             require((hint.reflectivity==0)==(expected.cue==MaterialCue::DiffuseLighting),"RT lighting cube incorrectly contributes mirror color");
-            variant->hash=shaderHash(variant->source.data(),variant->source.size());
             if(renderer)renderer->validateShader(variant);
           }
           if(shaderHash(bytes.data(),bytes.size())==0xf65220e267055268ull){
             auto pool=translateShader(bytes,false,0,12);
-            require(pool->source.find("t3.rgb = float3(0.0);\n\tr0 = mix(t2, t3, r1);")!=std::string::npos &&
-                    shader->source.find("t3.rgb = float3(0.0);")==std::string::npos,
+            require(metalSource(*pool).find("t3.rgb = float3(0.0);\n\tr0 = mix(t2, t3, r1);")!=std::string::npos &&
+                    metalSource(*shader).find("t3.rgb = float3(0.0);")==std::string::npos,
                     "Pool reflection switch must affect only the verified two-cube shader");
             if(renderer)renderer->validateShader(pool);
-            auto water=std::make_shared<Shader>(*shader);water->gpu.reset();water->source=waterNormalSource(shader->source);
-            water->hash=shaderHash(water->source.data(),water->source.size());if(renderer)renderer->validateShader(water);
+            auto water=std::make_shared<Shader>(*shader);setMetalSource(*water, waterNormalSource(metalSource(*shader)));
+            if(renderer)renderer->validateShader(water);
           }
           if(shaderHash(bytes.data(),bytes.size())==0xb20adcd636eb7f43ull){
-            bool rejected=false;try{waterLegacyWindowSource(shader->source);}catch(const std::exception&){rejected=true;}
+            bool rejected=false;try{waterLegacyWindowSource(metalSource(*shader));}catch(const std::exception&){rejected=true;}
             require(rejected,"Water replacement accepted a 2D environment sampler");
             auto physical=translateShader(bytes,false,0,2);require(physical->physicalWaterFamily,"Physical water program identity");
-            require(physical->source.find("t1.rgb = float3(0.0);\n\tr0.xyz = mix(r0.xyz, t1.xyz, r0.www);")!=std::string::npos &&
-                    shader->source.find("t1.rgb = float3(0.0);")==std::string::npos,
+            require(metalSource(*physical).find("t1.rgb = float3(0.0);\n\tr0.xyz = mix(r0.xyz, t1.xyz, r0.www);")!=std::string::npos &&
+                    metalSource(*shader).find("t1.rgb = float3(0.0);")==std::string::npos,
                     "Pool overlay switch must target only the static cube shader");
             if(renderer)renderer->validateShader(physical);
             auto priority=std::make_shared<Shader>(*physical);
-            priority->gpu.reset();priority->source=waterLegacyWindowSource(physical->source,true);
-            priority->hash=shaderHash(priority->source.data(),priority->source.size());priority->samplerMask|=3u<<14;
-            require(priority->source.find("fragment PoolReceiverOutput")!=std::string::npos &&
-                    priority->source.find("fo2position.z>opaque+slack")!=std::string::npos,
+            setMetalSource(*priority, waterLegacyWindowSource(metalSource(*physical),true));
+            priority->samplerMask|=3u<<14;
+            require(metalSource(*priority).find("fragment PoolReceiverOutput")!=std::string::npos &&
+                    metalSource(*priority).find("fo2position.z>opaque+slack")!=std::string::npos,
                     "Pool receiver lost its original-depth foreground test");
             if(renderer)renderer->validateShader(priority);
-            auto removal=std::make_shared<Shader>(*physical);removal->source=waterLegacyRemovalSource(physical->source);
-            removal->hash=shaderHash(removal->source.data(),removal->source.size());
-            require(removal->source.find("fragment float4 fo2_fragment (")!=std::string::npos&&removal->source.find("max(original-neutral,0.0)*sourceWeight")!=std::string::npos,"Water cube removal lost original shader/alpha evaluation");
-            std::ofstream(output/"water-cube-removal.metal")<<removal->source;
+            auto removal=std::make_shared<Shader>(*physical);setMetalSource(*removal, waterLegacyRemovalSource(metalSource(*physical)));
+            require(metalSource(*removal).find("fragment float4 fo2_fragment (")!=std::string::npos&&metalSource(*removal).find("max(original-neutral,0.0)*sourceWeight")!=std::string::npos,"Water cube removal lost original shader/alpha evaluation");
+            std::ofstream(output/"water-cube-removal.metal")<<metalSource(*removal);
             if(renderer)renderer->validateShader(removal);
-            auto replacement=std::make_shared<Shader>(*physical);replacement->source=waterLegacyWindowSource(physical->source);
-            replacement->hash=shaderHash(replacement->source.data(),replacement->source.size());
-            std::ofstream(output/"water-replacement.metal")<<replacement->source;
-            require(replacement->source.find("r0.xyz *= 1.0-fo2coverage")!=std::string::npos&&
-                    replacement->source.find("fo2coverage*=clamp(factor,0.0,1.0)")!=std::string::npos&&
-                    replacement->source.find("clamp(a.oC0.a,0.0,1.0)")!=std::string::npos&&
-                    replacement->source.find("a.fo2legacy.w*sourceWeight")!=std::string::npos,"Water replacement lost authored base/fog/source-alpha attenuation");
-            rejected=false;try{waterLegacyWindowSource(replacement->source);}catch(const std::exception&){rejected=true;}
+            auto replacement=std::make_shared<Shader>(*physical);setMetalSource(*replacement, waterLegacyWindowSource(metalSource(*physical)));
+            std::ofstream(output/"water-replacement.metal")<<metalSource(*replacement);
+            require(metalSource(*replacement).find("r0.xyz *= 1.0-fo2coverage")!=std::string::npos&&
+                    metalSource(*replacement).find("fo2coverage*=clamp(factor,0.0,1.0)")!=std::string::npos&&
+                    metalSource(*replacement).find("clamp(a.oC0.a,0.0,1.0)")!=std::string::npos&&
+                    metalSource(*replacement).find("a.fo2legacy.w*sourceWeight")!=std::string::npos,"Water replacement lost authored base/fog/source-alpha attenuation");
+            rejected=false;try{waterLegacyWindowSource(metalSource(*replacement));}catch(const std::exception&){rejected=true;}
             require(rejected,"Water replacement accepted duplicate metadata attachment");
             if(renderer)renderer->validateShader(replacement);
-            physical->source=waterLegacyZeroSource(physicalWaterNormalSource(physical->source));physical->hash=shaderHash(physical->source.data(),physical->source.size());
+            setMetalSource(*physical, waterLegacyZeroSource(physicalWaterNormalSource(metalSource(*physical))));
             if(renderer)renderer->validateShader(physical);
           }
           if(shader->terrainSpecularMask){
-            auto physical=std::make_shared<Shader>(*shader);physical->gpu.reset();physical->source=physicalWaterNormalSource(shader->source,true);
-            physical->hash=shaderHash(physical->source.data(),physical->source.size());if(renderer)renderer->validateShader(physical);
+            auto physical=std::make_shared<Shader>(*shader);setMetalSource(*physical, physicalWaterNormalSource(metalSource(*shader),true));
+            if(renderer)renderer->validateShader(physical);
           }
-          auto variant=std::make_shared<Shader>(*shader);variant->gpu.reset();variant->source=materialOutputSource(shader->source,shader->terrainSpecularMask);
-          variant->hash=shaderHash(variant->source.data(),variant->source.size());
+          auto variant=std::make_shared<Shader>(*shader);setMetalSource(*variant, materialOutputSource(metalSource(*shader),shader->terrainSpecularMask));
           if(renderer)renderer->validateShader(variant);
         }
         ++count;
@@ -504,6 +526,7 @@ int checkMetalShaders(const char *directory, bool gpu) {
               gpu ? " (GPU compilation)" : " (CPU translation)");
   return failed ? 1 : 0;
 }
+#endif
 static std::shared_ptr<Image> image(unsigned w = 16, unsigned h = 16,
                                     bool depth = false) {
   auto p = std::make_shared<Image>();
@@ -522,9 +545,10 @@ static void nearPixel(const Bytes &pixels, unsigned x, unsigned y,
                                std::to_string(c) + " got " +
                                std::to_string(pixels[(y * 16 + x) * 4 + c]));
 }
+#ifndef FO2_NATIVE_ONLY
 static std::shared_ptr<Shader> sourceShader(std::string source,const char* entry,bool vertex=false){
-  auto s=std::make_shared<Shader>();s->source=std::move(source);s->entry=entry;s->vertex=vertex;
-  s->hash=shaderHash(s->source.data(),s->source.size());return s;
+  auto s=std::make_shared<Shader>();setMetalSource(*s, std::move(source));s->entry=entry;s->vertex=vertex;
+  return s;
 }
 static void checkTerrain(Renderer& renderer){
   auto bytes=loadShaderFixture(0x40e19e2958b0afb1ull,60);
@@ -538,7 +562,7 @@ vertex TerrainTestOut terrainTestVS(uint i [[vertex_id]]){
 return {float4(i==1?3.0:-1.0,i==2?3.0:-1.0,0,1),float4(.5),float4(.5),float4(.2)};}
 )MSL","terrainTestVS",true);
   auto original=translateShader(bytes,false);
-  auto variant=sourceShader(materialOutputSource(original->source,true),"fo2_fragment");
+  auto variant=sourceShader(materialOutputSource(metalSource(*original),true),"fo2_fragment");
   variant->samplerMask=original->samplerMask;
   d.textures[0]=image(1,1);d.textures[1]=image(1,1);
   d.effects[24]=terrainSpecularMaterial().reflectivity;d.effects[25]=terrainSpecularMaterial().roughness;
@@ -586,7 +610,7 @@ static void checkPhysicalPuddleMask(Renderer& renderer){
   auto program=terrain ? loadShaderFixture(0x40e19e2958b0afb1ull,60) : loadShaderFixture(0xb20adcd636eb7f43ull,128);
   if(program.empty())continue;
   auto original=translateShader(program,false,0,terrain?0:2);require(original->physicalWaterFamily==(terrain?2:1),"Physical puddle pixel program identity");
-  auto normal=std::make_shared<Shader>(*original);normal->gpu.reset();normal->source=physicalWaterNormalSource(original->source,terrain);normal->hash=shaderHash(normal->source.data(),normal->source.size());
+  auto normal=std::make_shared<Shader>(*original);setMetalSource(*normal, physicalWaterNormalSource(metalSource(*original),terrain));
   Draw d;d.color=image();d.count=3;d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=d.raster.viewport[3]=16;
   d.vs=sourceShader(R"MSL(#include <metal_stdlib>
 using namespace metal;
@@ -601,8 +625,7 @@ vertex PuddleOut puddleVS(uint i [[vertex_id]]){return {float4(i==1?3.0:-1.0,i==
     d.ps=normal;renderer.clear(d.color,{},1,zero,1,0);renderer.draw(d);
     nearPixel(renderer.read(d.color),8,8,alpha?std::array<int,4>{128,255,128,int(alpha)}:std::array<int,4>{0,0,0,0},"Physical puddle normal/authored-alpha mask");
     if(!terrain){
-      auto replacement=std::make_shared<Shader>(*original);replacement->gpu.reset();replacement->source=waterLegacyWindowSource(original->source);
-      replacement->hash=shaderHash(replacement->source.data(),replacement->source.size());
+      auto replacement=std::make_shared<Shader>(*original);setMetalSource(*replacement, waterLegacyWindowSource(metalSource(*original)));
       d.ps=replacement;d.materialTarget=image();renderer.clear(d.materialTarget,{},1,zero,1,0);
       renderer.clear(d.color,{},1,zero,1,0);renderer.draw(d);
       // Base is 1.0; the old cube is 128/255. Removing just the cube
@@ -623,7 +646,7 @@ vertex PuddleOut puddleVS(uint i [[vertex_id]]){return {float4(i==1?3.0:-1.0,i==
         d.textures[1]->rgba.assign(6,Bytes{0,0,0,255});++d.textures[1]->version;
         renderer.clear(d.color,{},1,background,1,0);renderer.draw(d);auto neutral=renderer.read(d.color);
         d.textures[1]->rgba.assign(6,Bytes{128,128,128,255});++d.textures[1]->version;
-        auto removal=std::make_shared<Shader>(*original);removal->gpu.reset();removal->source=waterLegacyRemovalSource(original->source);removal->hash=shaderHash(removal->source.data(),removal->source.size());
+        auto removal=std::make_shared<Shader>(*original);setMetalSource(*removal, waterLegacyRemovalSource(metalSource(*original)));
         d.ps=original;renderer.clear(d.color,{},1,background,1,0);renderer.draw(d);
         d.ps=removal;d.effects[59]=1;d.raster.src=d.raster.dst=Blend::One;d.raster.blend=BlendOp::ReverseSubtract;d.raster.colorMask=7;
         renderer.draw(d);auto removed=renderer.read(d.color);
@@ -640,17 +663,17 @@ vertex PuddleOut puddleVS(uint i [[vertex_id]]){return {float4(i==1?3.0:-1.0,i==
         d.effects=savedEffects;d.raster=savedRaster;d.textures[0]->rgba[0][3]=128;++d.textures[0]->version;
       }
       if(alpha==255){
-        Draw pool=d;pool.ps=std::make_shared<Shader>(*original);pool.ps->gpu.reset();
-        pool.ps->source=waterLegacyWindowSource(original->source,true);
-        pool.ps->hash=shaderHash(pool.ps->source.data(),pool.ps->source.size());pool.ps->samplerMask|=3u<<14;
+        Draw pool=d;pool.ps=std::make_shared<Shader>(*original);
+        setMetalSource(*pool.ps, waterLegacyWindowSource(metalSource(*original),true));
+        pool.ps->samplerMask|=3u<<14;
         pool.depth=image(16,16,true);pool.textures[15]=image(16,16,true);
         const float poolProjection[]={1,1,1.0005f,-.5f};
         pool.psConstants.resize(sizeof poolProjection);
         std::memcpy(pool.psConstants.data(),poolProjection,sizeof poolProjection);
         pool.raster.depthOn=pool.raster.depthWrite=true;pool.raster.depthCompare=Compare::LessEqual;
         pool.raster.viewport[4]=.75f;
-        Draw wave=pool;wave.ps=std::make_shared<Shader>(*normal);wave.ps->gpu.reset();
-        wave.ps->source=waterLegacyZeroSource(normal->source);wave.ps->hash=shaderHash(wave.ps->source.data(),wave.ps->source.size());
+        Draw wave=pool;wave.ps=std::make_shared<Shader>(*normal);
+        setMetalSource(*wave.ps, waterLegacyZeroSource(metalSource(*normal)));
         wave.raster.viewport[4]-=3*0x1p-24f;
         renderer.clear({},pool.textures[15],2,zero,1,0);
         for(bool poolFirst:{false,true}){
@@ -674,7 +697,7 @@ vertex PuddleOut puddleVS(uint i [[vertex_id]]){return {float4(i==1?3.0:-1.0,i==
         d.effects[3]=1;d.effects[4]=3;d.effects[5]=0;d.effects[6]=2;d.effects[8]=d.effects[9]=d.effects[10]=.2f;
         renderer.draw(d);nearPixel(renderer.read(d.materialTarget),8,8,{160,160,160,128},"Water replacement lost fog attenuation/direct light");d.effects[3]=0;
       }
-      auto reset=std::make_shared<Shader>(*normal);reset->gpu.reset();reset->source=waterLegacyZeroSource(normal->source);reset->hash=shaderHash(reset->source.data(),reset->source.size());
+      auto reset=std::make_shared<Shader>(*normal);setMetalSource(*reset, waterLegacyZeroSource(metalSource(*normal)));
       if(alpha){d.ps=reset;renderer.draw(d);nearPixel(renderer.read(d.materialTarget),8,8,{128,128,128,0},"Unsupported water did not invalidate old metadata");}
       d.materialTarget.reset();
     }
@@ -800,7 +823,15 @@ static void checkHybridWaterComposite(Renderer& renderer,const Draw& fixture){
   c[5]=1;
   solid(authored,{128,128,128,255});solid(normals,{128,128,255,0});
   nearPixel(render(),8,8,{128,128,128,255},"Replacement leaked onto nonwater");
-  solid(normals,{128,128,255,255});solid(ssr,{0,255,0,128});
+  solid(ssr,{0,255,0,0});solid(rt,{255,0,0,0});
+  solid(base,{128,128,128,83});solid(normals,{128,128,255,0});
+  nearPixel(render(),8,8,{128,128,128,83},"Empty reflections changed the base color or alpha");
+  d.ps=sourceShader(reflectionWeightSource(std::string(debugViewSource)+ssrSource,1),"ssrCompositeWeightsPS");
+  d.ps->samplerMask=32767;
+  nearPixel(render(),8,8,{255,0,0,0},"Empty reflections hid the overlay inspection mask");
+  solid(normals,{128,128,255,255});
+  nearPixel(render(),8,8,{255,0,0,255},"Empty reflections hid the water inspection mask");
+  solid(ssr,{0,255,0,128});solid(rt,{255,0,0,128});
   for(unsigned mode=0;mode<2;++mode){
     d.ps=sourceShader(reflectionWeightSource(std::string(debugViewSource)+ssrSource,mode),"ssrCompositeWeightsPS");d.ps->samplerMask=32767;
     solid(authored,{128,128,128,255});solid(base,{128,128,128,255});
@@ -869,7 +900,7 @@ fragment float4 resolveTestPS(float4 p [[position]],texture2d<float> hits [[text
 static void checkSSR(Renderer& renderer,const Draw& fixture,bool materials=false,bool water=false,bool lateScene=false){
   Draw d=fixture;d.color=image();d.depth=image(16,16,true);d.count=6;
   d.captureMaterial=true;d.streams[0]=std::make_shared<Buffer>();d.debugProjection={{1,1,1.01f,-.1f},true};
-  d.raster.depthOn=d.raster.depthWrite=true;d.raster.cull=0;
+  d.raster.depthOn=d.raster.depthWrite=true;d.raster.cull=CullMode::None;
   renderer.setDebugCapture(false);renderer.setDebugCapture(true,true,materials);
   float black[4]={0,0,0,1};renderer.clear(d.color,d.depth,3,black,1,0);
   auto quad=[&](const std::array<std::array<float,3>,6>& points,std::array<float,4> color,MaterialHint material=MaterialHint{}){
@@ -944,10 +975,20 @@ static void checkSSR(Renderer& renderer,const Draw& fixture,bool materials=false
   // A later UI overlay differs from the captured scene and must stay intact.
   float hud[4]={1,0,1,1};renderer.clear(d.color,d.depth,1,hud,1,0);
   nearPixel(renderer.read(renderer.screenReflections(d.color)),8,12,{255,0,255,255},"SSR HUD preservation");
+  bool captured=false;
+  renderer.present(d.color,DebugView::SSR,true,{},[&](const auto& shown,const Bytes& bytes){
+    require(shown==reflected,"SSR graph selected the wrong target");
+    nearPixel(bytes,8,12,{255,0,255,255},"SSR graph HUD preservation");
+    captured=true;
+  });
+  require(captured,"SSR graph omitted screenshot");
   renderer.setDebugCapture(false);renderer.setDebugCapture(true,true,materials);
   renderer.clear(d.color,d.depth,3,black,1,0);
   auto noScene=renderer.screenReflections(d.color);
   require(!noScene,"SSR accepted a cleared frame without scene geometry");
+  renderer.present(d.color,DebugView::SSR,true,[&](const auto& shown,bool ready){
+    require(!ready && shown==d.color,"Missing SSR inputs must preserve the backbuffer");
+  });
   renderer.setDebugCapture(false);
   std::printf("[Metal check] SSR: %u floor hits, receiver mask, HUD preservation and missing-scene rejection passed%s\n",hits,lateScene?" (late pre-HUD lighting reference)":"");
 }
@@ -986,9 +1027,662 @@ static void checkWater(Renderer& renderer,const Draw& fixture,bool stencil=false
   nearPixel(renderer.read(d.color),7,12,{255,0,0,255},"Water capture must not modify original game depth");
   std::puts("[Metal check] water: separate receiver depth/normal, opaque occlusion, bounded coverage, HUD and untouched game depth passed");
 }
+#endif
+static Draw passGeometry(const void* data,size_t bytes,unsigned stride) {
+    Draw d;
+    d.color=image();
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(bytes);
+    std::memcpy(d.streams[0]->bytes.data(),data,bytes);
+    d.strides[0]=stride;
+    d.count=3;
+    d.raster.depthOn=d.raster.depthWrite=false;
+    d.raster.viewport[2]=d.raster.viewport[3]=16;
+    return d;
+}
+
+static void checkOverlays(Renderer& renderer) {
+    using O=fo2scene::Overlay;
+    float vs[16]{},ps[32]{};
+    for (unsigned i=0;i<4;i++) vs[5*i]=1;
+    ps[3]=.25f;
+    std::fill_n(ps+28,4,.5f);
+    auto sample=[](Draw& d) {
+        d.textures[0]=image(1,1);
+        d.textures[0]->rgba[0]={200,100,60,160};
+        d.textures[1]=image(1,1);
+        d.textures[1]->rgba[0]={128,255,0,64};
+    };
+    struct Vertex { float x,y,z; uint32_t color=0x80c86432; float u=0,v=0; };
+    Vertex v[]={{-1,-1,0},{3,-1,0},{-1,3,0}};
+    auto draw=passGeometry(v,sizeof v,sizeof(Vertex));
+    overlay::bind<O::Color>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Color));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{200,100,50,128},"Overlay vertex BGRA");
+    sample(draw);
+    overlay::bind<O::Flare>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Flare));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{100,100,0,80},"Overlay flare RGB and vertex alpha");
+    const float uv[][7]={{-1,-1,0,0,0,0,0},{3,-1,0,0,0,0,0},{-1,3,0,0,0,0,0}};
+    draw=passGeometry(uv,sizeof uv,28);
+    sample(draw);
+    overlay::bind<O::Masked>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Masked));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{200,100,60,40},"Overlay second texture alpha");
+    draw=passGeometry(uv,sizeof uv,28);
+    overlay::bind<O::Visibility>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Visibility));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{64,64,64,64},"Overlay visibility constant");
+    draw=passGeometry(v,sizeof v,sizeof(Vertex));
+    sample(draw);
+    overlay::bind<O::AlphaVisibility>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::AlphaVisibility));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{64,64,64,160},"Visibility from texture alpha");
+    draw.effects[0]=1;draw.effects[1]=5;draw.effects[2]=.8f;
+    float zero[4]={};
+    renderer.clear(draw.color,{},1,zero,1,0);
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{0,0,0,0},"Visibility alpha rejection");
+    const float clip[][6]={{-1,-1,0,1,0,0},{3,-1,0,1,0,0},{-1,3,0,1,0,0}};
+    draw=passGeometry(clip,sizeof clip,24);
+    sample(draw);
+    overlay::bind<O::Filter>(draw,fo2guest::MaterialReader{vs,ps}.overlay(O::Filter));
+    renderer.draw(draw);
+    nearPixel(renderer.read(draw.color),8,8,{100,50,30,80},"Overlay filter weight");
+    std::puts("[Metal check] Overlay color, flare, alpha mask, visibility and filter passed");
+
+    // Transformed pixel coordinates, with the original half-pixel origin.
+    const float compact[][6]={{-.5f,-.5f,0,1},{31.5f,-.5f,0,1},{-.5f,31.5f,0,1}};
+    float wide[3][12]{};
+    for (unsigned i=0;i<3;++i) std::copy_n(compact[i],6,wide[i]);
+    MaterialState::PostParameters post{};
+    post.scaleOrCutoff.fill(.5f);
+    post.gain.fill(.25f);
+    post.luminance={.25f,.5f,.25f,0};
+    auto projected=[&](auto bind,bool fourUV,std::array<int,4> expected,const char* name) {
+        auto d=fourUV ? passGeometry(wide,sizeof wide,48) : passGeometry(compact,sizeof compact,24);
+        d.effects[18]=d.effects[19]=16;
+        sample(d);
+        d.textures[2]=d.textures[3]=d.textures[0];
+        bind(d,post);
+        renderer.draw(d);
+        nearPixel(renderer.read(d.color),8,8,expected,name);
+    };
+    projected(bindProjectedPost<O::PostLuma>,false,{200,100,60,115},"Luminance in alpha");
+    projected(bindProjectedPost<O::PostRemap>,false,{201,228,0,160},"Signed color remap");
+    projected(bindProjectedPost<O::PostCopy>,false,{100,50,30,80},"Weighted copy");
+    projected(bindProjectedPost<O::PostThreshold>,false,{33,33,33,33},"Alpha threshold");
+    projected(bindProjectedPost<O::PostBox>,true,{182,139,45,136},"Box average");
+    projected(bindProjectedPost<O::PostHighpass>,true,{55,11,0,9},"Box threshold");
+    projected(bindProjectedPost<O::PostCombine>,true,{132,114,30,96},"Weighted combine");
+    projected(bindProjectedPost<O::PostMask>,true,{200,100,60,32},"Projected mask");
+    std::puts("[Metal check] Eight projected post passes passed RGBA readback");
+}
+
+static void checkBlendedVehicles(Renderer& renderer) {
+    struct Vertex { float x,y,z,nx=0,ny=0,nz=1; uint32_t color=0x4001bf00; float u=0,v=0; };
+    static_assert(sizeof(Vertex)==36);
+    Vertex v[]={{-1,-1,.5f},{3,-1,.5f},{-1,3,.5f}};
+    float vs[256*4]{},ps[12]{};
+    for (unsigned i=0;i<4;i++) {
+        for (unsigned row:{0u,4u,33u,37u,41u}) vs[row*4+5*i]=1;
+        ps[4+i]=1;
+    }
+    vs[37*4+3]=2;
+    vs[32*4]=vs[32*4+2]=1021.8f;
+    vs[32*4+1]=vs[32*4+3]=1;
+    vs[15*4+2]=1;
+    for (int i=17;i<=19;i++) vs[i*4+3]=1;
+    vs[95*4]=.5f;
+    vs[95*4+3]=1;
+    auto d=passGeometry(v,sizeof v,36);
+    float zero[4]{};
+    auto render=[&] {
+        renderer.clear(d.color,{},1,zero,1,0);
+        renderer.draw(d);
+        return renderer.read(d.color);
+    };
+    vehiclePass::driverMask(d,fo2guest::driverParameters(vs),fo2guest::driverShadowIntensity(vs));
+    auto mask=render();
+    nearPixel(mask,8,8,{0,0,0,0},"Driver mask weighted translation");
+    nearPixel(mask,13,8,{128,0,0,255},"Driver mask intensity");
+    // Retire the scratch palette before either native consumer runs.
+    fo2guest::DriverPalette source;
+    source.count=5+4*2;
+    std::copy_n(vs+32*4,4*source.count,source.rows.begin());
+    const auto pose=source.snapshot();
+    source={};
+    MaterialState native{};
+    native.lightingScale[2]=1;
+    for (unsigned i=0;i<3;++i) native.ambient[4*i+3]=1;
+    native.intensity={.5f,0,0,1};
+    native.light=fo2guest::litPixelParameters(ps);
+    pose.apply(native);
+    d=passGeometry(v,sizeof v,36);
+    vehiclePass::driverMask(d,native.driver(),native.driverIntensity());
+    require(render()==mask,"Captured driver mask differs from register fixture");
+    d=passGeometry(v,sizeof v,36);
+    d.textures[0]=image(1,1);
+    d.textures[0]->rgba[0]={100,60,20,128};
+    d.textures[1]=image(1,1);
+    d.textures[1]->faces=6;
+    d.textures[1]->rgba.assign(6,Bytes{0,0,0,0});
+    fo2BindLitFixture(d,fo2scene::LitMaterial::Driver,vs,ps);
+    auto driver=render();
+    nearPixel(driver,8,8,{0,0,0,0},"Driver follows mask pose");
+    nearPixel(driver,13,8,{100,60,20,128},"Lit driver with two bone weights");
+    auto textures=d.textures;
+    d=passGeometry(v,sizeof v,36);
+    d.textures=textures;
+    fo2metal::bindDriver(d,native.driver(),native.modulation());
+    require(render()==driver,"Captured lit driver differs from register fixture");
+    d.textures[2]=image(1,1);
+    d.textures[2]->rgba[0]={20,100,60,64};
+    d.textures[3]=d.textures[1];
+    vs[8*4+2]=10;
+    vs[32*4]=vs[32*4+1]=0;
+    vehiclePass::fadedPaint(d,fo2guest::vehicleParameters(vs,fo2guest::VehicleSurface::FadedPaint),fo2guest::litPixelParameters(ps));
+    nearPixel(render(),8,8,{80,70,30,112},"Paint damage and fade alpha");
+    std::puts("[Metal check] Driver pose, mask and blended paint passed");
+}
+
+static void checkVehiclePasses(Renderer& renderer) {
+    float vs[36*4]{},ps[8*4]{};
+    for (unsigned i=0;i<4;i++) {
+        vs[5*i]=vs[16+5*i]=1;
+        vs[32*4+i]=.75f;
+        ps[7*4+i]=.25f;
+    }
+    const float hull[][3]={{-1,-1,.5f},{3,-1,.5f},{-1,3,.5f}};
+    auto mask=passGeometry(hull,sizeof hull,12);
+    vehiclePass::mask(mask,fo2guest::shadowMaskParameters(vs));
+    renderer.draw(mask);
+    nearPixel(renderer.read(mask.color),8,8,{191,191,191,191},"Car mask intensity without depth");
+
+    const float surface[][6]={{-1,-1,.5f,0,0,0},{3,-1,.5f,0,2,0},{-1,3,.5f,0,0,2}};
+    auto ground=passGeometry(surface,sizeof surface,24);
+    std::fill_n(vs+32*4,4,0.f);
+    vehiclePass::projection(ground,fo2guest::shadowProjectionParameters(vs),fo2guest::shadowWeight(ps));
+    ground.textures[0]=mask.color;
+    // Distinct texels catch an omitted or duplicated sampler.
+    for (unsigned i=1;i<4;i++) {
+        ground.textures[i]=image(1,1);
+        ground.textures[i]->rgba[0]=Bytes(4,i==1 ? 64 : i==2 ? 128 : 255);
+    }
+    ground.raster.blendOn=true;
+    ground.raster.src=Blend::Zero;
+    ground.raster.dst=Blend::SrcColor;
+    float road[]={1,.5f,.25f,1};
+    renderer.clear(ground.color,{},1,road,1,0);
+    renderer.draw(ground);
+    nearPixel(renderer.read(ground.color),8,8,{160,80,40,160},"Four projected shadow taps multiply the road");
+
+    const float windows[][8]={{-1,-1,.5f,0,0,1,0,0},{3,-1,.5f,0,0,1,0,0},{-1,3,.5f,0,0,1,0,0}};
+    auto glass=passGeometry(windows,sizeof windows,32);
+    vs[8*4+2]=10;
+    vs[15*4+2]=1;
+    vs[32*4+3]=vs[33*4]=.5f;
+    vehiclePass::glass(glass,fo2guest::vehicleParameters(vs,fo2guest::VehicleSurface::Glass));
+    glass.textures[1]=image(1,1);
+    glass.textures[1]->faces=6;
+    glass.textures[1]->rgba.assign(6,Bytes{255,0,0,0});
+    glass.raster.blendOn=true;
+    glass.raster.src=Blend::One;
+    glass.raster.dst=Blend::SrcAlpha;
+    float blue[]={0,0,1,1};
+    renderer.clear(glass.color,{},1,blue,1,0);
+    renderer.draw(glass);
+    nearPixel(renderer.read(glass.color),8,8,{131,0,64,64},"Glass reflection and destination transmission");
+    struct Pane { float x,y,z,nx=0,ny=0,nz=1; uint32_t color=0x0080ff00; float u=0,v=0; };
+    Pane panes[]={{-1,-1,.5f},{3,-1,.5f},{-1,3,.5f}};
+    auto window=passGeometry(panes,sizeof panes,sizeof(Pane));
+    vs[32*4]=.5f;
+    vs[22*4+2]=1;
+    vehiclePass::window(window,fo2guest::vehicleParameters(vs,fo2guest::VehicleSurface::Window));
+    window.textures[0]=image(1,1);
+    window.textures[0]->rgba[0]={100,50,20,128};
+    window.textures[1]=image(1,1);
+    window.textures[1]->faces=6;
+    window.textures[1]->rgba.assign(6,Bytes{20,60,100,128});
+    renderer.draw(window);
+    nearPixel(renderer.read(window.color),8,8,{80,90,89,128},"Window tint, reflection and highlight");
+    window.textures[0].reset();
+    renderer.draw(window);
+    nearPixel(renderer.read(window.color),8,8,{10,30,178,255},"Unbound window base with reflection and highlight");
+    std::puts("[Metal check] Vehicle glass, textured window, mask and projected shadow passed");
+}
+static void checkLitMaterials(Renderer& renderer) {
+    using Kind=fo2scene::LitMaterial;
+    float vertices[][8]={{-1,-1,.5f,0,0,1,0,0},{3,-1,.5f,0,0,1,0,0},{-1,3,.5f,0,0,1,0,0}};
+    Draw d;
+    d.color=image();
+    d.textures[0]=image(1,1);
+    d.textures[0]->rgba[0]={96,64,32,128};
+    auto cube=image(1,1);
+    cube->faces=6;
+    cube->rgba.assign(6,Bytes{0,0,0,255});
+    d.textures[1]=cube;
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(sizeof vertices);
+    std::memcpy(d.streams[0]->bytes.data(),vertices,sizeof vertices);
+    d.strides[0]=32;
+    d.attributes={{0,0,0,Element::Float3},{1,0,12,Element::Float3},{3,0,24,Element::Float2}};
+    d.count=3;
+    auto& r=d.raster;
+    r.depthOn=r.depthWrite=false;
+    r.viewport[2]=r.viewport[3]=16;
+    float vs[33][4]{},ps[3][4]{};
+    for (unsigned i=0;i<4;i++) vs[i][i]=vs[i+4][i]=ps[1][i]=1;
+    for (unsigned i=0;i<3;i++) {
+        vs[17+i][3]=.25f;
+        ps[2][i]=.5f;
+    }
+    vs[15][2]=vs[20][2]=vs[22][2]=1;
+    vs[8][2]=10000;
+    auto run=[&](Kind kind) {
+        fo2BindLitFixture(d,kind,vs[0],ps[0]);
+        float blue[]={0,0,.25f,1};
+        renderer.clear(d.color,{},1,blue,1,0);
+        renderer.draw(d);
+        return renderer.read(d.color);
+    };
+    nearPixel(run(Kind::Window),8,8,{96,64,160,128},"Vertex-lit window with cube alpha");
+    const float plain[][5]={{-1,-1,.5f,0,0},{3,-1,.5f,1,0},{-1,3,.5f,0,1}};
+    auto textured=passGeometry(plain,sizeof plain,20);
+    textured.textures[0]=d.textures[0];
+    fo2BindLitFixture(textured,Kind::Texture,vs[0],ps[0]);
+    renderer.draw(textured);
+    nearPixel(renderer.read(textured.color),8,8,{96,64,32,128},"Position and UV texture sample");
+    d.effects[0]=1;d.effects[1]=5;d.effects[2]=192.f/255;
+    nearPixel(run(Kind::Diffuse),8,8,{0,0,64,255},"Reject translucent depth fragment");
+    d.effects[2]=8.f/255;
+    nearPixel(run(Kind::Diffuse),8,8,{96,64,32,128},"Lit diffuse edge");
+    vs[32][3]=1;
+    auto sheared=run(Kind::Sheared);
+    nearPixel(sheared,14,13,{0,0,64,255},"Sheared vertex position");
+    nearPixel(sheared,8,8,{96,64,32,128},"Sheared material lighting");
+    vs[32][3]=0;
+    vs[21][0]=.5f;
+    nearPixel(run(Kind::Directional),8,8,{96,32,16,128},"Directional vertex lighting");
+    nearPixel(run(Kind::Specular),8,8,{96,64,160,128},"Alpha-masked specular highlight");
+    d.effects[0]=0;
+    r.blendOn=true;r.src=Blend::One;r.dst=Blend::InvSrcAlpha;
+    d.textures[2]=image(1,1);
+    nearPixel(run(Kind::Lamp),8,8,{48,32,48,128},"Unlit lens");
+    d.textures[2]=image(1,1);
+    d.textures[2]->rgba[0]={128,0,0,0};
+    nearPixel(run(Kind::Lamp),8,8,{176,32,48,128},"Brake emission after texture change");
+    std::puts("[Metal check] Lit alpha, specular and lamp emission passed");
+}
+static void checkGeometryVersions(Renderer& renderer) {
+    struct Vertex { float x,y,z; uint32_t color; float u,v; };
+    Vertex v[]={{-1,-1,.5f,0xffff0000,0,0},{3,-1,.5f,0xffff0000,0,0},{-1,3,.5f,0xffff0000,0,0}};
+    uint16_t indices[]={0,1,2};
+    GeometryStorage vb(sizeof v+2*sizeof(Vertex),0,true),ib(sizeof indices+4,2,true);
+    auto draw=[&](bool indexed=true) {
+        Draw d;
+        d.color=image();
+        d.raster.depthOn=d.raster.depthWrite=false;
+        d.raster.viewport[2]=d.raster.viewport[3]=16;
+        d.textures[0]=image(1,1);
+        d.textures[0]->rgba[0]={255,255,255,255};
+        d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+        fo2BindSpriteFixture(d,fo2scene::Sprite::Modulate);
+        d.origin=Draw::Origin::Scene;
+        MaterialGeometry geometry{vb.data,ib.data,sizeof(Vertex),sizeof(Vertex),ib.indexBytes};
+        if (!geometry.bind(d,{unsigned(indexed),0,indexed ? 2u : 1u,1,1,0,3}))
+            throw std::runtime_error("Geometry binding failed");
+        float clear[]={0,0,1,1};
+        renderer.clear(d.color,{},1,clear,1,0);
+        renderer.draw(d);
+        return d.color;
+    };
+    vb.upload(2*sizeof(Vertex),v,sizeof v,true);
+    ib.upload(4,indices,sizeof indices,true);
+    auto first=draw();
+    for (auto& vertex:v) vertex.color=0xff00ff00;
+    vb.upload(2*sizeof(Vertex),v,sizeof v,true);
+    auto second=draw();
+    ib.upload(8,indices,2,false); // Degenerate triangle, leaving the blue clear.
+    auto third=draw();
+    // Only synchronize after encoding all three draws.
+    nearPixel(renderer.read(first),8,8,{255,0,0,255},"Original GPU vertex version");
+    nearPixel(renderer.read(second),8,8,{0,255,0,255},"Replacement vertices, original indices");
+    nearPixel(renderer.read(third),8,8,{0,0,255,255},"Updated index range");
+    // Alternate versions after completion, including an unchanged draw in
+    // each new command buffer. No cached offset may survive a submission.
+    for (unsigned i=0;i<4;++i) {
+        ib.upload(8,indices+2,2,false);
+        auto green=draw();
+        ib.upload(8,indices,2,false);
+        auto blue=draw();
+        auto direct=draw(false);
+        nearPixel(renderer.read(green),8,8,{0,255,0,255},"Recycled page vertex data");
+        nearPixel(renderer.read(blue),8,8,{0,0,255,255},"Recycled page index data");
+        nearPixel(renderer.read(direct),8,8,{0,255,0,255},"Non-indexed vertex start");
+    }
+    std::puts("[Metal check] Ordered vertex and index uploads passed");
+}
+
+static void checkSprites(Renderer& renderer) {
+    using fo2scene::Sprite;
+    struct Vertex {float x,y,z;uint32_t color;float u,v;};
+    constexpr uint32_t color=0x80602010;
+    Vertex vertices[]={{-1,-1,.5f,color,0,0},{3,-1,.5f,color,0,0},{-1,3,.5f,color,0,0}};
+    Draw d;
+    d.color=image();
+    d.textures[0]=image(1,1);
+    d.textures[0]->rgba[0]={255,255,255,255};
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(sizeof vertices);
+    std::memcpy(d.streams[0]->bytes.data(),vertices,sizeof vertices);
+    d.strides[0]=sizeof(Vertex);
+    d.attributes={{0,0,0,Element::Float3},{2,0,12,Element::Color},{3,0,16,Element::Float2}};
+    d.count=3;
+    auto& r=d.raster;
+    r.depthOn=r.depthWrite=false;
+    r.viewport[2]=r.viewport[3]=16;
+    auto run=[&](Sprite kind) {
+        fo2BindSpriteFixture(d,kind);
+        float blue[]={0,0,.25f,1};
+        renderer.clear(d.color,{},1,blue,1,0);
+        renderer.draw(d);
+        return renderer.read(d.color);
+    };
+    nearPixel(run(Sprite::Tinted2x),8,8,{96,32,16,64},"Static2x vertex tint and alpha");
+    nearPixel(run(Sprite::Static2x),8,8,{192,64,32,128},"Static2x leaves alpha unchanged");
+    d.effects[0]=1;d.effects[1]=5;d.effects[2]=128.f/255;
+    nearPixel(run(Sprite::Static2x),8,8,{0,0,64,255},"Alpha threshold");
+    d.effects[0]=0;
+    r.blendOn=true;r.src=r.dst=Blend::One;
+    nearPixel(run(Sprite::Modulate),8,8,{96,32,80,128},"Additive sprites");
+    r.blendOn=false;
+    d.textures[0].reset();
+    nearPixel(run(Sprite::Modulate),8,8,{0,0,0,128},"Unbound overlay preserves vertex alpha");
+    std::puts("[Metal check] Static2x, additive sprites and unbound overlay passed");
+
+    // Exercise nonzero base, all four UV corners and the last packed quad.
+    d.origin=Draw::Origin::Scene;
+    d.streamKind=Draw::StreamKind::Sprites;
+    d.textures[0]=image(2,2);
+    d.textures[0]->rgba[0]={255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255};
+    d.baseVertex=1;
+    d.indices=std::make_shared<Buffer>();
+    std::vector<Vertex> quads(1);
+    for (uint16_t i=0;i<64;i++) {
+        const float x=i==63 ? -1.f : 3.f;
+        quads.insert(quads.end(),{{x,-1,.5f,color,0,0},{x+2,-1,.5f,color,1,0},
+                                  {x+2,1,.5f,color,1,1},{x,1,.5f,color,0,1}});
+        for (auto corner:{0,1,2,2,3,0}) {
+            d.indices->bytes.push_back(uint8_t(i*4+corner));
+            d.indices->bytes.push_back(0);
+        }
+    }
+    d.count=64*6;
+    d.streams[0]=std::make_shared<Buffer>();
+    auto& data=d.streams[0]->bytes;
+    data.resize(sizeof(Vertex)*quads.size());
+    std::memcpy(data.data(),quads.data(),data.size());
+    auto original=run(Sprite::Static2x);
+    d.streams[0]->streamed=true;
+    require(run(Sprite::Static2x)==original,"Compact sprite corners changed pixels");
+    quads.back().color=0;
+    std::memcpy(data.data(),quads.data(),data.size());
+    ++d.streams[0]->version;
+    auto gradient=run(Sprite::Static2x);
+    d.streams[0]->streamed=false;
+    require(gradient!=original && run(Sprite::Static2x)==gradient,"Sprite gradient fallback changed pixels");
+    std::puts("[Metal check] Indexed sprite corners and gradient fallback passed");
+}
+static void checkOpaqueOrder(Renderer& renderer) {
+    auto color=image(),depth=image(16,16,true),red=image(1,1),green=image(1,1);
+    red->rgba[0]={255,0,0,255};
+    green->rgba[0]={0,255,0,255};
+    std::array<fo2scene::Submission,4> packets{};
+    for (unsigned i=0;i<packets.size();++i) {
+        auto& p=packets[i];
+        p.images.base=i%2 ? green : red;
+        p.lighting.valid=true;
+        p.lighting.ambient={1,1,1};
+        p.lighting.toSun={0,1,0};
+        p.projection=fo2scene::identity;
+        p.projection[11]=1;
+        p.projection[14]=-1;
+        p.projection[15]=0;
+        auto& item=p.items.emplace_back();
+        auto& mesh=item.mesh;
+        mesh.world=fo2scene::identity;
+        mesh.vertices=3;mesh.triangles=1;mesh.stride=20;mesh.uvOffset=12;
+        float x=float(i)-1.5f;
+        float vertices[][5]={{x-.45f,-1,2,.5f,.5f},{x,1,2,.5f,.5f},{x+.45f,-1,2,.5f,.5f}};
+        mesh.updatedVertices.resize(sizeof vertices);
+        std::memcpy(mesh.updatedVertices.data(),vertices,sizeof vertices);
+        mesh.updatedIndices={0,0,1,0,2,0};
+        item.staticBox=fo2scene::bounds(item);
+        item.bounded=true;
+    }
+    fo2scene::OpaqueOrder order;
+    fo2scene::OpaqueStats stats;
+    order.build(4,[&](unsigned i){return &packets[i];},stats);
+    require(stats.moves==1 && stats.textures==2,"Opaque texture grouping");
+    auto render=[&](bool sorted) {
+        float black[4]{};
+        renderer.clear(color,depth,3,black,1,0);
+        for (unsigned i=0;i<4;++i)
+            require(renderer.drawScene(packets[sorted ? order[i] : i],color,depth),"Opaque test draw");
+        return renderer.read(color);
+    };
+    auto reference=render(false);
+    require(reference==render(true),"Opaque order changed pixels");
+    for (unsigned i=0;i<4;++i) {
+        auto at=(8*16+2+4*i)*4;
+        require(reference[at+i%2]>reference[at+1-i%2],"Missing opaque triangle");
+    }
+    std::puts("[Metal check] Opaque ABAB to AABB, two texture changes saved with identical pixels");
+}
+
+static void checkUnlitScene(Renderer& renderer) {
+    fo2scene::Packet packet{};
+    packet.projection=fo2scene::identity;
+    packet.projection[11]=1;
+    packet.projection[14]=-1;
+    packet.projection[15]=0;
+    packet.material.baseColor=1;
+    packet.material.unlit=true;
+    float vertices[][5]={{-1,-1,2,.75f,.5f},{0,1,2,.75f,.5f},{1,-1,2,.75f,.5f}};
+    fo2scene::Mesh mesh{};
+    mesh.world=fo2scene::identity;
+    mesh.vertices=3;mesh.triangles=1;mesh.stride=20;mesh.uvOffset=12;
+    mesh.updatedVertices.resize(sizeof vertices);
+    std::memcpy(mesh.updatedVertices.data(),vertices,sizeof vertices);
+    mesh.updatedIndices={0,0,1,0,2,0};
+    require(packet.add(std::move(mesh)),"Unlit geometry");
+    auto color=image(),depth=image(16,16,true),map=image(2,1);
+    map->rgba[0]={255,0,0,255,36,128,210,255};
+    fo2scene::Resources registry;
+    registry.publishImage(1,map,false);
+    auto submission=fo2scene::Submission::resolve(std::move(packet),registry);
+    float black[4]{};
+    renderer.clear(color,depth,3,black,1,0);
+    require(submission && fo2CheckMeshPass(renderer,*submission,color,depth),"Captured MeshScene pass");
+    nearPixel(renderer.read(color),8,8,{36,128,210,255},"Unlit XYZ+UV texture sampling");
+    // Identical resident slices, two transforms. Reading instance zero
+    // twice would leave the right hand triangle black.
+    auto& left=submission->items.front();
+    left.vertex=registry.upload(10,false,sizeof vertices,0,vertices,sizeof vertices,false,false);
+    left.index=registry.upload(11,true,6,0,left.mesh.updatedIndices.data(),6,false,false);
+    require(left.vertex && left.index,"Instance fixture buffers");
+    left.mesh.world[12]=-1;
+    auto right=left;
+    right.mesh.world[12]=1;
+    submission->items.push_back(std::move(right));
+    renderer.clear(color,depth,3,black,1,0);
+    require(renderer.drawScene(*submission,color,depth),"Instanced scene pipeline");
+    auto pixels=renderer.read(color);
+    nearPixel(pixels,4,8,{36,128,210,255},"First instance");
+    nearPixel(pixels,12,8,{36,128,210,255},"Second instance");
+    nearPixel(pixels,8,8,{0,0,0,0},"Between instances");
+    // A culled middle instance can be skipped inside the same batch.
+    // In particular, never bind its empty slot or lose either neighbor.
+    auto hidden=submission->items.front();
+    hidden.mesh.world[12]=12;
+    submission->items.insert(submission->items.begin()+1,std::move(hidden));
+    renderer.clear(color,depth,3,black,1,0);
+    require(renderer.drawScene(*submission,color,depth),"Interrupted instance batch");
+    require(renderer.read(color)==pixels,"Culled instance changed visible neighbors");
+    // Two packets share the encoder, pipeline and texture. Only the
+    // lighting block changes between prelit foliage and plain texture.
+    auto single=*submission;
+    single.items.resize(1);
+    single.material.unlit=false;
+    single.material.tree=true;
+    renderer.clear(color,depth,3,black,1,0);
+    require(renderer.drawScene(single,color,depth),"Prelit material");
+    require(renderer.drawScene(single,color,depth),"Repeated material");
+    single.items[0].mesh.world[12]=1;
+    single.material.tree=false;
+    require(renderer.drawScene(single,color,depth),"Changed material");
+    auto changed=renderer.read(color);
+    nearPixel(changed,4,8,{72,255,255,255},"Reused foliage lighting");
+    nearPixel(changed,12,8,{36,128,210,255},"Changed lighting on same encoder");
+    std::puts("[Metal check] Unlit scene texture, independent instance transforms, culling and material reuse passed");
+}
+
+static void checkVehicleParts(Renderer& renderer) {
+    using Part=fo2scene::VehiclePart;
+    fo2scene::Packet packet{};
+    packet.projection=fo2scene::identity;
+    packet.projection[11]=1;
+    packet.projection[14]=-1;
+    packet.projection[15]=0;
+    // Leave the track light invalid to exercise the LDR path even with FO2_SCENE_HDR set.
+    packet.lighting.ambient={1,1,1};
+    float vertices[][8]={{-1,-1,2,0,0,-1,0,0},{0,1,2,0,0,-1,0,0},{1,-1,2,0,0,-1,0,0}};
+    fo2scene::Mesh mesh{};
+    mesh.world=fo2scene::identity;
+    mesh.vertices=3;mesh.triangles=1;mesh.stride=32;mesh.uvOffset=24;
+    mesh.updatedVertices.resize(sizeof vertices);
+    std::memcpy(mesh.updatedVertices.data(),vertices,sizeof vertices);
+    mesh.updatedIndices={0,0,1,0,2,0};
+    require(packet.add(std::move(mesh)),"Vehicle fixture geometry");
+    auto color=image(),depth=image(16,16,true),cube=image(1,1);
+    cube->faces=6;
+    cube->rgba.assign(6,Bytes(4,0));
+    fo2scene::Resources registry;
+    registry.publishImage(2,cube,true);
+    packet.material.baseColor=1;
+    packet.material.cubes[0]=2;
+    packet.items.front().motionKey=1;
+    auto draw=[&](Part part,uint8_t alpha) {
+        packet.material.part=part;
+        auto map=image(1,1);
+        map->rgba[0]={255,0,0,alpha};
+        float blue[]={0,0,1,1};
+        renderer.clear(color,depth,3,blue,1,0);
+        registry.publishImage(1,map,false);
+        auto submission=fo2scene::Submission::resolve(fo2scene::Packet(packet),registry);
+        require(submission && renderer.drawScene(*submission,color,depth),"Vehicle part pipeline");
+        return renderer.read(color);
+    };
+    nearPixel(draw(Part::Tire,8),8,8,{0,0,255,255},"Tire alpha cutout");
+    auto rubber=draw(Part::Tire,128);
+    nearPixel(rubber,8,8,{117,0,127,255},"Tire blending");
+    nearPixel(draw(Part::Windshield,0),8,8,{0,0,143,255},"Windshield transmission");
+    nearPixel(draw(Part::Driver,0),8,8,{234,0,0,255},"Driver opaque shading");
+    for (auto part:{Part::ShearSpring,Part::ScaleSpring})
+        nearPixel(draw(part,128),8,8,{117,0,127,255},"Spring blending");
+    std::puts("[Metal check] Native tires, windshield, driver and springs passed");
+}
+static void checkSceneAA(Renderer& renderer) {
+  for (unsigned mode=0;mode<7;mode++) {
+    // At small sizes heap rounding can erase all savings and select standalone textures.
+    unsigned w=mode==0 ? 1 : mode==6 ? 960 : 41,h=mode==0 ? 1 : mode==6 ? 540 : 27;
+    auto src=image(w,h),dst=image(w,h);
+    auto& pixels=src->rgba[0];
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+      size_t i=(y*w+x)*4;
+      bool bright=mode==1 ? y>=12 : mode==2 ? x==20 : mode==3 ? y>=5+x/3 :
+                  mode==4 ? x>=y+4 : mode==5 ? x==y+3 : mode==6 ? x>y : true;
+      pixels[i]=pixels[i+1]=pixels[i+2]=bright ? 255 : 0;
+      pixels[i+3]=uint8_t(x*7+y);
+    }
+    renderer.checkSceneAA(src,dst);
+    auto out=renderer.read(dst);
+    unsigned changed=0;
+    for (size_t i=0;i<out.size();i+=4) {
+      require(out[i+3]==pixels[i+3],"SMAA changed alpha");
+      if (out[i]!=pixels[i]) {
+        ++changed;
+        require(std::abs(int(out[i])-int(pixels[i]))<=128,"SMAA erased a thin feature");
+        require(out[i]==out[i+1] && out[i]==out[i+2],"SMAA introduced a color cast");
+      }
+    }
+    require(mode<3 ? !changed : changed>12,"SMAA straight or diagonal edge response");
+  }
+  std::puts("[Metal check] SMAA: resize, straight edges, stairs, wires and alpha passed");
+}
 int checkMetalRenderer() {
+#ifndef FO2_NATIVE_ONLY
   cpuChecks();
+#endif
   Renderer renderer;
+  const auto& caps=renderer.capabilities();
+  require(caps.fitsBuffer(1),"Missing GPU buffer limit");
+  require(caps.limits.fitsTexture(2048,2048) && caps.limits.textureBudgetBytes &&
+          caps.limits.depth.select(false)==DepthFormat::D32F &&
+          caps.limits.depth.select(true)==DepthFormat::D32FS8 &&
+          caps.limits.batchSize(208)>1,"Missing Metal profile limits");
+  if (caps.astcLdr4x4) {
+    auto source=image(4,4);
+    source->levels=3;
+    source->blockFormat=Image::Blocks::ASTC4x4;
+    // LDR void-extent block with constant UNORM16 color, including alpha.
+    Bytes block={0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,
+                 0xff,0xff,0x33,0x33,0,0,0x88,0x88};
+    source->blocks=std::make_shared<std::vector<Bytes>>(3,block);
+    auto pixels=renderer.read(source);
+    nearPixel(pixels,0,0,{255,51,0,136},"ASTC sampling");
+    std::puts("[Metal check] ASTC 4x4 LDR sampling and alpha passed");
+  }
+  if (renderer.texturePolicy().bc123) {
+    for (auto type:{Image::Blocks::BC1,Image::Blocks::BC2,Image::Blocks::BC3}) {
+      auto source=image(4,4);
+      source->levels=3;
+      source->blockFormat=type;
+      Bytes block(type==Image::Blocks::BC1 ? 8 : 16,0);
+      block[block.size()-7]=0xf8; // RGB565 red, all indices zero
+      if (type==Image::Blocks::BC2) std::fill_n(block.begin(),8,0x88);
+      if (type==Image::Blocks::BC3) block[0]=85;
+      source->blocks=std::make_shared<std::vector<Bytes>>(3,block);
+      auto pixels=renderer.read(source);
+      const int alpha=type==Image::Blocks::BC1 ? 255 : type==Image::Blocks::BC2 ? 136 : 85;
+      nearPixel(pixels,0,0,{255,0,0,alpha},"BC sampling");
+    }
+    std::puts("[Metal check] BC1/2/3 sampling and alpha passed");
+  }
+  checkBlendedVehicles(renderer);
+  checkVehiclePasses(renderer);
+  checkOverlays(renderer);
+  checkLitMaterials(renderer);
+  checkGeometryVersions(renderer);
+  checkSprites(renderer);
+  checkUnlitScene(renderer);
+  checkSceneAA(renderer); // Bloom uses the scene library initialized by drawScene.
+  checkOpaqueOrder(renderer);
+  checkVehicleParts(renderer);
+  Renderer().checkSceneMotion();
+  Renderer().checkTransfers();
+  // SSR appends the material attachment to the same pool fragment used in Stunt.
+  const std::string poolSource=
+#include "scene_pool_msl.inc"
+  ;
+  renderer.validateShader(sceneProgram::program(false,"poolFS",poolSource,15));
+  renderer.validateShader(sceneProgram::program(false,"poolFS",materialOutputSource(poolSource),15));
+  auto normals=std::string("#define FO2_POOL_NORMAL 1\n")+poolSource;
+  renderer.validateShader(sceneProgram::program(false,"poolFS",normals,3));
+  renderer.validateShader(sceneProgram::program(false,"poolFS",waterLegacyZeroSource(normals),3));
+  std::puts("[Metal check] Pool color, material and SSR normal variants passed");
+#ifndef FO2_NATIVE_ONLY
   fo2CheckMetalFixedShaders(&renderer);
   renderer.validateShader(testLiteralPS());
   renderer.validateShader(testLiteralPS(true));
@@ -1007,7 +1701,7 @@ int checkMetalRenderer() {
   std::memcpy(d.streams[0]->bytes.data(), vertices, sizeof(vertices));
   d.count = 3;
   d.raster.viewport[2] = d.raster.viewport[3] = 16;
-  d.raster.cull = 0;
+  d.raster.cull = CullMode::None;
   float constants[1024]{};
   int32_t ints[64]{};
   uint32_t bools[16]{};
@@ -1022,13 +1716,13 @@ int checkMetalRenderer() {
   nearPixel(renderer.read(d.color), 8, 8, {64, 128, 191, 255}, "Triangle draw");
   {
     auto before=renderer.read(d.color);Draw hidden=d;hidden.rayOnly=true;
-    hidden.streams[0]=std::make_shared<Buffer>(*d.streams[0]);hidden.streams[0]->gpu.reset();
+    hidden.streams[0]=std::make_shared<Buffer>(*d.streams[0]);
     float z=.25f;for(unsigned i=0;i<3;++i)std::memcpy(hidden.streams[0]->bytes.data()+i*16+8,&z,4);
     float red[1024]={1,0,0,1};hidden.psConstants=packConstants(*hidden.ps,red,ints,bools);
     renderer.draw(hidden);require(renderer.read(d.color)==before,"Ray-only draw changed ordinary color");
     // A .4-depth ordinary draw must still pass the original .5 depth. If the
     // hidden .25 draw wrote depth, this visible green probe would fail.
-    Draw probe=hidden;probe.rayOnly=false;probe.streams[0]=std::make_shared<Buffer>(*hidden.streams[0]);probe.streams[0]->gpu.reset();
+    Draw probe=hidden;probe.rayOnly=false;probe.streams[0]=std::make_shared<Buffer>(*hidden.streams[0]);
     z=.4f;for(unsigned i=0;i<3;++i)std::memcpy(probe.streams[0]->bytes.data()+i*16+8,&z,4);
     float green[1024]={0,1,0,1};probe.psConstants=packConstants(*probe.ps,green,ints,bools);renderer.draw(probe);
     nearPixel(renderer.read(d.color),8,8,{0,255,0,255},"Ray-only depth isolation and following visible draw");
@@ -1048,6 +1742,17 @@ int checkMetalRenderer() {
     auto normal=renderer.debugView(DebugView::Normals);
     require(bool(normal),"Normal debug capture unavailable");
     nearPixel(renderer.read(normal),8,8,{128,128,255,255},"Depth reconstructed normal");
+    unsigned stage=0;
+    renderer.present(d.color,stencil ? DebugView::Normals : DebugView::Depth,false,
+      [&](const auto& shown,bool ready){
+        require(ready && shown==normal && stage++==0,"Debug graph target or overlay order");
+        float overlay[4]={1,0,1,1};
+        renderer.clear(shown,{},1,overlay,1,0);
+      },[&](const auto& shown,const Bytes& pixels){
+        require(shown==normal && stage++==1,"Capture must follow the debug overlay");
+        nearPixel(pixels,8,8,{255,0,255,255},"Graph capture after overlay");
+      });
+    require(stage==2,"Debug graph omitted overlay or capture");
   }
   renderer.setDebugCapture(false);
   const auto mode=parseDebugView(std::getenv("FO2_DEBUG_VIEW"));
@@ -1210,12 +1915,10 @@ int checkMetalRenderer() {
   nullCube.ps = std::make_shared<Shader>();
   nullCube.ps->entry = "nullCubePS";
   nullCube.ps->samplerMask = nullCube.ps->cubeSamplerMask = 1;
-  nullCube.ps->source = R"MSL(#include <metal_stdlib>
+  setMetalSource(*nullCube.ps, R"MSL(#include <metal_stdlib>
 using namespace metal;
 fragment float4 nullCubePS(texturecube<float> image [[texture(0)]],sampler smp [[sampler(0)]]){return image.sample(smp,float3(1,0,0));}
-)MSL";
-  nullCube.ps->hash =
-      shaderHash(nullCube.ps->source.data(), nullCube.ps->source.size());
+)MSL");
   nullCube.psConstants.clear();
   nullCube.raster.depthOn = nullCube.raster.depthWrite =
       nullCube.raster.blendOn = nullCube.raster.scissorOn = false;
@@ -1229,6 +1932,35 @@ fragment float4 nullCubePS(texturecube<float> image [[texture(0)]],sampler smp [
   std::puts("[Metal check] GPU: triangle, constants, depth, color mask, "
             "scissor, copy, partial clear, blend, alpha test, views, readback "
             "and submit passed");
+#endif
   return fo2CheckMetalAdapter();
 }
 } // namespace fo2render
+
+extern int fo2CheckMetalMemoryCPU();
+namespace fo2render {
+#ifndef FO2_NATIVE_ONLY
+int checkMetalWaterTrace();
+int checkMetalRayTracing(bool gpu=true);
+int checkMetalRayTracingScene(const char* directory,bool gpu=true);
+int replayTraceMismatch(const char* directory);
+#endif
+
+int runBackendFixtures(int argc, char** argv) {
+#if !defined(FO2_PRODUCTION) && !defined(FO2_IOS)
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-water")==0)return fo2render::checkMetalWaterTrace();
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing")==0)return fo2render::checkMetalRayTracing();
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-cpu")==0)return fo2render::checkMetalRayTracing(false);
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-scene")==0)return fo2render::checkMetalRayTracingScene(argc>2?argv[2]:nullptr);
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-raytracing-scene-cpu")==0)return fo2render::checkMetalRayTracingScene(argc>2?argv[2]:nullptr,false);
+    if(argc>1 && std::strcmp(argv[1],"--metal-replay-raytracing")==0)return fo2render::replayTraceMismatch(argc>2?argv[2]:nullptr);
+#endif
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-memory")==0)return fo2CheckMetalMemoryCPU();
+    if(argc>1 && std::strcmp(argv[1],"--metal-check")==0)return fo2render::checkMetalRenderer();
+#ifndef FO2_NATIVE_ONLY
+    if(argc>1 && std::strcmp(argv[1],"--metal-check-shaders")==0)return fo2render::checkMetalShaders(argc>2?argv[2]:nullptr,false);
+    if(argc>1 && std::strcmp(argv[1],"--metal-compile-shaders")==0)return fo2render::checkMetalShaders(argc>2?argv[2]:nullptr,true);
+#endif
+    return -1;
+}
+}

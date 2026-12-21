@@ -1,5 +1,6 @@
 #pragma once
 #include "shader_fixture.h"
+#include "shader_translation.h"
 #include "../render/trace_car_material.h"
 namespace fo2render {
 inline Draw traceCarFixtureDraw(const char* directory = nullptr){

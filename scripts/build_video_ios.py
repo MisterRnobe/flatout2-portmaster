@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 REV = '894da5ca7d742e4429ffb2af534fcda0103ef593'  # FFmpeg n8.0.1
 
 
-def build(sdk, jobs=6):
+def build(sdk, jobs=6, *, iphone6=False):
+    if iphone6 and sdk != 'iphoneos':
+        raise ValueError('iPhone 6 requires the device SDK')
     source = ROOT / 'work/ios/ffmpeg-source'
     if not source.exists():
         subprocess.run(['git', 'clone', '--depth', '1', '--branch', 'n8.0.1',
@@ -18,11 +20,11 @@ def build(sdk, jobs=6):
     revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if revision != REV:
         raise SystemExit('Unexpected FFmpeg revision: expected ' + REV)
-    destination = ROOT / 'work/ios' / sdk / 'video'
+    destination = ROOT / 'work/ios' / ('iphone6' if iphone6 else sdk) / 'video'
     destination.mkdir(parents=True, exist_ok=True)
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
     clang = subprocess.check_output(['xcrun', '--sdk', sdk, '--find', 'clang'], text=True).strip()
-    target = 'arm64-apple-ios17.0' + ('-simulator' if sdk == 'iphonesimulator' else '')
+    target = ('arm64-apple-ios12.0' if iphone6 else 'arm64-apple-ios17.0') + ('-simulator' if sdk == 'iphonesimulator' else '')
     flags = f'-target {target} -isysroot {sysroot}'
     configure = [str(source / 'configure'), '--prefix=' + str(destination / 'install'),
                  '--target-os=darwin', '--arch=aarch64', '--enable-cross-compile',

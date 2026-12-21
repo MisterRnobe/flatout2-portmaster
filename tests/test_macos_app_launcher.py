@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ['FlatOut2.exe', 'd3dx9_30.dll', 'filesystem', 'data.bfs', 'zoom_platform.bfs']
+ASSETS = ['FlatOut2.exe', 'filesystem', 'data.bfs', 'zoom_platform.bfs']
 
 
 class MacAppLauncherTest(unittest.TestCase):
@@ -89,6 +89,7 @@ int main(int argc,char** argv){
             app.rename(moved)
             again = self.launch(moved, data, '--prepare-only')
             self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertFalse((data/'gamedata/d3dx9_30.dll').exists())
             for name in ASSETS:
                 self.assertFalse((data/'gamedata'/name).is_symlink())
                 self.assertEqual((data/'gamedata'/name).read_bytes(), ('fixture '+name).encode())

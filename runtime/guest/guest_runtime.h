@@ -19,6 +19,9 @@ void setGuestSceneCurtain(bool on);
 bool fo2TestSceneCurtain();
 bool fo2TestSceneChecked();
 bool fo2TestSceneReady(); // Read-only eight-car scene placement audit.
+#ifdef FO2_IOS
+extern "C" int fo2IosAutopilot(void);
+#endif
 bool fo2RaceStepping(); // A recent physics tick, including online play under a menu.
 bool fo2RaceSceneVisible(); // Race rendering can continue while single-player physics is paused.
 bool fo2StuntEvent(); // Current physics sample has GR_STUNT; false in menus/pause.

@@ -60,7 +60,11 @@ public:
     // Confirm once only after actual race physics, never while still loading
     // or in the Single Player frontend. Readiness still requires active play.
     if (directRace_ && !sceneBootstrap_ && step_ >= 4 && !raceLoaded) { state_ = ScenarioState::AwaitingRace;return out; }
-    if (seconds < next_ || (step_ && uint32_t(frame - lastFrame_) < 5)) return out;
+    // A cold startup can consume the whole wall-clock delay while the
+    // profile screen is still loading. Let its animation advance before
+    // confirming the profile and then Single Player.
+    const uint32_t minFrames = directRace_ && !sceneBootstrap_ && (step_ == 2 || step_ == 3) ? 120 : 5;
+    if (seconds < next_ || (step_ && uint32_t(frame - lastFrame_) < minFrames)) return out;
     held_ = step_ == 6 ? 1 : 0;
     ++step_;pressed_ = seconds;next_ = seconds + 4;lastFrame_ = frame;
     state_ = ScenarioState::Navigating;out.press = held_;

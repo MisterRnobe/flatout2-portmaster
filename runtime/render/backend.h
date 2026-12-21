@@ -1,29 +1,41 @@
 #pragma once
-#include <d3d9.h>
-#ifdef FO2_METAL
-void backendDeferBufferCreation(bool);
-void backendDeferTextureCreation(bool);
-bool backendUploadDecodedLevel(IDirect3DTexture9 *, uint32_t, const uint8_t *,
-                               const uint8_t *);
-bool backendDrawIndexedInstanced(IDirect3DDevice9 *, const uint32_t *,
-                                 const uint16_t *, uint32_t, uint32_t,
-                                 const float *);
-#else
-extern thread_local bool g_glesDeferBufferGL, g_glesDeferTextureGL;
-bool glesUploadDecodedLevel(IDirect3DTexture9 *, uint32_t, const uint8_t *,
-                            const uint8_t *);
-bool glesDrawIndexedInstanced(IDirect3DDevice9 *, const uint32_t *,
-                              const uint16_t *, uint32_t, uint32_t,
-                              const float *);
-inline void backendDeferBufferCreation(bool on) { g_glesDeferBufferGL = on; }
-inline void backendDeferTextureCreation(bool on) { g_glesDeferTextureGL = on; }
-inline bool backendUploadDecodedLevel(IDirect3DTexture9 *t, uint32_t l,
-                                      const uint8_t *p, const uint8_t *q) {
-  return glesUploadDecodedLevel(t, l, p, q);
+#include "presentation.h"
+#include "backend_controls.h"
+#include "draw_packet.h"
+#include "program_storage.h"
+#include "state_update.h"
+#include "raster_pass.h"
+#include "material_pass.h"
+#include "image_storage.h"
+#include <vector>
+
+namespace fo2render {
+// Backend-owned objects. Commands borrow them until ordered retirement.
+struct StateSnapshot {};
+template<class Texture> struct SamplingOverrides;
+using MaterialSampling=SamplingOverrides<BackendTexture>;
+
 }
-inline bool backendDrawIndexedInstanced(IDirect3DDevice9 *d, const uint32_t *a,
-                                        const uint16_t *r, uint32_t c,
-                                        uint32_t n, const float *p) {
-  return glesDrawIndexedInstanced(d, a, r, c, n, p);
+template<class T> std::shared_ptr<T> pinStorage(T* resource) {
+    return resource ? resource->shared_from_this() : nullptr;
 }
-#endif
+// A synchronous query keeps storage alive until the caller consumes it.
+struct BackendBinding {
+    std::shared_ptr<BackendTexture> texture;
+    std::shared_ptr<BackendPipelineResource> pipeline;
+    std::shared_ptr<BackendGeometry> geometry;
+    uint32_t offset=0,stride=0;
+};
+bool backendReadBinding(const fo2render::CommandContext*,const fo2render::StateRead&,BackendBinding&);
+bool backendReadState(const fo2render::CommandContext*,const fo2render::StateRead&,void*);
+fo2render::RasterPass backendRasterPass(fo2render::CommandContext*);
+void backendApplyState(fo2render::CommandContext*,const fo2render::StateUpdate&);
+void backendClear(fo2render::CommandContext*,const fo2render::ClearRegion&,const fo2render::Scissor*);
+void backendSubmit(fo2render::CommandContext*,const fo2render::DrawPacket&,const void* vertices=nullptr,const void* indices=nullptr,
+                   const fo2render::MaterialSampling* sampling=nullptr);
+void backendMaterialPass(fo2render::CommandContext*,fo2render::MaterialRun);
+void backendMaterialBindings(fo2render::CommandContext*,fo2render::MaterialBindings*,bool restore);
+void backendStateBlock(fo2render::CommandContext*,fo2render::StateSnapshot*,fo2render::BlockAction,
+                       fo2render::StateScope scope=fo2render::StateScope::All);
+
+std::shared_ptr<fo2render::StateSnapshot> backendAllocateSnapshot(fo2render::CommandContext*);

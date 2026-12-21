@@ -1,0 +1,335 @@
+#include "scene_bucket_fixture.h"
+#include "../runtime/guest/scene_reader.h"
+#include <cassert>
+#include <cstring>
+#include <limits>
+#include <cstdio>
+
+int main() {
+    static uint32_t mem[2048]{};
+    auto read=[&](uint32_t a, void* dst, size_t n) {
+        if (uint64_t(a)+n>sizeof mem) return false;
+        std::memcpy(dst,reinterpret_cast<char*>(mem)+a,n);
+        return true;
+    };
+    {
+        using P=fo2scene::GroupProgram;
+        uint32_t renderer=256,active=0;
+        auto sample=[&] {
+            return fo2guest::activeProgram([&](uint32_t a,void* dst,size_t n) {
+                if (a!=0x8e5698 && a!=0x8da718) return read(a,dst,n);
+                assert(n==4);
+                std::memcpy(dst,a==0x8e5698 ? &active : &renderer,n);
+                return true;
+            });
+        };
+        auto table=mem+(renderer+0x22c)/4;
+        table[3]=16; table[4]=20; table[10]=40; table[14]=56;
+        assert(sample()==P::Unknown);
+        active=40; assert(sample()==P::Lamp);
+        active=56; assert(sample()==P::Directional);
+        active=40; assert(sample()==P::Lamp);
+        table[7]=table[3]; table[8]=table[4];
+        active=16; assert(sample()==P::Diffuse);
+        active=20; assert(sample()==P::Specular);
+        auto effect=[&](unsigned index,P expected) {
+            active=table[index]=100+index;
+            assert(sample()==expected);
+        };
+        table[32]=table[3];
+        active=table[3]; assert(sample()==P::Diffuse);
+        effect(0,P::Static2x);
+        table[18]=table[19]=table[21]=active;
+        assert(sample()==P::Static2x);
+        table[20]=active; assert(sample()==P::Unknown);
+        effect(20,P::Tinted2x);
+        effect(6,P::Glass);
+        effect(11,P::Sheared);
+        effect(12,P::Scaled);
+        effect(13,P::ShadowMask);
+        effect(17,P::ShadowProjection);
+        effect(26,P::Driver);
+        effect(38,P::FadedPaint);
+        effect(33,P::DriverMask);
+        effect(34,P::Window);
+        table[36]=active; assert(sample()==P::Window);
+        table[35]=active; assert(sample()==P::Unknown);
+        effect(35,P::LitWindow);
+        effect(15,P::DefaultStatic);
+        table[22]=table[27]=table[37]=table[15];
+        assert(sample()==P::DefaultStatic);
+        table[41]=active; assert(sample()==P::Unknown);
+        table[41]=0;
+        effect(16,P::Color);
+        effect(23,P::Flare);
+        effect(24,P::Filter);
+        effect(41,P::Masked);
+        for (unsigned i=42;i<=47;++i)
+            effect(i,i==43 || i==47 ? P::AlphaVisibility : P::Visibility);
+        effect(25,P::Water);
+        effect(40,P::Texture);
+        effect(39,P::Unknown);
+        active=20;
+        table[10]=20; assert(sample()==P::Unknown);
+        renderer=sizeof mem; assert(sample()==P::Unknown);
+        renderer=UINT32_MAX-0x22c; assert(sample()==P::Unknown);
+        std::memset(mem,0,sizeof mem);
+        constexpr uint32_t material=64;
+        auto classify=[&](uint32_t slot,uint32_t program,uint32_t family,uint32_t blend) {
+            mem[(material+140)/4]=program;
+            mem[(material+144)/4]=family;
+            mem[(material+20)/4]=blend;
+            return fo2guest::groupProgram(read,slot,material);
+        };
+        // Opaque window without a base map. The reflection cube is mandatory.
+        renderer=256;
+        table[34]=mem[(material+16)/4]=2048;
+        mem[(material+4)/4]=1536;
+        mem[(1536+80)/4]=32;
+        auto window=[&] {
+            return fo2guest::reflectionOnlyWindow([&](uint32_t a,void* out,size_t n) {
+                if (a!=0x8da718) return read(a,out,n);
+                assert(n==4);
+                std::memcpy(out,&renderer,n);
+                return true;
+            },material);
+        };
+        classify(0,34,0,0);
+        assert(window());
+        mem[material/4]=1024;
+        assert(!window()); // An unresolved base wrapper must still fail.
+        mem[material/4]=0;
+        mem[(1536+80)/4]=0;
+        assert(!window());
+        mem[(1536+80)/4]=32;
+        classify(0,34,8,1); assert(!window());
+        classify(0,34,0,1); assert(!window());
+        classify(0,35,0,0); assert(!window());
+        classify(0,34,0,0);
+        table[34]=0;
+        assert(!window());
+        assert(!fo2guest::reflectionOnlyWindow(read,UINT32_MAX-140));
+        assert(classify(4,15,0,5)==P::ShadowProjection);
+        assert(classify(4,15,0,6)==P::Modulate);
+        assert(classify(5,0,5,1)==P::Static2x);
+        assert(classify(7,11,7,1)==P::Sheared);
+        assert(classify(8,6,8,9)==P::Glass);
+        assert(classify(7,10,7,7)==P::Unknown); // Lamp has two runtime programs.
+        assert(classify(8,6,8,0)==P::Unknown);
+        assert(classify(7,6,8,9)==P::Unknown);
+        assert(classify(8,6,7,9)==P::Unknown);
+        assert(classify(8,262,8,9)==P::Unknown);
+        assert(fo2guest::groupProgram(read,4,0)==P::Unknown);
+        assert(fo2guest::groupProgram(read,4,UINT32_MAX-140)==P::Unknown);
+        assert(fo2guest::groupProgram(read,4,sizeof mem-144)==P::Unknown);
+        std::memset(mem,0,sizeof mem);
+    }
+    constexpr uint32_t view=4,env=512;
+    auto lighting=[&] {return fo2guest::readLighting(read,view);};
+    assert(!lighting().valid && !fo2guest::readLighting(read,UINT32_MAX).valid);
+    mem[(view+0x1a4)/4]=env+0x30;
+    auto put=[&](uint32_t off,float f) {std::memcpy(mem+(env+off)/4,&f,4);};
+    put(0x19d0,1); put(0x19b4,.25f);
+    put(0x1af4,2); put(0x1af8,.5f);
+    assert(!lighting().valid);
+    put(0x1a80,-3); put(0x1a84,4);
+    auto l=lighting();
+    assert(l.valid && l.toSun[0]==-.6f && l.toSun[1]==.8f);
+    assert(l.sun[0]==2 && l.ambient[1]==.125f);
+    put(0x1af8,-1);
+    assert(!lighting().valid);
+    put(0x1af8,1);
+    put(0x19d0,std::numeric_limits<float>::quiet_NaN());
+    assert(!lighting().valid);
+    mem[(view+0x1a4)/4]=UINT32_MAX;
+    assert(!lighting().valid);
+    std::memset(mem,0,sizeof mem);
+    using fo2guest::uvOffset;
+    assert(uvOffset(0x102,20)==12 && !uvOffset(0x102,24));
+    assert(uvOffset(0x142,24)==16 && uvOffset(0x112,32)==24);
+    assert(uvOffset(0x152,36)==28 && uvOffset(0x212,40)==24);
+    assert(!uvOffset(0x212,32) && !uvOffset(0,40));
+    assert(!fo2guest::baseColor(read,0));
+    assert(!fo2guest::basicMaterial(read,UINT32_MAX-100));
+    mem[37]=2;
+    fo2scene::Surface surface;
+    assert(fo2guest::basicMaterial(read,4,&surface) && surface.roughness==.36f && surface.layered);
+    mem[37]=1;
+    assert(fo2guest::basicMaterial(read,4,&surface) && !surface.layered);
+    mem[37]=2;
+    mem[6]=1;
+    assert(!fo2guest::basicMaterial(read,4));
+    mem[6]=0;
+    mem[37]=3;
+    assert(!fo2guest::basicMaterial(read,4));
+    assert(!fo2guest::terrainDetail(read,4));
+    mem[2]=128; mem[52]=987;
+    assert(fo2guest::terrainDetail(read,4)==987);
+    mem[6]=1;
+    assert(!fo2guest::terrainDetail(read,4));
+    mem[6]=0;
+    mem[37]=0;
+    assert(!fo2guest::terrainDetail(read,4));
+    assert(!fo2guest::terrainDetail(read,UINT32_MAX-1));
+    mem[2]=mem[52]=0;
+    fo2scene::Mesh terrain{};
+    terrain.stride=40;
+    terrain.uvOffset=uvOffset(0x212,40);
+    assert(fo2guest::terrainLayout(terrain));
+    terrain.stride=28;
+    terrain.uvOffset=uvOffset(0x202,28);
+    assert(terrain.uvOffset==12 && fo2guest::terrainLayout(terrain));
+    terrain.stride=32;
+    assert(!fo2guest::terrainLayout(terrain));
+    mem[1]=80;
+    mem[40]=1234;
+    assert(fo2guest::baseColor(read,4)==1234);
+    mem[1]=UINT32_MAX-75;
+    assert(!fo2guest::baseColor(read,4));
+    mem[1]=mem[40]=0;
+    using Part=fo2scene::VehiclePart;
+    auto classify=[&](unsigned slot){return fo2guest::vehiclePart(read,slot,4);};
+    mem[6]=1;mem[36]=7;mem[37]=7;
+    std::memcpy(mem+29,"TIRE",5);
+    mem[33]=4;mem[34]=15;
+    assert(classify(7)==Part::Tire && classify(8)==Part::None);
+    mem[36]=11;
+    assert(classify(7)==Part::None);
+    std::memcpy(mem+29,"spring_front",13);mem[33]=12;
+    assert(classify(7)==Part::ShearSpring);
+    std::memcpy(mem+29,"shearspring",12);mem[33]=11;
+    assert(classify(7)==Part::ShearSpring);
+    std::memcpy(mem+29,"scalespring",12);mem[36]=12;
+    assert(classify(7)==Part::ScaleSpring);
+    mem[36]=6;mem[37]=8;mem[6]=9;
+    std::memcpy(mem+29,"window_front",13);
+    mem[33]=12;
+    assert(classify(8)==Part::Windshield && classify(7)==Part::None);
+    mem[6]=1;
+    assert(classify(8)==Part::None);
+    mem[6]=9;mem[33]=11;
+    assert(classify(8)==Part::None);
+    assert(fo2guest::vehiclePart(read,7,UINT32_MAX)==Part::None);
+    std::memset(mem,0,sizeof mem);
+    constexpr uint32_t q=128, slot=2;
+    mem[(q+slot*16)/4]=1024;
+    mem[(q+slot*16+4)/4]=1056;
+    mem[(q+0x140)/4]=512;
+    mem[(q+0x144)/4]=520;
+    mem[128]=1040;
+    mem[129]=1024;
+    mem[256]=7;
+    mem[260]=9;
+    mem[261]=2048;
+    mem[262]=42;
+    mem[263]=0x1234ffff;
+    auto matrix=fo2scene::identity;
+    matrix[12]=13;
+    std::memcpy(mem+512,matrix.data(),64);
+    fo2scene::Frame frame;
+    auto append=[&]{return fo2guest::appendGroup(frame,read,q,slot,11);};
+    assert(append());
+    // Native groups own the order even when the guest list is absent.
+    fo2guest::SceneSort::Entry entries[2]={{1,11},{0,11}};
+    fo2scene::Frame direct;
+    auto native=[&] {
+        auto source=[&](uint32_t a,void* out,size_t n) {
+            assert(a!=q+0x140 && a!=512 && a!=516);
+            return read(a,out,n);
+        };
+        return fo2guest::appendGroup(direct,source,q,slot,11,{entries,2});
+    };
+    assert(native());
+    assert(direct.instances.size()==2 && direct.instances[0].object==9 && direct.instances[1].object==7);
+    // With verified inputs neither the bucket nor the record addresses are readable.
+    fo2guest::SceneRecords records;
+    BucketFixture fixture;
+    fixture.add({7,0,0,0});
+    fixture.add({9,2048,42,0x1234ffff});
+    records[slot]=fixture.view();
+    entries[0].source=1;
+    entries[1].source=0;
+    fo2scene::Frame host;
+    auto matrixOnly=[&](uint32_t a,void* out,size_t n) {
+        assert(a==2048 && n==64);
+        return read(a,out,n);
+    };
+    auto hostGroup=[&](uint32_t sourceSlot) {
+        return fo2guest::appendGroup(host,matrixOnly,0,slot,11,{entries,2,&records,sourceSlot});
+    };
+    assert(!hostGroup(slot+1) && hostGroup(slot));
+    assert(host.instances.size()==2 && host.instances[0].object==9 && host.instances[1].object==7);
+    assert(host.instances[0].world[12]==13);
+    entries[1].source=2;
+    assert(!hostGroup(slot) && host.instances.size()==2 && host.batches.size()==1);
+    records[slot].clear();
+    assert(!hostGroup(slot));
+    entries[1].source=UINT32_MAX;
+    assert(!native() && direct.instances.size()==2 && direct.batches.size()==1);
+    entries[1].source=2;
+    assert(!native() && direct.instances.size()==2);
+    mem[256]=10;
+    mem[129]=1025;
+    assert(!append());
+    mem[129]=1024;
+    mem[257]=UINT32_MAX;
+    assert(!append());
+    mem[257]=2048;
+    matrix[0]=std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(mem+512,matrix.data(),64);
+    assert(!append());
+    mem[129]=1056;
+    assert(!append());
+    assert(!fo2guest::appendGroup(frame,read,q,20,11));
+    assert(!fo2guest::appendGroup(frame,read,UINT32_MAX,slot,11));
+    assert(frame.instances.size()==2 && frame.batches.size()==1);
+    int calls=0;
+    fo2scene::submit(frame,[&](auto b,auto p){
+        assert(b.bucket==2 && b.material==11 && b.count==2);
+        assert(p[0].object==9 && p[0].world[12]==13 && p[0].flags==0x12340001);
+        assert(p[1].object==7 && p[1].world==fo2scene::identity);
+        ++calls;
+    },[&](auto& f){assert(f.instances.size()==2); ++calls;});
+    assert(calls==2);
+    // Streamed strip with no resident resources and a nonzero minimum.
+    uint32_t* h=mem+768;
+    h[4]=16; h[5]=5; h[6]=(2<<16)|4; h[7]=4; h[8]=2;
+    h[11]=4096; h[12]=4200;
+    float positions[]={0,0,0,0, 0,1,0,0, 1,0,0,0, 1,1,0,0};
+    std::memcpy(mem+1024,positions,sizeof positions);
+    uint16_t indices[4]={2,3,4,5};
+    std::memcpy(mem+1050,indices,8);
+    fo2scene::Instance instance{3072,0,0,fo2scene::identity};
+    fo2scene::Mesh mesh;
+    assert(!fo2guest::readMesh(read,instance,3,mesh,71));
+    assert(fo2guest::readMesh(read,instance,3,mesh,72));
+    fo2render::TraceScene scene;
+    assert(fo2scene::appendTriangles(scene,mesh,frame.camera,mesh.updatedVertices,mesh.updatedIndices));
+    assert((scene.indices==std::vector<uint32_t>{0,1,2,2,1,3}));
+    fo2scene::Streams streams;
+    fo2scene::Packet original;
+    assert(original.add(std::move(mesh),&streams,instance.object));
+    streams.advance();
+    auto borrow=[](uint32_t a,size_t n)->const void* {
+        return uint64_t(a)+n<=sizeof mem ? reinterpret_cast<char*>(mem)+a : nullptr;
+    };
+    fo2guest::MeshReuse same{&streams,borrow};
+    assert(!fo2guest::readMesh(read,instance,3,mesh,71,&same));
+    fo2guest::MeshReuse hit{&streams,borrow};
+    assert(fo2guest::readMesh(read,instance,3,mesh,72,&hit));
+    assert(hit.matched==72 && hit.vertex && hit.index);
+    assert(mesh.updatedVertices.empty() && mesh.updatedIndices.empty());
+    fo2scene::Packet frozen;
+    assert(frozen.add(std::move(mesh),&streams,instance.object,hit.vertex,hit.index));
+    mem[1024]^=1; // Same address and topology, changed vertex bytes.
+    fo2guest::MeshReuse changed{&streams,borrow};
+    assert(fo2guest::readMesh(read,instance,3,mesh,72,&changed));
+    assert(changed.matched==8 && !changed.vertex && changed.index==hit.index);
+    assert(mesh.updatedVertices.size()==64 && frozen.items[0].vertices()!=mesh.updatedVertices);
+    assert(frozen.items[0].vertices()==original.items[0].vertices());
+    h[11]=UINT32_MAX;
+    assert(!fo2guest::readMesh(read,instance,3,mesh,72));
+    frame.clear();
+    assert(frame.instances.empty() && frame.batches.empty());
+    std::puts("Scene reader passed");
+}

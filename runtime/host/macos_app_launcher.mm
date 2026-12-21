@@ -206,7 +206,7 @@ int main(int argc, char** argv) { @autoreleasepool {
     failure = &Language::fileError;
     require(fs::is_regular_file(engine),"Build the production engine first (see README.md).");
     fs::create_directories(game/"Savegame");
-    if (bundled) for (const char* name : {"FlatOut2.exe","d3dx9_30.dll","filesystem","data.bfs","zoom_platform.bfs"}) {
+    if (bundled) for (const char* name : {"FlatOut2.exe","filesystem","data.bfs","zoom_platform.bfs"}) {
         const auto source=resources/"gamedata"/name, target=game/name;
         require(fs::is_regular_file(source),std::string("Missing bundled game file: ")+name);
         if (fs::is_symlink(target)) fs::remove(target);

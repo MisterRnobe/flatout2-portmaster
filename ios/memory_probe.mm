@@ -1,3 +1,6 @@
+#ifdef FO2_COMPACT_GUEST_MEMORY
+#include "../runtime/guest/guest_heap.h"
+#endif
 #import <UIKit/UIKit.h>
 #include <mach/mach.h>
 #include <sys/mman.h>
@@ -9,14 +12,19 @@
 
 @interface FO2MemoryProbe : UIResponder <UIApplicationDelegate>
 @property(nonatomic,strong) UIWindow* window;
-- (void)launchInScene:(UIWindowScene*)scene;
+- (void)launchInWindow:(UIWindow*)window;
 @end
 @implementation FO2MemoryProbe
 - (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary*)options {
+    if (@available(iOS 13.0,*)) {
+        // The scene delegate provides the window.
+    } else {
+        [self launchInWindow:[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds]];
+    }
     return YES;
 }
-- (void)launchInScene:(UIWindowScene*)scene {
-    self.window=[[UIWindow alloc] initWithWindowScene:scene];
+- (void)launchInWindow:(UIWindow*)window {
+    self.window=window;
     UIViewController* controller=[UIViewController new];self.window.rootViewController=controller;
     controller.view.backgroundColor=UIColor.blackColor;
     UILabel* label=[[UILabel alloc] initWithFrame:CGRectInset(controller.view.bounds,24,24)];
@@ -53,9 +61,21 @@
                 @"anywhere":@(candidate==0),
                 @"bytes":@(length),@"mach_status":@(status),@"error":[NSString stringWithUTF8String:mach_error_string(status)],@"passed":@(passed)}];
         }
-        NSDictionary* report=@{@"physical":@(TARGET_OS_SIMULATOR==0),@"attempts":attempts,
-            @"os":UIDevice.currentDevice.systemVersion,@"available_memory":@(os_proc_available_memory()),
-            @"extended_addressing_requested":@NO};
+        NSNumber* available=nil;
+        if (@available(iOS 13.0,*)) available=@(os_proc_available_memory());
+        NSMutableDictionary* report=[@{@"physical":@(TARGET_OS_SIMULATOR==0),@"attempts":attempts,
+            @"os":UIDevice.currentDevice.systemVersion,@"available_memory":available ?: NSNull.null,
+            @"extended_addressing_requested":@NO} mutableCopy];
+#ifdef FO2_COMPACT_GUEST_MEMORY
+        try {
+            testGuestMemory();
+            GuestMemory memory;
+            testGuestHeaps(memory);
+            report[@"compact_runtime"]=@{@"bytes":@(GuestMemory::size),@"passed":@YES};
+        } catch(const std::exception& e) {
+            report[@"compact_runtime"]=@{@"passed":@NO,@"error":[NSString stringWithUTF8String:e.what()]};
+        }
+#endif
         NSData* json=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
         NSString* documents=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
         [json writeToFile:[documents stringByAppendingPathComponent:@"memory-probe.json"] atomically:YES];
@@ -63,11 +83,12 @@
     });
 }
 @end
+API_AVAILABLE(ios(13.0))
 @interface FO2SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @end
 @implementation FO2SceneDelegate
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
-    [(FO2MemoryProbe*)UIApplication.sharedApplication.delegate launchInScene:(UIWindowScene*)scene];
+    [(FO2MemoryProbe*)UIApplication.sharedApplication.delegate launchInWindow:[[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene]];
 }
 @end
 int main(int argc,char** argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(FO2MemoryProbe.class));}}

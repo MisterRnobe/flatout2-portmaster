@@ -1,22 +1,61 @@
+#include "legacy_indices.h"
+#include "../render/host_window.h"
+#include "../scene/visibility.h"
+#include "../render/instance_batch.h"
+#include "../scene/prepared_geometry.h"
+#include "../scene/coverage.h"
+#include "../scene/diagnostics.h"
+#include "../scene/live.h"
+#include "../scene/static_batch.h"
+#include "../scene/motion.h"
+#include "../scene/sky.h"
+#include "../scene/exposure.h"
+#include "../render/scene_post.h"
+#include "../render/post_graph.h"
+#include "../render/effect_graph.h"
+#include "../render/presentation_graph.h"
+#include "../render/shadow_graph.h"
+#include "../render/geometry_graph.h"
+#include "../render/live_frame_graph.h"
+#include "../render/frame_uploads.h"
+#include "../render/pass_declarations.h"
+#include "../render/frame_schedule.h"
+#include "../render/upload_page_ranges.h"
+#include "../scene/post_gate.h"
+#include "../scene/reflection_capture.h"
 #include "../render/vkbd.h"
 #include "../render/vkbd_font.h"
 #include "../render/commands.h"
 #include "../render/diagnostic_ppm.h"
 #include "../render/state_keys.h"
-#include "../render/trace_capture.h"
+#include "../render/material_metrics.h"
+#include "trace_capture.h"
 #include "../render/shader_capture.h"
 #include "../render/validate.h"
+#include "../render/upload_ranges.h"
+#include "../render/resident_streams.h"
+#include "../render/sprite_quad.h"
 #include "debug_views.h"
 #include "car_probe.h"
+#include "vehicle_finish.h"
+#include "../render/vehicle_surface.h"
 #include "ssr.h"
 #include "../render/reflection_mode.h"
-#include "../render/material_shader.h"
+#include "material_shader.h"
 #include "../render/material_inspection.h"
 #include "../render/water.h"
 #include "../render/water_replacement.h"
-#include "../render/reflection_weights.h"
+#include "water_shader.h"
+#include "shader_code.h"
+#include "reflection_weights.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "hdr_masks.h"
+#import <TargetConditionals.h>
+#if !TARGET_OS_SIMULATOR && __has_include(<MetalFX/MetalFX.h>) && (!defined(FO2_IOS) || __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 160000)
+#define FO2_HAS_METALFX 1
+#import <MetalFX/MetalFX.h>
+#endif
 #import <QuartzCore/CAMetalLayer.h>
 #if !__has_feature(objc_arc)
 #error "The native Metal renderer requires Objective-C ARC"
@@ -27,7 +66,9 @@
 #include <atomic>
 #include <cmath>
 #include <numeric>
+#include "../render/backend_controls.h"
 #include "app_activity.h"
+#include "device_profile.h"
 #include "../render/activity_gate.h"
 #include "../render/presentation_fit.h"
 #include <chrono>
@@ -40,12 +81,30 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "../render/live_trace_scene.h"
+#if defined(FO2_IOS) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 170000
+#define FO2_ADVANCED_METAL 0
+#else
+#define FO2_ADVANCED_METAL 1
+#endif
+#if FO2_ADVANCED_METAL
 #include "raytracing_check.h"
 #include "trace_scene_check.h"
 #include "live_trace_check.h"
 #include "trace_updates.h"
 #include "water_trace.h"
+#else
+namespace fo2render {
+constexpr bool waterTraceEnabled() { return false; }
+constexpr bool liveTraceEnabled() { return false; }
+}
+#endif
 #include "physical_water_bridge.h"
+#if FO2_ADVANCED_METAL
+static constexpr auto playerLanguage=MTLLanguageVersion3_0;
+#else
+static constexpr auto playerLanguage=MTLLanguageVersion2_1;
+#endif
 
 static std::atomic<bool> debugRaceActive{false},debugViewReady{false},waterViewReady{false};
 void fo2MetalSetRaceActive(bool active){debugRaceActive.store(active);if(!active){debugViewReady=false;waterViewReady=false;}}
@@ -76,14 +135,14 @@ bool fo2MetalSSREnabled(){return ssrEnabled.load();}
 bool fo2MetalSSREnabled(){return fo2render::reflectionSSRPassEnabled();}
 #endif
 static SDL_MetalView metalView = nullptr;
-void fo2MetalPrepareWindow(void *window) {
+void fo2render::prepareWindowView(void *window) {
   if (metalView)
     SDL_Metal_DestroyView(metalView);
   metalView = SDL_Metal_CreateView(static_cast<SDL_Window *>(window));
   if (!metalView)
     throw std::runtime_error(std::string("SDL Metal view: ") + SDL_GetError());
 }
-void fo2MetalDestroyWindow() {
+void fo2render::destroyWindowView() {
   if (metalView) {
     SDL_Metal_DestroyView(metalView);
     metalView = nullptr;
@@ -118,13 +177,6 @@ namespace fo2render {
 static thread_local CarProbeCamera pendingProbeCamera;
 void setCarProbeCamera(const CarProbeCamera& camera) { pendingProbeCamera=camera; }
 #endif
-namespace {
-std::filesystem::path traceCaptureDirectory(){
-  const char* enabled=std::getenv("FO2_RT_GEOMETRY_CAPTURE");
-  if(!enabled||std::strcmp(enabled,"1"))return {};
-  const char* session=std::getenv("FO2_METAL_SESSION_DIR");
-  return (session&&*session?std::filesystem::path(session):std::filesystem::path("work/metal"))/"rt-geometry";
-}
 struct GPUBuffer {
   id<MTLBuffer> value;
   uint64_t version = 0;
@@ -137,6 +189,13 @@ struct GPUShader {
   id<MTLLibrary> library;
   id<MTLFunction> function;
 };
+namespace {
+fo2fs::path traceCaptureDirectory(){
+  const char* enabled=std::getenv("FO2_RT_GEOMETRY_CAPTURE");
+  if(!enabled||std::strcmp(enabled,"1"))return {};
+  const char* session=std::getenv("FO2_METAL_SESSION_DIR");
+  return (session&&*session?fo2fs::path(session):fo2fs::path("work/metal"))/"rt-geometry";
+}
 static std::runtime_error error(const char *what, NSError *e = nil) {
   return std::runtime_error(
       std::string(what) +
@@ -210,18 +269,20 @@ MTLVertexFormat format(Element t) {
   }
   return MTLVertexFormatInvalid;
 }
-MTLSamplerAddressMode address(uint32_t mode) {
+MTLSamplerAddressMode address(AddressMode mode) {
   switch (mode) {
-  case 1:
+  case AddressMode::Repeat:
     return MTLSamplerAddressModeRepeat;
-  case 2:
+  case AddressMode::MirrorRepeat:
     return MTLSamplerAddressModeMirrorRepeat;
-  case 3:
+  case AddressMode::ClampToEdge:
     return MTLSamplerAddressModeClampToEdge;
-  case 4:
+#if FO2_ADVANCED_METAL
+  case AddressMode::ClampToBorder:
     return MTLSamplerAddressModeClampToBorderColor;
-  case 5:
+  case AddressMode::MirrorClamp:
     return MTLSamplerAddressModeMirrorClampToEdge;
+#endif
   default:
     return MTLSamplerAddressModeClampToEdge;
   }
@@ -249,7 +310,30 @@ static_assert(reflectionGrid(1921,1081,true) == std::pair{961u,541u});
 static_assert(reflectionGrid(2880,5120,true) == std::pair{720u,1280u});
 static_assert(reflectionGrid(5120,2880,false) == std::pair{2560u,1440u});
 
+#include "pass_inventory.inc"
 struct Renderer::Impl {
+  PassInventory inventory;
+  struct NativeBuffer {
+    std::weak_ptr<const fo2scene::Resource> owner;
+    uint64_t revision=0;
+    id<MTLBuffer> data=nil;
+  };
+  std::unordered_map<const fo2scene::Resource*,NativeBuffer> nativeBuffers;
+  std::unordered_map<uint64_t,id<MTLRenderPipelineState>> nativePipelines;
+  id<MTLLibrary> nativeLibrary=nil;
+  id<MTLRenderPipelineState> sunPipeline=nil,leafPipeline=nil;
+  id<MTLTexture> sunMap=nil;
+  std::weak_ptr<const fo2scene::ShadowView> sunView;
+  const bool cullEnabled=std::getenv("FO2_CULL_BASELINE")==nullptr;
+  fo2scene::Visibility visibility,sunVisibility;
+  struct CullStats {
+    uint64_t objects=0,hidden=0,triangles=0,casters=0,unused=0,tiles=0,shadowTriangles=0;
+  } culling;
+  bool sunFailed=false;
+  id<MTLDepthStencilState> nativeDepth=nil;
+  std::array<unsigned long long,unsigned(fo2scene::Environment::Bark)+1> environmentDraws{};
+  uint64_t puddleDraws=0,directBodyDraws=0,directGlassDraws=0,directTireDraws=0,driverDraws=0,springDraws=0,nativeGroups=0,nativeDraws=0,nativeCreates=0,nativeBytes=0;
+  bool nativeFailed=false;
   struct Metrics {
     std::atomic<uint64_t> gpuNs{0}, completed{0}, failed{0};
 #ifdef FO2_IOS
@@ -312,22 +396,29 @@ struct Renderer::Impl {
   }
 #endif
   uint64_t draws = 0, encodeNs = 0;
+  const bool profileFrames=std::getenv("FO2_FRAME_PROFILE")!=nullptr;
+  uint64_t profileCpu=0,profileDrawable=0,profileSlot=0,profileSubmissions=0;
   uint64_t cpuReportNs=0,cpuReportFrame=0,drawableWaitNs=0,slotWaitNs=0;
   std::chrono::steady_clock::time_point lastReport =
       std::chrono::steady_clock::now();
   id<MTLDevice> device;
+  DeviceCapabilities caps;
+  TexturePolicy textures;
   id<MTLCommandQueue> queue;
   id<MTLCommandBuffer> command;
   id<MTLRenderCommandEncoder> encoder;
-  id<MTLTexture> passColor, passDepth, passMaterial;
-  bool passStencil = false;
+  id<MTLTexture> passColor, passDepth, passMaterial, passVehicle;
+  GeometryGraphCache geometryGraphs;
+  bool passStencil = false, passSamplesDepth=false;
   std::shared_ptr<Image> null2D, nullCube;
   uint64_t passes = 0;
   CAMetalLayer *layer = nil;
-  std::unordered_map<std::string, id<MTLRenderPipelineState>> pipelines;
+  const bool reuseMaterials=materialReuseEnabled();
+  MaterialStats materialStats;
+  StateTable<id<MTLRenderPipelineState>> pipelines;
   std::unordered_map<uint32_t, id<MTLRenderPipelineState>> blitPipelines;
-  std::unordered_map<std::string, id<MTLDepthStencilState>> depths;
-  std::unordered_map<std::string, id<MTLSamplerState>> samplers;
+  StateTable<id<MTLDepthStencilState>> depths;
+  StateTable<id<MTLSamplerState>> samplers;
   id<MTLLibrary> blitLibrary;
   dispatch_semaphore_t slots = dispatch_semaphore_create(2);
   uint64_t frames = 0;
@@ -337,9 +428,11 @@ struct Renderer::Impl {
   PhysicalWaterBridge physicalWater{physicalPuddlesEnabled||reflectionMode()==ReflectionMode::SSR};
   TraceCapture traceCapture{traceCaptureDirectory()};
   LiveTraceScene liveTrace{liveTraceEnabled()&&!waterTraceEnabled(),5,0,{},120,true};
-  bool rtWaterOn=waterTraceEnabled();
+  bool rtWaterOn=FO2_ADVANCED_METAL && waterTraceEnabled();
   LiveTraceScene waterTraceScene{waterTraceEnabled(),1,0,{},1,true,true,reflectionMode()==ReflectionMode::RT};
+#if FO2_ADVANCED_METAL
   std::unique_ptr<WaterTrace> waterTrace;
+#endif
   std::optional<LiveTraceSnapshot> selectedWaterTrace;
   std::shared_ptr<Image> currentWaterTrace,primaryColor,primarySurface,submergedTiles,refractionUV;
   uint64_t currentWaterTraceFrame=0,rtInspectionFrame=0;
@@ -350,11 +443,15 @@ struct Renderer::Impl {
   std::array<std::shared_ptr<Shader>,2> inspectionWeightPS;
   // Do not create native threads during guest startup/video initialization.
   // The first fully collected racing scene creates the worker lazily.
+#if FO2_ADVANCED_METAL
   std::unique_ptr<TraceUpdates> traceUpdates;
+#endif
   bool traceWasRacing=false;
   uint32_t width = 1280, height = 800;
   bool debugEnabled=false,debugValid=false,debugCaptureColor=false,debugCaptureMaterials=false;
   std::shared_ptr<Image> debugSource,debugDepth,debugOutput,debugColorSource,debugScene,ssrHalf,materialLive,materialSaved;
+  std::shared_ptr<Image> vehicleLive,vehicleSaved;
+  bool vehicleWritten=false,vehicleSelected=false;
   std::shared_ptr<Shader> debugVS,debugPS,ssrPS,ssrCompositePS;
 #ifdef FO2_IOS
   std::unique_ptr<CarReflectionProbe> carProbe;
@@ -378,22 +475,28 @@ struct Renderer::Impl {
     draw.effects[58]=1;return true;
   }
   std::array<WaterLayer,4> waterLayers;
+  WaterLayer* selectedWater() {
+    for (auto& layer:waterLayers)
+      if (layer.active && layer.sourceColor==selectedColorSource && layer.sourceDepth==selectedDepthSource)
+        return &layer;
+    return nullptr;
+  }
   std::unordered_map<std::string,std::shared_ptr<Shader>> legacyWaterShaders;
   std::shared_ptr<Shader> legacyWaterShader(const std::shared_ptr<Shader>& original,bool replacement,bool poolDepthPriority=false){
     auto key=pipelineShaderIdentity(*original)+(poolDepthPriority?":pool-depth-priority":replacement?":replace-water":":zero-water");
     auto found=legacyWaterShaders.find(key);if(found!=legacyWaterShaders.end())return found->second;
     if(legacyWaterShaders.size()>=32)throw std::runtime_error("Water replacement shader budget exceeded");
-    auto shader=std::make_shared<Shader>(*original);shader->gpu.reset();shader->materialVariant.reset();shader->waterVariant.reset();
+    auto shader=std::make_shared<Shader>(*original);shader->materialVariant.reset();shader->waterVariant.reset();
     if(poolDepthPriority)shader->samplerMask|=3u<<14;
-    shader->source=replacement?waterLegacyWindowSource(original->source,poolDepthPriority):waterLegacyZeroSource(original->source);
-    shader->hash=shaderHash(shader->source.data(),shader->source.size());return legacyWaterShaders.emplace(key,shader).first->second;
+    setMetalSource(*shader, replacement?waterLegacyWindowSource(metalSource(*original),poolDepthPriority):waterLegacyZeroSource(metalSource(*original)));
+    return legacyWaterShaders.emplace(key,shader).first->second;
   }
   std::shared_ptr<Shader> waterRemovalShader(const std::shared_ptr<Shader>& original){
     auto key=pipelineShaderIdentity(*original)+":remove-water-cube";
     auto found=legacyWaterShaders.find(key);if(found!=legacyWaterShaders.end())return found->second;
     if(legacyWaterShaders.size()>=32)throw std::runtime_error("Water removal shader budget exceeded");
-    auto shader=std::make_shared<Shader>(*original);shader->gpu.reset();shader->materialVariant.reset();shader->waterVariant.reset();
-    shader->source=waterLegacyRemovalSource(original->source);shader->hash=shaderHash(shader->source.data(),shader->source.size());
+    auto shader=std::make_shared<Shader>(*original);shader->materialVariant.reset();shader->waterVariant.reset();
+    setMetalSource(*shader, waterLegacyRemovalSource(metalSource(*original)));
     return legacyWaterShaders.emplace(key,shader).first->second;
   }
   bool poolOverlayReported=false;
@@ -404,9 +507,9 @@ struct Renderer::Impl {
     if(original->materialVariant)return original->materialVariant;
     auto key=pipelineShaderIdentity(*original);key+=original->terrainSpecularMask?":terrain":":uniform";auto found=materialShaders.find(key);
     if(found!=materialShaders.end()){original->materialVariant=found->second;return found->second;}
-    auto shader=std::make_shared<Shader>(*original);shader->gpu.reset();
-    auto surface=reflectionMode()==ReflectionMode::RT?original->rtSurface:MaterialCue::Unknown;
-    shader->source=materialOutputSource(original->source,original->terrainSpecularMask,surface);shader->hash=shaderHash(shader->source.data(),shader->source.size());
+    auto shader=std::make_shared<Shader>(*original);
+    auto surface=(original==bodyPS || reflectionMode()==ReflectionMode::RT)?original->rtSurface:MaterialCue::Unknown;
+    setMetalSource(*shader, materialOutputSource(metalSource(*original),original->terrainSpecularMask,surface));
     original->materialVariant=materialShaders.emplace(key,shader).first->second;return original->materialVariant;
   }
   bool sceneDraw(const Draw& d)const{
@@ -425,7 +528,7 @@ struct Renderer::Impl {
   DebugProjection pendingProjection,selectedProjection;
   std::array<float,2> pendingShift{},selectedShift{};
   uint64_t pendingWeight=0,bestWeight=0,projectionWeight=0;
-  void resetDebugFrame(){refractionUV.reset();submergedTiles.reset();primaryColor.reset();primarySurface.reset();currentWaterTrace.reset();selectedWaterTrace.reset();lateSceneReady=false;lateSceneColorSource.reset();lateSceneDepthSource.reset();for(auto& layer:waterLayers){layer.active=false;layer.sourceColor.reset();layer.sourceDepth.reset();}selectedColorSource.reset();selectedDepthSource.reset();debugSource.reset();debugColorSource.reset();pendingWeight=bestWeight=projectionWeight=0;debugValid=false;}
+  void resetDebugFrame(){vehicleWritten=vehicleSelected=false;refractionUV.reset();submergedTiles.reset();primaryColor.reset();primarySurface.reset();currentWaterTrace.reset();selectedWaterTrace.reset();lateSceneReady=false;lateSceneColorSource.reset();lateSceneDepthSource.reset();for(auto& layer:waterLayers){layer.active=false;layer.sourceColor.reset();layer.sourceDepth.reset();}selectedColorSource.reset();selectedDepthSource.reset();debugSource.reset();debugColorSource.reset();pendingWeight=bestWeight=projectionWeight=0;debugValid=false;}
   void saveDebugDepth(){
     if(debugSource&&pendingWeight>bestWeight){
       if(!debugDepth||debugDepth->width!=debugSource->width||debugDepth->height!=debugSource->height||
@@ -434,30 +537,25 @@ struct Renderer::Impl {
         debugDepth->height=debugSource->height;debugDepth->depth=true;debugDepth->stencil=debugSource->stencil;
       }
       endPass();begin();
-      auto source=image(debugSource),target=image(debugDepth);
-      auto blit=[command blitCommandEncoder];
-      [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                 sourceSize:MTLSizeMake(debugSource->width,debugSource->height,1)
-                  toTexture:target destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
-      if(debugCaptureColor&&debugColorSource){
-        if(!debugScene||debugScene->width!=width||debugScene->height!=height){
-          debugScene=std::make_shared<Image>();debugScene->width=width;debugScene->height=height;
-          debugScene->rgba={Bytes(size_t(width)*height*4)};
-        }
-        [blit copyFromTexture:image(debugColorSource) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                   sourceSize:MTLSizeMake(width,height,1) toTexture:image(debugScene)
-             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+      std::vector<TexturePair> images{{image(debugSource),image(debugDepth)}};
+      if (debugCaptureColor && debugColorSource) {
+        if (!debugScene || debugScene->width!=width || debugScene->height!=height) debugScene=colorImage();
+        images.emplace_back(image(debugColorSource),image(debugScene));
       }
-      if(debugCaptureMaterials&&materialLive){
-        if(!materialSaved||materialSaved->width!=width||materialSaved->height!=height)materialSaved=colorImage();
-        [blit copyFromTexture:image(materialLive) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                   sourceSize:MTLSizeMake(width,height,1) toTexture:image(materialSaved)
-             destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+      vehicleSelected=vehicleWritten;
+      if (vehicleWritten) {
+        if (!vehicleSaved || vehicleSaved->width!=width || vehicleSaved->height!=height) vehicleSaved=colorImage();
+        images.emplace_back(image(vehicleLive),image(vehicleSaved));
       }
-      [blit endEncoding];
+      if (debugCaptureMaterials && materialLive) {
+        if (!materialSaved || materialSaved->width!=width || materialSaved->height!=height) materialSaved=colorImage();
+        images.emplace_back(image(materialLive),image(materialSaved));
+      }
+      copyImages("snapshot",images,"graph-snapshot",FramePlan::Lifetime::Imported);
       bestWeight=pendingWeight;selectedColorSource=debugColorSource;selectedDepthSource=debugSource;selectedProjection=pendingProjection;selectedShift=pendingShift;debugValid=true;
       selectedWaterTrace=rtWaterOn&&waterTraceRequested.load()?waterTraceScene.copyDisplayFrame(frames,selectedColorSource,selectedDepthSource,selectedProjection.values):std::nullopt;
     }
+    vehicleWritten=false;
     debugSource.reset();debugColorSource.reset();pendingWeight=projectionWeight=0;
   }
   void noteDebugDraw(const Draw& d){
@@ -468,6 +566,7 @@ struct Renderer::Impl {
       pendingShift={d.effects[20],d.effects[21]};}
   }
 
+  // Constants and streamed geometry share command-scoped upload pages.
   struct UniformPage {
     id<MTLBuffer> buffer;
     size_t used = 0;
@@ -475,18 +574,128 @@ struct Renderer::Impl {
   struct UniformPool {
     std::mutex mutex;
     std::vector<std::shared_ptr<UniformPage>> free;
+    size_t cachedBytes=0;
   };
   struct UniformSlice {
     id<MTLBuffer> buffer;
     NSUInteger offset;
   };
+  const bool streamGeometry=std::getenv("FO2_BUFFER_BASELINE")==nullptr;
+  const bool measureBuffers=std::getenv("FO2_BUFFER_STATS")!=nullptr;
+  struct BufferStats {
+    uint64_t creates=0,bytes=0,pages=0,reused=0,hits=0,saved=0;
+  } uploads;
+  UploadRanges<UniformSlice> ranges;
+  const bool keepStreams=streamGeometry && !std::getenv("FO2_STREAM_BASELINE");
+  ResidentStreams<id<MTLBuffer>> residentStreams;
+  struct StreamStats {
+    uint64_t scene=0,other=0,served=0,uploaded=0,creates=0,hits=0;
+  } streams;
+  const bool compactSprites=streamGeometry && !std::getenv("FO2_QUAD_BASELINE");
+  struct QuadStats {
+    uint64_t sprites=0,overlay=0,other=0,indices=0,packed=0,saved=0,reused=0;
+  } quads;
+  struct LastQuad {
+    std::weak_ptr<Buffer> owner;
+    uint64_t version=0;
+    size_t start=0,end=0;
+    UniformSlice slice{};
+  } lastQuad;
+
+  UniformSlice compactQuad(const Draw& d,size_t end) {
+    size_t start;
+    if (!compactSprites || !spriteQuadRange(d,end,start)) return {};
+    const auto& source=d.streams[0];
+    const size_t size=end-start;
+    if (lastQuad.start==start && lastQuad.end==end && lastQuad.version==source->version &&
+        lastQuad.owner.lock()==source) {
+        if (measureBuffers) {
+            ++uploads.hits;
+            uploads.saved+=size;
+            ++quads.reused;
+        }
+        return lastQuad.slice;
+    }
+    const auto* src=source->bytes.data()+start;
+    if (!SpriteQuad::compatible(src,size)) return {};
+    const size_t bytes=size/SpriteQuad::inputBytes*sizeof(SpriteQuad);
+    auto slice=allocateUniforms(bytes);
+    SpriteQuad::pack(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,src,size);
+    copiedSlice(slice.buffer,slice.offset,bytes);
+    lastQuad={source,source->version,start,end,slice};
+    if (measureBuffers) {
+        uploads.bytes+=bytes;
+        streams.other+=bytes;
+        quads.sprites+=bytes;
+        ++quads.packed;
+        quads.saved+=size-bytes;
+    }
+    return slice;
+  }
+
+  template<class T>
+  UniformSlice stream(const std::shared_ptr<T>& owner,uint64_t version,const Bytes& bytes,
+                      size_t offset,size_t size,bool scene=false,Draw::StreamKind kind=Draw::StreamKind::Other,bool index=false) {
+    if (offset>bytes.size() || size>bytes.size()-offset || !size)
+      throw error("Invalid geometry upload range");
+    auto copy=[&] {
+      if (measureBuffers) (scene ? streams.scene : streams.other)+=size;
+      if (measureBuffers && !scene) {
+          if (index) quads.indices+=size;
+          else if (kind==Draw::StreamKind::Sprites) quads.sprites+=size;
+          else if (kind==Draw::StreamKind::Overlay) quads.overlay+=size;
+          else quads.other+=size;
+      }
+      if (scene && keepStreams && owner && version) {
+        // Only versioned scene snapshots are eligible. Never overwrite a
+        // buffer already referenced by motion replay or a pending command.
+        auto resident=residentStreams.bind(owner,version,frames,bytes.size(),offset,size,
+            [&](size_t shift,size_t length) {
+                auto buffer=[device newBufferWithBytes:bytes.data()+shift length:length
+                                               options:MTLResourceStorageModeShared];
+                if (buffer) {
+                    ++nativeCreates;
+                    copiedBuffer(buffer);
+                    nativeBytes+=length;
+                    if (measureBuffers) {
+                        ++uploads.creates;
+                        uploads.bytes+=length;
+                        ++streams.creates;
+                        streams.uploaded+=length;
+                    }
+                }
+                return buffer;
+            });
+        if (resident) {
+            if (measureBuffers) { ++streams.hits; streams.served+=size; }
+            return UniformSlice{resident,offset-(offset&2)};
+        }
+      }
+      if (scene) nativeBytes+=size;
+      if (measureBuffers) uploads.bytes+=size;
+      return uniforms(bytes.data()+offset,size);
+    };
+    if (!streamGeometry || !owner) return copy();
+    bool copied=false;
+    auto slice=ranges.bind(owner,version,offset,size,[&] { copied=true;return copy(); });
+    if (measureBuffers && !copied) { ++uploads.hits;uploads.saved+=size; }
+    return slice;
+  }
   std::shared_ptr<UniformPool> uniformPool = std::make_shared<UniformPool>();
   std::vector<std::shared_ptr<UniformPage>> uniformPages;
   UniformSlice uniforms(const void *bytes, size_t size) {
+    auto slice=allocateUniforms(size);
+    std::memcpy(static_cast<uint8_t*>(slice.buffer.contents)+slice.offset,bytes,size);
+    copiedSlice(slice.buffer,slice.offset,size);
+    return slice;
+  }
+  UniformSlice allocateUniforms(size_t size) {
     begin();
+    if (size>SIZE_MAX-255) throw error("Uniform alignment overflow");
     const size_t aligned = (size + 255) & ~size_t(255);
-    if (uniformPages.empty() || uniformPages.back()->used + aligned >
-                                    uniformPages.back()->buffer.length) {
+    if (!caps.fitsBuffer(std::max<size_t>(256 * 1024, aligned)))
+      throw error("Uniform page exceeds device limit");
+    if (uniformPages.empty() || aligned > uniformPages.back()->buffer.length - uniformPages.back()->used) {
       std::shared_ptr<UniformPage> page;
       {
         std::lock_guard<std::mutex> lock(uniformPool->mutex);
@@ -496,6 +705,8 @@ struct Renderer::Impl {
         });
         if (found != free.end()) {
           page = *found;
+          uniformPool->cachedBytes-=page->buffer.length;
+          if (measureBuffers) ++uploads.reused;
           free.erase(found);
         }
       }
@@ -506,15 +717,16 @@ struct Renderer::Impl {
                                 options:MTLResourceStorageModeShared];
         if (!page->buffer)
           throw error("Metal uniform page allocation");
-        page->buffer.label = @"FlatOut 2 frame uniforms";
+        page->buffer.label = @"FlatOut 2 frame uploads";
+        if (measureBuffers) ++uploads.pages;
       }
+      if (!liveFrame.inPresentation()) frameUploads.checkout(bufferKey(page->buffer));
+      if (inventory.enabled) inventory.checkout(page->buffer);
       page->used = 0;
       uniformPages.push_back(page);
     }
     auto &page = uniformPages.back();
     auto offset = page->used;
-    std::memcpy(static_cast<uint8_t *>(page->buffer.contents) + offset, bytes,
-                size);
     page->used += aligned;
     return {page->buffer, offset};
   }
@@ -522,13 +734,28 @@ struct Renderer::Impl {
     device = MTLCreateSystemDefaultDevice();
     if (!device)
       throw error("Metal device unavailable");
+    caps.limits=fo2metal::limits;
+#if FO2_ADVANCED_METAL
+    caps.bc123=device.supportsBCTextureCompression;
+    caps.astcLdr4x4=[device supportsFamily:MTLGPUFamilyApple2];
+    caps.rayTracing=device.supportsRaytracing;
+    caps.unifiedMemory=device.hasUnifiedMemory;
+#else
+    caps.astcLdr4x4=[device supportsFeatureSet:MTLFeatureSet_iOS_GPUFamily2_v1];
+    caps.unifiedMemory=true;
+#endif
+    caps.maxBufferBytes=device.maxBufferLength;
+    textures=fo2render::texturePolicy(caps,std::getenv("FO2_DISABLE_BC")!=nullptr,reflectionRTEnabled());
+    std::fprintf(stderr,"[FO2 GPU] bc123=%d astc4x4=%d rt_api=%d unified=%d max_buffer=%llu use_bc=%d allow_astc=%d\n",
+                 caps.bc123,caps.astcLdr4x4,caps.rayTracing,caps.unifiedMemory,
+                 (unsigned long long)caps.maxBufferBytes,textures.bc123,textures.astcLdr4x4);
     queue = [device newCommandQueue];
     if (!queue)
       throw error("Metal command queue unavailable");
     NSError *e = nil;
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.fastMathEnabled = NO;
-    options.languageVersion = MTLLanguageVersion3_0;
+    options.languageVersion = playerLanguage;
     blitLibrary =
         [device newLibraryWithSource:[NSString stringWithUTF8String:blitSource]
                              options:options
@@ -557,12 +784,30 @@ struct Renderer::Impl {
       command.label = @"FlatOut 2 frame";
     }
   }
-  void endPass() {
+#include "scene_pass_profile.inc"
+#include "frame_storage.inc"
+#include "live_frame.inc"
+#include "scene_batches.inc"
+#include "scene_post.inc"
+#include "scene_smaa.inc"
+#include "scene_taa.inc"
+#include "scene_transient.inc"
+#include "scene_resolve.inc"
+#include "scene_unified.inc"
+#include "scene_atmosphere.inc"
+#include "scene_cube.inc"
+#include "scene_motion.inc"
+#include "scene_metalfx.inc"
+#include "vehicle_body.inc"
+  void endPass(bool resumeLayer=false) {
     if (encoder) {
-      [encoder endEncoding];
+      finishGeometry();
+      bindings={};
+      if (hdrOutput && !resumeLayer) {resolveLayer();unifiedActive=false;}
       encoder = nil;
       passColor = nil;
       passDepth = nil;
+      passVehicle = nil;
       passMaterial = nil;
     }
   }
@@ -576,20 +821,43 @@ struct Renderer::Impl {
     return image;
   }
   void submit(bool wait) {
+    liveFrame.flushUploads();
     if (!command)
       return;
     endPass();
+    if (liveFrame.inPresentation()) commitCommands(wait);
+    else liveFrame.issue({wait ? "wait" : "submit",
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit,true},[&]{commitCommands(wait);});
+  }
+  void commitCommands(bool wait) {
     id<MTLCommandBuffer> submitted = command;
+    if (inventory.enabled) inventory.declare(wait ? "wait" : "submit",{},{},{},
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
+    if (inventory.enabled) inventory.start(wait ? "wait" : "submit",
+        wait ? FramePlan::Operation::Wait : FramePlan::Operation::Submit);
     auto sem = slots;
     auto stats = metrics;
+    ranges.clear();
+    lastQuad={};
     auto pages = std::move(uniformPages);
     uniformPages.clear();
+    // A readback can split a frame before motion replay. Never recycle
+    // these pages: retained slices and Metal keep the buffers alive instead.
+    if (!moving.empty()) pages.clear();
     auto pool = uniformPool;
 #ifdef FO2_IOS
     const bool measureGpu = benchmarking;
     dispatch_semaphore_t benchmarkSubmitted = reportBenchmark ? dispatch_semaphore_create(0) : nullptr;
 #endif
+    const uint64_t profileFrame=profileFrames ? frames+1 : 0;
+    const uint64_t submission=profileFrames ? ++profileSubmissions : 0;
+#ifndef FO2_IOS
+    auto samples=std::move(passSamples);
+#endif
     [submitted addCompletedHandler:^(id<MTLCommandBuffer> b) {
+#ifndef FO2_IOS
+      if (samples && b.status==MTLCommandBufferStatusCompleted) samples->report(profileFrame,submission);
+#endif
       if (b.status == MTLCommandBufferStatusError) {
         stats->failed.fetch_add(1);
         fprintf(stderr, "[Metal] GPU error: %s\n",
@@ -598,6 +866,9 @@ struct Renderer::Impl {
       if (b.GPUEndTime > b.GPUStartTime) {
         const auto ns = uint64_t((b.GPUEndTime - b.GPUStartTime) * 1e9);
         stats->gpuNs.fetch_add(ns);
+        if (profileFrame)
+            std::fprintf(stderr,"[FO2 GPU TIME] frame=%llu submission=%llu ns=%llu\n",
+                         profileFrame,submission,ns);
 #ifdef FO2_IOS
         if (measureGpu && b.status == MTLCommandBufferStatusCompleted) {
           stats->benchmarkGpuNs.fetch_add(ns);
@@ -608,8 +879,11 @@ struct Renderer::Impl {
       stats->completed.fetch_add(1);
       {
         std::lock_guard<std::mutex> lock(pool->mutex);
-        for (auto &page : pages)
+        for (auto &page : pages) {
+          if (page->buffer.length>(16u<<20)-pool->cachedBytes) continue;
+          pool->cachedBytes+=page->buffer.length;
           pool->free.push_back(page);
+        }
       }
       dispatch_semaphore_signal(sem);
 #ifdef FO2_IOS
@@ -633,28 +907,42 @@ struct Renderer::Impl {
   id<MTLBuffer> buffer(const std::shared_ptr<Buffer> &b) {
     if (!b)
       return nil;
-    auto p = std::static_pointer_cast<GPUBuffer>(b->gpu);
+    auto p = b->allocation.get();
     if (!p) {
       p = std::make_shared<GPUBuffer>();
-      b->gpu = p;
+      b->allocation.set(p);
     }
     if (p->version != b->version) {
-      p->value = [device newBufferWithBytes:b->bytes.data()
-                                     length:std::max<size_t>(b->bytes.size(), 1)
-                                    options:MTLResourceStorageModeShared];
+      const auto bytes=b->bytes.size();
+      if (!caps.fitsBuffer(bytes ? bytes : 1)) throw error("Buffer exceeds device limit");
+      p->value = bytes ? [device newBufferWithBytes:b->bytes.data() length:bytes options:MTLResourceStorageModeShared]
+                       : [device newBufferWithLength:1 options:MTLResourceStorageModeShared];
       if (!p->value)
         throw error("Metal buffer allocation");
+      if (measureBuffers) { ++uploads.creates;uploads.bytes+=b->bytes.size(); }
+      copiedBuffer(p->value);
       p->version = b->version;
     }
     return p->value;
   }
+  static MTLPixelFormat blockPixelFormat(Image::Blocks type,bool srgb) {
+    switch (type) {
+#if FO2_ADVANCED_METAL
+      case Image::Blocks::BC1: return srgb ? MTLPixelFormatBC1_RGBA_sRGB : MTLPixelFormatBC1_RGBA;
+      case Image::Blocks::BC2: return srgb ? MTLPixelFormatBC2_RGBA_sRGB : MTLPixelFormatBC2_RGBA;
+      case Image::Blocks::BC3: return srgb ? MTLPixelFormatBC3_RGBA_sRGB : MTLPixelFormatBC3_RGBA;
+#endif
+      case Image::Blocks::ASTC4x4: return srgb ? MTLPixelFormatASTC_4x4_sRGB : MTLPixelFormatASTC_4x4_LDR;
+    }
+    throw error("Invalid compressed texture format");
+  }
   id<MTLTexture> image(const std::shared_ptr<Image> &image) {
     if (!image)
       return nil;
-    auto p = std::static_pointer_cast<GPUImage>(image->gpu);
+    auto p = image->allocation.get();
     if (!p) {
       p = std::make_shared<GPUImage>();
-      image->gpu = p;
+      image->allocation.set(p);
     }
     if (image->parent) {
       auto parent = this->image(image->parent);
@@ -677,32 +965,79 @@ struct Renderer::Impl {
       d.width = image->width;
       d.height = image->height;
       d.mipmapLevelCount = image->levels;
-      d.pixelFormat =
-          image->depth ? (image->stencil ? MTLPixelFormatDepth32Float_Stencil8
-                                         : MTLPixelFormatDepth32Float)
-                       : MTLPixelFormatRGBA8Unorm;
+      if (!caps.limits.fitsTexture(image->width,image->height))
+        throw error("Texture dimensions outside profile");
+      d.pixelFormat=MTLPixelFormatRGBA8Unorm;
+      if (image->depth) {
+        switch (caps.limits.depth.select(image->stencil)) {
+          case DepthFormat::D32F: d.pixelFormat=MTLPixelFormatDepth32Float; break;
+          case DepthFormat::D32FS8: d.pixelFormat=MTLPixelFormatDepth32Float_Stencil8; break;
+          default: throw error("Unsupported depth attachment");
+        }
+      }
       d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
                 MTLTextureUsagePixelFormatView;
+      if (image->blocks) {
+        if (image->faces!=1 || image->depth || !caps.supports(image->blockFormat))
+          throw error("Unsupported compressed texture");
+        d.pixelFormat=blockPixelFormat(image->blockFormat,false);
+        d.usage=MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+      }
       d.storageMode =
           image->depth ? MTLStorageModePrivate : MTLStorageModeShared;
       p->value = [device newTextureWithDescriptor:d];
       if (!p->value)
         throw error("Metal texture allocation");
-      if (!image->depth)
-        for (uint32_t face = 0; face < image->faces; ++face)
-          for (uint32_t mip = 0; mip < image->levels; ++mip) {
-            size_t i = face * image->levels + mip;
-            uint32_t w = std::max(1u, image->width >> mip),
-                     h = std::max(1u, image->height >> mip);
-            if (i < image->rgba.size() &&
-                image->rgba[i].size() >= size_t(w) * h * 4)
-              [p->value replaceRegion:MTLRegionMake2D(0, 0, w, h)
-                          mipmapLevel:mip
-                                slice:face
-                            withBytes:image->rgba[i].data()
-                          bytesPerRow:w * 4
-                        bytesPerImage:w * h * 4];
+      if (image->blocks) {
+        // Compressed mip chains own immutable bytes. Keep the new texture
+        // and chain alive independently of subsequent guest handle reuse.
+        auto target=p->value;
+        const auto& chain=image->blocks;
+        const auto format=image->blockFormat;
+        const unsigned blockBytes=format==Image::Blocks::BC1 ? 8 : 16;
+        for (unsigned mip=0;mip<image->levels;++mip) {
+          size_t w=std::max(1u,image->width>>mip),h=std::max(1u,image->height>>mip);
+          if (chain->at(mip).size()!=((w+3)/4)*blockBytes*((h+3)/4))
+            throw error("Bad compressed mip size");
+        }
+        auto upload=[target,chain,format,blockBytes] {
+          for (unsigned mip=0;mip<target.mipmapLevelCount;++mip) {
+            auto w=std::max<NSUInteger>(1,target.width>>mip),h=std::max<NSUInteger>(1,target.height>>mip);
+            const auto& blocks=chain->at(mip);
+            [target replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip
+                        withBytes:blocks.data() bytesPerRow:((w+3)/4)*blockBytes];
+            if (std::getenv("FO2_CONTENT_TRACE"))
+              std::fprintf(stderr,"[FO2 METAL %s] format=%u mip=%u bytes=%zu\n",
+                  format==Image::Blocks::ASTC4x4 ? "ASTC" : "BC",unsigned(target.pixelFormat),mip,blocks.size());
           }
+        };
+        if (liveFrame.inPresentation()) upload();
+        else liveFrame.deferTexture(frameImage(target,FramePlan::Lifetime::Transient),std::move(upload));
+      } else if (!image->depth) {
+        auto upload=[&] {
+          for (uint32_t face=0;face<image->faces;++face)
+            for (uint32_t mip=0;mip<image->levels;++mip) {
+              size_t i=face*image->levels+mip;
+              uint32_t w=std::max(1u,image->width>>mip),h=std::max(1u,image->height>>mip);
+              if (i>=image->rgba.size() || image->rgba[i].size()<size_t(w)*h*4) continue;
+              [p->value replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:mip slice:face
+                            withBytes:image->rgba[i].data() bytesPerRow:w*4 bytesPerImage:w*h*4];
+            }
+        };
+        bool populated=false;
+        for (size_t i=0;i<image->rgba.size() && i<size_t(image->faces)*image->levels;++i) {
+          auto mip=i%image->levels;
+          if (image->rgba[i].size()>=size_t(std::max(1u,image->width>>mip))*std::max(1u,image->height>>mip)*4) {
+            populated=true;
+            break;
+          }
+        }
+        if (populated) {
+          if (liveFrame.inPresentation()) upload();
+          else liveFrame.issue({"texture-upload",FramePlan::Operation::Upload,false,{},{},
+                                {frameImage(p->value,FramePlan::Lifetime::Transient)}},upload);
+        }
+      }
       p->srgb = nil;
       p->version = image->version;
     }
@@ -712,10 +1047,13 @@ struct Renderer::Impl {
     auto base = image(value);
     if (!base || !srgb || value->depth)
       return base;
-    auto p = std::static_pointer_cast<GPUImage>(value->gpu);
-    if (!p->srgb)
-      p->srgb =
-          [base newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB];
+    auto p = value->allocation.get();
+    if (!p->srgb) {
+      const auto& source=value->parent ? value->parent : value;
+      const auto format=source->blocks ? blockPixelFormat(source->blockFormat,true)
+                                       : MTLPixelFormatRGBA8Unorm_sRGB;
+      p->srgb=[base newTextureViewWithPixelFormat:format];
+    }
     if (!p->srgb)
       throw error("Metal sRGB view creation");
     return p->srgb;
@@ -723,38 +1061,42 @@ struct Renderer::Impl {
   id<MTLFunction> shader(const std::shared_ptr<Shader> &s) {
     if (!s)
       throw error("Missing Metal shader");
-    auto p = std::static_pointer_cast<GPUShader>(s->gpu);
+    auto p = s->allocation.get();
     if (!p) {
       p = std::make_shared<GPUShader>();
       NSError *e = nil;
       MTLCompileOptions *options = [MTLCompileOptions new];
       options.fastMathEnabled = NO;
-      options.languageVersion = MTLLanguageVersion3_0;
+      options.languageVersion = playerLanguage;
       p->library = [device
-          newLibraryWithSource:[NSString stringWithUTF8String:s->source.c_str()]
+          newLibraryWithSource:[NSString stringWithUTF8String:metalSource(*s).c_str()]
                        options:options
                          error:&e];
       if (!p->library) {
         std::error_code ec;
-        std::filesystem::create_directories("work/metal/failures", ec);
+        fo2fs::create_directories("work/metal/failures", ec);
         std::ofstream("work/metal/failures/" + std::to_string(s->hash) +
                       ".metal")
-            << s->source;
+            << metalSource(*s);
         throw error("MSL compile failed", e);
       }
       p->function = [p->library
           newFunctionWithName:[NSString stringWithUTF8String:s->entry.c_str()]];
       if (!p->function)
         throw error("Metal entry point missing");
-      s->gpu = p;
+      s->allocation.set(p);
     }
     return p->function;
   }
   id<MTLSamplerState> sampler(const Sampler &s) {
-    auto key = samplerStateKey(s);
-    auto i = samplers.find(key);
-    if (i != samplers.end())
-      return i->second;
+    if (measureBuffers) ++materialStats.sampler;
+    unsigned hint=unsigned(s.address[0])+5*unsigned(s.address[1])+13*unsigned(s.address[2])+17*s.minLinear+
+                  19*s.magLinear+23*s.mipLinear+29*s.mipEnabled;
+    return samplers.resolve(hint,36,reuseMaterials,measureBuffers ? &materialStats.samplerHits : nullptr,
+        [&](auto& key){ samplerFields(key,s); },
+        [&](const std::string&){ return createSampler(s); });
+  }
+  id<MTLSamplerState> createSampler(const Sampler& s) {
     MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
     d.sAddressMode = address(s.address[0]);
     d.tAddressMode = address(s.address[1]);
@@ -768,14 +1110,16 @@ struct Renderer::Impl {
     d.lodMinClamp = s.minLod;
     d.lodMaxClamp = s.mipEnabled ? 1000.0f : s.minLod;
     d.maxAnisotropy = std::max(1u, std::min(16u, uint32_t(s.maxAnisotropy)));
-    return samplers.emplace(key, [device newSamplerStateWithDescriptor:d])
-        .first->second;
+    return [device newSamplerStateWithDescriptor:d];
   }
   id<MTLDepthStencilState> depth(const Raster &r) {
-    auto key = depthStateKey(r);
-    auto i = depths.find(key);
-    if (i != depths.end())
-      return i->second;
+    if (measureBuffers) ++materialStats.depth;
+    unsigned hint=unsigned(r.depthCompare)*8+r.depthOn+2*r.depthWrite+4*r.stencilOn;
+    return depths.resolve(hint,60,reuseMaterials,measureBuffers ? &materialStats.depthHits : nullptr,
+        [&](auto& key){ depthFields(key,r); },
+        [&](const std::string&){ return createDepth(r); });
+  }
+  id<MTLDepthStencilState> createDepth(const Raster& r) {
     MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
     d.depthCompareFunction =
         r.depthOn ? compare(r.depthCompare) : MTLCompareFunctionAlways;
@@ -805,21 +1149,36 @@ struct Renderer::Impl {
       } else
         d.backFaceStencil = s;
     }
-    return depths.emplace(key, [device newDepthStencilStateWithDescriptor:d])
-        .first->second;
+    return [device newDepthStencilStateWithDescriptor:d];
   }
-  id<MTLRenderPipelineState> pipeline(const Draw &draw,const std::shared_ptr<Shader>& pixelShader,const std::shared_ptr<Image>& materialTarget) {
-    auto color = formatImage(draw.color, draw.colorSrgb),
+  id<MTLRenderPipelineState> pipeline(const Draw &draw,const std::shared_ptr<Shader>& pixelShader,const std::shared_ptr<Image>& materialTarget,PreservedMasks preserved,bool body,bool linear,bool compact) {
+    auto color = linear ? hdrLayer : formatImage(draw.color, draw.colorSrgb),
          depth = image(draw.depth);
-    auto key = pipelineStateKey(draw,*pixelShader,uint32_t(color.pixelFormat),
-                                depth?uint32_t(depth.pixelFormat):0,
-                                materialTarget?uint32_t(image(materialTarget).pixelFormat):0);
-    auto i = pipelines.find(key);
-    if (i != pipelines.end())
-      return i->second;
+    const auto& vs=body ? bodyVS : compact ? draw.vs->quadVariant : draw.vs;
+    const auto& ps=*pixelShader;
+    const uint32_t colorFormat=color.pixelFormat,depthFormat=depth ? depth.pixelFormat : 0;
+    const uint32_t materialFormat=materialTarget ? image(materialTarget).pixelFormat : 0;
+    const bool stencil=depth && draw.depth->stencil;
+    if (measureBuffers) ++materialStats.pipeline;
+    auto hint=vs->hash ^ (ps.hash>>8) ^ (unsigned(draw.raster.src)<<3) ^ unsigned(draw.raster.dst);
+    return pipelines.resolve(hint,88+vs->entry.size()+ps.entry.size()+28*draw.attributes.size(),
+        reuseMaterials,measureBuffers ? &materialStats.pipelineHits : nullptr,
+        [&](auto& key) {
+          pipelineFields(key,draw,*vs,ps,colorFormat,depthFormat,materialFormat);
+          preserved.append(key);
+          key.value(linear);
+          key.value(stencil);
+        },
+        [&](const std::string& key) {
+          return createPipeline(draw,pixelShader,materialTarget,preserved,body,linear,color,depth,key,vs,compact);
+        });
+  }
+  id<MTLRenderPipelineState> createPipeline(const Draw& draw,const std::shared_ptr<Shader>& pixelShader,
+      const std::shared_ptr<Image>& materialTarget,PreservedMasks preserved,bool body,bool linear,id<MTLTexture> color,
+      id<MTLTexture> depth,const std::string& key,const std::shared_ptr<Shader>& vs,bool compact) {
     MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
     auto pipelineStart=std::chrono::steady_clock::now();
-    p.vertexFunction = shader(draw.vs);
+    p.vertexFunction = shader(vs);
     p.fragmentFunction = shader(pixelShader);
     auto a = p.colorAttachments[0];
     a.pixelFormat = color.pixelFormat;
@@ -835,14 +1194,19 @@ struct Renderer::Impl {
         ((draw.raster.colorMask & 1) ? MTLColorWriteMaskRed : 0) |
         ((draw.raster.colorMask & 2) ? MTLColorWriteMaskGreen : 0) |
         ((draw.raster.colorMask & 4) ? MTLColorWriteMaskBlue : 0) |
-        ((draw.raster.colorMask & 8) ? MTLColorWriteMaskAlpha : 0));
+        ((!linear && (draw.raster.colorMask & 8)) ? MTLColorWriteMaskAlpha : 0));
     if (depth) {
       p.depthAttachmentPixelFormat = depth.pixelFormat;
       if (draw.depth->stencil)
         p.stencilAttachmentPixelFormat = depth.pixelFormat;
     }
+    const auto& resources=caps.limits.shader;
+    if (resources.fragmentSamplers<32 && (pixelShader->samplerMask >> resources.fragmentSamplers))
+      throw error("Fragment sampler exceeds profile");
     MTLVertexDescriptor *v = [MTLVertexDescriptor vertexDescriptor];
     for (auto x : draw.attributes) {
+      if (x.slot>=resources.attributes || x.stream>=draw.strides.size())
+        throw error("Vertex input exceeds profile");
       auto at = v.attributes[x.slot];
       at.format = format(x.type);
       at.offset = x.offset;
@@ -858,20 +1222,21 @@ struct Renderer::Impl {
         v.layouts[x.stream + 1].stepRate = 0;
       }
     }
-    p.vertexDescriptor = v;
+    if (!compact) p.vertexDescriptor = v;
+    preserved.configure(p);
     if(materialTarget){p.colorAttachments[1].pixelFormat=image(materialTarget).pixelFormat;
       p.colorAttachments[1].blendingEnabled=NO;p.colorAttachments[1].writeMask=MTLColorWriteMaskAll;}
     NSError *e = nil;
     auto state = [device newRenderPipelineStateWithDescriptor:p error:&e];
     if (!state) {
       std::error_code ec;
-      std::filesystem::create_directories("work/metal/failures", ec);
+      fo2fs::create_directories("work/metal/failures", ec);
       auto name =
           std::to_string(draw.vs->hash) + "-" + std::to_string(pixelShader->hash);
       std::ofstream("work/metal/failures/" + name + "-vs.metal")
-          << draw.vs->source;
+          << metalSource(*draw.vs);
       std::ofstream("work/metal/failures/" + name + "-ps.metal")
-          << pixelShader->source;
+          << metalSource(*pixelShader);
       std::ofstream("work/metal/failures/" + name + ".txt")
           << "binary state key (hex): " << stateKeyHex(key) << "\n"
           << e.localizedDescription.UTF8String;
@@ -879,37 +1244,80 @@ struct Renderer::Impl {
     }
     double pipelineMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-pipelineStart).count();
     if(pipelineMs>5)std::printf("[FO2 PIPELINE] frame=%llu new state %.2fms vs=%llu ps=%llu total=%zu\n",(unsigned long long)frames,pipelineMs,(unsigned long long)draw.vs->hash,(unsigned long long)pixelShader->hash,pipelines.size()+1);
-    return pipelines.emplace(key, state).first->second;
+    return state;
   }
   id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, id<MTLTexture> depth,
-                                   bool stencil, id<MTLTexture> material=nil, bool clearColor=false) {
+                                   bool stencil, id<MTLTexture> material=nil, bool clearColor=false,id<MTLTexture> vehicle=nil,bool sampleDepth=false,bool copying=false,const char* profileLabel=nullptr) {
     begin();
-    if (encoder && passColor == color && passDepth == depth &&
-        passStencil == stencil && passMaterial == material && !clearColor)
-      return encoder;
-    endPass();
+    using Targets=GeometryGraph::Targets<id<MTLTexture>>;
+    using Transition=GeometryGraph::Transition;
+    const Targets current{passColor,passDepth,passMaterial,passVehicle,passStencil,passSamplesDepth};
+    const Targets next{color,depth,material,vehicle,stencil,sampleDepth};
+    const auto transition=encoder ? current.transition(next,clearColor,unifiedActive && hdrOutput && color==hdrLayer)
+                                  : Transition::Restart;
+    if (transition==Transition::Continue) return encoder;
+    endPass(transition==Transition::Resume);
+    if (inventory.enabled) {
+      auto z=sampleDepth ? nil : depth;
+      bool loadVehicle=vehicleWritten && !(fxActive && vehicle==fxVehicle && !fxMasksWritten);
+      bool loadMaterial=!(fxActive && material==fxMaterial && !fxMasksWritten);
+      inventory.declare(sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw",
+          {},{color,material,vehicle,z},{clearColor ? nil : color,loadMaterial ? material : nil,
+          loadVehicle ? vehicle : nil,z},FramePlan::Operation::Render,true);
+    }
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
     p.colorAttachments[0].texture = color;
     p.colorAttachments[0].loadAction = clearColor?MTLLoadActionClear:MTLLoadActionLoad;
-    if(clearColor)p.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,1);
+    if(clearColor)p.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,color==hdrLayer ? 0 : 1);
     p.colorAttachments[0].storeAction = MTLStoreActionStore;
-    if(material){p.colorAttachments[1].texture=material;p.colorAttachments[1].loadAction=MTLLoadActionLoad;
+    if(vehicle){
+      auto a=p.colorAttachments[2];
+      a.texture=vehicle;
+      const bool clearFX=fxActive && vehicle==fxVehicle && !fxMasksWritten;
+      a.loadAction=vehicleWritten && !clearFX?MTLLoadActionLoad:MTLLoadActionClear;
+      a.clearColor=MTLClearColorMake(0,0,0,0);
+      a.storeAction=MTLStoreActionStore;
+      vehicleWritten=true;
+    }
+    if(material){
+      auto a=p.colorAttachments[1];
+      a.texture=material;
+      a.loadAction=MTLLoadActionLoad;
+      if (fxActive && material==fxMaterial && !fxMasksWritten) {
+        a.loadAction=MTLLoadActionClear;
+        a.clearColor=MTLClearColorMake(0,0,0,0);
+        fxMasksWritten=true;
+      }
       p.colorAttachments[1].storeAction=MTLStoreActionStore;}
-    if (depth) {
+    // Shallow water reads the road depth for contact fading. Keep the
+    // logical depth for HDR resolve but unbind it as a render attachment.
+    if (depth && !sampleDepth) {
       p.depthAttachment.texture = depth;
       p.depthAttachment.loadAction = MTLLoadActionLoad;
       p.depthAttachment.storeAction = MTLStoreActionStore;
       if (stencil) {
         p.stencilAttachment.texture = depth;
-        p.stencilAttachment.loadAction = MTLLoadActionLoad;
+        p.stencilAttachment.loadAction = fxActive && depth==fxDepth && !fxStencilWritten ?
+            MTLLoadActionClear : MTLLoadActionLoad;
+        if (fxActive && depth==fxDepth) fxStencilWritten=true;
         p.stencilAttachment.storeAction = MTLStoreActionStore;
       }
     }
-    encoder = [command renderCommandEncoderWithDescriptor:p];
+    const char* name=sampleDepth ? "water-depth" : color==hdrLayer ? "hdr" : "draw";
+    auto open=[&] {
+      encoder=renderEncoder(p,profileLabel ? profileLabel : copying ? "surface-copy" : name);
+      return encoder!=nil;
+    };
+    if (!(liveFrame.inPresentation() ? open() : liveFrame.beginRender(attachments(copying ? "surface-copy" : name,p),open)))
+      throw error("Failed to open render encoder");
+    inventory.render(name,p);
+    if (!liveFrame.inPresentation()) inventory.tag("graph-stream");
     passColor = color;
     passMaterial = material;
+    passVehicle = vehicle;
     passDepth = depth;
     passStencil = stencil;
+    passSamplesDepth=sampleDepth;
     ++passes;
     return encoder;
   }
@@ -934,7 +1342,16 @@ struct Renderer::Impl {
         throw error("Blit pipeline", e);
       blitPipelines[key] = pipeline;
     }
-    auto encoder = pass(target, nil, false, nil, clearOutside);
+    auto encoder = pass(target,nil,false,nil,clearOutside,nil,false,true);
+    if (!liveFrame.inPresentation()) {
+      // A filtered or partial rectangle is a render pass and preserves the target.
+      sampleGeometry(source);
+      inventory.tag("graph-copy");
+    }
+    inventory.tag("blit");
+    inventory.input(source);
+    inventory.sample(source);
+    bindings={};
     [encoder setRenderPipelineState:pipeline];
     [encoder setFragmentTexture:source atIndex:0];
     float uv[4] = {0, 0, 1, 1};
@@ -945,9 +1362,10 @@ struct Renderer::Impl {
       uv[3] = float(sr[3]) / source.height;
     }
     auto uvSlice = uniforms(uv, sizeof(uv));
+    bindBuffer(uvSlice.buffer,uvSlice.offset,"constant");
     [encoder setFragmentBuffer:uvSlice.buffer offset:uvSlice.offset atIndex:0];
     Sampler sm;
-    sm.address[0] = sm.address[1] = 3;
+    sm.address[0] = sm.address[1] = AddressMode::ClampToEdge;
     sm.minLinear = sm.magLinear = linear;
     [encoder setFragmentSamplerState:sampler(sm) atIndex:0];
     if (dr)
@@ -959,6 +1377,15 @@ struct Renderer::Impl {
     endPass();
   }
 };
+std::shared_ptr<Renderer> Renderer::open(void *window) {
+  auto renderer = std::make_shared<Renderer>();
+  renderer->attach(window);
+  return renderer;
+}
+
+const DeviceCapabilities& Renderer::capabilities() const { return impl->caps; }
+TexturePolicy Renderer::texturePolicy() const { return impl->textures; }
+
 Renderer::Renderer() {
   FO2_GPU_ACTIVITY;
   impl=std::make_unique<Impl>();
@@ -992,13 +1419,23 @@ void Renderer::attach(void *window) {
     // With two command slots, leave a third drawable available while the
     // display compositor still owns the previous frame.
     impl->layer.maximumDrawableCount = reflectionMode()==ReflectionMode::SSR ? 3 : 2;
+    if (impl->profileFrames && std::getenv("FO2_PROFILE_NO_VSYNC"))
+        impl->layer.displaySyncEnabled=NO;
 #endif
   }
 }
 void Renderer::resize(uint32_t w, uint32_t h) {
   FO2_GPU_ACTIVITY;
-  impl->waterTraceScene.reset();impl->waterTrace.reset();
-  impl->liveTrace.reset();if(impl->traceUpdates)impl->traceUpdates->invalidate();
+  impl->waterTraceScene.reset();
+#if FO2_ADVANCED_METAL
+  impl->waterTrace.reset();
+#endif
+  impl->liveTrace.reset();
+#if FO2_ADVANCED_METAL
+  if(impl->traceUpdates)impl->traceUpdates->invalidate();
+#endif
+  impl->fxValid=false;
+  impl->temporalValid=false;
   impl->width = w;
   impl->height = h;
   impl->resetDebugFrame();impl->debugDepth.reset();impl->debugOutput.reset();
@@ -1035,23 +1472,22 @@ void Renderer::clear(const std::shared_ptr<Image> &color,
     d.vs = std::make_shared<Shader>();
     d.vs->vertex = true;
     d.vs->entry = "clearVS";
-    d.vs->source = R"MSL(#include <metal_stdlib>
+    setMetalSource(*d.vs, R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=float4(i==1?3.0:-1.0,i==2?3.0:-1.0,0,1);return o;}
-)MSL";
+)MSL");
     d.ps = std::make_shared<Shader>();
     d.ps->entry = "clearPS";
-    d.ps->source = "#include <metal_stdlib>\nusing namespace metal;\nstruct "
+    std::string clearSource = "#include <metal_stdlib>\nusing namespace metal;\nstruct "
                    "O{float4 c [[color(0)]];";
     if (depth)
-      d.ps->source += "float z [[depth(any)]];";
-    d.ps->source +=
+      clearSource += "float z [[depth(any)]];";
+    clearSource +=
         "};fragment O clearPS(constant float4* c [[buffer(0)]]){O o;o.c=c[0];";
     if (depth)
-      d.ps->source += "o.z=c[1].x;";
-    d.ps->source += "return o;}";
-    for (auto s : {d.vs, d.ps})
-      s->hash = shaderHash(s->source.data(), s->source.size());
+      clearSource += "o.z=c[1].x;";
+    clearSource += "return o;}";
+    setMetalSource(*d.ps, std::move(clearSource));
     d.psConstants.resize(32);
     std::memcpy(d.psConstants.data(), rgba, 16);
     std::memcpy(d.psConstants.data() + 16, &z, 4);
@@ -1074,7 +1510,8 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
       p.depthAttachment.loadAction =
           flags & 2 ? MTLLoadActionClear : MTLLoadActionLoad;
       p.depthAttachment.storeAction = MTLStoreActionStore;
-      p.depthAttachment.clearDepth = z;
+      // Some frontend clears supply 2.0, including passes that load depth.
+      p.depthAttachment.clearDepth = std::isfinite(z) ? std::clamp(double(z),0.0,1.0) : 1.0;
       if (depth->stencil) {
         p.stencilAttachment.texture = impl->image(depth);
         p.stencilAttachment.loadAction =
@@ -1083,8 +1520,18 @@ struct O{float4 p [[position]];};vertex O clearVS(uint i [[vertex_id]]){O o;o.p=
         p.stencilAttachment.clearStencil = stencil;
       }
     }
-    auto e = [impl->command renderCommandEncoderWithDescriptor:p];
-    [e endEncoding];
+    if (impl->inventory.enabled) {
+      auto c=p.colorAttachments[0].texture,zTarget=p.depthAttachment.texture;
+      bool loadDepth=!(flags & 2) || (depth && depth->stencil && !(flags & 4));
+      impl->inventory.declare("clear",{},{c,zTarget},{flags & 1 ? nil : c,loadDepth ? zTarget : nil});
+    }
+    auto clearTarget=[&] {
+      auto e=impl->renderEncoder(p,"clear");
+      impl->inventory.render("clear",p);
+      [e endEncoding];
+    };
+    if (impl->liveFrame.inPresentation()) clearTarget();
+    else impl->liveFrame.issue(impl->attachments("clear",p),clearTarget);
   }
 }
 void Renderer::validateShader(const std::shared_ptr<Shader> &s) {
@@ -1093,8 +1540,11 @@ void Renderer::validateShader(const std::shared_ptr<Shader> &s) {
     impl->shader(s);
   }
 }
+#include "scene_live.inc"
+#include "scene_motion_check.inc"
 void Renderer::draw(const Draw &input) {
   FO2_GPU_ACTIVITY;
+  if (fo2scene::skip() == fo2scene::Skip::Encoder && fo2MetalRaceActive()) return;
   if(input.rayOnly){
     try{
       if(impl->waterTraceScene.collecting()&&fo2MetalRaceActive()&&input.captureMaterial&&impl->sceneDraw(input)&&
@@ -1104,7 +1554,24 @@ void Renderer::draw(const Draw &input) {
   }
   if (!input.color || !input.count) return;
   const auto started = std::chrono::steady_clock::now();
-  validateDrawBuffers(input);
+  // Reject invalid fetches before HUD snapshots, attachment changes or uploads.
+  size_t streamEnd;
+  try {
+    streamEnd=validateDrawBuffers(input);
+  } catch (const VertexFetchOutOfBounds& error) {
+    static std::atomic<unsigned> reports{0};
+    if (reports.load(std::memory_order_relaxed)<16 &&
+        reports.fetch_add(1,std::memory_order_relaxed)<16)
+      std::fprintf(stderr,"[FO2 METAL] rejected draw frame=%llu count=%u indexed=%d "
+                   "index_start=%u base_vertex=%d vertex_start=%u: %s\n",
+                   (unsigned long long)impl->frames,input.count,int(bool(input.indices)),
+                   input.indexStart,input.baseVertex,input.vertexStart,error.what());
+#ifdef FO2_NATIVE_ONLY
+    return; // The native queue has no synchronous caller to report an error to.
+#else
+    throw;
+#endif
+  }
   std::array<float,3> physicalNormal{};std::shared_ptr<Buffer> physicalIndices;bool physical=false;
   bool cleanPoolOverlay=false;
   @autoreleasepool {
@@ -1112,30 +1579,33 @@ void Renderer::draw(const Draw &input) {
       input.color->width==impl->width&&input.color->height==impl->height&&input.depth->width==impl->width&&input.depth->height==impl->height&&
       input.raster.viewport[0]==0&&input.raster.viewport[1]==0&&input.raster.viewport[2]==impl->width&&input.raster.viewport[3]==impl->height&&impl->physicalWater.match(input,physicalNormal,physicalIndices);
     const Draw& d=input;
+    if (impl->scenePost.replace(d)) {
+        ++impl->replacedPost;
+        return;
+    }
     auto pixelShader=d.ps;auto materialTarget=d.materialTarget;
+    const bool finish=fo2scene::live() && fo2scene::vehicleFinishEnabled() && fo2MetalRaceActive();
+    const bool body=finish && vehicleBodyDraw(d);
+    if (finish && d.ps->rtSurface==MaterialCue::CarPaint) ++impl->paintDraws;
+    if (body) {
+        impl->prepareBody();
+        pixelShader=impl->bodyPS;
+        ++impl->bodyDraws;
+    } else if (finish && vehicleGlassDraw(d)) {
+        impl->prepareGlass();
+        pixelShader=impl->glassPS;
+        ++impl->glassDraws;
+    }
     std::array<float,64> materialEffects;
     const float* effectValues=d.effects.data();
-    // Capture completed scene color before the first qualified native HUD draw.
-    // Earlier water/opaque snapshots can precede lightmaps and postprocessing.
-    if(d.hudBoundary&&!impl->lateSceneReady&&impl->debugEnabled&&impl->debugCaptureColor){
-      impl->saveDebugDepth();
-      if(impl->debugValid&&impl->selectedColorSource==d.color&&d.color->width==impl->width&&d.color->height==impl->height&&
-         d.raster.viewport[0]==0&&d.raster.viewport[1]==0&&d.raster.viewport[2]==impl->width&&d.raster.viewport[3]==impl->height){
-        if(!impl->lateScene||impl->lateScene->width!=impl->width||impl->lateScene->height!=impl->height)impl->lateScene=impl->colorImage();
-        impl->endPass();impl->begin();auto blit=[impl->command blitCommandEncoder];
-        [blit copyFromTexture:impl->image(d.color) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                  sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:impl->image(impl->lateScene)
-            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
-        impl->lateSceneColorSource=impl->selectedColorSource;impl->lateSceneDepthSource=impl->selectedDepthSource;impl->lateSceneReady=true;
-      }
-    }
+    if (d.hudBoundary) impl->prepareHud(d);
     // Preserve the previous segment before replacing any material attachment.
     if(impl->materialSceneDraw(input)){
       ++impl->materialDraws[unsigned(input.material.cue)];
       if(impl->debugSource&&(impl->debugSource!=input.depth||impl->debugColorSource!=input.color))impl->saveDebugDepth();
       if(!impl->materialLive||impl->materialLive->width!=impl->width||impl->materialLive->height!=impl->height)impl->materialLive=impl->colorImage();
       if(!impl->debugSource){float zero[4]{};clear(impl->materialLive,{},1,zero,1,0);}
-      materialTarget=impl->materialLive;pixelShader=impl->materialShader(input.ps);
+      materialTarget=impl->materialLive;pixelShader=impl->materialShader(pixelShader);
       materialEffects=input.effects;materialEffects[24]=input.material.reflectivity;
       materialEffects[25]=input.material.roughness;materialEffects[26]=float(unsigned(input.material.cue))/255;
       effectValues=materialEffects.data();
@@ -1167,20 +1637,94 @@ void Renderer::draw(const Draw &input) {
       }
       impl->waterTraceScene.record(d,bakedTile);
     }
-    if(impl->debugEnabled&&impl->debugSource&&
+    auto linear=impl->canJoinScene(d) ? impl->linearVariant(pixelShader) : nullptr;
+    if(!linear&&impl->debugEnabled&&impl->debugSource&&
        ((d.debugProjection.valid&&(impl->debugSource!=d.depth || (impl->debugCaptureColor&&impl->debugColorSource!=d.color))) ||
         (impl->debugCaptureColor&&impl->debugColorSource==d.color&&!d.debugProjection.valid&&(!d.raster.depthOn||!d.raster.depthWrite)&&!(d.captureMaterial&&d.raster.depthOn&&d.material.cue!=MaterialCue::Unknown))))
       impl->saveDebugDepth();
-    auto pipeline = impl->pipeline(d,pixelShader,materialTarget);
-    auto e = impl->pass(impl->formatImage(d.color, d.colorSrgb),
-                        impl->image(d.depth), d.depth && d.depth->stencil,impl->image(materialTarget));
-    [e setRenderPipelineState:pipeline];
-    [e setDepthStencilState:impl->depth(d.raster)];
+    if (linear) {
+      // The HDR resolve handles fog for depth-writing scene geometry.
+      if (d.raster.depthWrite && effectValues[3] && impl->atmosphereDepth==impl->passDepth &&
+          impl->atmosphereView.air[2]>0) {
+        if (effectValues!=materialEffects.data()) materialEffects=d.effects;
+        materialEffects[3]=0;
+        effectValues=materialEffects.data();
+      }
+      pixelShader=linear;
+      ++impl->linearDraws;
+    }
+    auto quad=body ? Impl::UniformSlice{} : impl->compactQuad(d,streamEnd);
+    const auto& shaderLimit=impl->caps.limits.shader;
+    if (d.vsConstants.size()>shaderLimit.vertexConstantBytes ||
+        d.psConstants.size()>shaderLimit.fragmentConstantBytes)
+      throw error("Shader constants exceed profile");
+    auto material=impl->image(materialTarget);
+    id<MTLTexture> vehicle=nil;
+    PreservedMasks preserved;
+    // canJoinScene checked the mapped depth. Keep only the active scene's
+    // masks, never the full-resolution restore targets during upscaling.
+    // A material-producing linear draw names the logical full-size mask.
+    // Write its reduced counterpart so the final restore includes this draw.
+    if (linear && impl->fxActive && material && material==impl->fxFullMaterial &&
+        impl->fxMaterial && material.pixelFormat==impl->fxMaterial.pixelFormat)
+      material=impl->fxMaterial;
+    const bool matchingMasks=!impl->fxActive ||
+        (impl->fxMasksWritten && impl->passMaterial==impl->fxMaterial &&
+         impl->passVehicle==impl->fxVehicle && impl->passDepth==impl->fxDepth);
+    if (linear && matchingMasks && impl->encoder && impl->passColor==impl->hdrLayer &&
+        !impl->passSamplesDepth && impl->passStencil==bool(d.depth->stencil) &&
+        impl->passMaterial && (!material || material==impl->passMaterial)) {
+      if (!material) {
+        material=impl->passMaterial;
+        preserved.material=material.pixelFormat;
+      }
+      vehicle=impl->passVehicle;
+      if (vehicle) preserved.vehicle=vehicle.pixelFormat;
+    }
+    auto pipeline = impl->pipeline(d,pixelShader,materialTarget,preserved,body,bool(linear),quad.buffer!=nil);
+    auto e = impl->pass(linear ? impl->hdrLayer : impl->formatImage(d.color, d.colorSrgb),
+                        linear ? impl->sceneDepth(impl->image(d.depth)) : impl->image(d.depth), d.depth && d.depth->stencil,material,
+                        d.color==impl->ssrHalf && impl->sharedFrameImage(impl->image(d.color)),vehicle,false,false,
+                        d.ps && d.ps==impl->ssrPS ? "ssr" : d.ps && d.ps==impl->ssrCompositePS ? "ssr-composite" : nullptr);
+    if (impl->inventory.enabled) {
+      auto& trace=impl->inventory;
+      trace.tag(d.origin==Draw::Origin::Renderer ? "renderer" : "material");
+      if (d.scheduledFrontend) trace.tag("graph-frontend");
+      if (d.scheduledEffect) {
+          if (d.streamKind==Draw::StreamKind::Overlay) {
+              trace.tag("graph-screen");
+              if (d.hudBoundary) trace.tag("graph-hud");
+          } else if (d.streamKind==Draw::StreamKind::Sprites) {
+              trace.tag("graph-sprite");
+              if (d.raster.blendOn && d.raster.dst==Blend::One && d.raster.blend==BlendOp::Add)
+                  trace.tag("graph-additive");
+          } else if (d.material.cue==MaterialCue::WorldWater) trace.tag("graph-pool");
+          else trace.tag("graph-transparent");
+      }
+      if (d.hudBoundary) trace.tag("hud");
+      if (d.streamKind==Draw::StreamKind::Sprites) trace.tag("sprites");
+      if (d.raster.blendOn) trace.tag("blend");
+      if (d.ps==impl->ssrPS) trace.tag("ssr");
+      if (d.ps==impl->ssrCompositePS) trace.tag("composite");
+      if (d.ps && d.ps->entry=="overlayPS") trace.tag("overlay");
+      if (d.material.cue==MaterialCue::WorldWater) trace.tag("water");
+    }
+    impl->setPipeline(pipeline);
+    impl->setDepth(impl->depth(d.raster));
     [e setStencilReferenceValue:d.raster.stencilRef];
     auto &r = d.raster;
-    [e setViewport:MTLViewport{r.viewport[0], r.viewport[1], r.viewport[2],
-                               r.viewport[3], r.viewport[4], r.viewport[5]}];
-    if (r.scissorOn) {
+    double sx=linear ? double(impl->hdrLayer.width)/d.color->width : 1;
+    double sy=linear ? double(impl->hdrLayer.height)/d.color->height : 1;
+    [e setViewport:MTLViewport{sx*r.viewport[0]+(linear ? impl->jitterX : 0), sy*r.viewport[1]+(linear ? impl->jitterY : 0), sx*r.viewport[2],
+                               sy*r.viewport[3], r.viewport[4], r.viewport[5]}];
+    if (linear && impl->fxActive) {
+      auto w=impl->hdrLayer.width,h=impl->hdrLayer.height;
+      NSUInteger x=r.scissorOn ? std::min<NSUInteger>(w,sx*r.scissor[0]) : 0;
+      NSUInteger y=r.scissorOn ? std::min<NSUInteger>(h,sy*r.scissor[1]) : 0;
+      NSUInteger right=r.scissorOn ? std::min<NSUInteger>(w,ceil(sx*(double(r.scissor[0])+r.scissor[2]))) : w;
+      NSUInteger bottom=r.scissorOn ? std::min<NSUInteger>(h,ceil(sy*(double(r.scissor[1])+r.scissor[3]))) : h;
+      [e setScissorRect:MTLScissorRect{x,y,right-x,bottom-y}];
+    } else if (r.scissorOn) {
       NSUInteger x = std::min<uint32_t>(r.scissor[0], d.color->width),
                  y = std::min<uint32_t>(r.scissor[1], d.color->height);
       [e setScissorRect:MTLScissorRect{x, y,
@@ -1191,8 +1735,8 @@ void Renderer::draw(const Draw &input) {
     } else
       [e setScissorRect:MTLScissorRect{0, 0, d.color->width, d.color->height}];
     [e setFrontFacingWinding:MTLWindingClockwise];
-    [e setCullMode:r.cull == 1   ? MTLCullModeFront
-                   : r.cull == 2 ? MTLCullModeBack
+    [e setCullMode:r.cull == CullMode::Front   ? MTLCullModeFront
+                   : r.cull == CullMode::Back ? MTLCullModeBack
                                  : MTLCullModeNone];
     [e setTriangleFillMode:r.fill ? MTLTriangleFillModeLines
                                   : MTLTriangleFillModeFill];
@@ -1205,42 +1749,77 @@ void Renderer::draw(const Draw &input) {
       if (bytes.empty())
         return;
       auto slice = impl->uniforms(bytes.data(), bytes.size());
-      if (vertex)
+      impl->bindBuffer(slice.buffer,slice.offset,"constant");
+      if (vertex) {
         [e setVertexBuffer:slice.buffer offset:slice.offset atIndex:0];
-      else
+        if (body) [e setFragmentBuffer:slice.buffer offset:slice.offset atIndex:29];
+      }
+      else {
+        impl->bindings.lighting.invalidate();
         [e setFragmentBuffer:slice.buffer offset:slice.offset atIndex:0];
+      }
     };
     bindConstants(d.vsConstants, true);
     bindConstants(d.psConstants, false);
     auto effects = impl->uniforms(effectValues, sizeof(d.effects));
+    impl->bindBuffer(effects.buffer,effects.offset,"constant");
     [e setVertexBuffer:effects.buffer offset:effects.offset atIndex:30];
     [e setFragmentBuffer:effects.buffer offset:effects.offset atIndex:30];
     uint32_t streams = 0;
     for (auto &a : d.attributes)
       streams |= 1u << a.stream;
+    auto vertexStart=d.vertexStart;
+    auto baseVertex=d.baseVertex;
     for (unsigned i = 0; i < 16; ++i) {
       if (streams & (1u << i)) {
-        if (d.streams[i]->transient) {
-          auto slice = impl->uniforms(d.streams[i]->bytes.data(),
-                                      d.streams[i]->bytes.size());
-          [e setVertexBuffer:slice.buffer
-                      offset:slice.offset + d.offsets[i]
-                     atIndex:i + 1];
-        } else
-          [e setVertexBuffer:impl->buffer(d.streams[i])
-                      offset:d.offsets[i]
-                     atIndex:i + 1];
+        const auto& source=d.streams[i];
+        if (quad.buffer) {
+          impl->bindBuffer(quad.buffer,quad.offset,"vertex");
+          [e setVertexBuffer:quad.buffer offset:quad.offset atIndex:1];
+          baseVertex=0;
+        } else if (source->transient || (impl->streamGeometry && source->streamed)) {
+          size_t start=0,end=source->bytes.size(),binding=d.offsets[i];
+          // Single-stream scene materials use stage-in attributes. Rebase
+          // only these draws; preserve IDs and rates for arbitrary programs.
+          if (impl->streamGeometry && streams==1 && !d.perInstanceMask &&
+              d.origin==Draw::Origin::Scene && streamEnd && d.strides[0]) {
+            const size_t first=d.indices ? std::max(0,d.baseVertex) : d.vertexStart;
+            start=binding+first*d.strides[0];
+            binding=0;
+            end=streamEnd;
+            if (d.indices) baseVertex=std::min(0,d.baseVertex);
+            else vertexStart=0;
+          }
+          auto slice=impl->stream(source,source->version,source->bytes,start,end-start,false,d.streamKind);
+          impl->bindBuffer(slice.buffer,slice.offset+binding,"vertex");
+          [e setVertexBuffer:slice.buffer offset:slice.offset+binding atIndex:i+1];
+        } else {
+          auto buffer=impl->buffer(d.streams[i]);
+          impl->bindBuffer(buffer,d.offsets[i],"vertex");
+          [e setVertexBuffer:buffer offset:d.offsets[i] atIndex:i + 1];
+        }
       }
       if (pixelShader->samplerMask & (1u << i)) {
         auto texture =
             d.textures[i]
                 ? d.textures[i]
                 : impl->nullImage(bool(pixelShader->cubeSamplerMask & (1u << i)));
-        [e setFragmentTexture:impl->formatImage(
-                                  texture, bool(d.textureSrgbMask & (1u << i)))
-                      atIndex:i];
-        [e setFragmentSamplerState:impl->sampler(d.samplers[i]) atIndex:i];
+        if (body && d.vehicleMaps && (i==0 || i==2)) {
+            auto hd=i==0 ? d.vehicleMaps->paint : d.vehicleMaps->damage;
+            if (hd) texture=hd;
+        }
+        auto bound=impl->formatImage(texture,bool(d.textureSrgbMask & (1u << i)));
+        impl->setTexture(i,bound);
+        impl->setSampler(i,impl->sampler(d.samplers[i]));
       }
+    }
+    if (body) {
+        auto maps=d.vehicleMaps.get();
+        uint32_t mask=(maps && maps->normal ? 1u : 0u)|(maps && maps->parameters ? 2u : 0u);
+        impl->inventory.constants();
+        [e setFragmentBytes:&mask length:sizeof(mask) atIndex:28];
+        impl->setTexture(4,impl->image(mask&1 ? maps->normal : d.textures[0]));
+        impl->setTexture(5,impl->image(mask&2 ? maps->parameters : d.textures[0]));
     }
     MTLPrimitiveType primitive =
         d.primitive == Primitive::Points      ? MTLPrimitiveTypePoint
@@ -1248,21 +1827,73 @@ void Renderer::draw(const Draw &input) {
         : d.primitive == Primitive::LineStrip ? MTLPrimitiveTypeLineStrip
         : d.primitive == Primitive::Triangles ? MTLPrimitiveTypeTriangle
                                               : MTLPrimitiveTypeTriangleStrip;
-    if (d.indices)
-      [e drawIndexedPrimitives:primitive
-                    indexCount:d.count
-                     indexType:d.indexSize == 4 ? MTLIndexTypeUInt32
-                                                : MTLIndexTypeUInt16
-                   indexBuffer:impl->buffer(d.indices)
-             indexBufferOffset:size_t(d.indexStart) * d.indexSize
-                 instanceCount:d.instanceCount
-                    baseVertex:d.baseVertex
-                  baseInstance:0];
-    else
+    if (d.indices) {
+      const auto& source=d.indices;
+      const size_t offset=size_t(d.indexStart)*d.indexSize;
+      auto type=d.indexSize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+      size_t bytes=size_t(d.count)*d.indexSize;
+      Impl::UniformSlice slice;
+#if !FO2_ADVANCED_METAL
+      // Use the effective base after stream slicing. A8 rejects the extended
+      // draw selector even when baseVertex and baseInstance are both zero.
+      if (baseVertex) {
+        if (offset>source->bytes.size() || bytes>source->bytes.size()-offset)
+          throw error("Metal index range outside source");
+        bytes=size_t(d.count)*sizeof(uint32_t);
+        slice=impl->allocateUniforms(bytes);
+        auto dst=static_cast<uint8_t*>(slice.buffer.contents)+slice.offset;
+        const bool strip=d.primitive==Primitive::TriangleStrip || d.primitive==Primitive::LineStrip;
+        if (!fo2metal::rebaseIndices(reinterpret_cast<uint32_t*>(dst),source->bytes.data()+offset,
+                                     d.count,d.indexSize,baseVertex,strip))
+          throw error("Rebased Metal index out of range");
+        impl->copiedSlice(slice.buffer,slice.offset,bytes);
+        type=MTLIndexTypeUInt32;
+      } else
+#endif
+      {
+        slice=impl->streamGeometry && (source->streamed || source->transient)
+            ? impl->stream(source,source->version,source->bytes,offset,bytes,false,d.streamKind,true)
+            : Impl::UniformSlice{impl->buffer(source),offset};
+      }
+      impl->bindBuffer(slice.buffer,slice.offset,"index",bytes);
+#if FO2_ADVANCED_METAL
+      [e drawIndexedPrimitives:primitive indexCount:d.count indexType:type indexBuffer:slice.buffer
+             indexBufferOffset:slice.offset instanceCount:d.instanceCount baseVertex:baseVertex baseInstance:0];
+#else
+      [e drawIndexedPrimitives:primitive indexCount:d.count indexType:type indexBuffer:slice.buffer
+             indexBufferOffset:slice.offset instanceCount:d.instanceCount];
+#endif
+    } else
       [e drawPrimitives:primitive
-            vertexStart:d.vertexStart
+            vertexStart:vertexStart
             vertexCount:d.count
           instanceCount:d.instanceCount];
+    if (d.origin==Draw::Origin::Renderer) {
+      if (fo2scene::coverage::enabled())
+        fo2scene::coverage::window.renderer.record(fo2scene::coverage::triangles(
+            d.primitive==Primitive::Triangles,d.primitive==Primitive::TriangleStrip,d.count,d.instanceCount));
+    } else if (d.origin==Draw::Origin::Scene) {
+      if (fo2scene::coverage::enabled())
+        fo2scene::coverage::window.recordNative(fo2scene::coverage::triangles(
+            d.primitive==Primitive::Triangles,d.primitive==Primitive::TriangleStrip,d.count,d.instanceCount),false);
+    } else {
+      if (fo2scene::coverage::inventory()) {
+        unsigned flags=r.depthOn | (r.depthWrite<<1) | (r.blendOn<<2) | (bool(d.effects[0])<<3) |
+                       (r.stencilOn<<4) | (d.hudBoundary<<5) | (bool(linear)<<6);
+        auto kind=d.ps->entry=="sceneStatic2xFS" ? "static2x" :
+            d.ps->entry=="sceneModulateFS" ? "sprites" : d.vs->driverSkin ? "driver" : vehicleGlassDraw(d) ? "glass" :
+            body ? "body" : d.hudBoundary ? "hud" : !r.depthOn ? "no-depth" :
+            r.blendOn ? "blend" : d.effects[0] ? "cutout" : "opaque";
+        fo2scene::coverage::window.recordProgram(
+            fo2scene::coverage::triangles(d.primitive==Primitive::Triangles,d.primitive==Primitive::TriangleStrip,d.count,d.instanceCount),
+            d.vs->hash,d.ps->hash,d.strides[0],flags,kind);
+      }
+      if (fo2scene::coverage::enabled())
+        fo2scene::coverage::window.recordLegacy(
+            fo2scene::coverage::triangles(d.primitive == Primitive::Triangles,
+                d.primitive == Primitive::TriangleStrip, d.count, d.instanceCount),
+            d.vs && d.vs->driverSkin, d.raster.depthOn, d.raster.blendOn, d.effects[0]);
+    }
   }
   bool removedNativeCube=cleanPoolOverlay;
   if(!cleanPoolOverlay&&waterLegacyCubeDisabled()&&physical&&input.ps->physicalWaterFamily==1&&
@@ -1271,7 +1902,7 @@ void Renderer::draw(const Draw &input) {
       Draw remove=input;remove.ps=impl->waterRemovalShader(input.ps);
       remove.indices=physicalIndices;remove.indexSize=4;remove.indexStart=0;remove.baseVertex=0;remove.vertexStart=0;
       remove.primitive=Primitive::Triangles;remove.count=uint32_t(physicalIndices->bytes.size()/4);
-      remove.captureMaterial=false;remove.waterBasisValid=false;remove.debugProjection={};remove.materialTarget.reset();
+      remove.scheduledEffect=false;remove.captureMaterial=false;remove.waterBasisValid=false;remove.debugProjection={};remove.materialTarget.reset();
       remove.raster.depthWrite=false;remove.raster.depthCompare=Compare::LessEqual;
       remove.raster.blendOn=true;remove.raster.src=remove.raster.dst=Blend::One;remove.raster.blend=BlendOp::ReverseSubtract;remove.raster.colorMask=7;
       remove.effects[59]=waterLegacyBlend(input.raster,input.colorSrgb)==WaterLegacyBlend::StraightAlpha?1:0;
@@ -1297,55 +1928,72 @@ void Renderer::draw(const Draw &input) {
         layer.replacement={};layer.pool=false;layer.poolNormal={};
         if(!layer.normals||layer.normals->width!=impl->width||layer.normals->height!=impl->height){layer.normals=impl->colorImage();layer.color=impl->colorImage();layer.depth.reset();}
         if(!layer.depth||layer.depth->stencil!=input.depth->stencil){layer.depth=std::make_shared<Image>();layer.depth->width=impl->width;layer.depth->height=impl->height;layer.depth->depth=true;layer.depth->stencil=input.depth->stencil;}
-        float zero[4]{};clear(layer.normals,{},1,zero,1,0);
-        if((waterReplacementEnabled()||Impl::cleanRTWater())){
-          if(!layer.legacy||layer.legacy->width!=impl->width||layer.legacy->height!=impl->height)layer.legacy=impl->colorImage();
-          clear(layer.legacy,{},1,zero,1,0);
-        }
-        impl->endPass();impl->begin();auto blit=[impl->command blitCommandEncoder];
-        [blit copyFromTexture:impl->image(input.depth) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                  sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:impl->image(layer.depth)
-            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
-        layer.active=true;layer.sourceColor=input.color;layer.sourceDepth=input.depth;
       }
-      Draw surface=input;surface.color=layer.normals;surface.depth=layer.depth;
-      if(physical){
-        surface.indices=physicalIndices;surface.indexSize=4;surface.indexStart=0;surface.baseVertex=0;surface.vertexStart=0;
-        surface.primitive=Primitive::Triangles;surface.count=uint32_t(physicalIndices->bytes.size()/4);
-        if(!input.ps->waterVariant){auto shader=std::make_shared<Shader>(*input.ps);shader->gpu.reset();shader->materialVariant.reset();shader->waterVariant.reset();
-          shader->source=physicalWaterNormalSource(input.ps->source,input.ps->terrainSpecularMask);shader->hash=shaderHash(shader->source.data(),shader->source.size());input.ps->waterVariant=shader;}
-        surface.ps=input.ps->waterVariant;
-      }else surface.ps=input.ps->waterVariant;
-      surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
-      if((waterReplacementEnabled()||Impl::cleanRTWater())&&layer.legacy){
-        const auto blendMode=waterLegacyBlend(input.raster,input.colorSrgb);
-        bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported&&
-                     (!Impl::cleanRTWater()||removedNativeCube);
-        surface.effects[59]=replace&&blendMode==WaterLegacyBlend::StraightAlpha?1:0;
-        auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
-          audit.blend+=bool(input.raster.blendOn)&&blendMode==WaterLegacyBlend::Unsupported;audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;audit.straightAlpha+=replace&&blendMode==WaterLegacyBlend::StraightAlpha;
-          audit.lastSrc=unsigned(input.raster.src);audit.lastDst=unsigned(input.raster.dst);audit.lastBlend=unsigned(input.raster.blend);}}
-        bool poolDepthPriority=replace&&cleanPoolOverlay&&Impl::cleanRTWater();
-        surface.ps=impl->legacyWaterShader(replace?input.ps:surface.ps,replace,poolDepthPriority);
-        if(poolDepthPriority){
-          surface.textures[15]=input.depth;
-          surface.textures[14]=impl->materialSceneDraw(input)?impl->materialLive:nullptr;
-          surface.textureSrgbMask&=~(3u<<14);
-          const auto& projection=input.debugProjection.values;
-          surface.psConstants.resize(sizeof projection);
-          std::memcpy(surface.psConstants.data(),projection.data(),sizeof projection);
-          layer.poolNormal=physicalNormal;
+      const bool legacy=waterReplacementEnabled() || Impl::cleanRTWater();
+      auto copyWater=[&](const char* name,const auto& source,const auto& destination) {
+        impl->endPass();
+        impl->begin();
+        impl->copyImages(name,{{impl->image(source),impl->image(destination)}},"graph-water-copy");
+      };
+      auto replay=[&] {
+        Draw surface=input;surface.scheduledEffect=false;surface.color=layer.normals;surface.depth=layer.depth;
+        if(physical){
+          surface.indices=physicalIndices;surface.indexSize=4;surface.indexStart=0;surface.baseVertex=0;surface.vertexStart=0;
+          surface.primitive=Primitive::Triangles;surface.count=uint32_t(physicalIndices->bytes.size()/4);
+          if(!input.ps->waterVariant){auto shader=std::make_shared<Shader>(*input.ps);shader->materialVariant.reset();shader->waterVariant.reset();
+            setMetalSource(*shader, physicalWaterNormalSource(metalSource(*input.ps),input.ps->terrainSpecularMask));input.ps->waterVariant=shader;}
+          surface.ps=input.ps->waterVariant;
+        }else surface.ps=input.ps->waterVariant;
+        surface.colorSrgb=false;surface.materialTarget.reset();surface.captureMaterial=false;surface.waterBasisValid=false;surface.debugProjection={};surface.material={};
+        if((waterReplacementEnabled()||Impl::cleanRTWater())&&layer.legacy){
+          const auto blendMode=waterLegacyBlend(input.raster,input.colorSrgb);
+          bool replace=physical&&input.ps->physicalWaterFamily==1&&blendMode!=WaterLegacyBlend::Unsupported&&
+                       (!Impl::cleanRTWater()||removedNativeCube);
+          surface.effects[59]=replace&&blendMode==WaterLegacyBlend::StraightAlpha?1:0;
+          auto& audit=layer.replacement;if(physical){++audit.physical;if(input.ps->physicalWaterFamily==1){++audit.window;
+            audit.blend+=bool(input.raster.blendOn)&&blendMode==WaterLegacyBlend::Unsupported;audit.alphaTest+=bool(input.effects[0]);audit.fill+=bool(input.raster.fill);audit.srgb+=bool(input.colorSrgb);audit.eligible+=replace;audit.straightAlpha+=replace&&blendMode==WaterLegacyBlend::StraightAlpha;
+            audit.lastSrc=unsigned(input.raster.src);audit.lastDst=unsigned(input.raster.dst);audit.lastBlend=unsigned(input.raster.blend);}}
+          bool poolDepthPriority=replace&&cleanPoolOverlay&&Impl::cleanRTWater();
+          surface.ps=impl->legacyWaterShader(replace?input.ps:surface.ps,replace,poolDepthPriority);
+          if(poolDepthPriority){
+            surface.textures[15]=input.depth;
+            surface.textures[14]=impl->materialSceneDraw(input)?impl->materialLive:nullptr;
+            surface.textureSrgbMask&=~(3u<<14);
+            const auto& projection=input.debugProjection.values;
+            surface.psConstants.resize(sizeof projection);
+            std::memcpy(surface.psConstants.data(),projection.data(),sizeof projection);
+            layer.poolNormal=physicalNormal;
+          }
+          surface.materialTarget=layer.legacy;
         }
-        surface.materialTarget=layer.legacy;
-      }
-      surface.raster.depthWrite=true;if(physical)surface.raster.depthCompare=Compare::LessEqual;surface.raster.blendOn=false;surface.raster.colorMask=15;surface.raster.stencilOn=false;
-      if(input.physicalWaterAsset==stuntPoolCollision)layer.pool=true;
-      if(physical)std::copy(physicalNormal.begin(),physicalNormal.end(),surface.effects.begin()+48);
-      else std::copy(input.waterBasis.begin(),input.waterBasis.end(),surface.effects.begin()+48);draw(surface);
-      impl->endPass();impl->begin();auto blit=[impl->command blitCommandEncoder];
-      [blit copyFromTexture:impl->image(input.color) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:impl->image(layer.color)
-          destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];[blit endEncoding];
+        surface.raster.depthWrite=true;if(physical)surface.raster.depthCompare=Compare::LessEqual;surface.raster.blendOn=false;surface.raster.colorMask=15;surface.raster.stencilOn=false;
+        if(input.physicalWaterAsset==stuntPoolCollision)layer.pool=true;
+        if(physical)std::copy(physicalNormal.begin(),physicalNormal.end(),surface.effects.begin()+48);
+        else std::copy(input.waterBasis.begin(),input.waterBasis.end(),surface.effects.begin()+48);
+        draw(surface);
+        impl->inventory.tag("graph-water-surface");
+      };
+      using W=WaterCaptureGraph;
+      W::get(!layer.active,legacy,!physical).run([&](W::Step step,const FramePlan::Pass& pass) {
+        switch (step) {
+        case W::Step::Clear: {
+          float zero[4]{};
+          clear(layer.normals,{},1,zero,1,0);
+          if (legacy) {
+            if (!layer.legacy || layer.legacy->width!=impl->width || layer.legacy->height!=impl->height)
+              layer.legacy=impl->colorImage();
+            clear(layer.legacy,{},1,zero,1,0);
+          }
+          break;
+        }
+        case W::Step::CopyDepth:
+          copyWater(pass.name.c_str(),input.depth,layer.depth);
+          layer.active=true;layer.sourceColor=input.color;layer.sourceDepth=input.depth;
+          break;
+        case W::Step::Surface: replay(); break;
+        case W::Step::CopyColor: copyWater(pass.name.c_str(),input.color,layer.color); break;
+        }
+      });
       ++impl->waterDraws;
     }else ++impl->waterDropped;
   }
@@ -1370,7 +2018,7 @@ std::mutex noticeMutex;
 std::vector<MetalNotice> notices;
 std::atomic<bool> noticesActive{false};
 }
-extern "C" void d3d9AddNotice(const char *text, uint32_t color, int seconds) {
+extern "C" void fo2AddNotice(const char *text, uint32_t color, int seconds) {
   std::lock_guard<std::mutex> lock(noticeMutex);
   notices.push_back({text, color, seconds});
   noticesActive = true;
@@ -1483,6 +2131,7 @@ void Renderer::overlay(const std::shared_ptr<Image> &target,
   if (vertices.empty())
     return;
   Draw d;
+  d.origin=Draw::Origin::Renderer;
   d.color = target;
   d.raster.depthOn = false;
   d.raster.depthWrite = false;
@@ -1496,31 +2145,31 @@ void Renderer::overlay(const std::shared_ptr<Image> &target,
   d.vs = std::make_shared<Shader>();
   d.vs->vertex = true;
   d.vs->entry = "overlayVS";
-  d.vs->source = R"MSL(#include <metal_stdlib>
+  setMetalSource(*d.vs, R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct I{float2 p [[attribute(0)]];float2 uv [[attribute(1)]];float4 c [[attribute(2)]];};struct O{float4 p [[position]];float2 uv;float4 c;};vertex O overlayVS(I i [[stage_in]]){return {float4(i.p,0,1),i.uv,i.c};}
-)MSL";
+)MSL");
   d.ps = std::make_shared<Shader>();
   d.ps->entry = "overlayPS";
   d.ps->samplerMask = 1;
-  d.ps->source = R"MSL(#include <metal_stdlib>
+  setMetalSource(*d.ps, R"MSL(#include <metal_stdlib>
 using namespace metal;
 struct O{float4 p [[position]];float2 uv;float4 c;};fragment float4 overlayPS(O i [[stage_in]],texture2d<float> image [[texture(0)]],sampler smp [[sampler(0)]]){return i.c*image.sample(smp,i.uv);}
-)MSL";
-  for (auto s : {d.vs, d.ps})
-    s->hash = shaderHash(s->source.data(), s->source.size());
+)MSL");
   d.attributes = {{0, 0, 0, Element::Float2},
                   {1, 0, 8, Element::Float2},
                   {2, 0, 16, Element::Float4}};
   d.strides[0] = sizeof(Vertex);
   d.streams[0] = std::make_shared<Buffer>();
+  d.streams[0]->streamed=true;
   d.streams[0]->bytes.resize(vertices.size() * sizeof(Vertex));
   std::memcpy(d.streams[0]->bytes.data(), vertices.data(),
               d.streams[0]->bytes.size());
   d.count = vertices.size();
   d.textures[0] = impl->font;
-  d.samplers[0].address[0] = d.samplers[0].address[1] = 3;
+  d.samplers[0].address[0] = d.samplers[0].address[1] = AddressMode::ClampToEdge;
   draw(d);
+  if (impl->inventory.enabled) impl->inventory.composition("graph-overlay",{},impl->image(target));
 }
 
 void Renderer::copy(const std::shared_ptr<Image> &from,
@@ -1530,21 +2179,147 @@ void Renderer::copy(const std::shared_ptr<Image> &from,
   @autoreleasepool {
     if (from == to)
       throw error("Overlapping Metal copy");
+    impl->scenePost.copied(from,to);
     impl->blit(impl->image(from), impl->image(to), sr, dr, linear);
+  }
+}
+void Renderer::checkTransfers() {
+  auto src=std::make_shared<Image>(),dst=std::make_shared<Image>();
+  src->width=src->height=dst->width=dst->height=4;
+  src->rgba={Bytes(64,0)};
+  dst->rgba={Bytes(64,37)};
+  std::fill_n(src->rgba[0].begin()+4,4,211);
+  uint32_t from[]={1,0,1,1},to[]={1,1,2,2};
+  copy(src,dst,from,to,false);
+  auto pixels=read(dst);
+  for (unsigned y=0;y<4;++y) for (unsigned x=0;x<4;++x) {
+      auto expected=(x==1 || x==2) && (y==1 || y==2) ? 211 : 37;
+      for (unsigned c=0;c<4;++c)
+          if (pixels[4*(y*4+x)+c]!=expected) throw error("Partial surface copy");
+  }
+  impl->liveFrame.verify();
+  const auto& plan=impl->liveFrame.description();
+  unsigned images=0,buffers=0,result=0;
+  for (const auto& edge:plan.edges()) {
+      if (edge.hazard!=FramePlan::Hazard::RAW || edge.source==FramePlan::external) continue;
+      const auto& producer=plan.passes()[edge.source];
+      const auto& consumer=plan.passes()[edge.destination];
+      if (consumer.name=="surface-copy") {
+          images+=producer.name=="texture-upload";
+          buffers+=producer.name=="cpu-upload";
+      }
+      if (producer.name=="surface-copy" && consumer.operation==FramePlan::Operation::Readback) ++result;
+  }
+  const auto& passes=plan.passes();
+  if (images!=2 || buffers!=1 || result!=1 || passes.size()<2 ||
+      passes[passes.size()-2].operation!=FramePlan::Operation::Wait)
+      throw error("Missing partial copy dependencies");
+  std::puts("[Metal check] Partial surface copy, preserved target and synchronized readback passed");
+}
+void Renderer::checkSceneAA(const std::shared_ptr<Image>& src,const std::shared_ptr<Image>& dst) {
+  @autoreleasepool {
+    auto input=impl->image(src),output=impl->image(dst);
+    if (input==output || input.width!=output.width || input.height!=output.height || !impl->prepareAA(output))
+        throw error("Invalid SMAA fixture or pipeline");
+    impl->endPass();
+    if (!impl->prepareBloom()) throw error("Bloom test pipeline");
+    auto& graph=impl->postGraphs.get(false,true,PostGraph::Route::Spatial,false);
+    std::vector<uint8_t> reference,glow;
+    for (bool reuse:{false,true}) {
+        impl->preparePostImages(graph,input,output,reuse);
+        auto first=impl->highlights,second=impl->blurTemp;
+        if (!first || !second || !impl->aaEdges) throw error("Post test textures");
+        // Exercise the same physical range as HDR, SMAA weights and a
+        // subsequent lighting copy. Compare with independent allocations.
+        auto w=input.width,h=input.height;
+        bool full=w==960 && h==540 && !impl->frameHeap;
+        auto original=impl->aaWeights;
+        id<MTLTexture> hdr=nil,scratch=nil;
+        if (full) {
+            if (reuse) hdr=impl->frameTexture(impl->postDescriptor(w,h,MTLPixelFormatRGBA16Float),"hdr",true);
+            if (hdr) {
+                auto desc=impl->postDescriptor(w,h,MTLPixelFormatRGBA8Unorm);
+                impl->aaWeights=impl->frameTexture(desc,"weights");
+                scratch=impl->frameTexture(desc,"atmosphere");
+                if (!impl->aaWeights || !scratch) throw error("Frame heap fixture");
+            } else hdr=impl->postImage(w,h,MTLPixelFormatRGBA16Float);
+        }
+        impl->begin();
+        if (hdr) impl->postDraw(@"Test linear scene",impl->extractState,hdr,input,w,h);
+        impl->postDraw(@"HDR highlights",impl->extractState,first,hdr ? hdr : input,first.width,first.height);
+        impl->postDraw(@"HDR bloom X",impl->blurState,second,first,1,0);
+        impl->postDraw(@"HDR bloom Y",impl->blurState,first,second,0,1);
+        // Stand in for the final resolve read before the edge pass reuses storage.
+        size_t bytes=first.width*8,row=(bytes+255)&~size_t(255);
+        auto copy=[impl->device newBufferWithLength:row*first.height options:MTLResourceStorageModeShared];
+        if (!copy) throw error("Post test readback buffer");
+        auto blit=[impl->command blitCommandEncoder];
+        [blit copyFromTexture:first sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(first.width,first.height,1) toBuffer:copy destinationOffset:0
+            destinationBytesPerRow:row destinationBytesPerImage:row*first.height];
+        [blit endEncoding];
+        impl->detectEdges(input);
+        impl->computeWeights();
+        impl->blendAA(input,output);
+        if (scratch) {
+            auto transfer=[impl->command blitCommandEncoder];
+            auto origin=MTLOriginMake(0,0,0);
+            auto size=MTLSizeMake(w,h,1);
+            [transfer copyFromTexture:output sourceSlice:0 sourceLevel:0 sourceOrigin:origin sourceSize:size
+                toTexture:scratch destinationSlice:0 destinationLevel:0 destinationOrigin:origin];
+            [transfer copyFromTexture:scratch sourceSlice:0 sourceLevel:0 sourceOrigin:origin sourceSize:size
+                toTexture:output destinationSlice:0 destinationLevel:0 destinationOrigin:origin];
+            [transfer endEncoding];
+        }
+        impl->submit(true);
+        if (scratch) {
+            impl->discardFrameStorage();
+            impl->aaWeights=original;
+        }
+        auto pixels=read(dst);
+        auto data=static_cast<const uint8_t*>(copy.contents);
+        if (!reuse) {
+            reference=pixels;
+            glow.assign(data,data+row*first.height);
+        } else {
+            if (reference!=pixels) throw error("Transient SMAA mismatch");
+            for (size_t y=0;y<first.height;++y)
+                if (std::memcmp(data+y*row,glow.data()+y*row,bytes)) throw error("Transient bloom mismatch");
+            if (scratch) std::puts("[Metal check] Shared HDR, SMAA weights and lighting copy identical");
+            if (impl->postHeap)
+                std::printf("[Metal check] Post heap %zu of %zu bytes, bloom and SMAA identical\n",
+                            size_t(impl->postHeap.size),impl->postSeparateBytes);
+        }
+    }
   }
 }
 Bytes Renderer::read(const std::shared_ptr<Image> &image) {
   FO2_GPU_ACTIVITY;
   @autoreleasepool {
     auto texture = impl->image(image);
+    const auto& source=image->parent ? image->parent : image;
+    if (source->blocks) {
+      auto target=std::make_shared<Image>();
+      target->width=image->width;
+      target->height=image->height;
+      texture=impl->image(target);
+      impl->blit(impl->image(image),texture,nullptr,nullptr,false);
+    }
     wait();
     if (image->depth)
       throw error("Depth CPU readback unavailable");
     Bytes data(size_t(image->width) * image->height * 4);
-    [texture getBytes:data.data()
-          bytesPerRow:image->width * 4
-           fromRegion:MTLRegionMake2D(0, 0, image->width, image->height)
-          mipmapLevel:0];
+    if (impl->inventory.enabled) impl->inventory.declare("readback",{texture},{},{},FramePlan::Operation::Readback);
+    impl->inventory.transfer("readback",texture,nil,FramePlan::Operation::Readback);
+    auto readPixels=[&] {
+      [texture getBytes:data.data() bytesPerRow:image->width * 4
+              fromRegion:MTLRegionMake2D(0,0,image->width,image->height) mipmapLevel:0];
+    };
+    if (impl->liveFrame.inPresentation()) readPixels();
+    else {
+      impl->liveFrame.issue({"readback",FramePlan::Operation::Readback,true,{impl->frameImage(texture)}},readPixels);
+      impl->inventory.tag("graph-readback");
+    }
     return data;
   }
 }
@@ -1569,47 +2344,63 @@ std::shared_ptr<Image> Renderer::debugView(DebugView mode,float range){
   if(!impl->debugPS){
     impl->debugVS=std::make_shared<Shader>();impl->debugPS=std::make_shared<Shader>();
     for(auto shader:{impl->debugVS,impl->debugPS}){
-      shader->source=debugViewSource;shader->hash=shaderHash(shader->source.data(),shader->source.size());
+      setMetalSource(*shader, debugViewSource);
     }
     impl->debugVS->vertex=true;impl->debugVS->entry="debugVS";
     impl->debugPS->entry="debugPS";impl->debugPS->samplerMask=1;
   }
-  Draw d;d.color=impl->debugOutput;d.vs=impl->debugVS;d.ps=impl->debugPS;d.count=3;
+  Draw d;d.origin=Draw::Origin::Renderer;d.color=impl->debugOutput;d.vs=impl->debugVS;d.ps=impl->debugPS;d.count=3;
   d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=impl->width;d.raster.viewport[3]=impl->height;
   d.textures[0]=impl->debugDepth;
   float c[8];std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),c);
   c[4]=std::isfinite(range)&&range>0?range:200;c[5]=mode==DebugView::Normals?1:0;
   c[6]=impl->selectedShift[0];c[7]=impl->selectedShift[1];
   d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);draw(d);
+  if (impl->inventory.enabled) impl->inventory.composition("graph-debug",{impl->image(d.textures[0])},impl->image(d.color));
   if(impl->frames%300==0)std::printf("[FO2 DEBUG VIEW] %s %ux%u vertices=%llu projection=%.6g %.6g %.6g %.6g\n",
       mode==DebugView::Depth?"depth":"normals",impl->width,impl->height,(unsigned long long)impl->bestWeight,c[0],c[1],c[2],c[3]);
   return impl->debugOutput;
 }
 std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>& base,bool mask,bool enabled){
   FO2_GPU_ACTIVITY;
+  if (!prepareReflections(enabled)) return {};
+  if (!enabled) return base;
+  Draw composite;
+  traceReflections(base,mask,composite);
+  return compositeReflections(composite,mask);
+}
+bool Renderer::prepareReflections(bool enabled) {
+  impl->activeProbeConstants={};
+  waterViewReady=false;
+  if(impl->rtWaterOn)waterTraceState=1;
+  if (impl->debugEnabled && impl->debugCaptureColor) impl->saveDebugDepth();
+  const bool ready=impl->debugEnabled && impl->debugCaptureColor && impl->debugValid && impl->debugScene;
+#ifdef FO2_IOS
+  if (!ready || !enabled) pendingProbeCamera={};
+#else
+  (void)enabled;
+#endif
+  if (!ready) return false;
+  if(impl->lateSceneReady&&(impl->lateSceneColorSource!=impl->selectedColorSource||impl->lateSceneDepthSource!=impl->selectedDepthSource))impl->lateSceneReady=false;
+  waterViewReady=impl->selectedWater()!=nullptr;
+  return true;
+}
+void Renderer::traceReflections(const std::shared_ptr<Image>& base,bool mask,Draw& d) {
 #ifdef FO2_IOS
   const auto camera=pendingProbeCamera;
   pendingProbeCamera={};
 #endif
-  impl->activeProbeConstants={};
-  waterViewReady=false;
-  if(impl->rtWaterOn)waterTraceState=1;
-  if(!impl->debugEnabled||!impl->debugCaptureColor)return {};
-  impl->saveDebugDepth();if(!impl->debugValid||!impl->debugScene)return {};
-  if(impl->lateSceneReady&&(impl->lateSceneColorSource!=impl->selectedColorSource||impl->lateSceneDepthSource!=impl->selectedDepthSource))impl->lateSceneReady=false;
-  Impl::WaterLayer* water=nullptr;
-  for(auto& layer:impl->waterLayers)if(layer.active&&layer.sourceColor==impl->selectedColorSource&&layer.sourceDepth==impl->selectedDepthSource){water=&layer;break;}
-  waterViewReady=water!=nullptr;
-  if(!enabled)return base;
+  auto water=impl->selectedWater();
   auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
   const auto [w,h] = reflectionGrid(impl->width,impl->height,reflectionMode()==ReflectionMode::SSR);
+  if(!impl->liveFrame.inPresentation() && impl->ssrHalf && impl->sharedFrameImage(impl->image(impl->ssrHalf))) impl->ssrHalf.reset();
   if(!impl->ssrHalf||impl->ssrHalf->width!=w||impl->ssrHalf->height!=h)impl->ssrHalf=makeImage(w,h);
   if(!impl->debugOutput||impl->debugOutput->width!=impl->width||impl->debugOutput->height!=impl->height)impl->debugOutput=makeImage(impl->width,impl->height);
   if(!impl->ssrPS){
     auto source=std::string(debugViewSource)+ssrSource;
-    auto shader=[&](const char* entry,bool vertex,uint32_t samplers){auto s=std::make_shared<Shader>();s->source=source;s->hash=shaderHash(source.data(),source.size());s->entry=entry;s->vertex=vertex;s->samplerMask=samplers;return s;};
+    auto shader=[&](const char* entry,bool vertex,uint32_t samplers){auto s=std::make_shared<Shader>();setMetalSource(*s, source);s->entry=entry;s->vertex=vertex;s->samplerMask=samplers;return s;};
     // Use a separate VS because the debug-view library may not yet exist.
-    impl->ssrPS=shader("ssrPS",false,63);impl->ssrCompositePS=shader("ssrCompositePS",false,32767);
+    impl->ssrPS=shader("ssrPS",false,127);impl->ssrCompositePS=shader("ssrCompositePS",false,32767);
     if(!impl->debugVS)impl->debugVS=shader("debugVS",true,0);
   }
   float constants[32]{};std::copy(impl->selectedProjection.values.begin(),impl->selectedProjection.values.end(),constants);
@@ -1635,17 +2426,24 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
     std::fprintf(stderr,"[FO2 CAR REFLECTION] %s; retaining the original reflection\n",error.what());
   }
 #endif
-  Draw d;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
+  d.origin=Draw::Origin::Renderer;d.color=impl->ssrHalf;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;
   d.raster.depthOn=d.raster.depthWrite=false;d.raster.viewport[2]=w;d.raster.viewport[3]=h;
-  d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;
+  d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;d.textures[6]=impl->vehicleSelected?impl->vehicleSaved:nullptr;
   d.psConstants.resize(sizeof constants);std::memcpy(d.psConstants.data(),constants,sizeof constants);
-  if(reflectionSSRPassEnabled()||mask){draw(d);++impl->liveSSRDraws;}
+  if(reflectionSSRPassEnabled()||mask){
+    draw(d);++impl->liveSSRDraws;
+    if (water && impl->inventory.enabled) impl->inventory.composition("graph-water-trace",
+        {impl->image(water->normals),impl->image(water->depth)});
+    if (impl->inventory.enabled) impl->inventory.composition("graph-trace",
+        {impl->image(d.textures[0]),impl->image(d.textures[1])},impl->image(d.color));
+  }
   else {float zero[4]{};clear(impl->ssrHalf,{},1,zero,1,0);}
   std::shared_ptr<Image> rtWater;
   if(impl->rtWaterOn&&impl->frames%300==0)std::printf("[FO2 RT WATER GATE] frame=%llu requested=%d water=%d scene=%d parts=%zu shift=(%.9g,%.9g) raster-compatible=%d\n",
     (unsigned long long)impl->frames,int(waterTraceRequested.load()),int(water!=nullptr),int(impl->selectedWaterTrace.has_value()),
     impl->selectedWaterTrace?impl->selectedWaterTrace->parts.size():0,constants[6],constants[7],int(traceRasterShiftMatches(constants[6],constants[7],impl->width,impl->height)));
   bool sceneMode=reflectionMode()==ReflectionMode::RT;
+#if FO2_ADVANCED_METAL
   if(impl->rtWaterOn&&waterTraceRequested.load()&&(sceneMode||water)&&!mask&&traceRasterShiftMatches(constants[6],constants[7],impl->width,impl->height))try{
     auto snapshot=std::move(impl->selectedWaterTrace);impl->selectedWaterTrace.reset();
     if(snapshot&&!snapshot->parts.empty()){
@@ -1659,7 +2457,7 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
         [&](const Sampler& sampler){return impl->sampler(sampler);},sceneMode,impl->materialSaved?impl->image(impl->materialSaved):nil);
       auto wrap=[](id<MTLTexture> value){
         auto out=std::make_shared<Image>();out->width=uint32_t(value.width);out->height=uint32_t(value.height);
-        auto gpu=std::make_shared<GPUImage>();gpu->value=value;gpu->version=out->version;out->gpu=gpu;return out;
+        auto gpu=std::make_shared<GPUImage>();gpu->value=value;gpu->version=out->version;out->allocation.set(gpu);return out;
       };
       if(texture&&sceneMode){
         impl->primaryColor=wrap(impl->waterTrace->primaryImage());
@@ -1674,11 +2472,23 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
     }
   }catch(const std::exception& e){impl->rtWaterOn=false;waterTraceState=3;impl->waterTraceScene.disable();impl->waterTrace.reset();
     std::fprintf(stderr,"[FO2 RT WATER] Disabled: %s; fallback=%s\n",e.what(),reflectionSSRPassEnabled()?"SSR":"native base (SSR disabled)");}
+#endif
   impl->currentWaterTrace=rtWater;impl->currentWaterTraceFrame=impl->frames;
   constants[4]=rtWater?(sceneMode?3:0)+(Impl::cleanRTWater()?(water&&water->pool?3:2):1):0;std::memcpy(d.psConstants.data(),constants,sizeof constants);d.textures[8]=rtWater;d.textures[9]=(waterReplacementEnabled()||Impl::cleanRTWater())&&water?water->legacy:nullptr;d.textures[10]=water?water->color:nullptr;
   if(impl->rtWaterOn&&!mask)Impl::enablePoolRefraction(d,water);
   d.color=impl->debugOutput;d.ps=impl->ssrCompositePS;d.raster.viewport[2]=impl->width;d.raster.viewport[3]=impl->height;
-  d.textures[0]=base;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->ssrHalf;d.textures[3]=impl->materialSaved;d.textures[4]=water?water->normals:nullptr;d.textures[5]=impl->lateSceneReady?impl->lateScene:(water?water->color:impl->debugScene);d.textures[6]=impl->debugDepth;d.textures[7]=water?water->depth:impl->debugDepth;draw(d);
+  d.textures[0]=base;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->ssrHalf;d.textures[3]=impl->materialSaved;d.textures[4]=water?water->normals:nullptr;d.textures[5]=impl->lateSceneReady?impl->lateScene:(water?water->color:impl->debugScene);d.textures[6]=impl->debugDepth;d.textures[7]=water?water->depth:impl->debugDepth;
+}
+std::shared_ptr<Image> Renderer::compositeReflections(const Draw& d,bool mask) {
+  const auto& base=d.textures[0];
+  const auto& rtWater=d.textures[8];
+  const auto w=impl->ssrHalf->width,h=impl->ssrHalf->height;
+  const auto water=impl->selectedWater();
+  draw(d);
+  if (water && impl->inventory.enabled) impl->inventory.composition("graph-water-composite",
+      {impl->image(water->normals),impl->image(water->depth),impl->image(water->color)});
+  if (impl->inventory.enabled) impl->inventory.composition("graph-composite",
+      {impl->image(base),impl->image(d.textures[1]),impl->image(d.textures[2]),impl->image(d.textures[6])},impl->image(d.color));
   if(impl->frames%300==0){
     std::printf("[FO2 SSR] %s %ux%u 48 steps, %s receiver mask; confidence-weighted surface resolve\n",!reflectionSSRPassEnabled()?"disabled (RT-only)":mask?"mask":"on",w,h,impl->debugCaptureMaterials?"material":"geometric");
     if(impl->debugCaptureMaterials){
@@ -1689,11 +2499,12 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
     std::printf("[FO2 WATER] matched=%d captured=%llu dropped=%llu\n",water?1:0,(unsigned long long)impl->waterDraws,(unsigned long long)impl->waterDropped);impl->waterDraws=impl->waterDropped=0;
   }
   const char* captureRT=std::getenv("FO2_RT_WATER_CAPTURE");
+#if FO2_ADVANCED_METAL
   if(rtWater&&impl->waterTrace&&impl->waterTrace->waterRayCount()>=4096&&impl->rtAutoInspections<3&&
      (impl->rtAutoInspections==0||impl->frames>=impl->rtInspectionFrame+300)&&(!captureRT||std::strcmp(captureRT,"0"))){
     const char* session=std::getenv("FO2_METAL_SESSION_DIR");if(session&&*session){
       ++impl->rtAutoInspections;impl->rtInspectionFrame=impl->frames;
-      captureReflectionDiagnostics((std::filesystem::path(session)/"rt-water-inspect").string(),base);
+      captureReflectionDiagnostics((fo2fs::path(session)/"rt-water-inspect").string(),base);
       if(impl->waterTrace->rayOnlyMaterialHitCount()>=16)impl->rayOnlyInspected=true;
       if(impl->waterTrace->detachedMaterialHitCount()>=16)impl->detachedInspected=true;
     }
@@ -1702,7 +2513,7 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
      (!captureRT||std::strcmp(captureRT,"0"))){
     const char* session=std::getenv("FO2_METAL_SESSION_DIR");if(session&&*session){
       impl->rayOnlyInspected=true;
-      captureReflectionDiagnostics((std::filesystem::path(session)/"rt-ray-only-inspect").string(),base);
+      captureReflectionDiagnostics((fo2fs::path(session)/"rt-ray-only-inspect").string(),base);
       if(impl->waterTrace->detachedMaterialHitCount()>=16)impl->detachedInspected=true;
     }
   }
@@ -1710,19 +2521,21 @@ std::shared_ptr<Image> Renderer::screenReflections(const std::shared_ptr<Image>&
      (!captureRT||std::strcmp(captureRT,"0"))){
     const char* session=std::getenv("FO2_METAL_SESSION_DIR");if(session&&*session){
       impl->detachedInspected=true;
-      captureReflectionDiagnostics((std::filesystem::path(session)/"rt-detached-inspect").string(),base);
+      captureReflectionDiagnostics((fo2fs::path(session)/"rt-detached-inspect").string(),base);
     }
   }
+#endif
   return impl->debugOutput;
 }
 bool Renderer::captureReflectionDiagnostics(const std::string& directory,const std::shared_ptr<Image>& base){
+#if FO2_ADVANCED_METAL
   FO2_GPU_ACTIVITY;
   if(!impl->debugEnabled||!impl->debugValid||!impl->debugScene||!impl->ssrPS)return false;
   if(base&&(base->width!=impl->width||base->height!=impl->height))return false;
   try{
-    auto folder=std::filesystem::path(directory)/("slot-"+std::to_string(impl->reflectionInspections++%8));
-    std::filesystem::create_directories(folder);
-    std::filesystem::remove(folder/"inspection.json");
+    auto folder=fo2fs::path(directory)/("slot-"+std::to_string(impl->reflectionInspections++%8));
+    fo2fs::create_directories(folder);
+    fo2fs::remove(folder/"inspection.json");
     Impl::WaterLayer* water=nullptr;
     for(auto& layer:impl->waterLayers)if(layer.active&&layer.sourceColor==impl->selectedColorSource&&layer.sourceDepth==impl->selectedDepthSource){water=&layer;break;}
     auto makeImage=[](uint32_t w,uint32_t h){auto out=std::make_shared<Image>();out->width=w;out->height=h;out->rgba={Bytes(size_t(w)*h*4)};return out;};
@@ -1735,15 +2548,25 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
     c[5]=waterReflectionGain();
     c[6]=impl->selectedShift[0];c[7]=impl->selectedShift[1];c[11]=impl->debugCaptureMaterials?1:0;
     c[12]=water?1:0;c[13]=worldWaterMaterial().reflectivity;c[14]=worldWaterMaterial().roughness;c[15]=float(unsigned(MaterialCue::WorldWater));
-    Draw d;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;d.raster.depthOn=d.raster.depthWrite=false;
+    Draw d;d.origin=Draw::Origin::Renderer;d.vs=impl->debugVS;d.ps=impl->ssrPS;d.count=3;d.raster.depthOn=d.raster.depthWrite=false;
     d.textures[0]=impl->debugDepth;d.textures[1]=impl->lateSceneReady?impl->lateScene:impl->debugScene;d.textures[2]=impl->materialSaved;
-    d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;
+    d.textures[3]=water?water->normals:nullptr;d.textures[4]=water?water->depth:impl->debugDepth;d.textures[5]=impl->carProbeAtlas;d.textures[6]=impl->vehicleSelected?impl->vehicleSaved:nullptr;
     auto render=[&](const std::shared_ptr<Image>& target,bool receiverMask){
       d.color=target;d.raster.viewport[2]=target->width;d.raster.viewport[3]=target->height;
       c[8]=target->width;c[9]=target->height;c[10]=receiverMask?1:0;
       d.psConstants.resize(sizeof c);std::memcpy(d.psConstants.data(),c,sizeof c);draw(d);return read(target);
     };
     auto receivers=render(mask,true);Bytes reflections;
+    if(impl->vehicleSelected && reflectionSSRPassEnabled()){
+      c[8]=hits->width;c[9]=hits->height;c[10]=2;
+      d.color=hits;d.raster.viewport[2]=hits->width;d.raster.viewport[3]=hits->height;
+      std::memcpy(d.psConstants.data(),c,sizeof c);draw(d);
+      auto cross=read(hits);
+      size_t count=0;
+      for(size_t i=0;i<cross.size();i+=4)
+        if(cross[i]&&cross[i+1]&&cross[i]!=cross[i+1]&&cross[i+3])++count;
+      std::printf("[FO2 SSR CARS] frame=%llu distinct_owner_hits=%zu\n",(unsigned long long)impl->frames,count);
+    }
     if(reflectionSSRPassEnabled())reflections=render(hits,false);
     else {
       float zero[4]{};clear(hits,{},1,zero,1,0);reflections=read(hits);
@@ -1772,20 +2595,52 @@ bool Renderer::captureReflectionDiagnostics(const std::string& directory,const s
       std::memcpy(d.psConstants.data(),c,sizeof c);
     }
     save("opaque-scene.ppm",read(impl->debugScene),impl->width,impl->height);
+    // The preceding synchronous read has completed the scene. Only inspect
+    // dedicated textures here. Shared HDR storage may already hold post FX.
+    if (std::getenv("FO2_CAPTURE_LAYERS")) {
+      fo2fs::remove(folder/"motion-view.f32"); // Invalidate any previous slot contents.
+      if (impl->reuseFrameImages || !impl->motionDone) throw error("Missing dedicated inspection layers");
+      auto saveHalf=[&](id<MTLTexture> texture,MTLPixelFormat format,size_t channels,const char* name) {
+        if (!texture || texture.pixelFormat!=format || texture.width!=impl->width ||
+            texture.height!=impl->height || texture.heap) throw error("Invalid inspection layer");
+        const size_t bytes=texture.width*channels*2, row=(bytes+255)&~size_t(255);
+        auto output=[impl->device newBufferWithLength:row*texture.height options:MTLResourceStorageModeShared];
+        auto cmd=[impl->queue commandBuffer];
+        auto blit=[cmd blitCommandEncoder];
+        if (!output || !blit) throw error("Inspection readback unavailable");
+        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(texture.width,texture.height,1) toBuffer:output destinationOffset:0
+                   destinationBytesPerRow:row destinationBytesPerImage:row*texture.height];
+        [blit endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status!=MTLCommandBufferStatusCompleted) throw error("Inspection readback failed");
+        std::ofstream file(folder/name,std::ios::binary);
+        file.exceptions(std::ios::badbit|std::ios::failbit);
+        for (size_t y=0;y<texture.height;++y)
+          file.write(static_cast<const char*>(output.contents)+y*row,bytes);
+      };
+      saveHalf(impl->hdrLayer,MTLPixelFormatRGBA16Float,4,"scene-hdr.rgba16f");
+      saveHalf(impl->velocity,MTLPixelFormatRG16Float,2,"motion.rg16f");
+      const auto& view=impl->history.current;
+      std::ofstream matrices(folder/"motion-view.f32",std::ios::binary);
+      matrices.exceptions(std::ios::badbit|std::ios::failbit);
+      for (const auto* matrix:{&view.camera,&view.projection})
+        matrices.write(reinterpret_cast<const char*>(matrix->data()),matrix->size()*sizeof(float));
+    }
     if(!impl->inspectionDepthPS){
       impl->inspectionDepthPS=std::make_shared<Shader>();auto& shader=*impl->inspectionDepthPS;
       shader.entry="inspectionDepthPS";shader.samplerMask=1;
-      shader.source=R"MSL(#include <metal_stdlib>
+      setMetalSource(shader, R"MSL(#include <metal_stdlib>
 using namespace metal;
 fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::read> image [[texture(0)]]){
  uint bits=as_type<uint>(image.read(uint2(p.xy)));
  return float4(bits&255u,(bits>>8)&255u,(bits>>16)&255u,(bits>>24)&255u)/255.0;
 }
-)MSL";
-      shader.hash=shaderHash(shader.source.data(),shader.source.size());
+)MSL");
     }
     auto saveDepth=[&](const std::shared_ptr<Image>& depth,const char* name){
-      auto target=makeImage(impl->width,impl->height);Draw inspect;
+      auto target=makeImage(impl->width,impl->height);Draw inspect;inspect.origin=Draw::Origin::Renderer;
       inspect.color=target;inspect.vs=impl->debugVS;inspect.ps=impl->inspectionDepthPS;inspect.count=3;
       inspect.raster.depthOn=inspect.raster.depthWrite=false;inspect.raster.viewport[2]=impl->width;inspect.raster.viewport[3]=impl->height;
       inspect.textures[0]=depth;draw(inspect);auto bytes=read(target);
@@ -1801,6 +2656,32 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
     }
 
     if(impl->lateSceneReady)save("pre-hud-scene.ppm",read(impl->lateScene),impl->width,impl->height);
+    // The weights can already hold reflection data. Rebuild them in
+    // independent scratch storage without disturbing the live composite.
+    if (impl->aaDone && impl->aaInput.width==impl->width && impl->aaInput.height==impl->height) {
+      auto before=makeImage(impl->width,impl->height),after=makeImage(impl->width,impl->height);
+      auto input=impl->image(before),output=impl->image(after);
+      impl->endPass();
+      impl->begin();
+      if (impl->inventory.enabled) impl->inventory.declare("inspect-aa",{impl->aaInput},{input},{},FramePlan::Operation::Copy);
+      auto blit=[impl->command blitCommandEncoder];
+      impl->inventory.transfer("inspect-aa",impl->aaInput,input);
+      [blit copyFromTexture:impl->aaInput sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(impl->width,impl->height,1) toTexture:input
+            destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+      [blit endEncoding];
+      auto weights=impl->aaWeights;
+      if (!weights || impl->sharedFrameImage(weights)) {
+          auto edges=impl->postImage(impl->width,impl->height,MTLPixelFormatRG8Unorm);
+          weights=impl->postImage(impl->width,impl->height,MTLPixelFormatRGBA8Unorm);
+          if (!edges || !weights) throw error("SMAA inspection scratch");
+          impl->postDraw(@"Inspect SMAA edges",impl->aaEdgeState,edges,impl->aaInput,0,0);
+          impl->postDraw(@"Inspect SMAA weights",impl->aaWeightState,weights,edges,0,0);
+      }
+      impl->postDraw(@"Inspect SMAA blend",impl->aaBlendState,output,impl->aaInput,0,0,weights);
+      save("smaa-input.ppm",read(before),impl->width,impl->height);
+      save("smaa-output.ppm",read(after),impl->width,impl->height);
+    }
     if(water)save("water-pass-scene.ppm",read(water->color),impl->width,impl->height);
     std::array<unsigned,3> driverCounts{};
     uint64_t replacementPixels=0;
@@ -1885,10 +2766,10 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
         compareLayer(13,"submerged-tile-difference-x8.ppm",tileDelta);
         compareLayer(14,"pool-refraction-difference-x8.ppm",refractionDelta);
         if(!impl->inspectionReflectionPS){impl->inspectionReflectionPS=std::make_shared<Shader>();
-          auto& shader=*impl->inspectionReflectionPS;shader.source=std::string(debugViewSource)+ssrSource;
-          shader.hash=shaderHash(shader.source.data(),shader.source.size());shader.entry="reflectionCopyPS";shader.samplerMask=1;}
+          auto& shader=*impl->inspectionReflectionPS;setMetalSource(shader, std::string(debugViewSource)+ssrSource);
+          shader.entry="reflectionCopyPS";shader.samplerMask=1;}
         auto raw=makeImage(impl->currentWaterTrace->width,impl->currentWaterTrace->height);
-        Draw inspect;inspect.color=raw;inspect.vs=impl->debugVS;inspect.ps=impl->inspectionReflectionPS;inspect.count=3;
+        Draw inspect;inspect.origin=Draw::Origin::Renderer;inspect.color=raw;inspect.vs=impl->debugVS;inspect.ps=impl->inspectionReflectionPS;inspect.count=3;
         inspect.raster.depthOn=inspect.raster.depthWrite=false;inspect.raster.viewport[2]=raw->width;inspect.raster.viewport[3]=raw->height;
         inspect.textures[0]=impl->currentWaterTrace;draw(inspect);auto bytes=read(raw),strength=bytes;
         for(size_t i=0;i<strength.size();i+=4)strength[i]=strength[i+1]=strength[i+2]=uint8_t(std::min(255u,unsigned(bytes[i+3])*8));
@@ -1911,9 +2792,9 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
         driverCounts=impl->waterTrace->saveHitSources(folder/"rt-hit-source.pgm");
         for(unsigned mode=0;mode<2;++mode){
           if(!impl->inspectionWeightPS[mode]){
-            auto shader=std::make_shared<Shader>();shader->source=reflectionWeightSource(impl->ssrCompositePS->source,mode);
+            auto shader=std::make_shared<Shader>();setMetalSource(*shader, reflectionWeightSource(metalSource(*impl->ssrCompositePS),mode));
             shader->entry="ssrCompositeWeightsPS";shader->samplerMask=32767;
-            shader->hash=shaderHash(shader->source.data(),shader->source.size());impl->inspectionWeightPS[mode]=shader;
+            impl->inspectionWeightPS[mode]=shader;
           }
           Draw weights=d;weights.color=makeImage(impl->width,impl->height);weights.ps=impl->inspectionWeightPS[mode];
           draw(weights);auto values=read(weights.color);
@@ -1983,13 +2864,123 @@ fragment float4 inspectionDepthPS(float4 p [[position]],depth2d<float,access::re
       (unsigned long long)hitPixels,(unsigned long long)waterHitPixels,(unsigned long long)significantPixels,(unsigned long long)waterChangedPixels,folder.c_str());
     return true;
   }catch(const std::exception& error){std::fprintf(stderr,"[FO2 SSR INSPECT] Diagnostic failed: %s\n",error.what());return false;}
+#else
+  return false;
+#endif
 }
-void Renderer::present(const std::shared_ptr<Image> &image) {
+void Renderer::present(const std::shared_ptr<Image>& base,DebugView mode,bool reflections,
+                       const OverlayCallback& overlayFrame,const CaptureCallback& capture) {
   FO2_GPU_ACTIVITY;
+  using Route=PresentationGraph::Route;
+  using Step=PresentationGraph::Step;
+  const bool mask=mode==DebugView::SSRMask;
+  bool ready=false;
+  auto route=Route::Base;
+  if (mask || mode==DebugView::SSR) {
+    ready=prepareReflections(mask || reflections);
+    if (ready && (mask || reflections)) route=Route::Reflections;
+  } else if (mode!=DebugView::Off && impl->debugEnabled) {
+    impl->saveDebugDepth();
+    if (impl->debugValid) route=Route::Debug;
+  }
+  std::shared_ptr<Image> view;
+  std::optional<Draw> composite;
+  // Finish all prior producers before binding the presentation inputs.
+  impl->endPass();
+  const bool cube=impl->prepareCube();
+  using Water=PresentationGraph::Water;
+  auto* water=route==Route::Reflections ? impl->selectedWater() : nullptr;
+  const auto layer=!water ? Water::None : water->legacy && (waterReplacementEnabled() || Impl::cleanRTWater())
+      ? Water::Replacement : Water::Surface;
+  auto finishScene=[&] {
+    if (impl->unifiedActive) impl->endPass();
+    impl->scenePost.reset();
+  };
+  auto bind=[&](FramePlan::Id slot,const FramePlan::Resource& resource)->FramePlan::Id {
+    switch (slot) {
+    case PresentationGraph::WaterNormals: return impl->frameImage(impl->image(water->normals));
+    case PresentationGraph::WaterDepth: return impl->frameImage(impl->image(water->depth));
+    case PresentationGraph::WaterColor: return impl->frameImage(impl->image(water->color));
+    case PresentationGraph::WaterLegacy: return impl->frameImage(impl->image(water->legacy));
+    case PresentationGraph::Base: return impl->frameImage(impl->image(base));
+    case PresentationGraph::Scene:
+      return impl->frameImage(impl->image(impl->lateSceneReady ? impl->lateScene : impl->debugScene));
+    case PresentationGraph::Depth: return impl->frameImage(impl->image(impl->debugDepth));
+    case PresentationGraph::Reflected: return impl->bindFrameReflection();
+    case PresentationGraph::CubeHistory: return impl->frameImage(impl->trackCube,resource.lifetime);
+    case PresentationGraph::CubeDepth: return impl->frameImage(impl->cubeDepth);
+    default: return 0; // Graph-local reflection and view intermediates.
+    }
+  };
+  std::vector<FramePlan::Id> cubeInputs;
+  if (cube) {
+    impl->replayInputs(impl->cubeDraws,cubeInputs);
+    for (const auto& draw:impl->cubeDraws) {
+      if (draw.base) cubeInputs.push_back(impl->frameImage(draw.base));
+      if (draw.detail) cubeInputs.push_back(impl->frameImage(draw.detail));
+    }
+  }
+  impl->liveFrame.execute(PresentationGraph::get(route,bool(capture),cube,layer),bind,[&](Step step,const FramePlan::Pass& pass) {
+    auto selected=[&]() -> const std::shared_ptr<Image>& {
+      return pass.reads.front().version.resource==PresentationGraph::View ? view : base;
+    };
+    switch (step) {
+    case Step::Trace:
+      traceReflections(base,mask,composite.emplace());
+      break;
+    case Step::Composite:
+      view=compositeReflections(*composite,mask);
+      break;
+    case Step::Debug:
+      view=debugView(mode);
+      ready=bool(view);
+      if (!ready) view=base;
+      break;
+    case Step::Overlay:
+      if (overlayFrame) overlayFrame(selected(),ready);
+      break;
+    case Step::Capture: {
+      const auto started=impl->profileFrames ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+      const auto& image=selected();
+      auto pixels=read(image);
+      if (impl->inventory.enabled) impl->inventory.composition("graph-capture",{impl->image(image)});
+      capture(image,pixels);
+      if (impl->profileFrames) {
+        const auto elapsed=std::chrono::steady_clock::now()-started;
+        std::fprintf(stderr,"[FO2 CAPTURE TIME] frame=%llu us=%llu\n",uint64_t(impl->frames+1),
+                     uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
+      }
+      break;
+    }
+    case Step::CubeFace:
+      finishScene();
+      impl->encodeCubeFace();
+      break;
+    case Step::Present:
+      if (!cube) finishScene();
+      display(selected());
+      break;
+    }
+  },[&](Step step,auto& inputs) {
+    if (step==Step::CubeFace) inputs.insert(inputs.end(),cubeInputs.begin(),cubeInputs.end());
+  });
+  impl->finishLiveFrame();
+}
+void Renderer::display(const std::shared_ptr<Image> &image) {
+  impl->atmosphereDepth=nil;
+  impl->atmosphereDone=false;
+  impl->aaDone=false;
+  if (!impl->temporalDone) impl->temporalValid=false;
+  impl->temporalDone=false;
+  if (!impl->fxDone) impl->fxValid=false;
+  impl->fxDone=false;
+  if (!impl->motionDone && impl->history.current.width) impl->history={};
+  impl->motionDone=false;
   auto threadCpuNs=[](){timespec time{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time)==0?uint64_t(time.tv_sec)*1000000000ull+uint64_t(time.tv_nsec):0ull;};
   if(!impl->frames){impl->cpuReportNs=threadCpuNs();impl->cpuReportFrame=0;}
   if(!impl->frames)std::printf("[FO2 STARTUP] first Metal present %.3f seconds after renderer initialization\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-impl->lastReport).count());
   @autoreleasepool {
+    bool acquired=false;
     if (impl->layer) {
       const auto drawableRequested=std::chrono::steady_clock::now();
       id<CAMetalDrawable> drawable = [impl->layer nextDrawable];
@@ -1998,6 +2989,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
 #ifdef FO2_IOS
       const double drawableWaitMs=std::chrono::duration<double, std::milli>(drawableWait).count();
 #endif
+      acquired=drawable!=nil;
       if (drawable) {
         auto shown=image;
         if(fo2TestSceneCurtain()){
@@ -2014,13 +3006,105 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
 #else
         impl->blit(impl->image(shown), drawable.texture);
 #endif
+        if (impl->inventory.enabled) impl->inventory.composition(shown==image ? "graph-display" : "graph-curtain",
+            {impl->image(shown)},drawable.texture);
+        if (impl->inventory.enabled) impl->inventory.declare("present",{drawable.texture},{},{},FramePlan::Operation::Present);
         [impl->command presentDrawable:drawable];
+        if (impl->inventory.enabled) impl->inventory.transfer("present",drawable.texture,nil,FramePlan::Operation::Present);
       }
     }
     impl->submit(false);
     ++impl->frames;
+    if (impl->inventory.enabled) impl->inventory.finish(impl->frames,fo2MetalRaceActive());
+    if (impl->profileFrames) {
+      auto cpu=threadCpuNs();
+      if (impl->profileCpu && cpu>=impl->profileCpu)
+        std::fprintf(stderr,"[FO2 RENDER TIME] frame=%llu racing=%d cpu=%llu drawable=%llu slot=%llu submissions=%llu width=%u height=%u layer=%d acquired=%d\n",
+            impl->frames,int(fo2MetalRaceActive()),(cpu-impl->profileCpu)/1000,
+            (impl->drawableWaitNs-impl->profileDrawable)/1000,(impl->slotWaitNs-impl->profileSlot)/1000,
+            impl->profileSubmissions,unsigned(impl->width),unsigned(impl->height),int(impl->layer!=nil),int(acquired));
+      impl->profileCpu=cpu;
+      impl->profileDrawable=impl->drawableWaitNs;
+      impl->profileSlot=impl->slotWaitNs;
+      impl->profileSubmissions=0;
+    }
+    if (impl->measureBuffers && !(impl->frames%120)) {
+      if (auto* stats=geometryMetrics()) stats->report(impl->frames,fo2MetalRaceActive());
+      const auto& s=impl->uploads;
+      std::fprintf(stderr,"[FO2 BUFFERS] frame=%llu racing=%d pooled=%d creates=%llu pages=%llu reused=%llu bytes=%llu hits=%llu saved=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->streamGeometry),
+          s.creates,s.pages,s.reused,s.bytes,s.hits,s.saved);
+      const auto& r=impl->streams;
+      std::fprintf(stderr,"[FO2 STREAM] frame=%llu racing=%d enabled=%d scene=%llu other=%llu served=%llu uploaded=%llu creates=%llu hits=%llu resident=%zu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->keepStreams),r.scene,r.other,
+          r.served,r.uploaded,r.creates,r.hits,impl->residentStreams.residentBytes());
+      impl->streams={};
+      const auto& q=impl->quads;
+      std::fprintf(stderr,"[FO2 QUAD] frame=%llu racing=%d enabled=%d sprites=%llu overlay=%llu other=%llu indices=%llu packed=%llu saved=%llu reused=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->compactSprites),q.sprites,q.overlay,q.other,q.indices,q.packed,q.saved,q.reused);
+      impl->quads={};
+      const auto& b=impl->batches;
+      std::fprintf(stderr,"[FO2 BATCH] frame=%llu racing=%d enabled=%d scene=%llu sceneCalls=%llu shadow=%llu shadowCalls=%llu sets=%llu skips=%llu joined=%llu runs=%llu indexBytes=%llu indexHits=%llu indexSaved=%llu contiguousCalls=%llu motion=%llu motionCalls=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->batchEnabled),b.scene,b.sceneCalls,b.shadow,b.shadowCalls,b.sets,b.skips,b.joined,b.runs,b.indexBytes,b.indexHits,b.indexSaved,b.contiguousCalls,b.motion,b.motionCalls);
+      const auto& c=impl->culling;
+      std::fprintf(stderr,"[FO2 CULL] frame=%llu racing=%d enabled=%d objects=%llu hidden=%llu triangles=%llu casters=%llu unused=%llu tiles=%llu shadowTriangles=%llu\n",
+          impl->frames,int(fo2MetalRaceActive()),int(impl->cullEnabled),c.objects,c.hidden,c.triangles,
+          c.casters,c.unused,c.tiles,c.shadowTriangles);
+      impl->materialStats.report(impl->frames,fo2MetalRaceActive());
+      impl->culling={};
+      impl->batches={};
+      impl->uploads={};
+    }
+    if (fo2scene::coverage::enabled() || fo2scene::coverage::inventory())
+      fo2scene::coverage::window.present(fo2MetalRaceActive());
+    if (fo2scene::live()) {
+      if (!(impl->frames%60)) {
+        impl->staticCache.prune();
+        impl->residentStreams.prune(impl->frames);
+        auto& buffers=impl->nativeBuffers;
+        for(auto it=buffers.begin();it!=buffers.end();)
+          if(it->second.owner.expired()) it=buffers.erase(it); else ++it;
+      }
+      if (impl->nativeGroups && !(impl->frames%120)) {
+        std::fprintf(stderr,"[FO2 NATIVE] frame=%llu groups=%llu draws=%llu resident=%zu created=%llu upload=%llu hdr_resolves=%llu seeds=%llu linear_draws=%llu replaced_post=%llu atmosphere=%llu metered=%llu bloom=%llu smaa=%llu taa=%llu metalfx=%llu body=%llu/%llu glass=%llu direct_body=%llu tires=%llu windshields=%llu drivers=%llu springs=%llu cube_faces=%llu cube_meshes=%llu cube_culled=%llu\n",
+          (unsigned long long)impl->frames,(unsigned long long)impl->nativeGroups,
+          (unsigned long long)impl->nativeDraws,impl->nativeBuffers.size(),
+          (unsigned long long)impl->nativeCreates,(unsigned long long)impl->nativeBytes,
+          (unsigned long long)impl->hdrResolves,(unsigned long long)impl->seeds,
+          (unsigned long long)impl->linearDraws,(unsigned long long)impl->replacedPost,
+          (unsigned long long)impl->atmospherePasses,
+          (unsigned long long)impl->meterPasses,(unsigned long long)impl->bloomPasses,(unsigned long long)impl->aaFrames,(unsigned long long)impl->temporalFrames,(unsigned long long)impl->fxFrames,
+          (unsigned long long)impl->bodyDraws,(unsigned long long)impl->paintDraws,(unsigned long long)impl->glassDraws,(unsigned long long)impl->directBodyDraws,
+          (unsigned long long)impl->directTireDraws,(unsigned long long)impl->directGlassDraws,
+          (unsigned long long)impl->driverDraws,(unsigned long long)impl->springDraws,
+          (unsigned long long)impl->cubeUpdates,(unsigned long long)impl->cubeMeshes,(unsigned long long)impl->cubeCulled);
+        auto& counts=impl->environmentDraws;
+        if (fo2scene::coverage::enabled()) {
+          using E=fo2scene::Environment;
+          std::fprintf(stderr,"[FO2 ENV] asphalt=%llu soil=%llu mud=%llu concrete=%llu metal=%llu leaf=%llu bark=%llu puddle=%llu\n",
+            counts[unsigned(E::Asphalt)],counts[unsigned(E::Soil)],counts[unsigned(E::Mud)],
+            counts[unsigned(E::Concrete)],counts[unsigned(E::Metal)],counts[unsigned(E::Leaf)],counts[unsigned(E::Bark)],(unsigned long long)impl->puddleDraws);
+        }
+        if (impl->motionFrames && fo2scene::coverage::enabled())
+          std::fprintf(stderr,"[FO2 MOTION] frames=%llu matched=%llu/%llu bodies=%llu rims=%llu deformed=%llu driverPoses=%llu springPoses=%llu replays=%llu\n",
+            (unsigned long long)impl->motionFrames,(unsigned long long)impl->motionMatched,
+            (unsigned long long)impl->motionObjects,(unsigned long long)impl->motionBodies,
+            (unsigned long long)impl->motionRims,(unsigned long long)impl->motionChanged,
+            (unsigned long long)impl->driverPoses,(unsigned long long)impl->springPoses,(unsigned long long)impl->motionReplays);
+        impl->motionFrames=impl->motionMatched=impl->motionObjects=impl->motionBodies=impl->motionRims=impl->motionChanged=impl->driverPoses=impl->springPoses=impl->motionReplays=0;
+        impl->puddleDraws=0;
+        counts.fill(0);
+        impl->cubeUpdates=impl->cubeMeshes=impl->cubeCulled=0;
+        impl->directBodyDraws=impl->directTireDraws=impl->directGlassDraws=impl->driverDraws=impl->springDraws=0;
+        impl->bodyDraws=impl->paintDraws=impl->glassDraws=0;
+        impl->atmospherePasses=impl->meterPasses=impl->bloomPasses=impl->aaFrames=impl->temporalFrames=impl->fxFrames=0;
+        impl->hdrResolves=impl->seeds=impl->linearDraws=impl->replacedPost=0;
+        impl->nativeGroups=impl->nativeDraws=impl->nativeCreates=impl->nativeBytes=0;
+      }
+    }
     impl->physicalWater.report(impl->frames);
     impl->traceCapture.present(fo2MetalRaceActive(),impl->frames);
+#if FO2_ADVANCED_METAL
     if(impl->liveTrace.enabled())try{
       bool racing=fo2MetalRaceActive();
       if(!racing&&impl->traceWasRacing&&impl->traceUpdates)impl->traceUpdates->invalidate();impl->traceWasRacing=racing;
@@ -2029,6 +3113,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
         if(snapshot){if(!impl->traceUpdates){impl->traceUpdates=std::make_unique<TraceUpdates>();std::puts("[FO2 RT UPDATE] Worker started after racing warmup; startup/menu had no RT thread.");}
           impl->traceUpdates->submit(std::move(*snapshot));}}
     }catch(const std::exception& error){impl->liveTrace.disable();if(impl->traceUpdates)impl->traceUpdates->invalidate();std::fprintf(stderr,"[FO2 RT UPDATE] Disabled: %s; gameplay remains SSR\n",error.what());}
+#endif
     impl->resetDebugFrame();
     impl->waterTraceScene.beginDisplayFrame(fo2MetalRaceActive()&&impl->rtWaterOn&&waterTraceRequested.load(),impl->frames);
     if (impl->frames % 300 == 0) {
@@ -2050,6 +3135,7 @@ void Renderer::present(const std::shared_ptr<Image> &image) {
       std::printf("[FO2 METAL WAIT] ms/frame: raster GPU %.2f, drawable %.2f, command slot %.2f; system load 1m %.1f 5m %.1f\n",
         ns/300e6,impl->drawableWaitNs/300e6,impl->slotWaitNs/300e6,nload>=1?load[0]:-1.,nload>=2?load[1]:-1.);
       impl->drawableWaitNs=impl->slotWaitNs=0;
+      impl->profileDrawable=impl->profileSlot=0;
       const auto cpuNow=threadCpuNs();
       if(impl->cpuReportNs&&cpuNow>=impl->cpuReportNs&&impl->frames>impl->cpuReportFrame)
         std::printf("[FO2 METAL CPU] render-thread %.3f ms/frame; interval wall %.3f ms/frame (draw encode above measures wall time, including nested water replays)\n",
@@ -2069,3 +3155,45 @@ void Renderer::wait() {
   dispatch_semaphore_signal(impl->slots);
 }
 } // namespace fo2render
+#include "scene_preview.inc"
+
+const fo2render::BackendControls& fo2render::backendControls() {
+    static const BackendControls controls = [] {
+        BackendControls result{fo2MetalRaceActive, fo2MetalSetRaceActive, fo2MetalSetAppActive};
+        result.debugReady = fo2MetalDebugReady;
+        result.waterReady = fo2MetalWaterReady;
+#ifdef FO2_IOS
+        result.beginRaceBenchmark = fo2MetalBeginRaceBenchmark;
+#endif
+#ifndef FO2_PRODUCTION
+        result.diagnosticMark = requestMetalDiagnosticMark;
+        result.toggleWaterTrace = fo2MetalToggleWaterTrace;
+        result.toggleSSR = fo2MetalToggleSSR;
+#endif
+        result.preview = fo2PreviewScene;
+        return result;
+    }();
+    return controls;
+}
+
+int fo2render::checkBackendArguments(int argc, char** argv, bool fixtures) {
+#ifdef FO2_PRODUCTION
+    if (argc>1 && std::strncmp(argv[1],"--metal-",8)==0 && std::strstr(argv[1],"raytracing")) {
+        std::fprintf(stderr,"Ray tracing requires a developer build.\n");
+        return 2;
+    }
+#endif
+    if (!fixtures) {
+        if(argc>1 && (!std::strcmp(argv[1],"--metal-check-memory") || !std::strcmp(argv[1],"--metal-check"))) {
+            std::fprintf(stderr,"Run this check with fo2-diagnostics.\n");
+            return 2;
+        }
+    }
+#ifdef FO2_NATIVE_ONLY
+    if(argc>1 && (!std::strcmp(argv[1],"--metal-check-shaders") || !std::strcmp(argv[1],"--metal-compile-shaders"))) {
+        std::fprintf(stderr,"Shader translation tests require the developer build.\n");
+        return 2;
+    }
+#endif
+    return -1;
+}

@@ -1,0 +1,7 @@
+introduced,step,owner,name,provider,definition,macos,iphone15,internal,symbol
+23.7.2.3,23.7.2.6.3,render/commands,fo2guest::sessionQueue,d3d9_bridge,runtime/guest/d3d9_bridge.cpp,session,session,,__ZN8fo2guest12sessionQueueE
+23.7.2.3,23.7.2.7,render/context,fo2render::createMetalContext,metal_adapter,runtime/compat/metal_adapter.cpp,metal_presentation,metal_presentation,,__ZN9fo2render18createMetalContextERKNS_12PresentationENSt3__110shared_ptrINS_8RendererEEE
+23.7.2.4,23.7.2.6.3,render/commands,fo2guest::sessionQueue,d3d9_bridge,runtime/guest/d3d9_bridge.cpp,images,images,,__ZN8fo2guest12sessionQueueE
+23.7.2.4,23.7.2.6.3,render/commands,fo2guest::imageQueue,d3d9_bridge,runtime/guest/image_queue.inc,images,images,,__ZN8fo2guest10imageQueueE
+23.7.2.5,23.7.2.6.3,render/commands,fo2guest::geometryQueue,d3d9_bridge,runtime/guest/geometry_queue.inc,geometry,geometry,,__ZN8fo2guest13geometryQueueE
+23.7.2.6.2,23.7.2.6.3,render/commands,fo2guest::registerQueue,d3d9_bridge,runtime/guest/d3d9_bridge.cpp,registers,registers,,__ZN8fo2guest13registerQueueE

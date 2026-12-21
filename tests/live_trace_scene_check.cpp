@@ -1,11 +1,13 @@
+#include "../runtime/scene/submission.h"
 #include "../runtime/render/live_trace_scene.h"
+#include "../runtime/guest/material_parameters.h"
 #include <cassert>
 #include <cstdio>
 using namespace fo2render;
 static Draw fixture(){
   Draw d;d.color=std::make_shared<Image>();d.depth=std::make_shared<Image>();
   d.vs=std::make_shared<Shader>();d.vs->hash=11799442587878920358ull;d.vs->inputs={{0,0,0}};
-  d.vs->source="oPos.x = dot(v0, c0);oPos.y = dot(v0, c1);oPos.z = dot(v0, c2);oPos.w = dot(v0, c3);";
+  d.vs->linearPosition=true;
   // Non-square projection, camera looking along world +X, translated (10,20,30).
   float rows[16]={0,0,2,-60,0,3,0,-60,1.01f,0,0,-10.2f,1,0,0,-10};
   d.vs->uniforms={{0,0,4}};d.vsConstants.resize(sizeof rows);std::memcpy(d.vsConstants.data(),rows,sizeof rows);
@@ -64,6 +66,18 @@ static void checkDriverPose(){
   assert(wet&&wet->tileRanges.empty());
   d.streams[1]->bytes[0]=255;
   auto rejected=capture(3);assert(rejected.scene.positions.empty() && rejected.invalid==1);
+  // Identical pose and projection after the material adapter packs the palette.
+  d.streams[1]->bytes[0]=0;
+  d.vs->nativeDriverParameters=true;
+  d.vs->uniforms={{0,0,4}};
+  float constants[256*4];
+  std::memcpy(constants,regs.data(),sizeof constants);
+  storeParameters(d.vsConstants,fo2guest::driverParameters(constants));
+  auto native=capture(4);
+  assert(native.scene.positions==second.scene.positions);
+  d.vsConstants.pop_back();
+  auto truncated=capture(5);
+  assert(truncated.scene.positions.empty() && truncated.invalid==1);
 }
 static void checkPoolProps(){
   auto d=fixture();d.vs->hash=1;d.vs->propDiffuseUV=d.vs->propVertexColor=true;
@@ -92,7 +106,78 @@ static void checkPoolProps(){
   d.streams[1]->bytes.clear();
   assert(capture()->props.empty()&&prop->vertices[0].u==2);
 }
+static void checkNativeScene(){
+  auto d=fixture();
+  fo2scene::Submission packet;
+  packet.camera=fo2scene::identity;
+  packet.camera[12]=10;
+  packet.projection={2,0,0,0, 0,3,0,0, 0,0,-1.01f,-1, 0,0,-.1f,0};
+  fo2scene::Item item{};
+  auto& m=item.mesh;
+  m.world=fo2scene::identity;
+  m.world[12]=12;m.world[14]=5;
+  m.vertices=4;m.stride=20;m.uvOffset=12;m.minimum=2;m.triangles=2;m.start=1;m.strip=true;
+  float vertices[]={0,0,0,0,0, 1,0,0,1,0, 0,1,0,0,1, 1,1,0,1,1};
+  uint16_t indices[]={0,2,3,4,5};
+  m.updatedVertices.resize(sizeof vertices);m.updatedIndices.resize(sizeof indices);
+  std::memcpy(m.updatedVertices.data(),vertices,sizeof vertices);
+  std::memcpy(m.updatedIndices.data(),indices,sizeof indices);
+  auto image=packet.images.base=std::make_shared<Image>();
+  image->faces=1;image->rgba.resize(1);image->rgba[0].resize(4);
+  LiveTraceScene trace(true,1,0,{},1,true,true,true);
+  trace.beginDisplayFrame(true,9);
+  trace.recordScene(packet,item,d.color,d.depth);
+  m.updatedIndices[2]=1;
+  trace.recordScene(packet,item,d.color,d.depth);
+  m.updatedVertices.clear();
+  d.nativeTraceClip=true;d.vs->uniforms.clear();d.vs->linearPosition=false;
+  trace.record(d);
+  auto frame=trace.copyDisplayFrame(9,d.color,d.depth,d.debugProjection.values);
+  assert(frame && frame->parts.size()==2 && frame->invalid==1);
+  assert(frame->parts.front().mesh->indices==std::vector<uint32_t>({0,1,2,2,1,3}));
+  assert(frame->parts.front().prop && frame->parts.front().prop->vertices[3].u==1);
+  finalizeLiveTraceSnapshot(*frame);
+  assert(frame->scene.positions.size()==7);
+  assert((frame->scene.positions[0]==std::array<float,3>{2,0,-5}));
+  assert((frame->scene.positions[4]==std::array<float,3>{1,2,-5}));
+}
+static void checkNativePaint(){
+  fo2scene::Submission packet;
+  auto& maps=packet.images.body;
+  packet.images.base=std::make_shared<Image>();
+  for(auto& image:maps)image=std::make_shared<Image>();
+  maps[1]->faces=maps[2]->faces=6;
+  packet.material.surface.layered=true;
+  packet.camera=fo2scene::identity;
+  packet.projection={2,0,0,0, 0,3,0,0, 0,0,1.01f,1, 0,0,-.1f,0};
+  fo2scene::Item item{};
+  auto& m=item.mesh;
+  m.world=fo2scene::identity;m.world[14]=4;
+  m.vertices=3;m.stride=36;m.uvOffset=28;m.triangles=1;
+  m.updatedVertices.resize(108);
+  float one=1;
+  std::memcpy(&m.updatedVertices[36],&one,4);
+  std::memcpy(&m.updatedVertices[76],&one,4);
+  m.updatedVertices[27]=255;
+  m.updatedIndices={0,0,1,0,2,0};
+  auto d=fixture();
+  LiveTraceScene trace(true,1,0,{},1,true,true,true);
+  trace.beginDisplayFrame(true,1);
+  trace.recordScene(packet,item,d.color,d.depth);
+  auto frame=trace.copyDisplayFrame(1,d.color,d.depth,d.debugProjection.values);
+  assert(frame && frame->parts.size()==1);
+  auto car=frame->parts.front().car;
+  assert(car && car->nativePaint && car->current() && car->effects[60]==1);
+  assert(car->inputs[0][8]==1 && car->inputs[1][8]==0);
+  assert(car->textures[1]==maps[1] && car->textures[2]==maps[0]);
+  ++maps[0]->version;
+  assert(!car->current());
+  maps[1]->faces=1;
+  assert(!nativeTracePaint(packet,item,1));
+}
 int main(){
+  checkNativeScene();
+  checkNativePaint();
   checkDriverPose();
   checkPoolProps();
   for(auto size:{std::array<uint32_t,2>{1280,800},{1920,1080},{16,16},{1,1}}){
@@ -136,7 +221,7 @@ int main(){
   d.color=std::make_shared<Image>();targets.record(d);targets.record(d);
   auto selected=targets.present(true,1);assert(selected&&selected->scene.indices.size()==6);
   LiveTraceScene invalid(true,0,1);invalid.present(true,0);d=fixture();d.vsConstants.pop_back();invalid.record(d);
-  d=fixture();d.vs->source+="oPos.x = dot(v0, c0);";invalid.record(d);
+  d=fixture();d.vs->linearPosition=false;invalid.record(d);
   d=fixture();d.debugProjection.values[0]=3;invalid.record(d);
   auto rejected=invalid.present(true,1);assert(rejected&&rejected->invalid==1&&rejected->unknown==1&&rejected->otherProjection==1&&rejected->scene.indices.empty());
   LiveTraceScene inputLimit(true,0,1,{128,400000,100000,100000});inputLimit.present(true,0);d=fixture();d.count=400001;inputLimit.record(d);inputLimit.record(fixture());

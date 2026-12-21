@@ -43,6 +43,77 @@ non-ARC build. `UIScene` owns application activation and window association,
 including with SDK 27's required scene lifecycle. The gameplay host uses SDL's
 UIKit integration and its `CAMetalLayer` window.
 
+## iPhone 6 device build
+
+Use a target Xcode that supports the iOS 12 deployment floor. The
+validated combination uses Xcode 13.4.1 (iPhoneOS 15.5 SDK) for target
+code and the default Mac toolchain for asset preparation. The host
+actool compiles the icon catalog for iOS 12 because the older actool
+cannot load the installed CoreSimulator. Keep the system Xcode selected.
+
+```sh
+# Once per original archive, using FFmpeg with libvorbis.
+python3 scripts/compact_ios12_assets.py gamedata/data.bfs work/ios/iphone6/compact/data.bfs --max-texture-size 128 --ffmpeg /opt/homebrew/opt/ffmpeg-full/bin/ffmpeg
+python3 scripts/build_ios.py --iphone6 --iphone6-data work/ios/iphone6/compact/data.bfs --content-max-side 64 --developer-dir "$HOME/Downloads/Xcode.app/Contents/Developer"
+python3 scripts/check_ios_build.py --iphone6
+python3 scripts/check_target_build.py iphone6-player work/ios/iphone6
+```
+
+The device product is in `work/ios/iphone6/Release-iphoneos`. The 64
+limit applies to prepared mip levels. The iPhone 6 needs a separate
+data.bfs for the menu soundtrack and in-game textures. The tool preserves
+offsets and file size while reducing decoded resource sizes. The original
+archives remain untouched. Only the iOS 12 bundle uses the alternate file.
+Without it the tested phone hit its 651 MiB process limit at menu load. On iOS 12 the player reserves a dynamic 768 MiB guest address
+space. This is a virtual reservation, not the physical memory budget.
+The two heap arenas end before the final 128 MiB reserved for VirtualAlloc.
+Modern arm64 builds retain their fixed 4 GiB mapping.
+
+Build FlatOut2MemoryProbe with the same target settings. Check
+`compact_runtime.passed` in Documents/memory-probe.json on iOS 12.
+The separate 4 GiB attempts can all fail and available_memory can be
+null on this OS. Use a distinct bundle identifier for the probe when
+installing alongside the game, since the schemes share one by default.
+
+### One-shot iOS 12 race
+
+For the USB test installation at `/Applications/FO2Metal.app`, launch the app
+once and close it. Import the same test profile as on iOS 17 into
+Documents/scenario-seed (including both player saves and options,
+readable by mobile). The 14 menu inputs assume this specific profile. With the phone unlocked, pass the
+data container UUID from its Documents log path to the device script.
+
+```sh
+ssh -o ProxyJump=none -p 13224 iphone6-nikita "sh -s -- $CONTAINER_UUID base" < scripts/ios12_race.sh
+```
+
+The iOS 12 player consumes `Documents/fo2-auto-race.once` at startup,
+copies scenario-seed into a fresh scenario directory and starts the menu
+sequence with autopilot, 960×540, 30 FPS cap and SSR off.
+Choose the second script argument for each cold launch.
+
+| Profile | Native scene |
+| --- | --- |
+| base | Direct LDR color, shader lighting term off, no scene post pass |
+| lit | Direct LDR plus lighting |
+| hdr | Lighting plus unified HDR resolve without optional effects |
+| smaa | HDR plus SMAA |
+| full (default) | Standard iPhone 6 preset with SMAA and atmospheric effects |
+
+The first four leave bloom, AO, bounce, metering, atmosphere, environment
+finish, extra trees, puddles and motion off. For comparison, legacy-base
+and legacy-lit retain the guest post pass instead of direct LDR.
+On iPhone 6 the launcher offers Lite in the anti-aliasing row in place
+of unavailable MetalFX. It selects the lit preset without AA, HDR or SSR.
+The other one-shot presets do not change the saved launcher selection.
+Cars, drivers, baked lighting,
+HUD and required presentation remain in the baseline.
+Scene shadows are disabled on iOS 12. Automated runs also record
+physical footprint and texture statistics in session.log.
+Check the new session's scenario.json for readiness. This is the default
+automated route and can differ from a manually selected event.
+The next ordinary launch opens the launcher.
+
 ## Full IPA
 
 After preparing your own game files and generating the lifted C as described in
@@ -57,7 +128,14 @@ Choose a bundle ID available to your team. Reuse the installed app's bundle ID
 and signing team to keep its saves when updating.
 
 `work/ios/dist/FlatOut2-full.ipa` is a development-signed package for registered
-devices. It contains the EXE, DLL, manifest, listed BFS archives and game icon.
+devices. It contains the EXE, prepared material and content packs, manifest, listed BFS archives and game icon.
+The build runs the local Mac compiler in `work/production/fo2-effects`,
+building it first if missing. The original DLL stays on the Mac. Each SDK
+gets its own `fo2-materials.bin` and `fo2-content.bin` under `work/ios/<sdk>`.
+See [portable content](../docs/scene-preview.md#portable-content-pack-121)
+for texture profiles and the renderer interface. Rebuild the compiler
+with `python3 scripts/build_macos.py --production` after changing the offline
+material format or converter.
 The game reads those files directly from the signed app bundle. The normal
 Xcode and Simulator app builds also include the local game files.
 
@@ -179,6 +257,15 @@ choices. The first launch defaults to 960×540 at 30 FPS with SSR off.
 The graphics mode is fixed when you tap **Play**. The in-game overlay shows
 the frame rate and `STANDARD` or `SSR`.
 All three render sizes keep the 16:9 Metal presentation.
+
+The app and simulator always use native Metal shaders. Unsupported draws
+are logged and skipped. The launcher also saves a choice of SMAA (default), TAA or MetalFX. MetalFX is available on devices
+that support temporal scaling. The Simulator builds without MetalFX.
+At 1920×1080 it renders the unified scene
+at 1280×720 and reconstructs it before the HUD. SSR is independent of this
+choice. It uses visible scene color and depth for reflections on supported
+surfaces and cannot recover objects outside the frame.
+
 Automated play and race use the default unless passed `--ios-render=1280x720`
 and/or `--ios-fps=60`; these overrides leave the saved launcher choices intact.
 The iOS build uses rasterization and the launcher’s optional SSR. The lifted
@@ -262,8 +349,21 @@ SIMCTL_CHILD_SDL_AUDIODRIVER=dummy python3 scripts/ios_simulator.py --device SIM
 python3 scripts/ios_device.py race --device IPHONE_UDID --render 1280x720 --fps 60 --benchmark --wait 210
 ```
 
-The benchmark applies the same throttle and brake timing after the automatic
-race starts. It skips five seconds from race-ready, then samples 20 seconds
+By default the benchmark applies the same throttle and brake timing after the
+automatic race starts. Add `--autopilot` to let the game's AI drive the local
+car instead. This option is restricted to isolated `race` runs on iOS and
+the Simulator. It does not change Play or the saved launcher settings.
+
+```sh
+python3 scripts/ios_device.py race --device IPHONE_UDID --bundle-id com.misterrnobe.flatout2.metaltest --autopilot --benchmark --render 1920x1080 --fps 60 --ssr --wait 210
+```
+
+The runner waits for local bot input samples after race readiness, positive
+throttle, changing steering and at least 50 metres of displacement. The car
+keeps racing after the sample window. Compare like-for-like driving modes
+because traffic and collisions change the workload.
+
+The benchmark skips five seconds from race-ready, then samples 20 seconds
 of Metal presentation intervals. It writes FPS, p95 frame interval, mean
 GPU time per completed timed submission and end thermal state. Each run
 also collects a capture from the starting grid and the session log. Results

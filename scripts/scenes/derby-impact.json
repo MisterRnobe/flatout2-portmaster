@@ -1,0 +1,16 @@
+{
+  "name": "Derby Bowl 2 head-on contact",
+  "level": 56,
+  "profile": 1,
+  "park_ai": true,
+  "spawns": [
+    {"position": [-18, 3, 19], "yaw": 180},
+    {"position": [-6, 3, 19], "yaw": 180},
+    {"position": [6, 3, 19], "yaw": 180},
+    {"position": [18, 3, 19], "yaw": 180},
+    {"position": [-18, 3, -19], "yaw": 0},
+    {"position": [-6, 3, -19], "yaw": 0},
+    {"position": [6, 3, -19], "yaw": 0},
+    {"position": [18, 3, -19], "yaw": 0}
+  ]
+}

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from ios_graphics_options import add_graphics_options, graphics_arguments
+from ios_graphics_options import add_graphics_options, graphics_arguments, pilot_motion
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'work/ios/simulator'
@@ -70,6 +70,12 @@ def main():
                         status = json.loads(scenario.read_text())
                     except ValueError:
                         continue
+                    if args.autopilot and status.get('state') == 'ready':
+                        log = Path(report['session']) / 'session.log'
+                        motion = pilot_motion(log.read_text(errors='replace')) if log.exists() else None
+                        if not motion:
+                            continue
+                        status['autopilot'] = motion
                     if args.benchmark and status.get('state') == 'ready':
                         benchmark = Path(report['session']) / 'benchmark.json'
                         if not benchmark.exists():

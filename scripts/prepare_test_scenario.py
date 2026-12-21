@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ('FlatOut2.exe', 'd3dx9_30.dll', 'data.bfs', 'zoom_platform.bfs')
+ASSETS = ('FlatOut2.exe', 'data.bfs', 'zoom_platform.bfs')
 
 def copy_asset(source: Path, target: Path):
     # The guest confines resolved paths to its game root: external symlinks fail.
@@ -25,13 +25,7 @@ def copy_asset(source: Path, target: Path):
     shutil.copy2(source, target)
 
 
-def prepare(source: Path, session: Path, seed: Path) -> Path:
-    source, session, seed = source.resolve(), session.resolve(), seed.resolve()
-    for name in (*ASSETS, 'filesystem'):
-        if not (source / name).is_file():
-            raise ValueError(f'Missing game asset: {source / name}')
-    if not (source / 'Savegame').is_dir():
-        raise ValueError('The automatic race needs an existing game profile')
+def prepare_seed(source: Path, seed: Path):
     if not seed.exists():
         seed.parent.mkdir(parents=True, exist_ok=True)
         temporary = seed.with_name(seed.name + '.preparing')
@@ -39,12 +33,25 @@ def prepare(source: Path, session: Path, seed: Path) -> Path:
             raise ValueError(f'Incomplete scenario seed exists: {temporary}')
         shutil.copytree(source / 'Savegame', temporary)
         temporary.rename(seed)
+
+
+def prepare(source: Path, session: Path, seed: Path) -> Path:
+    source, session, seed = source.resolve(), session.resolve(), seed.resolve()
+    for name in (*ASSETS, 'filesystem'):
+        if not (source / name).is_file():
+            raise ValueError(f'Missing game asset: {source / name}')
+    if not (source / 'Savegame').is_dir():
+        raise ValueError('The automatic race needs an existing game profile')
+    prepare_seed(source, seed)
     target = session / 'gamedata'
     if target.exists():
         raise ValueError(f'Scenario directory already exists: {target}')
     target.mkdir(parents=True)
     for name in ASSETS:
         copy_asset(source / name, target / name)
+    # Only reference tests need the original effect library.
+    if (source / 'd3dx9_30.dll').is_file():
+        copy_asset(source / 'd3dx9_30.dll', target / 'd3dx9_30.dll')
     shutil.copy2(source / 'filesystem', target / 'filesystem')
     shutil.copytree(seed, target / 'Savegame')
     return target

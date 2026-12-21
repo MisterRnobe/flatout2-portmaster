@@ -1,7 +1,7 @@
-#include "../render/commands.h"
+#include "shader_translation.h"
 #include "../render/terrain_specular.h"
 #include "../render/water.h"
-#include "../render/shader_capture.h"
+#include "shader_code.h"
 #include "effects.h"
 #include "mojoshader.h"
 #include <cstring>
@@ -13,9 +13,8 @@
 namespace fo2render {
 // Recognize the translated position calculation once, before the host adds
 // its half-pixel correction. Later instructions may freely compute varyings.
-static bool directTracePosition(const Shader& shader){
+static bool directTracePosition(const Shader& shader, std::string_view code){
   if(std::find(shader.inputs.begin(),shader.inputs.end(),std::array<uint32_t,3>{0,0,0})==shader.inputs.end())return false;
-  std::string_view code=shader.source;
   if(code.find("#define v0 input.v0\n")==code.npos)return false;
   constexpr std::string_view alias="#define oPos output.oPos\n";
   auto start=code.find(alias);
@@ -454,7 +453,7 @@ std::shared_ptr<Shader> translateShader(const Bytes &bytes, bool vertex,
         originalHash==0x2b3a45943b3e619aull || originalHash==0x9a37acc8fb764662ull;
   }
   shader->entry = entry;
-  shader->source = std::string("#include <metal_stdlib>\n") +
+  std::string msl = std::string("#include <metal_stdlib>\n") +
                    (data->output ? data->output : "");
   shader->hash = shaderHash(bytes.data(), bytes.size()) ^ colorMask ^
                  (uint64_t(cubeMask) << 32);
@@ -490,29 +489,29 @@ std::shared_ptr<Shader> translateShader(const Bytes &bytes, bool vertex,
     shader->inputs.push_back({slot, uint32_t(a.usage), uint32_t(a.index)});
     if (vertex && (colorMask & (1u << slot))) {
       std::regex input("input\\.v" + std::to_string(slot) + "\\b");
-      shader->source = std::regex_replace(
-          shader->source, input, "(input.v" + std::to_string(slot) + ".zyxw)");
+      msl = std::regex_replace(
+          msl, input, "(input.v" + std::to_string(slot) + ".zyxw)");
     }
   }
   MOJOSHADER_freeParseData(data);
-  shader->source = std::regex_replace(
-      shader->source,
+  msl = std::regex_replace(
+      msl,
       std::regex(
           R"((#define[ \t]+[a-zA-Z_][a-zA-Z0-9_]*[ \t]+uniforms\.[^;\r\n]+);)"),
       "$1");
   if (!vertex && shaderVersion >= 0xffff0100u && shaderVersion < 0xffff0104u)
-    repairLegacyTextureInputs(shader->source, entry);
+    repairLegacyTextureInputs(msl, entry);
   if (vertex) {
     std::smatch match;
     if (!std::regex_search(
-            shader->source, match,
+            msl, match,
             std::regex(R"(float4 ([a-zA-Z0-9_]+) \[\[position\]\])")))
       throw std::runtime_error("Missing Metal vertex position");
-    shader->traceMatrixPosition=directTracePosition(*shader);
+    shader->traceMatrixPosition=directTracePosition(*shader, msl);
     auto position = "output." + match[1].str();
-    appendEntryParameters(shader->source, entry,
+    appendEntryParameters(msl, entry,
                           "constant float* fo2fx [[buffer(30)]]");
-    shader->source.insert(shader->source.rfind("return output;"),
+    msl.insert(msl.rfind("return output;"),
                           position + ".xy += float2(fo2fx[20],fo2fx[21])*" +
                               position + ".w;\n");
   }
@@ -522,73 +521,73 @@ std::shared_ptr<Shader> translateShader(const Bytes &bytes, bool vertex,
     std::string position = "fo2position";
     std::smatch match;
     if (std::regex_search(
-            shader->source, match,
+            msl, match,
             std::regex(R"(float4 ([a-zA-Z0-9_]+) \[\[position\]\])")))
       position = "input." + match[1].str();
     std::string args = "constant float* fo2fx [[buffer(30)]] ";
     if (position == "fo2position")
       args += ", float4 fo2position [[position]] ";
-    appendEntryParameters(shader->source, entry, args);
+    appendEntryParameters(msl, entry, args);
     const std::string ret = "return output;";
-    size_t at = shader->source.rfind(ret);
+    size_t at = msl.rfind(ret);
     if (at == std::string::npos)
       throw std::runtime_error("Missing MSL output");
     std::string fog = "1.0";
     std::smatch fogMatch;
     if (std::regex_search(
-            shader->source, fogMatch,
+            msl, fogMatch,
             std::regex(R"(float4 ([a-zA-Z0-9_]+) \[\[user\(fog\)\]\])")))
       fog = "input." + fogMatch[1].str() + ".x";
     else if (vertexFog) {
       const std::string name = "struct fo2_fragment_Input";
-      auto input = shader->source.find(name);
+      auto input = msl.find(name);
       if (input != std::string::npos) {
-        auto brace = shader->source.find('{', input);
-        shader->source.insert(brace + 1, "\nfloat4 fo2fog [[user(fog)]];\n");
+        auto brace = msl.find('{', input);
+        msl.insert(brace + 1, "\nfloat4 fo2fog [[user(fog)]];\n");
       } else {
-        auto function = shader->source.find("fragment fo2_fragment_Output");
-        shader->source.insert(
+        auto function = msl.find("fragment fo2_fragment_Output");
+        msl.insert(
             function,
             "struct fo2_fragment_Input {float4 fo2fog [[user(fog)]];};\n");
-        auto arguments = shader->source.find(
-            '(', shader->source.find(std::string(entry) + " ("));
-        shader->source.insert(arguments + 1,
+        auto arguments = msl.find(
+            '(', msl.find(std::string(entry) + " ("));
+        msl.insert(arguments + 1,
                               "fo2_fragment_Input input [[stage_in]],");
       }
       fog = "input.fo2fog.x";
     }
-    at = shader->source.rfind(ret);
+    at = msl.rfind(ret);
     uint32_t version;
     std::memcpy(&version, bytes.data(), 4);
-    if (shader->source.find("oC0") != std::string::npos)
-      shader->source.insert(at, pixelEffects("output.oC0", position, fog,
+    if (msl.find("oC0") != std::string::npos)
+      msl.insert(at, pixelEffects("output.oC0", position, fog,
                                              ((version >> 8) & 255) < 3));
   }
   if (!vertex) {
     if (worldWaterBytecode(originalHash,bytes.size()) && (shader->cubeSamplerMask & 12)==12) {
       // pro_water uses t2 for the view into water and t3 for its flat reflection.
       // Keep both alpha channels for the native ONE/INVSRCALPHA blend.
-      const auto mix=shader->source.find("r0 = mix(t2, t3, r1);");
+      const auto mix=msl.find("r0 = mix(t2, t3, r1);");
       if (mix==std::string::npos)
         throw std::runtime_error("WorldWater reflection mix changed");
-      shader->source.insert(mix,"if (fo2fx["+std::to_string(worldWaterDisableReflectionSlot)+
+      msl.insert(mix,"if (fo2fx["+std::to_string(worldWaterDisableReflectionSlot)+
                                 "] > 0.5) t3.rgb = float3(0.0);\n\t");
     }
     if(shader->physicalWaterFamily==1){
-      const auto mix=shader->source.find("r0.xyz = mix(r0.xyz, t1.xyz, r0.www);");
+      const auto mix=msl.find("r0.xyz = mix(r0.xyz, t1.xyz, r0.www);");
       if(mix==std::string::npos)throw std::runtime_error("Static window environment mix changed");
       // Slot 57 is set only on an identified water surface's native color draw.
-      shader->source.insert(mix,"if (fo2fx["+std::to_string(worldWaterDisableReflectionSlot)+
+      msl.insert(mix,"if (fo2fx["+std::to_string(worldWaterDisableReflectionSlot)+
                                 "] > 0.5) t1.rgb = float3(0.0);\n\t");
     }
     // Add sampler LOD bias only to implicit-derivative samples; explicit
     // level/gradient samples keep their operands.
     size_t at = 0;
-    while ((at = shader->source.find(".sample(", at)) != std::string::npos) {
+    while ((at = msl.find(".sample(", at)) != std::string::npos) {
       size_t begin = at + 8, end = begin;
       unsigned depth = 1, commas = 0;
-      for (; end < shader->source.size(); ++end) {
-        char c = shader->source[end];
+      for (; end < msl.size(); ++end) {
+        char c = msl[end];
         if (c == '(')
           ++depth;
         else if (c == ')') {
@@ -598,24 +597,24 @@ std::shared_ptr<Shader> translateShader(const Bytes &bytes, bool vertex,
           ++commas;
       }
       std::smatch sampler;
-      auto args = shader->source.substr(begin, end - begin);
+      auto args = msl.substr(begin, end - begin);
       if (commas == 1 &&
           std::regex_search(args, sampler,
                             std::regex(R"(^\s*s([0-9]+)\s*,)"))) {
         auto stage = std::stoul(sampler[1]);
         if (stage < 16) {
           auto bias = ",bias(fo2fx[" + std::to_string(32 + stage) + "])";
-          shader->source.insert(end, bias);
+          msl.insert(end, bias);
           end += bias.size();
         }
       }
       at = end + 1;
     }
   }
-  validateMslDelimiters(shader->source);
-  validateEntryParameters(shader->source, entry);
-  validateInputReferences(shader->source, entry);
-  shader->hash = shaderHash(shader->source.data(), shader->source.size());
+  validateMslDelimiters(msl);
+  validateEntryParameters(msl, entry);
+  validateInputReferences(msl, entry);
+  setMetalSource(*shader, std::move(msl));
   return shader;
 }
 Bytes packConstants(const Shader &shader, const float *floats,

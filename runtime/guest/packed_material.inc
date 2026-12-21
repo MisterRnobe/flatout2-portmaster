@@ -1,0 +1,60 @@
+// Program bindings are rebuilt lazily on the first capture after reset.
+static void releasePackedMaterial(GameMaterial& material) {
+    for (auto& texture:material.bound) fo2SetMaterialTexture(texture,0);
+    material.bindings.reset();
+    material.active=false;
+}
+
+static void preparePackedMaterial(uint32_t proxy,GameMaterial& material) {
+    if (material.bindings) return;
+    const auto& programs=material.programs;
+    material.bindings.reset(backendCreateMaterialBindings(programs.textures,programs.vertex,programs.pixel));
+    if (std::getenv("FO2_VERIFY_MATERIALS") &&
+        !backendVerifyMaterialPrograms(material.bindings.get(),programs.vertex,programs.pixel))
+        throw GuestStop("Prepared shader round trip failed "+hex(proxy));
+    if (std::getenv("FO2_D3DX_TRACE"))
+        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","native object=%x textures=%u",proxy,programs.textures);
+}
+
+// Resolve the guest arguments once. Subsequent selections borrow native storage.
+extern "C" void fo2_material_textures(uint32_t proxy,uint32_t t0,uint32_t t1,uint32_t t2,uint32_t t3) {
+    auto& material=gameMaterials.at(proxy);
+    const uint32_t values[]={t0,t1,t2,t3};
+    for (unsigned i=0;i<4;++i)
+        if (material.textures&(1u<<i)) fo2SetMaterialTexture(material.bound[i],values[i]);
+}
+
+// Capture at the original wrapper boundary. Game constants can change
+// before the first draw, so submitting the writes here would be too early.
+extern "C" void fo2_capture_material(uint32_t proxy) {
+    auto& material=gameMaterials.at(proxy);
+    if (material.active) throw GuestStop("Overlapping material capture "+hex(proxy));
+    preparePackedMaterial(proxy,material);
+    if (material.programs.textures)
+        fo2MaterialBindings(material.bindings.get(),material.programs.textures,false);
+    material.active=true;
+}
+
+static thread_local uint32_t boundPostMaterial=0;
+
+extern "C" void fo2_bind_material(uint32_t proxy,uint32_t pass) {
+    auto& material=gameMaterials.at(proxy);
+    if (!material.active || pass) throw GuestStop("Invalid material selection "+hex(proxy));
+    fo2BindPackedMaterial(material.programs,material.bound,material.bindings.get());
+    boundPostMaterial=fo2scene::postStride(material.program) ? proxy : 0;
+    static const bool trace=std::getenv("FO2_D3DX_TRACE")!=nullptr;
+    if (trace) {
+        static thread_local uint64_t count=0;
+        if (++count==1 || count%10000==0)
+            NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"FO2 PROGRAMS","direct binds=%llu",(unsigned long long)count);
+    }
+}
+
+extern "C" void fo2_restore_material(uint32_t proxy) {
+    auto& material=gameMaterials.at(proxy);
+    if (!material.active) throw GuestStop("Inactive material restore "+hex(proxy));
+    if (boundPostMaterial==proxy) boundPostMaterial=0;
+    if (material.programs.textures)
+        fo2MaterialBindings(material.bindings.get(),material.programs.textures,true);
+    material.active=false;
+}

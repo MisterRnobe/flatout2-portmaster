@@ -36,6 +36,17 @@ int main() {
   debug.tick(0,1,true,false);
   assert(!debug.tick(1,100,true,false).ready);
   assert(debug.tick(1.1,101,true,true).ready);
+  RaceScenario slowProfile(true,true);
+  slowProfile.tick(0,1,false);
+  assert(slowProfile.tick(1,60,false).press==0);
+  assert(slowProfile.tick(5,62,false).release==0);
+  assert(slowProfile.tick(5.1,68,false).press==0);
+  assert(slowProfile.tick(5.4,70,false).release==0);
+  assert(slowProfile.tick(10,111,false).press==-1);
+  assert(slowProfile.tick(12,188,false).press==0);
+  assert(slowProfile.tick(12.3,200,false).release==0);
+  assert(slowProfile.tick(17,277,false).press==-1);
+  assert(slowProfile.tick(18,308,false).press==0);
   RaceScenario direct(true,true);assert(direct.steps()==5);
   direct.tick(0,0,false);direct.tick(1,60,false);
   for(unsigned i=0;i<4;++i){double t=2+i*4;assert(direct.tick(t,120+i*120,false).press==0);assert(direct.tick(t+.3,130+i*120,false).release==0);}

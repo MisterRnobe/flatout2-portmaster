@@ -56,23 +56,45 @@ bool fo2TestSceneReady(){return fo2SceneVerified.load(std::memory_order_acquire)
 static void fo2SceneLoad(){
 #ifndef FO2_IOS
     if(fo2SceneScript||!fo2SceneMode())return;
-    auto load=[](const char* name){auto path=std::filesystem::path(hostGameRoot)/name;
-      auto n=std::filesystem::file_size(path);if(!n||n>16384)throw GuestStop("Invalid isolated scene script size");
+    auto load=[](const char* name){auto path=fo2fs::path(hostGameRoot)/name;
+      auto n=fo2fs::file_size(path);if(!n||n>16384)throw GuestStop("Invalid isolated scene script size");
       std::ifstream file(path,std::ios::binary);std::string text((std::istreambuf_iterator<char>(file)),{});
       if(text.size()!=n)throw GuestStop("Isolated scene script read failed");return text;};
-    std::ifstream positions(std::filesystem::path(hostGameRoot)/"fo2-scene-expected.txt");unsigned count=0;
+    std::ifstream positions(fo2fs::path(hostGameRoot)/"fo2-scene-expected.txt");unsigned count=0;
     if(!(positions>>count)||count!=8)throw GuestStop("Invalid isolated scene position count");
     for(auto& p:fo2SceneExpected)for(auto& v:p)if(!(positions>>v)||!std::isfinite(v)||std::abs(v)>10000)throw GuestStop("Invalid isolated scene position");
     positions>>std::ws;if(!positions.eof())throw GuestStop("Unexpected isolated scene position data");
-    std::ifstream marker(std::filesystem::path(hostGameRoot)/"fo2-scene-grid-installed.txt");std::string magic;unsigned index=0;
+    std::ifstream marker(fo2fs::path(hostGameRoot)/"fo2-scene-grid-installed.txt");std::string magic;unsigned index=0;
     if(!std::getline(marker,magic)||magic!="FO2_SCENE_GRID_V2"||!(marker>>index)||index!=3071)throw GuestStop("Isolated compiled scene grid was not installed in the archive");
-    std::ifstream ai(std::filesystem::path(hostGameRoot)/"fo2-scene-ai.txt");int park=-1;
+    std::ifstream ai(fo2fs::path(hostGameRoot)/"fo2-scene-ai.txt");int park=-1;
     if(!(ai>>park)||(park!=0&&park!=1))throw GuestStop("Invalid scene AI parking option");fo2SceneParkRequested=park==1;
     if(fo2SceneParkRequested&&(!&fo2_scene_ai_hook_version||fo2_scene_ai_hook_version!=1))throw GuestStop("Scene AI hook missing: refresh_scene_ai_hook.py and rebuild guest objects");
     fo2SceneScript=std::make_unique<fo2test::SceneScript>(load("fo2-scene-frontend.lua"),load("fo2-scene-grid.lua"),true);
 #endif
 }
+#ifdef FO2_IOS
+// Runs on the guest physics thread at the stock bot input method. Sample
+// the previous controls and car transform without writing to either.
+static void traceLocalPilot(uint32_t player) {
+    if (!fo2IosAutopilot() || !player || read32(player+0x36c)!=1) return;
+    static unsigned calls=0;
+    if (++calls % 200 != 1) return;
+    const auto car=read32(player+0x33c);
+    if (!car || car>UINT32_MAX-0x1e08 || !memory->readable(car+0x338,4) ||
+        !memory->readable(car+0x1df4,20)) return;
+    const auto root=read32(car+0x338);
+    if (!root || root>UINT32_MAX-0xbc || !memory->readable(root+0xb0,12)) return;
+    float xyz[3],inputs[5];
+    std::memcpy(xyz,ptr(root+0xb0,sizeof xyz),sizeof xyz);
+    std::memcpy(inputs,ptr(car+0x1df4,sizeof inputs),sizeof inputs);
+    std::printf("[FO2 PILOT] local=%u calls=%u xyz=%.2f,%.2f,%.2f gas=%.2f brake=%.2f steer=%.3f\n",
+        read32(player+0x368),calls,xyz[0],xyz[1],xyz[2],inputs[0],inputs[1],inputs[4]);
+}
+#endif
 static bool fo2SceneParkAi(uint32_t player){
+#ifdef FO2_IOS
+    traceLocalPilot(player);
+#endif
     const bool enabled=fo2SceneAiSelfTest||(fo2SceneMode()&&fo2SceneParkRequested&&fo2SceneScript&&fo2SceneScript->injected());
     auto reader=[](uint32_t p,void* out,size_t n){if(!memory||!memory->readable(p,n))return false;std::memcpy(out,ptr(p,n),n);return true;};
     bool parked=fo2test::parkSceneAi(player,enabled,reader,[](uint32_t p,size_t n){return memory&&memory->writable(p,n);},[](uint32_t p,uint32_t v){write32(p,v);});
@@ -124,15 +146,62 @@ static void testSceneAiLifted(){
 }
 #endif
 static void fo2SceneInputTick(){
-    if(!fo2SceneMode())return;static unsigned ticks=0;if(++ticks%500||ticks>6000)return;
+    if(!fo2SceneMode())return;
+    static const bool damage=std::getenv("FO2_SCENE_DAMAGE")!=nullptr;
+    static unsigned ticks=0;
+    if(++ticks>6000)return;
     auto field=[](uint32_t p,uint32_t offset){return p&&p<=UINT32_MAX-offset-4&&memory->readable(p+offset,4)?read32(p+offset):0u;};
     const auto race=field(0x696dc8,0),begin=field(race,0x14),end=field(race,0x18);
     if(!begin||end<begin||end-begin!=32)return;
-    unsigned humans=0;for(unsigned i=0;i<8;++i){const auto player=field(begin,i*4);if(field(player,0x36c)!=1)continue;
-      ++humans;const auto car=field(player,0x33c);float controls[5]{};
-      if(car&&car<=UINT32_MAX-0x1e08&&memory->readable(car+0x1df4,20))std::memcpy(controls,ptr(car+0x1df4,20),20);
-      std::printf("[FO2 SCENE INPUT] tick=%u human=%08x car=%08x gas=%.3f brake=%.3f nitro=%.3f handbrake=%.3f steer=%.3f\n",ticks,player,car,controls[0],controls[1],controls[2],controls[3],controls[4]);}
-    if(humans!=1)std::printf("[FO2 SCENE INPUT] expected one human, found %u\n",humans);
+    if(damage && ticks%25==0){
+      // Sample the physics owner and parent pointer on the game thread.
+      // No RT pass or extra draw submissions are needed.
+      unsigned loose=0,released=0;
+      for(unsigned i=0;i<8;++i){
+        const auto car=field(field(begin,i*4),0x33c);
+        const auto first=field(car,0x1bec),last=field(car,0x1bf0);
+        if(!first||last<first||last-first>128*4||(last-first)%4)continue;
+        for(auto at=first;at<last;at+=4){
+          const auto part=field(at,0),node=field(part,0x2b0);
+          if(!node||field(part,0xfc)!=car||node>UINT32_MAX-0xc4||
+             !memory->readable(node+0xc0,4)||field(node,0xc0))continue;
+          const auto state=field(part,0x10);
+          loose+=state==1;
+          released+=state==2;
+        }
+      }
+      std::printf("[FO2 SCENE DAMAGE] tick=%u loose=%u released=%u\n",ticks,loose,released);
+    }
+    // A short drive can fit entirely between two periodic telemetry samples.
+    // Check the human controls on every physics tick, logging only transitions.
+    uint32_t player=0;
+    unsigned humans=0;
+    for(unsigned i=0;i<8;++i){
+        const auto candidate=field(begin,i*4);
+        if(field(candidate,0x36c)!=1)continue;
+        ++humans;
+        player=candidate;
+    }
+    if(humans!=1){
+        if(ticks%500==0)std::printf("[FO2 SCENE INPUT] expected one human, found %u\n",humans);
+        return;
+    }
+    const auto car=field(player,0x33c);
+    float controls[5]{};
+    if(!car||car>UINT32_MAX-0x1e08||!memory->readable(car+0x1df4,sizeof controls))return;
+    std::memcpy(controls,ptr(car+0x1df4,sizeof controls),sizeof controls);
+#if defined(FO2_RENDER_HOST)
+    static bool full=false;
+    const bool now=controls[0]==1.0f;
+    if(now!=full){
+        full=now;
+        std::fprintf(stderr,"[FO2 THROTTLE INPUT] frame=%u tick=%u human=%08x car=%08x full=%u\n",
+                     fo2render::presentedFrames(),ticks,player,car,unsigned(full));
+    }
+#endif
+    if(ticks%500==0)
+        std::printf("[FO2 SCENE INPUT] tick=%u human=%08x car=%08x gas=%.3f brake=%.3f nitro=%.3f handbrake=%.3f steer=%.3f\n",
+                    ticks,player,car,controls[0],controls[1],controls[2],controls[3],controls[4]);
 }
 static void fo2ScenePlacementTick(){
     if(!fo2SceneMode()||!fo2SceneScript)return;
@@ -162,7 +231,7 @@ static void fo2ScenePlacementTick(){
     std::printf("[FO2 SCENE] placement %s: %u/8 cars within 3m of distinct authored slots\n",verified?"verified":"unverified",matched);
     std::printf("[FO2 SCENE] derby standing-still reset delay: %u ms; parked-scene rule %s\n",idleResetMs,rulesReady?"verified":"unverified");
     if(const char* session=std::getenv("FO2_METAL_SESSION_DIR")){
-      std::ofstream report(std::filesystem::path(session)/"scene-placement.json");
+      std::ofstream report(fo2fs::path(session)/"scene-placement.json");
       report<<"{\"verified\":"<<(verified?"true":"false")<<",\"idle_reset_ms\":"<<idleResetMs<<",\"idle_rule_verified\":"<<(rulesReady?"true":"false")<<",\"parked_ai_controllers\":"<<fo2SceneParkedPlayers.size()<<",\"scripts_injected\":"<<(fo2SceneScript->injected()?"true":"false")<<",\"matched\":"<<matched<<",\"complete\":"<<(complete?"true":"false")<<",\"physics_ticks\":"<<ticks<<",\"actual\":[";
       if(complete)for(unsigned i=0;i<8;++i){if(i)report<<',';report<<'['<<actual[i][0]<<','<<actual[i][1]<<','<<actual[i][2]<<']';}report<<"]}\n";
     }

@@ -4,12 +4,12 @@ import argparse
 import json
 from pathlib import Path
 import struct
-import subprocess
+from check_renderer_dependencies import check_player
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def platform(path):
+def platform(path, *, max_ios=None):
     with path.open('rb') as stream:
         header = stream.read(32)
         magic, cpu, _, _, count, size, _, _ = struct.unpack('<8I', header)
@@ -20,34 +20,61 @@ def platform(path):
     for _ in range(count):
         kind, length = struct.unpack_from('<2I', commands, offset)
         if kind == 0x32:  # LC_BUILD_VERSION
-            return struct.unpack_from('<I', commands, offset + 8)[0]
+            device, minimum = struct.unpack_from('<II', commands, offset + 8)
+            if max_ios is not None and minimum > max_ios << 16:
+                raise ValueError(f'Object requires newer than iOS {max_ios}.0: {path}')
+            return device
         offset += length
     raise ValueError(f'Missing platform load command: {path}')
+
+
+def check_materials(app: Path, generated: Path):
+    data = app / 'gamedata'
+    if any(path.name.lower() == 'd3dx9_30.dll' for path in data.iterdir()):
+        raise ValueError(f'Legacy D3DX DLL in {data}')
+    pack = (data / 'fo2-materials.bin').read_bytes()
+    if len(pack) < 40 or pack[:4] != b'FMT1' or pack != generated.read_bytes():
+        raise ValueError('Missing, invalid or stale material pack')
+    count, = struct.unpack_from('<I', pack, 4)
+    if not 0 < count <= 256:
+        raise ValueError('Unexpected material count')
+    return count
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', choices=('iphoneos', 'iphonesimulator'), default='iphoneos')
+    parser.add_argument('--iphone6', action='store_true')
     args = parser.parse_args()
-    build = ROOT / 'work/ios' / args.sdk
+    if args.iphone6 and args.sdk != 'iphoneos':
+        parser.error('--iphone6 requires --sdk iphoneos')
+    build = ROOT / 'work/ios' / ('iphone6' if args.iphone6 else args.sdk)
     expected = 2 if args.sdk == 'iphoneos' else 7
     binary = build / f'Release-{args.sdk}/FlatOut2.app/FlatOut2'
+    materials = check_materials(binary.parent, build / 'fo2-materials.bin')
+    from check_content import check
+    import filecmp
+    content = binary.parent / 'gamedata/fo2-content.bin'
+    if not filecmp.cmp(content, build / 'fo2-content.bin', shallow=False):
+        raise ValueError('Stale iOS content pack')
+    entries, draws = check(content)
+    print(f'FAC1: {entries} records, {draws} surface ranges')
+    # Release iOS binaries can be stripped.
+    dependencies = check_player(binary, require_symbols=False)
     paths = [binary, *sorted((build / 'build').rglob('*.o')),
              *sorted((build / 'video').rglob('*.o'))]
     if len(paths) < 90:
         raise SystemExit('Missing guest/host/SDL object files')
     for path in paths:
-        if platform(path) != expected:
+        if platform(path, max_ios=12 if args.iphone6 else None) != expected:
             raise SystemExit(f'Wrong Mach-O platform: {path}')
-    libraries = subprocess.check_output(['otool', '-L', str(binary)], text=True)
-    dependencies = [line.strip().split(' (')[0] for line in libraries.splitlines()[1:]]
     for dependency in dependencies:
         if not dependency.startswith(('/System/Library/', '/usr/lib/')) or 'AppKit' in dependency:
             raise SystemExit(f'Unexpected non-iOS dependency: {dependency}')
-    report = dict(sdk=args.sdk, platform=expected, arm64_files_checked=len(paths),
+    report = dict(sdk=args.sdk, materials=materials, platform=expected, arm64_files_checked=len(paths),
                   dependencies=dependencies, physical_runtime_verified=False)
     (build / 'platform-audit.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'PASS: {len(paths)} ARM64 files have platform {expected}; system-only dependencies. '
+    print(f'PASS: {materials} prepared materials, {len(paths)} ARM64 files have platform {expected}; system-only dependencies. '
           'This does not establish on-device execution.')
 
 
