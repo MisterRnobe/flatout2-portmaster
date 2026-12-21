@@ -4,7 +4,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_target_build import COMPAT, check_source, verify_backend
+from check_target_build import COMPAT, check_source, verify_backend, object_file
+from check_renderer_dependencies import check_dependencies
 
 
 class TargetBuild(unittest.TestCase):
@@ -31,6 +32,19 @@ class TargetBuild(unittest.TestCase):
             verify_backend(target, '/Metal.framework/Metal', '')
             with self.assertRaises(ValueError):
                 verify_backend(target, '/Metal.framework/Metal', '/MetalFX.framework/MetalFX')
+
+    def test_ipad4_player(self):
+        framework = '/System/Library/Frameworks/OpenGLES.framework/OpenGLES'
+        check_dependencies('', [framework], allow_opengles=True)
+        with self.assertRaises(ValueError):
+            check_dependencies('', [framework])
+        for lib in ('@rpath/OpenGLES', '/usr/lib/libGLESv2.dylib', 'd3dx9.dll'):
+            with self.assertRaises(ValueError):
+                check_dependencies('', [lib], allow_opengles=True)
+        with self.assertRaises(ValueError):
+            verify_backend('ipad4-player', framework, '_MTLCreateSystemDefaultDevice')
+        self.assertEqual(object_file(Path('guest.c.o.d')), Path('guest.c.o'))
+        self.assertEqual(object_file(Path('guest.d')), Path('guest.o'))
 
     def test_generated_inputs(self):
         with tempfile.TemporaryDirectory() as work:

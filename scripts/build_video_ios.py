@@ -30,6 +30,10 @@ def build(sdk, jobs=6, *, iphone6=False, ipad4=False):
     arch, deployment = ('armv7', '10.0') if ipad4 else ('arm64', '12.0' if iphone6 else '17.0')
     target = f'{arch}-apple-ios{deployment}' + ('-simulator' if sdk == 'iphonesimulator' else '')
     flags = f'-target {target} -isysroot {sysroot}'
+    if ipad4:
+        # Use ARM mode for both the configure checks and NEON assembly.
+        # The legacy Mach-O linker treats FFmpeg's Thumb PIC labels as ARM.
+        flags += ' -marm'
     configure = [str(source / 'configure'), '--prefix=' + str(destination / 'install'),
                  '--target-os=darwin', '--arch=' + ('arm' if ipad4 else 'aarch64'), '--enable-cross-compile',
                  '--cc=' + clang, '--sysroot=' + sysroot,

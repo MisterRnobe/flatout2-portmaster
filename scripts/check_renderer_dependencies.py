@@ -40,7 +40,7 @@ RETIRED_WRITER = re.compile(
 LEGACY_LIBRARY = re.compile(r'^(?:lib)?(?:d3d9|d3dx9|dxvk|mojoshader|GLESv2|EGL|OpenGL(?:ES)?)(?:[._-]|$)', re.I)
 
 
-def check_dependencies(symbols, dependencies):
+def check_dependencies(symbols, dependencies, *, allow_opengles=False):
     for name in LEGACY_SYMBOLS:
         if name in symbols:
             raise ValueError(f'Legacy player symbol: {name}')
@@ -48,6 +48,8 @@ def check_dependencies(symbols, dependencies):
     if writer:
         raise ValueError(f'Retired state writer: {writer.group()}')
     for dependency in dependencies:
+        if allow_opengles and dependency == "/System/Library/Frameworks/OpenGLES.framework/OpenGLES":
+            continue
         if LEGACY_LIBRARY.match(Path(dependency).name):
             raise ValueError(f'Legacy renderer library: {dependency}')
 
@@ -66,11 +68,11 @@ def check_guest_routes(symbols, *, offline):
     return found
 
 
-def check_player(binary, *, require_symbols=True):
+def check_player(binary, *, require_symbols=True, allow_opengles=False):
     symbols = subprocess.check_output(['nm', '-C', str(binary)], text=True)
     libraries = subprocess.check_output(['otool', '-L', str(binary)], text=True)
     dependencies = [line.strip().split(' (')[0] for line in libraries.splitlines()[1:]]
-    check_dependencies(symbols, dependencies)
+    check_dependencies(symbols, dependencies, allow_opengles=allow_opengles)
     if require_symbols:
         check_guest_routes(symbols, offline=False)
         for name in ('fo2_construct_model', 'fo2_material_textures', 'backendApplyState', 'backendReadBinding', 'backendReadState'):

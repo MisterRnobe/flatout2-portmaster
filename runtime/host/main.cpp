@@ -431,7 +431,9 @@ static void chooseResolution(R36SHostConfig& config) {
 }
 
 extern "C" void nfsInstallCrashHandler();   // guest_runtime.cpp
+#ifndef FO2_GLES2
 extern "C" void fo2AddNotice(const char* text, uint32_t rgba, int seconds);   // d3d9_metal/renderer.mm
+#endif
 #ifdef FO2_IOS
 #include "ios_host.h"
 int fo2HostMain(int argc, char** argv) {
@@ -457,10 +459,14 @@ int main(int argc, char** argv) {
     const char* versionTest = std::getenv("FO2_PORT_VERSION_TEST");
     const std::string version = versionTest && *versionTest ? versionTest : FO2_PORT_VERSION;
     if (argc > 1 && std::string(argv[1]) == "--version") { std::printf("%s\n", version.c_str()); return 0; }
+#ifdef FO2_GLES2
+    std::printf("[FO2 IOS] FlatOut 2 armv7 port v%s\n", version.c_str());
+#else
     std::printf("[NFSU2] FlatOut 2 ARM64 port v%s\n", version.c_str());
     fo2AddNotice(("FlatOut 2 ARM64 port v" + version).c_str(), 0xE8E8E8FFu, 10);
     if (const char* update = std::getenv("FO2_UPDATE_AVAILABLE"); update && *update)
         fo2AddNotice((std::string("Update available: ") + update + " - github.com/badcats72/flatout2-portmaster/releases").c_str(), 0x70F070FFu, 15);
+#endif
     try {
 #ifdef FO2_PRODUCTION
         const bool ssr = fo2render::reflectionMode() == fo2render::ReflectionMode::SSR;

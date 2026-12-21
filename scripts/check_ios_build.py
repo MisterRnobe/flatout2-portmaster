@@ -9,18 +9,25 @@ from check_renderer_dependencies import check_player
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def platform(path, *, max_ios=None):
+def platform(path, *, max_ios=None, armv7=False):
     with path.open('rb') as stream:
-        header = stream.read(32)
-        magic, cpu, _, _, count, size, _, _ = struct.unpack('<8I', header)
-        if magic != 0xFEEDFACF or cpu != 0x0100000C:
+        magic, cpu, subtype, _, count, size, _ = struct.unpack('<7I', stream.read(28))
+        if armv7:
+            if (magic, cpu, subtype & 0xffffff) != (0xFEEDFACE, 12, 9):
+                raise ValueError(f'Expected armv7 Mach-O: {path}')
+        elif magic != 0xFEEDFACF or cpu != 0x0100000C:
             raise ValueError(f'Expected ARM64 Mach-O: {path}')
+        if not armv7:
+            stream.read(4)  # reserved field in mach_header_64
         commands = stream.read(size)
     offset = 0
     for _ in range(count):
         kind, length = struct.unpack_from('<2I', commands, offset)
-        if kind == 0x32:  # LC_BUILD_VERSION
-            device, minimum = struct.unpack_from('<II', commands, offset + 8)
+        if kind == 0x32 or (armv7 and kind == 0x25):
+            if kind == 0x25:  # LC_VERSION_MIN_IPHONEOS
+                device, minimum = 2, struct.unpack_from('<I', commands, offset + 8)[0]
+            else:  # LC_BUILD_VERSION
+                device, minimum = struct.unpack_from('<II', commands, offset + 8)
             if max_ios is not None and minimum > max_ios << 16:
                 raise ValueError(f'Object requires newer than iOS {max_ios}.0: {path}')
             return device

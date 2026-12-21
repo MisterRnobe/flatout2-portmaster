@@ -42,6 +42,19 @@ class IOSMaterials(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'newer than iOS 12'):
                     platform(obj, max_ios=12)
 
+    def test_ipad4_device_object(self):
+        obj = self.root / 'guest.o'
+        for subtype, major in ((9, 10), (9, 11), (11, 10)):
+            header = struct.pack('<7I', 0xFEEDFACE, 12, subtype, 1, 1, 16, 0)
+            obj.write_bytes(header + struct.pack('<4I', 0x25, 16, major << 16, 0))
+            with self.assertRaises(ValueError):
+                platform(obj)
+            if (subtype, major) == (9, 10):
+                self.assertEqual(platform(obj, armv7=True, max_ios=10), 2)
+            else:
+                with self.assertRaises(ValueError):
+                    platform(obj, armv7=True, max_ios=10)
+
     def test_build_audit(self):
         self.assertEqual(self.assets, ('FlatOut2.exe', 'filesystem', 'data.bfs'))
         self.assertEqual(check_materials(self.app, self.original), 1)
