@@ -17,6 +17,7 @@ TARGETS = {
     'iphone6-player': ('metal', 'arm64', 'IOS', '12.0', True),
     'iphone6': ('metal', 'arm64', 'IOS', '12.0', False),
     'ipad4': ('gles', 'armv7', 'IOS', '10.0', False),
+    'ipad4-player': ('gles', 'armv7', 'IOS', '10.0', True),
     'vulkan-host': ('vulkan', 'arm64', 'MACOS', None, False),
 }
 API = {
@@ -79,7 +80,7 @@ def audit(target, directory):
         exe = products / 'FlatOut2.app/FlatOut2'
         link = products / 'FlatOut2.map'
         deps = [p for name in ('FlatOut2', 'fo2_guest') for p in
-                (root / 'build' / (name + '.build') / 'Release-iphoneos/Objects-normal/arm64').glob('*.d')]
+                (root / 'build' / (name + '.build') / 'Release-iphoneos/Objects-normal' / arch).glob('*.d')]
     elif player:
         exe = root / 'fo2'
         link = root / 'fo2.map'
