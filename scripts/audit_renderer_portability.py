@@ -89,7 +89,7 @@ def probe(dev, build, target, unit, metal, obj=None):
     if target.startswith('arm64'):
         flags.append('-DFO2_COMPACT_GUEST_MEMORY' if target == 'arm64-apple-ios12.0' else '-DNFS_FIXED_GUEST_BASE=0x7000000000ULL')
     if target.startswith('armv7'):
-        flags.append('-DFO2_GLES2')
+        flags.extend(('-DFO2_GLES2', '-DFO2_NO_CAR_PROBE'))
     if metal:
         flags.append('-DFO2_METAL')
     if unit.endswith('.mm'):

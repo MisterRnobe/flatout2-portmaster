@@ -1,4 +1,4 @@
-#ifdef FO2_IOS
+#if defined(FO2_IOS) && !defined(FO2_NO_CAR_PROBE)
 void queueCarProbeCamera(const fo2render::CarProbeCamera& camera) {
     if (!rt::enabled) {
         fo2render::setCarProbeCamera(camera);

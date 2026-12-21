@@ -2390,6 +2390,7 @@ extern "C" void recomp_hook(uint32_t va){
         return;
     }
 #ifdef FO2_IOS
+#ifndef FO2_NO_CAR_PROBE
     if (va == 0x004C9B80u) {
         // RenderViews(context, camera, viewIndex). Capture only the main single-player view.
         static const bool probe = fo2render::carProbeRequested();
@@ -2405,6 +2406,7 @@ extern "C" void recomp_hook(uint32_t va){
         }
         return;
     }
+#endif
     if (va == 0x004622DAu) {
         if (g_eax == touchLayoutPaletteRequest) {
             g_eax = 34;

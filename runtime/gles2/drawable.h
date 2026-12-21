@@ -5,6 +5,8 @@
 #include "../render/presentation.h"
 #include "../render/view.h"
 
+namespace fo2scene { enum class FrontendPass; }
+
 namespace fo2render::gles2 {
 
 // Attach to an SDL UIKit window on the UI thread, before the touch overlays.
@@ -20,6 +22,8 @@ class Drawable {
 public:
     virtual ~Drawable() = default;
     virtual ResetResult resetPresentation(const Presentation&) = 0;
+    virtual bool drawFrontend(const Draw&, fo2scene::FrontendPass, const float* clip) = 0;
+    virtual bool readFrame(Bytes&) = 0;
     virtual bool present() = 0;
     virtual void drain() = 0;
     virtual uint32_t frameBuffer() const = 0;

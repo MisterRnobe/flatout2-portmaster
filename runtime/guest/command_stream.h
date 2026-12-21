@@ -12,7 +12,7 @@ bool tryQueueGuestGraphics(uint32_t token,const uint32_t* args,uint32_t* argumen
 // Provided by the guest runtime: runs wait() with the guest machine released (other guest threads may
 // run meanwhile). Used by the R36S render thread while the game waits for the previous frame.
 void waitWithoutGuestMachine(const std::function<void()>& wait);
-#ifdef FO2_IOS
+#if defined(FO2_IOS) && !defined(FO2_NO_CAR_PROBE)
 #include "../render/car_probe.h"
 void queueCarProbeCamera(const fo2render::CarProbeCamera&);
 #endif

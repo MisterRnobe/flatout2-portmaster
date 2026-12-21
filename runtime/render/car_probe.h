@@ -10,7 +10,7 @@ struct CarProbeCamera {
   std::array<std::array<float,4>,4> rows{};
   bool valid=false;
 };
-#ifdef FO2_IOS
+#if defined(FO2_IOS) && !defined(FO2_NO_CAR_PROBE)
 void setCarProbeCamera(const CarProbeCamera&);
 #endif
 
@@ -33,7 +33,7 @@ inline CarProbeCamera carProbeCameraFromGuest(const float* matrix) {
 }
 
 inline bool carProbeRequested() {
-#ifdef FO2_IOS
+#if defined(FO2_IOS) && !defined(FO2_NO_CAR_PROBE)
   const char* view=std::getenv("FO2_DEBUG_VIEW");
   const char* option=std::getenv("FO2_CAR_PROBE");
   return view&&std::strcmp(view,"ssr")==0&&(!option||std::strcmp(option,"0")!=0);

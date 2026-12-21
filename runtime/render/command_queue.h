@@ -12,7 +12,7 @@ enum Op:uint16_t {
     OpPresent,OpClear,OpTransfer,OpDraw,OpRelease,OpStateBlock,OpFunction,
     OpBufferUpdate,OpTexUpload,OpSurfaceUpload,OpScene,
     OpStateUpdate,OpTextureCopy,
-#ifdef FO2_IOS
+#if defined(FO2_IOS) && !defined(FO2_NO_CAR_PROBE)
     OpCarProbeCamera,
 #endif
     OpMaterialPass,OpBlockChain,OpCount

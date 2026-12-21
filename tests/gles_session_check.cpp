@@ -3,6 +3,8 @@
 #include "../runtime/render/display.h"
 #include "../runtime/render/host_window.h"
 #include "../runtime/render/pixel_input.h"
+#include "../runtime/render/group_execution.h"
+#include "../runtime/scene/frontend.h"
 #include <cassert>
 #include <future>
 
@@ -21,6 +23,15 @@ struct TestDrawable final : Drawable {
         return caps.fitsTexture(request.width, request.height) ? ResetResult::Ready : ResetResult::Invalid;
     }
     void drain() override { ++drains; }
+    bool drawFrontend(const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+        return pass == fo2scene::FrontendPass::Modulate && draw.count == 3 && clip[15] == 1 &&
+               draw.textures[0]->rgba[0][0] == 42 && draw.raster.blendOn;
+    }
+    bool readFrame(Bytes& bytes) override {
+        bytes.resize(640*360*4);
+        bytes[0] = 100;
+        return true;
+    }
     bool present() override { return show; }
     bool clearFrame(const ClearRegion& region, const Viewport& vp, const Scissor* rects) override {
         return vp.x == 10 && vp.width == 320 && region.count == 1 && rects && rects->top == 12;
@@ -51,6 +62,52 @@ int main() {
     backendClear(context, {1, 3, 0xff000000, 1, 0}, &rect);
     context->presentQueuedFrame();
     assert(presentedFrames() == 0);
+
+    auto capture = backendCaptureFrame(context,{PixelEncoding::BGRA8});
+    PixelAccess pixels{};
+    auto read = backendMapPixels(backendSurfacePixels(capture.get()),pixels,nullptr,false);
+    assert(read && pixels.bytes[2] == 100 && read->finish());
+
+    // A movie writes a rectangle inside a padded BGRX atlas. The guest
+    // must still see exact packed bytes after the renderer consumes it.
+    auto texture = backendAllocateTexture(context,4,2,0,1,{PixelEncoding::BGRX8});
+    auto image = backendImage(texture.get());
+    assert(image->levels == 3 && image->rgba[0].empty());
+    uint8_t rows[12]{1,2,42,0,0,0,0,0,3,4,99,0};
+    assert(texture->uploadRows(0,0,{0,0,4,2},{rows,sizeof rows,8,2,4}));
+    assert(image->rgba[0][0] == 42 && image->rgba[0][3] == 255 && image->rgba[0][16] == 99);
+    assert(!texture->uploadRows(0,0,{0,14,4,2},{rows,sizeof rows,8,2,4}));
+    uint8_t packed[8]{};
+    assert(texture->readRows(0,0,{0,0,4,2},packed,sizeof packed,4));
+    assert(packed[2] == 42 && packed[3] == 0 && packed[6] == 99);
+    auto mip = backendMip(texture.get(),0,1);
+    auto mapping = backendMapPixels(backendSurfacePixels(mip.get()),pixels,nullptr,true);
+    assert(mapping && pixels.pitch == 8);
+    pixels.bytes[2] = 31;
+    assert(mapping->finish() && image->rgba[1][0] == 31);
+    auto copy = backendAllocateTexture(context,4,2,0,1,{PixelEncoding::BGRX8});
+    assert(backendCopyTexture(texture.get(),copy.get()));
+    assert(backendImage(copy.get())->rgba == image->rgba);
+
+    GroupPacket group;
+    group.publishState = false;
+    group.materials.emplace_back();
+    auto& item = group.objects.emplace_back();
+    item.range.triangles = 1;
+    auto object = backendResolveSingle(context,group);
+    auto& state = object.bindings;
+    state.vertexProgram = {0xe539ac0c9672e9baull,84};
+    state.pixelProgram = {0x12ac2783e5b09938ull,32};
+    state.sampled[0].image = image;
+    state.pipeline.raster.blendOn = true;
+    state.layout.fields = {{0,0,Element::Float3,VertexSemantic::Position},
+                           {0,12,Element::Color,VertexSemantic::Color},
+                           {0,16,Element::Float2,VertexSemantic::TexCoord}};
+    state.strides[0] = 24;
+    state.vertices[0].data = backendAllocateGeometry(72,0,true)->data;
+    object.properties.projectionMatrix[15] = 1;
+    MaterialChecks checks{};
+    assert(fo2DrawScene(context,SinglePacket{group,object,&checks}) && checks.frontend == 1);
 
     const auto& controls = backendControls();
     controls.setAppActive(false);

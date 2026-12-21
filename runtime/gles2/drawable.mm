@@ -1,5 +1,5 @@
 #include "drawable.h"
-#include "storage.h"
+#include "frontend.h"
 #include "../render/presentation_fit.h"
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -66,20 +66,6 @@ WindowViewPtr attachWindowView(void* sdlWindow) {
 }
 
 namespace {
-GLuint compile(GLenum stage, const char* source) {
-    const GLuint shader = glCreateShader(stage);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-    GLint ok = 0;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (ok) return shader;
-    GLchar log[512]{};
-    glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-    std::fprintf(stderr, "[FO2 GLES2] Presentation shader: %s\n", log);
-    glDeleteShader(shader);
-    return 0;
-}
-
 GLuint presentationProgram() {
     constexpr char vertex[] = R"(
         attribute vec2 position;
@@ -149,6 +135,7 @@ class EAGLDrawable final : public Drawable {
     std::unique_ptr<Frame> frame_;
     GLuint windowFBO_ = 0, windowColor_ = 0, program_ = 0;
     std::unique_ptr<BufferStorage> quad_;
+    std::unique_ptr<Frontend> frontend_;
     GLint drawableWidth_ = 0, drawableHeight_ = 0;
     uint64_t drawableSize_ = 0;
 
@@ -173,6 +160,7 @@ public:
     ~EAGLDrawable() override {
         CurrentContext current(context_);
         frame_.reset();
+        frontend_.reset();
         quad_.reset();
         glDeleteProgram(program_);
         glDeleteFramebuffers(1, &windowFBO_);
@@ -270,6 +258,27 @@ public:
         }
         frame_ = std::move(frame);
         return ResetResult::Ready;
+    }
+
+    bool drawFrontend(const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+        CurrentContext current(context_);
+        if (!frontend_) frontend_ = std::make_unique<Frontend>();
+        glBindFramebuffer(GL_FRAMEBUFFER,frame_->fbo);
+        return frontend_->draw(draw,pass,clip,limits_);
+    }
+
+    bool readFrame(Bytes& pixels) override {
+        CurrentContext current(context_);
+        glBindFramebuffer(GL_FRAMEBUFFER,frame_->fbo);
+        const size_t pitch = size_t(frame_->width)*4;
+        pixels.resize(pitch*frame_->height);
+        glReadPixels(0,0,frame_->width,frame_->height,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        if (glGetError() != GL_NO_ERROR) return false;
+        for (unsigned y=0; y<frame_->height/2; ++y) {
+            auto* row = pixels.data()+pitch*y;
+            std::swap_ranges(row,row+pitch,pixels.data()+pitch*(frame_->height-1-y));
+        }
+        return true;
     }
 
     void drain() override {

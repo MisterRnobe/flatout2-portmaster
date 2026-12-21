@@ -193,7 +193,7 @@ void Consumer::exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared){
         backendStateBlock(c.context,c.snapshot,action,fo2render::StateScope(c.a[0]));
         break;
     }
-#ifdef FO2_IOS
+#if defined(FO2_IOS) && !defined(FO2_NO_CAR_PROBE)
     case OpCarProbeCamera:
         fo2render::setCarProbeCamera(*static_cast<const fo2render::CarProbeCamera*>(c.p0));break;
 #endif
