@@ -314,16 +314,19 @@ static fo2scene::Matrix clipRows(const fo2scene::Submission& scene, const fo2sce
 // Keep whole static snapshots so different submeshes can share an upload.
 // Never pin the guest storage or evict a buffer bound by the current packet.
 bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
-    constexpr size_t budget = 6u << 20;
+    constexpr size_t budget = 12u << 20;
     if (!source || source->dynamic || source->bytes.size() > budget) return false;
     auto found = geometry.find(source.get());
     if (found != geometry.end()) {
         auto& entry = found->second;
         if (!entry.owner.expired() && entry.revision == source->revision) {
+            ++stats.hits;
             glBindBuffer(target,entry.buffer.name());
             entry.touched = serial;
             return true;
         }
+        if (entry.owner.expired()) ++stats.expired;
+        else ++stats.revised;
         geometryBytes -= entry.bytes;
         geometry.erase(found);
     }
@@ -336,6 +339,8 @@ bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
             if (oldest == geometry.end() || it->second.touched < oldest->second.touched) oldest = it;
         }
         if (oldest == geometry.end()) return false;
+        if (oldest->second.owner.expired()) ++stats.expired;
+        else ++stats.evicted;
         geometryBytes -= oldest->second.bytes;
         geometry.erase(oldest);
     }
@@ -348,14 +353,22 @@ bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
     entry.revision = source->revision;
     entry.touched = serial;
     entry.bytes = size;
+    ++stats.uploads;
+    stats.uploaded += size;
     geometryBytes += size;
     return true;
 }
 
 void Frontend::endFrame() {
-    if (skyDrawn && (++raceFrames<=5 || raceFrames%120==0))
+    if (skyDrawn && (++raceFrames<=5 || raceFrames%120==0)) {
         std::printf("[FO2 GLES2] scene=%u sprites=%u uploads=%u KiB=%zu evictions=%u residentKiB=%zu\n",
                     raceFrames,sprites,uploads,uploadedBytes>>10,evictions,resident>>10);
+        std::printf("[FO2 GEOMETRY] scene=%u hits=%u uploads=%u staticKiB=%zu meshStreamKiB=%zu "
+                    "expired=%u revised=%u evicted=%u residentKiB=%zu\n",
+                    raceFrames,stats.hits,stats.uploads,stats.uploaded>>10,stats.streamed>>10,
+                    stats.expired,stats.revised,stats.evicted,geometryBytes>>10);
+    }
+    stats = {};
     skyDrawn=false;
     sprites=uploads=evictions=0;
     uploadedBytes=0;
@@ -462,6 +475,7 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
                 if (index<m.minimum || index-m.minimum>=m.vertices) return false;
                 rebased[j] = uint16_t(index-m.minimum);
             }
+            stats.streamed += size_t(count)*2 + (cached ? 0 : size_t(m.vertices)*m.stride);
             if ((!cached && !vertices.upload(GL_ARRAY_BUFFER,item.vertices().data()+size_t(item.first())*m.stride,
                                  size_t(m.vertices)*m.stride,true)) ||
                 !indices.upload(GL_ELEMENT_ARRAY_BUFFER,rebased.data(),size_t(count)*2,true)) return false;

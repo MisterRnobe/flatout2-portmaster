@@ -32,6 +32,10 @@ class Frontend {
     };
     std::unordered_map<const fo2scene::Resource*, Geometry> geometry;
     size_t geometryBytes = 0;
+    struct GeometryStats {
+        unsigned hits = 0, uploads = 0, expired = 0, revised = 0, evicted = 0;
+        size_t uploaded = 0, streamed = 0;
+    } stats;
     bool bindStatic(GLenum, const std::shared_ptr<const fo2scene::Resource>&);
     BufferStorage vertices, indices;
     std::vector<uint16_t> rebased;

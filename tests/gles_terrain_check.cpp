@@ -56,6 +56,23 @@ int main() {
     };
     check(0,255);
     check(0,255);
+    // Two live snapshots above the old 6 MiB combined limit must coexist.
+    vb->bytes.resize(4u << 20);
+    ++vb->revision;
+    check(0,255);
+    GLint firstBuffer = 0, secondBuffer = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&firstBuffer);
+    auto other = std::make_shared<fo2scene::Resource>();
+    other->bytes = vb->bytes;
+    item.vertex = other;
+    check(0,255);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&secondBuffer);
+    assert(firstBuffer != secondBuffer && glIsBuffer(firstBuffer));
+    item.vertex = vb;
+    check(0,255);
+    GLint reused = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&reused);
+    assert(reused == firstBuffer);
     for(auto& v:verts) v.s=.25f;
     memcpy(vb->bytes.data(),verts,sizeof verts);
     ++vb->revision;
