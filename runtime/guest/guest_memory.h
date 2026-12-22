@@ -14,6 +14,10 @@
 #endif
 #include <unistd.h>
 #include <map>
+#ifdef FO2_GLES2
+#include <atomic>
+#include <memory>
+#endif
 #include <algorithm>
 
 // The guest's virtual address space, independent of host pointer values.
@@ -40,6 +44,15 @@ private:
     std::map<uint64_t,uint64_t> committed_;
     std::map<uint64_t,uint32_t> protection_;
     uint64_t page_=static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#ifdef FO2_GLES2
+    // Index committed, guest-readable pages only. 192 KiB for the armv7 window.
+    using Flag=std::atomic<uint8_t>;
+    std::unique_ptr<Flag[]> scenePages_{new Flag[size>>12]{}};
+    void markScenePages(uint64_t first,uint64_t end,bool read) {
+        for (auto i=first>>12;i<(end>>12);++i)
+            scenePages_[i].store(read,std::memory_order_relaxed);
+    }
+#endif
     bool accessible(uint32_t va,uint64_t bytes,bool write)const{
         if(!bytes)return true;if(uint64_t(va)>=size||bytes>size-va)return false;
         auto region=committed_.upper_bound(va);if(region==committed_.begin())return false;
@@ -108,6 +121,13 @@ public:
     bool readable(uint32_t va,uint64_t bytes)const{
         return accessible(va,bytes,false);
     }
+#ifdef FO2_GLES2
+    bool sceneReadable(uint32_t va,size_t bytes) const {
+        // Keep the full range check for cross-page reads and unusual host pages.
+        if (page_%4096 || bytes>4096-(va&4095)) return readable(va,bytes);
+        return !bytes || (va<size && scenePages_[va>>12].load(std::memory_order_relaxed));
+    }
+#endif
     bool writable(uint32_t va,uint64_t bytes)const{return accessible(va,bytes,true);}
     // x86 execute permissions are guest metadata. ARM64 never executes these bytes.
     bool protect(uint32_t va,uint64_t bytes,uint32_t flags,uint32_t& previous){
@@ -121,6 +141,9 @@ public:
         auto old=protection_.find(start);uint32_t first=old==protection_.end()?4:old->second;
         if(mprotect(static_cast<unsigned char*>(base_)+start,end-start,native))return false;
         for(uint64_t page=start;page<end;page+=page_)protection_[page]=flags;
+#ifdef FO2_GLES2
+        markScenePages(start,end,flags!=1 && flags!=0x10);
+#endif
         previous=first;return true;
     }
     void* address(uint32_t va, uint64_t bytes) const {
@@ -161,6 +184,10 @@ public:
             if(existing!=committed_.end()&&existing->first<=cursor){cursor=std::max(cursor,existing->second);++existing;continue;}
             uint64_t limit=existing==committed_.end()?end:std::min(end,existing->first);
             if(mprotect(static_cast<unsigned char*>(base_)+cursor,limit-cursor,PROT_READ|PROT_WRITE))throw std::runtime_error("Guest commit failed");
+#ifdef FO2_GLES2
+            // Only fill newly committed gaps. A neighbour can be protected.
+            markScenePages(cursor,limit,true);
+#endif
             cursor=limit;
         }
         uint64_t mergedStart=start,mergedEnd=end;

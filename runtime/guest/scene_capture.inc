@@ -23,7 +23,14 @@ extern "C" uint32_t fo2_exchange_material(uint32_t key) {
     return previous;
 }
 static const void* viewSceneGuest(uint32_t a,size_t n) {
+#ifdef FO2_GLES2
+    if (!a || !memory || !n) return nullptr;
+    if (traceSceneReads.load(std::memory_order_relaxed) && sceneReadTrace)
+        sceneReadTrace->record(a,n);
+    if (!memory->sceneReadable(a,n)) return nullptr;
+#else
     if (!a || !memory || !n || n-1>UINT32_MAX-a || !memory->readable(a,n)) return nullptr;
+#endif
     return ptr(a,n);
 }
 static bool readSceneGuest(uint32_t a, void* dst, size_t n) {

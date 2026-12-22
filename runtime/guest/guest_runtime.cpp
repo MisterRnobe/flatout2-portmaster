@@ -667,7 +667,14 @@ extern "C" void fo2_graphics_site(const char* unit,unsigned line,uint32_t value)
         std::fprintf(stderr,"[FO2 SITE] %s:%u %08x\n",unit,line,value);
 }
 #endif
+#ifdef FO2_GLES2
+#include "scene_read_profile.inc"
+#endif
 static void finishGuestPresent(Fo2FrameResult result){
+#ifdef FO2_GLES2
+    static const bool profileReads=std::getenv("FO2_SCENE_READ_PROFILE")!=nullptr;
+    if (profileReads) profileSceneReads();
+#endif
 #ifdef FO2_D3DX_LIFTED
     if (fo2guest::inventory::enabled()) {
         const auto line=fo2guest::inventory::counts().finish(fo2RaceSceneVisible());

@@ -770,6 +770,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
                 std::ifstream input(request);
                 std::string preset;
                 noOverlays = std::getline(input,preset) && preset == "no-overlays";
+                if (preset == "scene-cpu") setenv("FO2_SCENE_READ_PROFILE","1",1);
                 if (preset == "cache-ab") setenv("FO2_GLES_CACHE_AB","1",1);
                 if (preset == "replay" || preset == "cache-ab") setenv("FO2_GLES_REPLAY","1",1);
             }
