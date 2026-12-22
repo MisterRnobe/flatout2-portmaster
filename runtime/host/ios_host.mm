@@ -775,6 +775,9 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
                 noOverlays = std::getline(input,preset) && preset == "no-overlays";
                 if (preset == "clip-check") fo2ClipMode=1;
                 if (preset == "clip-native") fo2ClipMode=2;
+                if (preset == "contact-check") fo2ClipMode=3;
+                if (preset == "contact-native") fo2ClipMode=4;
+                if (fo2ClipMode) std::printf("[FO2 IOS] collision preset=%s\n",preset.c_str());
                 if (preset == "scene-cpu") setenv("FO2_SCENE_READ_PROFILE","1",1);
                 if (preset == "cache-ab") setenv("FO2_GLES_CACHE_AB","1",1);
                 if (preset == "replay" || preset == "cache-ab") setenv("FO2_GLES_REPLAY","1",1);

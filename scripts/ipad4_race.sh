@@ -6,12 +6,14 @@ set -eu
 case "${1:-}" in
     "") preset=default ;;
     --no-overlays) preset=no-overlays ;;
+    --contact-check) preset=contact-check ;;
+    --contact-native) preset=contact-native ;;
     --clip-check) preset=clip-check ;;
     --clip-native) preset=clip-native ;;
     --scene-cpu) preset=scene-cpu ;;
     --cache-ab) preset=cache-ab ;;
     --replay) preset=replay ;;
-    *) echo "Expected --clip-check, --clip-native, --scene-cpu, --cache-ab, --replay, --no-overlays or no option" >&2; exit 2 ;;
+    *) echo "Expected --contact-check, --contact-native, --clip-check, --clip-native, --scene-cpu, --cache-ab, --replay, --no-overlays or no option" >&2; exit 2 ;;
 esac
 test -x /Applications/FO2GLES.app/FlatOut2
 if ps -A -o comm | grep -q '^/Applications/FO2GLES.app/FlatOut2$'; then

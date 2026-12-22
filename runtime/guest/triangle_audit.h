@@ -31,3 +31,22 @@ static void fo2ClipAudit(const Fo2Polygon* poly,int count,unsigned expected,
                 calls,nonempty,errors,fallback,(unsigned long long)nativeTicks,(unsigned long long)liftedTicks);
     }
 }
+
+#include "triangle_contact.h"
+// 3 = compare complete contacts, 4 = consume native contacts.
+static void fo2ContactAudit(const Fo2Contact* result,int status,const void* expected,
+                            int detailed,uint64_t begin,uint64_t middle) {
+    uint64_t end=mach_absolute_time();
+    static __thread unsigned calls,accepted,detailHits,errors,fallback;
+    static __thread uint64_t nativeTicks,liftedTicks;
+    if (status<0) ++fallback;
+    else if (status!=(expected!=NULL) || (expected && memcmp(result,expected,sizeof *result)))
+        ++errors;
+    accepted+=expected!=NULL;
+    detailHits+=expected!=NULL && detailed;
+    nativeTicks+=middle-begin;
+    liftedTicks+=end-middle;
+    if (++calls==1000 || calls%100000==0)
+        fprintf(stderr,"[FO2 CONTACT] calls=%u accepted=%u detail=%u errors=%u fallback=%u nativeTicks=%llu liftedTicks=%llu\n",
+                calls,accepted,detailHits,errors,fallback,(unsigned long long)nativeTicks,(unsigned long long)liftedTicks);
+}
