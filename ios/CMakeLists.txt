@@ -86,6 +86,17 @@ add_custom_command(OUTPUT "${MATERIAL_OUTPUT}"
 list(REMOVE_ITEM GUEST "${MATERIAL_INPUT}")
 list(APPEND GUEST "${MATERIAL_OUTPUT}")
 if(FO2_GLES2_PRESENTATION_SOURCES)
+  set(CLIP_INPUT "${GEN}/recomp_0022.c")
+  set(CLIP_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/collision/recomp_0022.c")
+  set(CLIP_SCRIPT "${ROOT}/scripts/ipad4_clip.py")
+  add_custom_command(OUTPUT "${CLIP_OUTPUT}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/collision"
+    COMMAND "${Python3_EXECUTABLE}" "${CLIP_SCRIPT}" "${CLIP_INPUT}" "${CLIP_OUTPUT}"
+    DEPENDS "${CLIP_SCRIPT}" "${CLIP_INPUT}"
+    VERBATIM)
+  set_source_files_properties("${CLIP_OUTPUT}" PROPERTIES COMPILE_OPTIONS "-include;${RT}/guest/triangle_audit.h")
+  list(REMOVE_ITEM GUEST "${CLIP_INPUT}")
+  list(APPEND GUEST "${CLIP_OUTPUT}")
   # Both sub_004375F0 and sub_004492E0 access packed race records.
   foreach(UNIT recomp_0002.c recomp_0003.c)
     set(PACKED_INPUT "${GEN}/${UNIT}")
