@@ -39,6 +39,10 @@
 
 // Set once before the guest starts, exclusively for an isolated race.
 static bool raceAutopilot = false;
+#ifdef FO2_GLES2
+static bool noOverlays = false;
+bool fo2IOSNoOverlays() { return noOverlays; }
+#endif
 extern "C" int fo2IosAutopilot(void) { return raceAutopilot; }
 int fo2HostMain(int argc, char** argv);
 extern "C" void nfsInstallCrashHandler();
@@ -512,6 +516,12 @@ void fo2IOSAttachControls(SDL_Window* window, bool gamepadConnected) {
 #endif
     [nativeWindow makeKeyAndVisible];
     [nativeWindow.rootViewController.view layoutIfNeeded];
+#ifdef FO2_GLES2
+    if (noOverlays) {
+        std::puts("[FO2 IOS] UIKit controls disabled");
+        return;
+    }
+#endif
     UIView* view=nativeWindow.rootViewController.view;
     controlsView=view;
     touchButtons=[NSMutableArray new];
@@ -545,6 +555,12 @@ void fo2IOSKeyboardKey(unsigned scan, bool down) {
 void fo2IOSTick(bool gamepadConnected) {
     if (!inactive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         fo2ServiceGuestAudio();
+#ifdef FO2_GLES2
+    if (noOverlays) {
+        if (inactive.load()) SDL_Delay(20);
+        return;
+    }
+#endif
     bool hasKeyboard=false;
     if (@available(iOS 14.0,*)) hasKeyboard = GCKeyboard.coalescedKeyboard != nil;
     if (keyboardConnected && !hasKeyboard) {
@@ -711,7 +727,9 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             updateAudioSuspension();
         });
     }];
+#ifndef FO2_GLES2
     showLauncher();
+#endif
     savePath = prepareSaveDirectory(documents);
     std::string mode;
     size_t renderIndex = 0, fpsIndex = 0;
@@ -748,6 +766,11 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         const bool race = fs::is_regular_file(fs::symlink_status(raceRequest));
         const auto& request = race ? raceRequest : playRequest;
         if (race || fs::is_regular_file(fs::symlink_status(request))) {
+            if (race) {
+                std::ifstream input(request);
+                std::string preset;
+                noOverlays = std::getline(input,preset) && preset == "no-overlays";
+            }
             if (unlink(request.c_str()) != 0) throw std::runtime_error("Cannot consume test request");
             mode = race ? "race" : "play";
             autopilot = race;
@@ -755,6 +778,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             std::printf("[FO2 IOS] one-shot %s 960x540 30 FPS autopilot=%d\n",mode.c_str(),int(autopilot));
         }
     }
+    if (!noOverlays) showLauncher();
     startMemoryLog();
 #endif
 #ifdef FO2_COMPACT_GUEST_MEMORY
@@ -881,7 +905,10 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
         }
         else unsetenv("FO2_IOS_BENCHMARK");
         configureGameLanguage();
-        fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
+#ifdef FO2_GLES2
+        if (!noOverlays)
+#endif
+            fo2ios::loadTouchIcons((gamePath + "/data.bfs").c_str());
         loadBindings();launcher.hidden=YES;
         std::vector<std::string> args={"FlatOut2",gamePath,"--cap=" + std::string(fpsLimits[fpsIndex])};std::vector<char*> pointers;
         for(auto& arg:args)pointers.push_back(arg.data());pointers.push_back(nullptr);

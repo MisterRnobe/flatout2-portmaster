@@ -2,6 +2,12 @@
 # Run over USB with: ssh airmonitor-ipad 'sh -s' < scripts/ipad4_race.sh
 # The iOS 10 test bundle registers fo2glesipad4:// and uses an isolated seed.
 set -eu
+# Pass --no-overlays only for a one-shot autopilot performance run.
+case "${1:-}" in
+    "") preset=default ;;
+    --no-overlays) preset=no-overlays ;;
+    *) echo "Expected --no-overlays or no option" >&2; exit 2 ;;
+esac
 test -x /Applications/FO2GLES.app/FlatOut2
 if ps -A -o comm | grep -q '^/Applications/FO2GLES.app/FlatOut2$'; then
     echo "Close the GLES player before a new cold run." >&2
@@ -15,7 +21,7 @@ test -f scenario-seed/player001.sav || { echo "Missing isolated test profile." >
 test ! -e fo2-auto-play.once
 test ! -e fo2-auto-race.once
 previous=$(ls -t logs/*/session.log 2>/dev/null | head -1)
-su mobile -c "cd '$PWD' && touch fo2-auto-race.once"
+su mobile -c "cd '$PWD' && echo '$preset' > fo2-auto-race.once"
 uiopen fo2glesipad4://race
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     sleep 1

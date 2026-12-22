@@ -1,3 +1,4 @@
+#include "../host/ios_host.h"
 #include "../host/frame_stats.h"
 #include <chrono>
 #include "drawable.h"
@@ -63,17 +64,19 @@ WindowViewPtr attachWindowView(void* sdlWindow) {
         kEAGLDrawablePropertyRetainedBacking: @NO,
         kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8,
     };
-    UILabel* fps = [[UILabel alloc] initWithFrame:CGRectMake(12,10,86,26)];
-    fps.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
-    fps.textColor = UIColor.whiteColor;
-    fps.textAlignment = NSTextAlignmentCenter;
-    fps.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
-    fps.layer.cornerRadius = 5;
-    fps.clipsToBounds = YES;
-    fps.hidden = YES;
-    fps.userInteractionEnabled = NO;
-    view->fps = fps;
-    [view->view addSubview:fps];
+    if (!fo2IOSNoOverlays()) {
+        UILabel* fps = [[UILabel alloc] initWithFrame:CGRectMake(12,10,86,26)];
+        fps.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+        fps.textColor = UIColor.whiteColor;
+        fps.textAlignment = NSTextAlignmentCenter;
+        fps.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
+        fps.layer.cornerRadius = 5;
+        fps.clipsToBounds = YES;
+        fps.hidden = YES;
+        fps.userInteractionEnabled = NO;
+        view->fps = fps;
+        [view->view addSubview:fps];
+    } else std::puts("[FO2 GLES2] UIKit FPS disabled");
     [parent insertSubview:view->view atIndex:0];
     [view->view setNeedsLayout];
     [view->view layoutIfNeeded];
@@ -431,7 +434,7 @@ public:
             glBindRenderbuffer(GL_RENDERBUFFER, windowColor_);
             shown = [context_ presentRenderbuffer:GL_RENDERBUFFER];
             if (!shown) drawableSize_ = 0;
-            else updateFPS();
+            else if (view_->fps) updateFPS();
         }
         glBindFramebuffer(GL_FRAMEBUFFER, frame_->fbo);
         return shown;
