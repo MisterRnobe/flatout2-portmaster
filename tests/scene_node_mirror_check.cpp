@@ -4,6 +4,23 @@
 int main() {
     using namespace fo2guest;
     NodeMirror mirror;
+    // Aligned resources, duplicates and address reuse across camera resets.
+    for (unsigned pass=0;pass<3;++pass) {
+        mirror.reset();
+        assert(mirror.handle(0)==0 && mirror.addresses.empty());
+        assert(mirror.handle(UINT32_MAX)==1);
+        const uint32_t base=0x10000+pass*64;
+        for (unsigned i=0;i<10000;++i) {
+            assert(mirror.handle(base+i*64)==i+2);
+            assert(mirror.handle(base)==2);
+        }
+        for (int i=9999;i>=0;--i) {
+            const auto address=base+i*64;
+            assert(mirror.handle(address)==uint32_t(i+2));
+            assert(mirror.addresses[i+1]==address);
+        }
+        assert(mirror.addresses.size()==10001);
+    }
     constexpr uint32_t node=0x100,cam=0x300,q=0x500;
     uint8_t bytes[4096]{};
     auto put=[&](uint32_t p,auto value) { std::memcpy(bytes+p,&value,sizeof value); };

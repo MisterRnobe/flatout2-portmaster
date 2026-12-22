@@ -1,7 +1,7 @@
 #pragma once
 #include "../scene/candidates.h"
+#include <algorithm>
 #include <cstring>
-#include <unordered_map>
 
 namespace fo2guest {
 // Own input handles and the ordered traversal for a single camera.
@@ -16,9 +16,22 @@ struct NodeMirror {
     struct Visible { uint32_t node,type; };
     std::vector<Visible> traversal;
     std::vector<uint32_t> instanceNodes,treeNodes;
-    std::unordered_map<uint32_t,uint32_t> handles;
     std::vector<uint32_t> addresses;
 
+private:
+    // Slots hold one-based indices into addresses. No deletion until reset,
+    // so a zero terminates a probe and growing never changes a guest handle.
+    std::vector<uint32_t> slots;
+    size_t locate(uint32_t address) const {
+        const uint32_t mixed=address*0x9e3779b9u;
+        const size_t mask=slots.size()-1;
+        size_t slot=(mixed^(mixed>>16))&mask;
+        while (slots[slot] && addresses[slots[slot]-1]!=address)
+            slot=(slot+1)&mask;
+        return slot;
+    }
+
+public:
     void reset(uint32_t q=0,uint32_t cam=0) {
         counted=false;
         visibleContext=0;
@@ -28,7 +41,7 @@ struct NodeMirror {
         queues=q;
         camera=cam;
         view.reset();
-        handles.clear();
+        if (!addresses.empty()) std::fill(slots.begin(),slots.end(),0);
         addresses.clear();
     }
     void visit(uint32_t node,uint32_t type) {
@@ -39,9 +52,17 @@ struct NodeMirror {
 
     uint32_t handle(uint32_t address) {
         if (!address) return 0;
-        auto pair=handles.emplace(address,uint32_t(addresses.size()+1));
-        if (pair.second) addresses.push_back(address);
-        return pair.first->second;
+        if (slots.empty()) slots.resize(256);
+        auto slot=locate(address);
+        if (slots[slot]) return slots[slot];
+        if (addresses.size()>=slots.size()/2) {
+            slots.assign(slots.size()*2,0);
+            for (size_t i=0;i<addresses.size();++i)
+                slots[locate(addresses[i])]=uint32_t(i+1);
+            slot=locate(address);
+        }
+        addresses.push_back(address);
+        return slots[slot]=uint32_t(addresses.size());
     }
     template<class Read>
     bool model(Read read,uint32_t address,fo2scene::CandidateModel& out) {
