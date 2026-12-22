@@ -19,6 +19,11 @@ WindowViewPtr attachWindowView(void* sdlWindow);
 // The ordered render consumer owns the current EAGL context and all GL objects.
 // The drawable backs logical formats with RGBA8 and optional depth-only D16.
 // Callers must rebind the draw state after a clear or present.
+struct CacheSample {
+    unsigned uploads=0, evictions=0;
+    size_t bytes=0, resident=0;
+};
+
 class Drawable {
 public:
     virtual ~Drawable() = default;
@@ -26,6 +31,8 @@ public:
     virtual bool drawMeshes(bool offscreen, const MeshPacket&) = 0;
     virtual bool drawFrontend(bool offscreen, const Draw&, fo2scene::FrontendPass, const float* clip) = 0;
     virtual bool readFrame(Bytes&) = 0;
+    virtual void resetGeometryCache(unsigned) {}
+    virtual CacheSample cacheSample() const { return {}; }
     virtual bool present() = 0;
     virtual void drain() = 0;
     virtual uint32_t frameBuffer() const = 0;

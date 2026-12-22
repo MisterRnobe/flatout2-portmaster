@@ -25,7 +25,8 @@ class RenderReplay {
     std::unordered_set<const fo2scene::Resource*> dynamic;
     size_t bytes=0;
     Clock::time_point previous{};
-    unsigned visible=0;
+    unsigned visible=0,pressure=0;
+    const bool compare=std::getenv("FO2_GLES_CACHE_AB")!=nullptr;
     bool started=false, scene=false, enabled=std::getenv("FO2_GLES_REPLAY")!=nullptr;
     fo2scene::Visibility view;
     fo2scene::PreparedGeometry prepared;
@@ -50,18 +51,37 @@ class RenderReplay {
         return true;
     }
     void run(Drawable& d, ActivityGate& gate) {
+        if (!compare) {
+            measure(d,gate,5);
+            return;
+        }
+        // ABBA balances drift. Each arm starts empty and warms up with CRC checks.
+        for (unsigned mib:{12u,16u,16u,12u}) {
+            {
+                auto lease=gate.enter();
+                d.resetGeometryCache(mib);
+            }
+            std::fprintf(stderr,"[REPLAY] cacheMiB=%u\n",mib);
+            if (!measure(d,gate,2)) break;
+        }
+        auto lease=gate.enter();
+        d.resetGeometryCache(16);
+        std::fprintf(stderr,"[REPLAY] cache test ended\n");
+    }
+    bool measure(Drawable& d,ActivityGate& gate,unsigned loops) {
         std::fprintf(stderr,"[REPLAY] frames=%zu copied+dynamic=%zu first=%08lx\n",
                      frames.size(),bytes,frames.front().crc);
-        for (unsigned loop=0;loop<=5;++loop) {
+        for (unsigned loop=0;loop<=loops;++loop) {
             std::vector<double> times;
             times.reserve(frames.size());
+            CacheSample sum;
             double total=0;
             for (const auto& frame:frames) {
                 auto lease=gate.enter();
                 const auto start=Clock::now();
                 for (auto& command:frame.commands) if (!command(d)) {
                     std::fprintf(stderr,"[REPLAY] rejected command\n");
-                    return;
+                    return false;
                 }
                 unsigned long crc=0;
                 bool valid=loop || (checksum(d,crc) && crc==frame.crc);
@@ -69,9 +89,14 @@ class RenderReplay {
                 if (!valid || !shown) {
                     std::fprintf(stderr,"[REPLAY] invalid frame=%zu expected=%08lx actual=%08lx shown=%d\n",
                                  times.size(),frame.crc,crc,int(shown));
-                    return;
+                    return false;
                 }
                 double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                const auto sample=d.cacheSample();
+                sum.uploads+=sample.uploads;
+                sum.evictions+=sample.evictions;
+                sum.bytes+=sample.bytes;
+                sum.resident=std::max(sum.resident,sample.resident);
                 times.push_back(ms);
                 total+=ms;
             }
@@ -80,9 +105,11 @@ class RenderReplay {
                 continue;
             }
             std::sort(times.begin(),times.end());
-            std::fprintf(stderr,"[REPLAY] loop=%u fps=%.2f median=%.2f p95=%.2f ms\n",loop,
-                         times.size()*1000/total,times[(times.size()-1)/2],times[(95*times.size()-1)/100]);
+            std::fprintf(stderr,"[REPLAY] loop=%u fps=%.2f median=%.2f p95=%.2f ms uploads=%u evictions=%u KiB=%zu peakKiB=%zu\n",loop,
+                         times.size()*1000/total,times[(times.size()-1)/2],times[(95*times.size()-1)/100],
+                         sum.uploads,sum.evictions,sum.bytes>>10,sum.resident>>10);
         }
+        return true;
     }
 public:
     bool recording=false;
@@ -156,8 +183,13 @@ public:
             const auto now=Clock::now();
             const auto ms=std::chrono::duration<double,std::milli>(now-previous).count();
             previous=now;
-            if (scene && ++visible>=80 && (ms>=85 || visible>=120)) {
-                std::fprintf(stderr,"[REPLAY] trigger race=%u previous=%.2f ms\n",visible,ms);
+            if (!scene) return;
+            ++visible;
+            if (compare && visible==1) d.resetGeometryCache(12);
+            const auto evictions=compare ? d.cacheSample().evictions : 0;
+            pressure=evictions>=30 ? pressure+1 : 0;
+            if (compare ? (visible>=12 && pressure>=2) : (visible>=80 && (ms>=85 || visible>=120))) {
+                std::fprintf(stderr,"[REPLAY] trigger race=%u previous=%.2f ms evictions=%u\n",visible,ms,evictions);
                 started=recording=true;
             }
             scene=false;
@@ -170,7 +202,10 @@ public:
         }
         recording=enabled=false;
         current={};
-        if (frames.empty()) std::fprintf(stderr,"[REPLAY] no complete frames\n");
+        if (frames.empty()) {
+            if (compare) d.resetGeometryCache(16);
+            std::fprintf(stderr,"[REPLAY] no complete frames\n");
+        }
         else pending=true;
     }
     bool pending=false;

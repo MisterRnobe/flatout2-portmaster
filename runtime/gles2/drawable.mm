@@ -384,6 +384,17 @@ public:
         drawableSize_ = 0;
     }
 
+    void resetGeometryCache(unsigned mib) override {
+        CurrentContext current(context_);
+        if (frontend_) frontend_->resetGeometryCache(mib);
+    }
+
+    CacheSample cacheSample() const override {
+        if (!frontend_) return {};
+        const auto& s=frontend_->lastGeometry();
+        return {s.uploads,s.evicted,s.uploaded,frontend_->residentGeometry()};
+    }
+
     bool present() override {
         CurrentContext current(context_);
         if (frontend_) frontend_->endFrame();

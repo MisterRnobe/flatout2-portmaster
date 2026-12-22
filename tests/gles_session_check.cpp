@@ -56,7 +56,7 @@ std::unique_ptr<Drawable> openDrawable(const WindowViewPtr&, const Presentation&
 }
 }
 
-static void checkReplay(bool mismatch) {
+static void checkReplay(bool mismatch,bool compare=false) {
     struct Mock final : gles2::TestDrawable {
         unsigned presents=0,reads=0,draws=0,clears=0;
         bool clearFrame(const std::shared_ptr<Image>& target,const ClearRegion& region,
@@ -65,6 +65,9 @@ static void checkReplay(bool mismatch) {
             ++clears;
             return true;
         }
+        std::vector<unsigned> budgets;
+        gles2::CacheSample cacheSample() const override { return {40,40,4096,4096}; }
+        void resetGeometryCache(unsigned mib) override { budgets.push_back(mib); }
         bool corrupt=false;
         bool drawFrontend(bool offscreen,const Draw& d,fo2scene::FrontendPass,const float* clip) override {
             assert(!offscreen && clip[15]==1 && d.offsets[0]==0 && d.indexStart==0);
@@ -82,6 +85,7 @@ static void checkReplay(bool mismatch) {
     } drawable;
     drawable.corrupt=mismatch;
     setenv("FO2_GLES_REPLAY","1",1);
+    if (compare) setenv("FO2_GLES_CACHE_AB","1",1);
     gles2::RenderReplay replay;
     unsetenv("FO2_GLES_REPLAY");
     fo2scene::Submission scene;
@@ -118,15 +122,23 @@ static void checkReplay(bool mismatch) {
     assert(replay.pending);
     ActivityGate gate;
     replay.play(drawable,gate);
+    unsetenv("FO2_GLES_CACHE_AB");
+    if (compare) {
+        const std::vector<unsigned> expected=mismatch ? std::vector<unsigned>{12,12,16}
+                                                      : std::vector<unsigned>{12,12,16,16,12,16};
+        assert(drawable.budgets==expected);
+    } else assert(drawable.budgets.empty());
     assert(!replay.pending && !replay.recording);
     assert(drawable.clears==drawable.presents);
-    assert(drawable.draws==drawable.presents && drawable.presents==(mismatch?1:288));
-    assert(drawable.reads==(mismatch?49:96));
+    assert(drawable.draws==drawable.presents && drawable.presents==(mismatch?1:compare?576:288));
+    assert(drawable.reads==(mismatch?49:compare?240:96));
 }
 
 int main() {
     checkReplay(false);
     checkReplay(true);
+    checkReplay(false,true);
+    checkReplay(true,true);
     int window;
     setRenderSize(640, 360);
     setHostWindow(&window);

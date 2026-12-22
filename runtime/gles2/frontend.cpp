@@ -354,7 +354,6 @@ void Frontend::setTransform(Program& shader, int kind, const float* rows) {
 // Keep whole static snapshots so different submeshes can share an upload.
 // Never pin the guest storage or evict a buffer bound by the current packet.
 bool Frontend::bindStatic(GLenum target, GLuint& bound, const fo2scene::Snapshot& source) {
-    constexpr size_t budget = 12u << 20;
     if (!source || source->dynamic || source->bytes.size() > budget) return false;
     auto found = geometry.find(source.get());
     if (found != geometry.end()) {
@@ -416,6 +415,7 @@ void Frontend::endFrame() {
                     raceFrames,skipped.uniforms,skipped.attributes,skipped.buffers,skipped.sampler);
     }
     skipped = {};
+    lastStats = stats;
     stats = {};
     skyDrawn=false;
     sprites=uploads=evictions=0;

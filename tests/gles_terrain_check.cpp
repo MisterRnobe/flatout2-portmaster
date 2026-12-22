@@ -80,8 +80,8 @@ int main() {
     assert(frontend.meshes({&mixed,nullptr,pass},profileLimits(RenderProfile::GLES2)));
     glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,restored);
     assert(restored[0]==0 && restored[1]==255);
-    // Two live snapshots above the old 6 MiB combined limit must coexist.
-    vb->bytes.resize(4u << 20);
+    // Two live snapshots above the old 12 MiB combined limit must coexist.
+    vb->bytes.resize(7u << 20);
     ++vb->revision;
     check(0,255);
     GLint firstBuffer = 0, secondBuffer = 0;

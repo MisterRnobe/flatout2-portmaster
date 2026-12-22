@@ -44,11 +44,11 @@ class Frontend {
         size_t bytes = 0;
     };
     std::unordered_map<const fo2scene::Resource*, Geometry> geometry;
-    size_t geometryBytes = 0;
+    size_t geometryBytes = 0, budget = 16u << 20;
     struct GeometryStats {
         unsigned hits = 0, uploads = 0, expired = 0, revised = 0, evicted = 0;
         size_t uploaded = 0, streamed = 0;
-    } stats;
+    } stats, lastStats;
     bool bindStatic(GLenum, GLuint&, const std::shared_ptr<const fo2scene::Resource>&);
     BufferStorage vertices, indices;
     std::vector<uint16_t> rebased;
@@ -58,6 +58,13 @@ class Frontend {
     bool bind(const Draw&, unsigned slot, const RenderLimits&, GLuint);
 public:
     ~Frontend();
+    void resetGeometryCache(unsigned mib) {
+        geometry.clear();
+        geometryBytes=0;
+        budget=size_t(mib)<<20;
+    }
+    const auto& lastGeometry() const { return lastStats; }
+    size_t residentGeometry() const { return geometryBytes; }
     void endFrame();
     bool meshes(const MeshPacket&, const RenderLimits&, bool onscreen = true);
     bool draw(const Draw&, fo2scene::FrontendPass, const float* clip, const RenderLimits&, std::array<GLuint,2> sampled = {});
