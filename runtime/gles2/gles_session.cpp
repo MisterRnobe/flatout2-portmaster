@@ -10,6 +10,7 @@
 #include "../render/pixel_input.h"
 #include "../render/state_values.h"
 #include <atomic>
+#include "render_replay.h"
 
 namespace fo2render {
 namespace {
@@ -28,6 +29,7 @@ Presentation resolveSize(Presentation request) {
 
 struct FrameContext final : CommandContext, StateRecorder<gles2::State> {
     SceneConsumer<BackendPackets> consumer;
+    gles2::RenderReplay replay;
     unsigned rejectedDraws = 0;
     std::unique_ptr<gles2::Drawable> drawable;
     std::shared_ptr<BackendSurface> color, depth;
@@ -65,7 +67,10 @@ struct FrameContext final : CommandContext, StateRecorder<gles2::State> {
 
     void presentQueuedFrame() override {
         auto lease = activity.enter();
+        replay.present(*drawable);
         if (drawable->present()) fo2host::publishFrame();
+        lease.unlock();
+        if (replay.pending) replay.play(*drawable,activity);
     }
 };
 
@@ -122,6 +127,7 @@ void backendClear(CommandContext* raw, const ClearRegion& region, const Scissor*
     if (!state.target || !context.drawable->clearFrame(state.target == context.color ? nullptr : state.colorTarget,
                                                        region, state.viewport, rects))
         throw std::runtime_error("Unsupported GLES2 framebuffer clear");
+    if (context.replay.recording) context.replay.clear(state.target==context.color ? nullptr : state.colorTarget,region,state.viewport,rects);
 }
 
 RasterPass backendRasterPass(CommandContext* raw) {
@@ -251,7 +257,11 @@ bool frontend(FrameContext& context, const DrawState& state, const MaterialState
     pass=fo2scene::prepareGeometry(state,pass,range,draw);
     if (state.colorTarget && pass != fo2scene::FrontendPass::None) {
         auto lease = activity.enter();
-        if (context.drawable->drawFrontend(state.colorTarget != context.color->view,draw,pass,properties.clip())) return true;
+        if (context.drawable->drawFrontend(state.colorTarget != context.color->view,draw,pass,properties.clip())) {
+            if (context.replay.recording)
+                context.replay.frontend(state.colorTarget!=context.color->view,draw,pass,properties.clip());
+            return true;
+        }
     }
     if (racing.load() && batch) {
         static bool reported[64]{};
@@ -357,6 +367,7 @@ bool fo2DrawScene(CommandContext* raw, const ScenePacket& packet) {
                 std::fprintf(stderr,"[FO2 GLES2] Mesh rejected: %s\n",error ? error : "geometry or storage");
                 return false;
             }
+            context.replay.mesh(mesh.pass.color!=context.color->view,mesh);
             return true;
         },
         [&](const auto& source,const auto&,const ResolvedObject& object) {

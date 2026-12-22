@@ -770,6 +770,7 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
                 std::ifstream input(request);
                 std::string preset;
                 noOverlays = std::getline(input,preset) && preset == "no-overlays";
+                if (preset == "replay") setenv("FO2_GLES_REPLAY","1",1);
             }
             if (unlink(request.c_str()) != 0) throw std::runtime_error("Cannot consume test request");
             mode = race ? "race" : "play";

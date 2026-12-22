@@ -6,7 +6,8 @@ set -eu
 case "${1:-}" in
     "") preset=default ;;
     --no-overlays) preset=no-overlays ;;
-    *) echo "Expected --no-overlays or no option" >&2; exit 2 ;;
+    --replay) preset=replay ;;
+    *) echo "Expected --replay, --no-overlays or no option" >&2; exit 2 ;;
 esac
 test -x /Applications/FO2GLES.app/FlatOut2
 if ps -A -o comm | grep -q '^/Applications/FO2GLES.app/FlatOut2$'; then

@@ -8,6 +8,7 @@
 #include "../runtime/render/dxt_shadow.h"
 #include <cassert>
 #include <future>
+#include "../runtime/gles2/render_replay.h"
 
 using namespace fo2render;
 using namespace std::chrono_literals;
@@ -16,7 +17,7 @@ namespace fo2render::gles2 {
 struct WindowView {};
 int drains = 0;
 bool show = false;
-struct TestDrawable final : Drawable {
+struct TestDrawable : Drawable {
     RenderLimits caps = profileLimits(RenderProfile::GLES2);
     const RenderLimits& limits() const override { return caps; }
     uint32_t frameBuffer() const override { return 1; }
@@ -55,7 +56,77 @@ std::unique_ptr<Drawable> openDrawable(const WindowViewPtr&, const Presentation&
 }
 }
 
+static void checkReplay(bool mismatch) {
+    struct Mock final : gles2::TestDrawable {
+        unsigned presents=0,reads=0,draws=0,clears=0;
+        bool clearFrame(const std::shared_ptr<Image>& target,const ClearRegion& region,
+                        const Viewport&,const Scissor* rects) override {
+            assert(target && target->width==64 && region.count==1 && rects[0].top==7);
+            ++clears;
+            return true;
+        }
+        bool corrupt=false;
+        bool drawFrontend(bool offscreen,const Draw& d,fo2scene::FrontendPass,const float* clip) override {
+            assert(!offscreen && clip[15]==1 && d.offsets[0]==0 && d.indexStart==0);
+            assert(d.baseVertex==-2 && d.indices->bytes[0]==2 && d.indices->bytes.size()==6);
+            assert(d.streams[0]->bytes.size()==12 && d.streams[0]->bytes[0]==42);
+            ++draws;
+            return true;
+        }
+        bool readFrame(Bytes& pixels) override {
+            pixels.push_back(corrupt && reads>=48 ? 1 : 0);
+            ++reads;
+            return true;
+        }
+        bool present() override { ++presents; return true; }
+    } drawable;
+    drawable.corrupt=mismatch;
+    setenv("FO2_GLES_REPLAY","1",1);
+    gles2::RenderReplay replay;
+    unsetenv("FO2_GLES_REPLAY");
+    fo2scene::Submission scene;
+    scene.raceVisible=true;
+    RasterPass pass{};
+    for (unsigned i=0;i<120 && !replay.recording;++i) {
+        replay.mesh(false,{&scene,nullptr,pass});
+        replay.present(drawable);
+    }
+    assert(replay.recording);
+    Draw d;
+    d.streams[0]=std::make_shared<Buffer>();
+    d.streams[0]->bytes.resize(20);
+    d.offsets[0]=4;
+    d.strides[0]=4;
+    d.indices=std::make_shared<Buffer>();
+    d.indexStart=1;
+    d.indexSize=2;
+    d.baseVertex=-1;
+    d.count=3;
+    for (unsigned i=0;i<48;++i) {
+        auto target=std::make_shared<Image>();
+        target->width=64;
+        Scissor rect{0,7,10,10};
+        replay.clear(target,{1,3,0,1,0},{},&rect);
+        rect.top=0;
+        d.indices->bytes={0,0,2,0,3,0,4,0};
+        d.streams[0]->bytes[8]=42;
+        replay.frontend(false,d,fo2scene::FrontendPass::Modulate,fo2scene::identity.data());
+        d.indices->bytes.clear();
+        d.streams[0]->bytes[8]=0;
+        replay.present(drawable);
+    }
+    assert(replay.pending);
+    ActivityGate gate;
+    replay.play(drawable,gate);
+    assert(!replay.pending && !replay.recording);
+    assert(drawable.clears==drawable.presents);
+    assert(drawable.draws==drawable.presents && drawable.presents==(mismatch?1:288));
+    assert(drawable.reads==(mismatch?49:96));
+}
+
 int main() {
+    checkReplay(false);
+    checkReplay(true);
     int window;
     setRenderSize(640, 360);
     setHostWindow(&window);
