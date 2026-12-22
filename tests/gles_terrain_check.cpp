@@ -55,6 +55,9 @@ int main() {
         assert(pixel[0]==red && pixel[1]==green && pixel[3]==(scene.material.cutout ? 128 : 255));
     };
     check(0,255);
+    GLint plain = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&plain);
+    assert(plain && glGetUniformLocation(plain,"alphaTest")==-1);
     check(0,255);
     // Alternate vertex streams within one packet. The last static draw
     // must rebind both buffers after the streamed draw.
@@ -133,6 +136,19 @@ int main() {
     };
     glClear(GL_COLOR_BUFFER_BIT);
     leaf(0,0);
+    GLint tested = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&tested);
+    assert(tested != plain && glGetUniformLocation(tested,"alphaTest")>=0);
+    // The same sprite must survive a disabled test, then fail again when
+    // switching back. Both programs need their own transform and mode.
+    sprite.effects[0]=0;
+    leaf(255,128);
+    GLint current = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+    assert(current==plain);
+    glClear(GL_COLOR_BUFFER_BIT);
+    sprite.effects[0]=1;
+    leaf(0,0);
     sprite.effects[2]=64.f/255;
     sprite.raster.depthWrite=false;
     sprite.raster.blendOn=true;
@@ -157,6 +173,8 @@ int main() {
     unsigned char clear[4];
     glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,clear);
     assert(!clear[0] && !clear[1] && !clear[3]);
+    glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+    assert(current==tested);
     scene.images.base->rgba[0][3]=128;
     ++scene.images.base->version;
     check(128,255);
@@ -170,6 +188,8 @@ int main() {
     ground.levels=2;
     ground.rgba={Bytes(1024*4,11),Bytes(512*4,255)};
     check(255,255); // Prefer the existing decoded mip.
+    glGetIntegerv(GL_CURRENT_PROGRAM,&current);
+    assert(current==plain);
     sprite.textures[0]=std::make_shared<Image>();
     auto& atlas=*sprite.textures[0];
     atlas.width=1024;

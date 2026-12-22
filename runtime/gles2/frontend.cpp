@@ -3,6 +3,7 @@
 #include "../render/dxt_decode.h"
 #include "../scene/prepared_geometry.h"
 #include <cstdio>
+#include <string>
 
 namespace fo2render::gles2 {
 GLuint compile(GLenum stage, const char* source) {
@@ -49,7 +50,9 @@ varying mediump vec4 coords;
 uniform sampler2D atlas;
 uniform sampler2D mask;
 uniform int mode;
+#ifdef ALPHA_TEST
 uniform vec2 alphaTest;
+#endif
 void main() {
     vec4 c = tint;
     if (mode != 0) {
@@ -59,12 +62,14 @@ void main() {
         if (mode == 4) c = vec4(texel.rgb*texture2D(mask,coords.zw).rgb,1.0);
         if (mode == 3) c = vec4(texel.rgb*texture2D(mask,coords.xy).rgb,texel.a*tint.a);
     }
+#ifdef ALPHA_TEST
     float op = alphaTest.x;
     float a = floor(c.a*255.0+0.5);
     float ref = floor(alphaTest.y*255.0+0.5);
     if (op == 1.0 || (op == 2.0 && a >= ref) || (op == 3.0 && a != ref) ||
         (op == 4.0 && a > ref) || (op == 5.0 && a <= ref) ||
         (op == 6.0 && a == ref) || (op == 7.0 && a < ref)) discard;
+#endif
     gl_FragColor = c;
 }
 )";
@@ -115,11 +120,21 @@ bool raster(const Draw& draw) {
 }
 }
 
-Frontend::~Frontend() { glDeleteProgram(program); }
+Frontend::~Frontend() {
+    glDeleteProgram(plainProgram.name);
+    glDeleteProgram(testedProgram.name);
+}
 
-bool Frontend::initialize() {
+bool Frontend::use(Program& shader) {
+    auto& program = shader.name;
+    if (program) {
+        glUseProgram(program);
+        return true;
+    }
+    const bool tested = &shader == &testedProgram;
+    const std::string source = tested ? std::string("#define ALPHA_TEST 1\n") + fragment : fragment;
     const GLuint vs = compile(GL_VERTEX_SHADER,vertex);
-    const GLuint fs = compile(GL_FRAGMENT_SHADER,fragment);
+    const GLuint fs = compile(GL_FRAGMENT_SHADER,source.c_str());
     if (vs && fs) {
         program = glCreateProgram();
         glAttachShader(program,vs);
@@ -138,13 +153,13 @@ bool Frontend::initialize() {
     if (!linked) {
         char log[512]{};
         glGetProgramInfoLog(program,sizeof(log),nullptr,log);
-        std::fprintf(stderr,"[FO2 GLES2] Menu program: %s\n",log);
+        std::fprintf(stderr,"[FO2 GLES2] %s program: %s\n",tested ? "alpha test" : "plain",log);
         glDeleteProgram(program);
         program = 0;
         return false;
     }
     glUseProgram(program);
-    spriteTint = glGetUniformLocation(program,"spriteTint");
+    shader.spriteTint = glGetUniformLocation(program,"spriteTint");
     const auto* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     if (ext && std::strstr(ext,"GL_EXT_texture_filter_anisotropic")) {
         GLfloat limit=1;
@@ -153,11 +168,11 @@ bool Frontend::initialize() {
     }
     glUniform1i(glGetUniformLocation(program,"atlas"),0);
     glUniform1i(glGetUniformLocation(program,"mask"),1);
-    matrix = glGetUniformLocation(program,"clip[0]");
-    offset = glGetUniformLocation(program,"pixel");
-    flip = glGetUniformLocation(program,"flip");
-    mode = glGetUniformLocation(program,"mode");
-    alpha = glGetUniformLocation(program,"alphaTest");
+    shader.matrix = glGetUniformLocation(program,"clip[0]");
+    shader.offset = glGetUniformLocation(program,"pixel");
+    shader.flip = glGetUniformLocation(program,"flip");
+    shader.mode = glGetUniformLocation(program,"mode");
+    shader.alpha = glGetUniformLocation(program,"alphaTest");
     return true;
 }
 
@@ -323,16 +338,16 @@ static fo2scene::Matrix clipRows(const fo2scene::Submission& scene, const fo2sce
 
 // Only this frontend writes the uniforms of its private program. Switching
 // to the presentation program leaves them intact.
-void Frontend::setTransform(int kind, const float* rows) {
-    if (kind != lastMode) {
-        glUniform1i(mode,kind);
-        lastMode = kind;
+void Frontend::setTransform(Program& shader, int kind, const float* rows) {
+    if (kind != shader.lastMode) {
+        glUniform1i(shader.mode,kind);
+        shader.lastMode = kind;
     } else ++skipped.uniforms;
-    const auto bytes = lastClip.size()*sizeof(float);
-    if (!clipValid || std::memcmp(lastClip.data(),rows,bytes)) {
-        glUniform4fv(matrix,4,rows);
-        std::memcpy(lastClip.data(),rows,bytes);
-        clipValid = true;
+    const auto bytes = shader.lastClip.size()*sizeof(float);
+    if (!shader.clipValid || std::memcmp(shader.lastClip.data(),rows,bytes)) {
+        glUniform4fv(shader.matrix,4,rows);
+        std::memcpy(shader.lastClip.data(),rows,bytes);
+        shader.clipValid = true;
     } else ++skipped.uniforms;
 }
 
@@ -409,9 +424,7 @@ void Frontend::endFrame() {
 
 bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool onscreen) {
     const auto& scene = *packet.submission;
-    if (!program && !initialize()) return false;
-    glUseProgram(program);
-    glUniform4f(spriteTint,1,1,1,1);
+
     Draw state;
     state.color = packet.pass.color;
     state.depth = packet.pass.depth;
@@ -442,10 +455,11 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
             std::copy_n(scene.camera.begin()+12,3,world.begin()+12);
             auto rows=clipRows(scene,world);
             std::copy_n(rows.begin()+12,4,rows.begin()+8); // far plane
-            setTransform(1,rows.data());
-            glUniform2f(offset,0,0);
-            glUniform2f(flip,0,0);
-            glUniform2f(alpha,0,0);
+            if (!use(plainProgram)) return false;
+            glUniform4f(plainProgram.spriteTint,1,1,1,1);
+            setTransform(plainProgram,1,rows.data());
+            glUniform2f(plainProgram.offset,0,0);
+            glUniform2f(plainProgram.flip,0,0);
             glDepthMask(GL_FALSE);
             glDisableVertexAttribArray(1);
             glVertexAttrib4f(1,1,1,1,1);
@@ -465,6 +479,10 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
         }
     }
     const auto& material = scene.material;
+    const bool tested = material.tree || material.cutout;
+    auto& shader = tested ? testedProgram : plainProgram;
+    if (!use(shader)) return false;
+    glUniform4f(shader.spriteTint,1,1,1,1);
     state.textures[0] = scene.images.base;
     state.samplers[0].address[0] = state.samplers[0].address[1] = AddressMode::Repeat;
     state.samplers[0].mipEnabled = true;
@@ -479,10 +497,10 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
     state.samplers[1].address[0]=state.samplers[1].address[1]=AddressMode::Repeat;
     state.samplers[1].maxAnisotropy=anisotropy;
     const bool terrain = textured && state.textures[1] && bind(state,1,limits,0);
-    glUniform2f(offset,0,0);
-    glUniform2f(flip,0,0);
+    glUniform2f(shader.offset,0,0);
+    glUniform2f(shader.flip,0,0);
     // alphaTest.y is normalized. Match Metal's cutoff at half opacity.
-    glUniform2f(alpha,material.tree || material.cutout ? 7.f : 0.f,128.f/255.f);
+    if (tested) glUniform2f(shader.alpha,7.f,128.f/255.f);
     glDisableVertexAttribArray(1);
     glVertexAttrib4f(1,1,1,1,1);
     glDisableVertexAttribArray(3);
@@ -536,7 +554,7 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
             glVertexAttribPointer(3,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset+8));
         }
         const auto transform = clipRows(scene,m.world);
-        setTransform(tiled ? 4 : uv ? 1 : 0,transform.data());
+        setTransform(shader,tiled ? 4 : uv ? 1 : 0,transform.data());
         glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,
                        reinterpret_cast<const void*>(direct ? uintptr_t(m.start)*2 : 0));
     }
@@ -556,10 +574,12 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
     case Pass::Flare: kind = 3; break;
     default: return false;
     }
-    if (!program && !initialize()) return false;
-    glUseProgram(program);
+    const float op = draw.effects[0] ? draw.effects[1] : 0;
+    const bool tested = op >= 1 && op <= 7;
+    auto& shader = tested ? testedProgram : plainProgram;
+    if (!use(shader)) return false;
     ++serial;
-    glUniform2f(flip, sampled[0] ? 1.f : 0.f, sampled[1] ? 1.f : 0.f);
+    glUniform2f(shader.flip, sampled[0] ? 1.f : 0.f, sampled[1] ? 1.f : 0.f);
     if (!raster(draw) || (kind && !bind(draw,0,limits,sampled[0])) || (kind >= 2 && !bind(draw,1,limits,sampled[1]))) return false;
     SpriteParameters params{};
     if (draw.streamKind==Draw::StreamKind::Sprites) {
@@ -567,10 +587,10 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
         ++sprites;
         std::memcpy(&params,draw.vsConstants.data(),sizeof params);
     }
-    glUniform4fv(spriteTint,1,params.tint);
-    setTransform(kind,clip);
-    glUniform2f(offset,draw.effects[20],draw.effects[21]);
-    glUniform2f(alpha,draw.effects[0] ? draw.effects[1] : 0,draw.effects[2]);
+    glUniform4fv(shader.spriteTint,1,params.tint);
+    setTransform(shader,kind,clip);
+    glUniform2f(shader.offset,draw.effects[20],draw.effects[21]);
+    if (tested) glUniform2f(shader.alpha,op,draw.effects[2]);
 
     // Rebase the referenced window to 16 bits even for 32-bit source indices.
     // GLES2 has neither core uint indices nor a base-vertex draw.

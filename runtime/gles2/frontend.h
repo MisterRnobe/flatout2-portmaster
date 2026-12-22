@@ -24,13 +24,16 @@ class Frontend {
     std::unordered_map<Image*,Entry> cache;
     uint64_t serial = 0;
     size_t resident = 0;
-    GLuint program = 0;
-    GLint matrix, offset, mode, alpha, flip, spriteTint;
+    struct Program {
+        GLuint name = 0;
+        GLint matrix, offset, mode, alpha, flip, spriteTint;
+        int lastMode = -1;
+        std::array<float,16> lastClip{};
+        bool clipValid = false;
+    } plainProgram, testedProgram;
     float anisotropy = 1;
-    int lastMode = -1;
-    std::array<float,16> lastClip{};
-    bool clipValid = false;
-    void setTransform(int, const float*);
+    bool use(Program&);
+    void setTransform(Program&, int, const float*);
     struct DriverSavings {
         unsigned uniforms = 0, attributes = 0, buffers = 0, sampler = 0;
     } skipped;
@@ -52,7 +55,6 @@ class Frontend {
     unsigned uploads = 0, evictions = 0, sprites = 0, raceFrames = 0;
     size_t uploadedBytes = 0;
     bool skyDrawn = false;
-    bool initialize();
     bool bind(const Draw&, unsigned slot, const RenderLimits&, GLuint);
 public:
     ~Frontend();
