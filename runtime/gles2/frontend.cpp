@@ -283,12 +283,22 @@ bool Frontend::bind(const Draw& draw, unsigned slot, const RenderLimits& limits,
         if (sampler.mipLinear) min = sampler.minLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
         else min = sampler.minLinear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
     }
-    if (anisotropy>1)
-        glTexParameterf(GL_TEXTURE_2D,0x84FE,std::min(anisotropy,std::max(1.f,sampler.maxAnisotropy)));
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,min);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,sampler.magLinear ? GL_LINEAR : GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,wrap(sampler.address[0],pot));
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,wrap(sampler.address[1],pot));
+    const auto parameter = [&](GLenum key, GLenum value, GLenum& previous) {
+        if (previous == value) { ++skipped.sampler; return; }
+        glTexParameteri(GL_TEXTURE_2D,key,value);
+        previous = value;
+    };
+    if (anisotropy>1) {
+        const float amount = std::min(anisotropy,std::max(1.f,sampler.maxAnisotropy));
+        if (entry.anisotropy != amount) {
+            glTexParameterf(GL_TEXTURE_2D,0x84FE,amount);
+            entry.anisotropy = amount;
+        } else ++skipped.sampler;
+    }
+    parameter(GL_TEXTURE_MIN_FILTER,min,entry.minFilter);
+    parameter(GL_TEXTURE_MAG_FILTER,sampler.magLinear ? GL_LINEAR : GL_NEAREST,entry.magFilter);
+    parameter(GL_TEXTURE_WRAP_S,wrap(sampler.address[0],pot),entry.wrapS);
+    parameter(GL_TEXTURE_WRAP_T,wrap(sampler.address[1],pot),entry.wrapT);
     return true;
 }
 
@@ -311,9 +321,24 @@ static fo2scene::Matrix clipRows(const fo2scene::Submission& scene, const fo2sce
     return clip;
 }
 
+// Only this frontend writes the uniforms of its private program. Switching
+// to the presentation program leaves them intact.
+void Frontend::setTransform(int kind, const float* rows) {
+    if (kind != lastMode) {
+        glUniform1i(mode,kind);
+        lastMode = kind;
+    } else ++skipped.uniforms;
+    const auto bytes = lastClip.size()*sizeof(float);
+    if (!clipValid || std::memcmp(lastClip.data(),rows,bytes)) {
+        glUniform4fv(matrix,4,rows);
+        std::memcpy(lastClip.data(),rows,bytes);
+        clipValid = true;
+    } else ++skipped.uniforms;
+}
+
 // Keep whole static snapshots so different submeshes can share an upload.
 // Never pin the guest storage or evict a buffer bound by the current packet.
-bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
+bool Frontend::bindStatic(GLenum target, GLuint& bound, const fo2scene::Snapshot& source) {
     constexpr size_t budget = 12u << 20;
     if (!source || source->dynamic || source->bytes.size() > budget) return false;
     auto found = geometry.find(source.get());
@@ -321,7 +346,10 @@ bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
         auto& entry = found->second;
         if (!entry.owner.expired() && entry.revision == source->revision) {
             ++stats.hits;
-            glBindBuffer(target,entry.buffer.name());
+            if (bound != entry.buffer.name()) {
+                bound = entry.buffer.name();
+                glBindBuffer(target,bound);
+            } else ++skipped.buffers;
             entry.touched = serial;
             return true;
         }
@@ -346,9 +374,11 @@ bool Frontend::bindStatic(GLenum target, const fo2scene::Snapshot& source) {
     }
     auto& entry = geometry[source.get()];
     if (!entry.buffer.upload(target,source->bytes.data(),size,false)) {
+        bound = 0;
         geometry.erase(source.get());
         return false;
     }
+    bound = entry.buffer.name();
     entry.owner = source;
     entry.revision = source->revision;
     entry.touched = serial;
@@ -367,7 +397,10 @@ void Frontend::endFrame() {
                     "expired=%u revised=%u evicted=%u residentKiB=%zu\n",
                     raceFrames,stats.hits,stats.uploads,stats.uploaded>>10,stats.streamed>>10,
                     stats.expired,stats.revised,stats.evicted,geometryBytes>>10);
+        std::printf("[FO2 GL SKIP] scene=%u uniforms=%u attributes=%u buffers=%u sampler=%u\n",
+                    raceFrames,skipped.uniforms,skipped.attributes,skipped.buffers,skipped.sampler);
     }
+    skipped = {};
     stats = {};
     skyDrawn=false;
     sprites=uploads=evictions=0;
@@ -409,11 +442,10 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
             std::copy_n(scene.camera.begin()+12,3,world.begin()+12);
             auto rows=clipRows(scene,world);
             std::copy_n(rows.begin()+12,4,rows.begin()+8); // far plane
-            glUniform4fv(matrix,4,rows.data());
+            setTransform(1,rows.data());
             glUniform2f(offset,0,0);
             glUniform2f(flip,0,0);
             glUniform2f(alpha,0,0);
-            glUniform1i(mode,1);
             glDepthMask(GL_FALSE);
             glDisableVertexAttribArray(1);
             glVertexAttrib4f(1,1,1,1,1);
@@ -454,15 +486,24 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
     glDisableVertexAttribArray(1);
     glVertexAttrib4f(1,1,1,1,1);
     glDisableVertexAttribArray(3);
+    // Packet-local bindings cannot outlive a cache eviction or a sprite pass.
+    GLuint boundVertex = 0, boundIndex = 0;
+    int positionEnabled = -1, uvEnabled = -1, maskEnabled = 0;
+    const auto attribute = [&](GLuint index, bool enabled, int& previous) {
+        if (previous == enabled) { ++skipped.attributes; return; }
+        if (enabled) glEnableVertexAttribArray(index);
+        else glDisableVertexAttribArray(index);
+        previous = enabled;
+    };
     for (size_t i=0; i<scene.items.size(); ++i) {
         if (packet.prepared && i<packet.prepared->hidden.size() && packet.prepared->hidden[i]) continue;
         const auto& item = scene.items[i];
         if (!item.validRanges()) return false;
         const auto& m = item.mesh;
         const auto count = item.count();
-        const bool cached = bindStatic(GL_ARRAY_BUFFER,item.vertex);
+        const bool cached = bindStatic(GL_ARRAY_BUFFER,boundVertex,item.vertex);
         const bool direct = cached && item.first() >= m.minimum &&
-                            bindStatic(GL_ELEMENT_ARRAY_BUFFER,item.index);
+                            bindStatic(GL_ELEMENT_ARRAY_BUFFER,boundIndex,item.index);
         const uintptr_t base = cached ? uintptr_t(item.first() - (direct ? m.minimum : 0))*m.stride : 0;
         if (direct) {
             if (!item.valid()) return false;
@@ -475,26 +516,27 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
                 if (index<m.minimum || index-m.minimum>=m.vertices) return false;
                 rebased[j] = uint16_t(index-m.minimum);
             }
+            if (!cached) boundVertex = 0;
+            boundIndex = 0;
             stats.streamed += size_t(count)*2 + (cached ? 0 : size_t(m.vertices)*m.stride);
             if ((!cached && !vertices.upload(GL_ARRAY_BUFFER,item.vertices().data()+size_t(item.first())*m.stride,
                                  size_t(m.vertices)*m.stride,true)) ||
                 !indices.upload(GL_ELEMENT_ARRAY_BUFFER,rebased.data(),size_t(count)*2,true)) return false;
         }
-        glEnableVertexAttribArray(0);
+        attribute(0,true,positionEnabled);
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base));
         const bool uv = textured && fo2scene::PreparedGeometry::validUV(m);
+        attribute(2,uv,uvEnabled);
         if (uv) {
-            glEnableVertexAttribArray(2);
             glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset));
-        } else glDisableVertexAttribArray(2);
+        }
         const bool tiled = terrain && uv && m.uvOffset+16 <= m.stride;
+        attribute(3,tiled,maskEnabled);
         if (tiled) {
-            glEnableVertexAttribArray(3);
             glVertexAttribPointer(3,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset+8));
-        } else glDisableVertexAttribArray(3);
-        glUniform1i(mode,tiled ? 4 : uv ? 1 : 0);
+        }
         const auto transform = clipRows(scene,m.world);
-        glUniform4fv(matrix,4,transform.data());
+        setTransform(tiled ? 4 : uv ? 1 : 0,transform.data());
         glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,
                        reinterpret_cast<const void*>(direct ? uintptr_t(m.start)*2 : 0));
     }
@@ -526,9 +568,8 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
         std::memcpy(&params,draw.vsConstants.data(),sizeof params);
     }
     glUniform4fv(spriteTint,1,params.tint);
-    glUniform4fv(matrix,4,clip);
+    setTransform(kind,clip);
     glUniform2f(offset,draw.effects[20],draw.effects[21]);
-    glUniform1i(mode,kind);
     glUniform2f(alpha,draw.effects[0] ? draw.effects[1] : 0,draw.effects[2]);
 
     // Rebase the referenced window to 16 bits even for 32-bit source indices.

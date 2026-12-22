@@ -17,6 +17,9 @@ class Frontend {
         size_t bytes = 0;
         unsigned shift = 0;
         bool mipmapped = false;
+        // ES2 sampler parameters belong to the texture, not the texture unit.
+        GLenum minFilter = 0, magFilter = 0, wrapS = 0, wrapT = 0;
+        float anisotropy = 0;
     };
     std::unordered_map<Image*,Entry> cache;
     uint64_t serial = 0;
@@ -24,6 +27,13 @@ class Frontend {
     GLuint program = 0;
     GLint matrix, offset, mode, alpha, flip, spriteTint;
     float anisotropy = 1;
+    int lastMode = -1;
+    std::array<float,16> lastClip{};
+    bool clipValid = false;
+    void setTransform(int, const float*);
+    struct DriverSavings {
+        unsigned uniforms = 0, attributes = 0, buffers = 0, sampler = 0;
+    } skipped;
     struct Geometry {
         BufferStorage buffer;
         std::weak_ptr<const fo2scene::Resource> owner;
@@ -36,7 +46,7 @@ class Frontend {
         unsigned hits = 0, uploads = 0, expired = 0, revised = 0, evicted = 0;
         size_t uploaded = 0, streamed = 0;
     } stats;
-    bool bindStatic(GLenum, const std::shared_ptr<const fo2scene::Resource>&);
+    bool bindStatic(GLenum, GLuint&, const std::shared_ptr<const fo2scene::Resource>&);
     BufferStorage vertices, indices;
     std::vector<uint16_t> rebased;
     unsigned uploads = 0, evictions = 0, sprites = 0, raceFrames = 0;

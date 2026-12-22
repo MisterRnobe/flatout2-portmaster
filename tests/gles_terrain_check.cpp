@@ -56,6 +56,27 @@ int main() {
     };
     check(0,255);
     check(0,255);
+    // Alternate vertex streams within one packet. The last static draw
+    // must rebind both buffers after the streamed draw.
+    auto mixed = scene;
+    auto streamed = std::make_shared<fo2scene::Resource>();
+    streamed->bytes = vb->bytes;
+    streamed->dynamic = true;
+    Vertex redVerts[5];
+    memcpy(redVerts,verts,sizeof verts);
+    for (auto& v:redVerts) v.s=.25f;
+    memcpy(streamed->bytes.data(),redVerts,sizeof redVerts);
+    mixed.items.push_back(item);
+    mixed.items.push_back(item);
+    mixed.items.back().vertex = streamed;
+    assert(frontend.meshes({&mixed,nullptr,pass},profileLimits(RenderProfile::GLES2)));
+    unsigned char restored[4];
+    glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,restored);
+    assert(restored[0]==128 && restored[1]==0);
+    mixed.items.push_back(item);
+    assert(frontend.meshes({&mixed,nullptr,pass},profileLimits(RenderProfile::GLES2)));
+    glReadPixels(8,8,1,1,GL_RGBA,GL_UNSIGNED_BYTE,restored);
+    assert(restored[0]==0 && restored[1]==255);
     // Two live snapshots above the old 6 MiB combined limit must coexist.
     vb->bytes.resize(4u << 20);
     ++vb->revision;
@@ -120,6 +141,13 @@ int main() {
     leaf(128,64);
     sprite.raster.blendOn=false;
     leaf(255,128);
+    for (bool linear : {false,true,false,true}) {
+        sprite.samplers[0].magLinear=linear;
+        leaf(255,128);
+        GLint filter=0;
+        glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,&filter);
+        assert(filter==(linear ? GL_LINEAR : GL_NEAREST));
+    }
     scene.material.tree=true;
     scene.material.cutout=true;
     scene.images.base->rgba[0][3]=127;
