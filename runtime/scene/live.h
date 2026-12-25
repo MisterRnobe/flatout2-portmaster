@@ -1,5 +1,6 @@
 #pragma once
 #include "geometry.h"
+#include "../host/frame_pipeline.h"
 #include "../render/geometry_metrics.h"
 #include "../render/written_range.h"
 #include <array>
@@ -11,6 +12,9 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#ifdef FO2_STREAM_COST
+#include "../guest/ipad4_stream_cost.h"
+#endif
 
 namespace fo2render { struct Image; }
 namespace fo2scene {
@@ -166,21 +170,38 @@ public:
     // Guest storage is borrowed only for the comparison. Return owned bytes
     // and require a full match even when the object address hasn't changed.
     Snapshot match(uint32_t object,bool index,const void* data,size_t n) {
+#ifdef FO2_STREAM_COST
+        auto& profile=fo2streamcost::local();
+        if (!index && data) profile.sample(data,n);
+        fo2streamcost::Timing timer(profile.match);
+#endif
         auto it=entries.find(uint64_t(object)*2+index);
         if (it==entries.end() || !data || !n) return {};
         auto& e=it->second;
         if ((!e.stable && e.frame==frame) || e.resource->bytes.size()!=n ||
+#ifdef FO2_STREAM_COST
+            !timer.same(data,e.resource->bytes.data(),n)) return {};
+#else
             std::memcmp(data,e.resource->bytes.data(),n)) return {};
+#endif
         e.frame=frame;
         e.stable=true;
         return e.resource;
     }
     Snapshot resolve(uint32_t object,bool index,std::vector<uint8_t>& data) {
+#ifdef FO2_STREAM_COST
+        fo2streamcost::Timing timer(fo2streamcost::local().resolve);
+#endif
         uint64_t key=uint64_t(object)*2+index;
         auto found=entries.find(key);
         if (found!=entries.end()) {
             auto& e=found->second;
+#ifdef FO2_STREAM_COST
+            if (e.resource->bytes.size()==data.size() &&
+                timer.same(e.resource->bytes.data(),data.data(),data.size())) {
+#else
             if (e.resource->bytes==data) {
+#endif
                 e.stable|=e.frame!=frame;
                 e.frame=frame;
                 if (e.stable) {
@@ -232,13 +253,56 @@ struct Item {
         return true;
     }
     bool valid() const {
-        if (!validRanges()) return false;
+        return validRanges() && validIndices();
+    }
+private:
+    bool validIndices() const {
         for (uint32_t i=0;i<count();++i) {
             uint16_t k;
             std::memcpy(&k,indices().data()+2ull*(mesh.start+i),2);
             if (k<mesh.minimum || k-mesh.minimum>=mesh.vertices) return false;
         }
         return true;
+    }
+public:
+    // Only registry uploads carry revisions. The owner check also rejects
+    // released handles, recycled addresses and copy-on-write replacements.
+    bool validForDraw() const {
+#ifndef FO2_GLES2
+        return valid();
+#else
+        if (!validRanges()) return false;
+        if (!index || !index->revision || !index->index || index->dynamic)
+            return validIndices();
+        using namespace fo2host::pipeline;
+        if (enabled() && !local().meshReuse()) return validIndices();
+        struct Entry {
+            std::weak_ptr<const Resource> owner;
+            uint64_t revision;
+            uint32_t start,count,minimum,vertices;
+        };
+        static thread_local std::array<Entry,512> cache{};
+        const auto key=(uintptr_t(index.get())>>4) ^ (mesh.start*2654435761u);
+        auto& e=cache[(key^(key>>16))&(cache.size()-1)];
+        if (e.revision==index->revision && e.start==mesh.start && e.count==count() &&
+            e.minimum==mesh.minimum && e.vertices==mesh.vertices &&
+            !e.owner.owner_before(index) && !index.owner_before(e.owner)) {
+            if (enabled()) {
+                auto& line=local();
+                ++line.indexHits;
+                line.indicesSaved+=count();
+                static thread_local unsigned verified=0;
+                if (verified<1024) {
+                    if (!validIndices()) return false;
+                    if (++verified==1024) std::fprintf(stderr,"[MESH CHECK] index hits verified=1024\n");
+                }
+            }
+            return true;
+        }
+        if (!validIndices()) return false;
+        e={index,index->revision,mesh.start,count(),mesh.minimum,mesh.vertices};
+        return true;
+#endif
     }
 };
 inline bool bodyLayout(const Mesh& mesh) {
@@ -325,7 +389,7 @@ struct Packet {
     bool add(Mesh&& m, Streams* streams=nullptr,uint32_t object=0,Snapshot vertex={},Snapshot index={}) {
         Item item{std::move(m),std::move(vertex),std::move(index)};
         item.bindBuffers();
-        if (!item.valid()) return false;
+        if (!item.validForDraw()) return false;
         if (streams && object) {
             if (!item.vertex) item.vertex=streams->resolve(object,false,item.mesh.updatedVertices);
             if (!item.index) item.index=streams->resolve(object,true,item.mesh.updatedIndices);

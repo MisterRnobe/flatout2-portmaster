@@ -1,6 +1,12 @@
+#include "../host/frame_pipeline.h"
 #include "storage.h"
+#include "backend_probe.h"
 #include <limits>
 #include <vector>
+
+#ifdef FO2_BAKED_REPLAY
+#include "baked_gl.h"
+#endif
 
 namespace fo2render::gles2 {
 BufferStorage::~BufferStorage() {
@@ -8,9 +14,48 @@ BufferStorage::~BufferStorage() {
 }
 
 bool BufferStorage::upload(GLenum target, const void* data, size_t bytes, bool streamed) {
+    FO2_PIPE_SCOPE(Buffer);
     if ((target != GL_ARRAY_BUFFER && target != GL_ELEMENT_ARRAY_BUFFER) ||
         !data || !bytes || bytes > size_t(std::numeric_limits<GLsizeiptr>::max()))
         return false;
+    offset_=0;
+    auto* probe=BackendProbe::active;
+    // Dynamic arrays belong to the current draw (snapshot or rebased scratch).
+    // GLES consumes client memory at glDraw*, before the next upload. Never
+    // use this for static buffers retained by the geometry cache.
+    const bool client=streamed && (probe ? (probe->mode==BackendProbe::Client || probe->mode==BackendProbe::Stock || probe->mode==BackendProbe::Fast) : BackendProbe::clientArrays);
+    if (probe) {
+        if (streamed) {
+            auto& stream=probe->stream[target==GL_ELEMENT_ARRAY_BUFFER];
+            const size_t padded=(bytes+3)&~size_t(3);
+            offset_=stream.used;
+            stream.used+=padded;
+            if (probe->mode==BackendProbe::Resident) {
+                if (stream.used>stream.capacity) return false;
+                if (!stream.name) {
+                    if (!probe->warm) return false;
+                    glGenBuffers(1,&stream.name);
+                    if (!stream.name) return false;
+                    glBindBuffer(target,stream.name);
+                    glBufferData(target,stream.capacity,nullptr,GL_STATIC_DRAW);
+                } else glBindBuffer(target,stream.name);
+                if (probe->warm) {
+                    glBufferSubData(target,offset_,bytes,data);
+                    stream.sizes.push_back(bytes);
+                } else if (stream.cursor>=stream.sizes.size() || stream.sizes[stream.cursor]!=bytes) return false;
+                ++stream.cursor;
+                return glGetError()==GL_NO_ERROR;
+            }
+            offset_=0;
+        }
+        if (!client) ++probe->uploads;
+        probe->bytes+=bytes;
+    }
+    if (client) {
+        glBindBuffer(target,0);
+        offset_=reinterpret_cast<uintptr_t>(data);
+        return true;
+    }
     if (!name_) glGenBuffers(1, &name_);
     if (!name_) return false;
     glBindBuffer(target, name_);
@@ -45,6 +90,7 @@ bool TextureStorage::allocate(const RenderLimits& limits, uint32_t width, uint32
 }
 
 bool TextureStorage::upload(const PixelUpload& payload) {
+    FO2_PIPE_SCOPE(Texture);
     if (!name_ || payload.rowBytes != width_*4 || payload.rows != height_) return false;
     const auto row = width_*4;
     const size_t size = size_t(row)*height_;

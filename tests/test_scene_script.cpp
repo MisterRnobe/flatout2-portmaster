@@ -3,6 +3,21 @@
 #include <cstdio>
 int main(){
   using namespace fo2test;
+#ifdef FO2_GLES2
+  SceneScript forest(forestBoot);
+  forest.read(41,"--// main.bed");
+  std::string startup;
+  while (!forest.injected()) {
+    auto part=forest.read(41,"");
+    assert(!part.empty() && part.size()<=512);
+    startup+=part;
+  }
+  assert(startup==forestBoot);
+  assert(startup.find("data/Tracks/Forest/Forest1/A/")!=std::string::npos);
+  assert(startup.find("PreRace.Level=1")<startup.find("EVENT_RACE_BEGIN"));
+  forest.read(42,"--// main.bed");
+  assert(forest.read(42,"").empty());
+#endif
   SceneScript script(std::string(1200,'f'),std::string(900,'g'));
   script.read(11,"Count = 8\n\nStartpoints = {\n");assert(script.read(11,"").empty());
   assert(script.read(1,"unrelated Lua").empty()&&script.read(1,"").empty());

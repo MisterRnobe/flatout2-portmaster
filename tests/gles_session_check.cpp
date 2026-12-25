@@ -9,6 +9,7 @@
 #include <cassert>
 #include <future>
 #include "../runtime/gles2/render_replay.h"
+#include "../runtime/gles2/cpu_race.h"
 
 using namespace fo2render;
 using namespace std::chrono_literals;
@@ -56,9 +57,22 @@ std::unique_ptr<Drawable> openDrawable(const WindowViewPtr&, const Presentation&
 }
 }
 
-static void checkReplay(bool mismatch,bool compare=false) {
+static void checkReplay(bool mismatch,bool compare=false,bool isolate=false,bool raster=false) {
     struct Mock final : gles2::TestDrawable {
-        unsigned presents=0,reads=0,draws=0,clears=0;
+        unsigned presents=0,reads=0,draws=0,clears=0,meshes=0;
+        bool drawMeshes(bool offscreen,const MeshPacket& m) override {
+            assert(!offscreen && m.prepared && m.prepared->hidden.size()==1);
+            // The synthetic capture marks an identity mesh hidden only in
+            // the stored mask. Recomputing visibility always makes it visible.
+            const auto arm=meshes/(48*4);
+            if (auto* probe=gles2::RasterProbe::active) {
+                ++probe->draws;
+                assert(m.prepared->hidden.front());
+                assert(probe->pixel==(meshes>=60 && meshes<180));
+            } else assert(m.prepared->hidden.front()==(arm==1 || arm==2));
+            ++meshes;
+            return true;
+        }
         bool clearFrame(const std::shared_ptr<Image>& target,const ClearRegion& region,
                         const Viewport&,const Scissor* rects) override {
             assert(target && target->width==64 && region.count==1 && rects[0].top==7);
@@ -77,7 +91,8 @@ static void checkReplay(bool mismatch,bool compare=false) {
             return true;
         }
         bool readFrame(Bytes& pixels) override {
-            pixels.push_back(corrupt && reads>=48 ? 1 : 0);
+            auto* probe=gles2::RasterProbe::active;
+            pixels.push_back(probe && probe->pixel ? 2 : (corrupt && reads>=48 ? 1 : 0));
             ++reads;
             return true;
         }
@@ -86,12 +101,16 @@ static void checkReplay(bool mismatch,bool compare=false) {
     drawable.corrupt=mismatch;
     setenv("FO2_GLES_REPLAY","1",1);
     if (compare) setenv("FO2_GLES_CACHE_AB","1",1);
+    if (raster) setenv("FO2_RASTER_AB","1",1);
+    if (isolate) setenv("FO2_ISOLATE_RENDER","1",1);
     gles2::RenderReplay replay;
+    unsetenv("FO2_ISOLATE_RENDER");
+    unsetenv("FO2_RASTER_AB");
     unsetenv("FO2_GLES_REPLAY");
     fo2scene::Submission scene;
     scene.raceVisible=true;
     RasterPass pass{};
-    for (unsigned i=0;i<120 && !replay.recording;++i) {
+    for (unsigned i=0;i<140 && !replay.recording;++i) {
         replay.mesh(false,{&scene,nullptr,pass});
         replay.present(drawable);
     }
@@ -106,11 +125,19 @@ static void checkReplay(bool mismatch,bool compare=false) {
     d.indexSize=2;
     d.baseVertex=-1;
     d.count=3;
-    for (unsigned i=0;i<48;++i) {
+    for (unsigned i=0;i<(raster?6u:48u);++i) {
         auto target=std::make_shared<Image>();
         target->width=64;
         Scissor rect{0,7,10,10};
         replay.clear(target,{1,3,0,1,0},{},&rect);
+        if (isolate) {
+            scene.items.resize(1);
+            scene.items.front().mesh.world=fo2scene::identity;
+            fo2scene::PreparedGeometry mask;
+            mask.hidden={1};
+            replay.mesh(false,{&scene,&mask,pass});
+            mask.hidden.clear();
+        }
         rect.top=0;
         d.indices->bytes={0,0,2,0,3,0,4,0};
         d.streams[0]->bytes[8]=42;
@@ -130,15 +157,78 @@ static void checkReplay(bool mismatch,bool compare=false) {
     } else assert(drawable.budgets.empty());
     assert(!replay.pending && !replay.recording);
     assert(drawable.clears==drawable.presents);
-    assert(drawable.draws==drawable.presents && drawable.presents==(mismatch?1:compare?576:288));
-    assert(drawable.reads==(mismatch?49:compare?240:96));
+    assert(drawable.draws==drawable.presents && drawable.presents==(mismatch?1:raster?240:isolate?768:compare?576:288));
+    assert(drawable.reads==(mismatch?49:raster?30:(compare || isolate)?240:96));
+    if (isolate) assert(drawable.meshes==drawable.presents);
+}
+
+static void checkCpuRace() {
+    using namespace gles2;
+    setenv("FO2_CPU_RACE","1",1);
+    auto start=[](CpuRace& run) {
+        for (int i=0;i<180;i++) run.present(true);
+        assert(!raceUncapped && !run.cpuOnly);
+        for (int i=0;i<120;i++) {
+            run.mesh(true,1);
+            run.present(true);
+        }
+        assert(raceUncapped);
+    };
+    CpuRace run;
+    start(run);
+    for (bool skip:{false,true,true,false,true,false,false,true}) {
+        for (int i=0;i<68;i++) {
+            assert(run.cpuOnly==skip && raceUncapped);
+            run.mesh(true,3);
+            run.sprite();
+            run.present(true);
+        }
+    }
+    assert(!run.enabled && !run.cpuOnly && !raceUncapped);
+    CpuRace abort;
+    start(abort);
+    abort.present(true);
+    assert(!abort.enabled && !raceUncapped);
+    setenv("FO2_CPU_FIRST","1",1);
+    CpuRace capture;
+    start(capture);
+    assert(capture.cpuOnly);
+    capture.readback();
+    unsetenv("FO2_CPU_FIRST");
+    assert(!capture.enabled && !raceUncapped);
+    setenv("FO2_CPU_PROFILE","1",1);
+    CpuRace profile;
+    start(profile);
+    for (int i=0;i<32*68;i++) {
+        assert(profile.cpuOnly && raceUncapped);
+        profile.mesh(true,1);
+        profile.present(true);
+    }
+    assert(!profile.enabled && !profile.cpuOnly && !raceUncapped);
+    unsetenv("FO2_CPU_PROFILE");
+    setenv("FO2_GLES_PROFILE","1",1);
+    CpuRace rendered;
+    start(rendered);
+    for (int i=0;i<16*68;i++) {
+        assert(!rendered.cpuOnly && raceUncapped);
+        rendered.mesh(true,1);
+        rendered.present(true);
+    }
+    assert(!rendered.enabled && !raceUncapped);
+    unsetenv("FO2_GLES_PROFILE");
+    unsetenv("FO2_CPU_RACE");
 }
 
 int main() {
+    checkCpuRace();
     checkReplay(false);
     checkReplay(true);
     checkReplay(false,true);
     checkReplay(true,true);
+    checkReplay(false,false,true);
+    checkReplay(true,false,true);
+    checkReplay(false,false,true,true);
+    assert(!gles2::RasterProbe::active);
     int window;
     setRenderSize(640, 360);
     setHostWindow(&window);

@@ -2,6 +2,11 @@
 #include "scene_reader.h"
 #include "../scene/pose.h"
 
+#ifdef FO2_OBSERVE_AB
+namespace sceneab {
+bool driver(uint32_t,uint32_t,fo2scene::Item&,const fo2scene::Matrix*,unsigned,size_t&);
+}
+#endif
 namespace fo2guest {
 // 5B10C0 uploads the four floats at *(object+4) to vertex constant 32.
 template<class Read> bool poseSpring(Read read,uint32_t object,fo2scene::Item& item,
@@ -46,7 +51,11 @@ bool submitDrivers(Read read,Writable writable,Submit submit,Write write,
         budget-=mesh.updatedVertices.size()+mesh.updatedIndices.size();
         if (!packet.add(std::move(mesh))) return false;
         auto& item=packet.items.back();
+#ifdef FO2_OBSERVE_AB
+        if (!sceneab::driver(object,pose,item,bones.data(),n,budget)) return false;
+#else
         if (!skinDriver(item,bones.data(),n,budget)) return false;
+#endif
         item.motionKey=(uint64_t(object)<<32)|pose;
         updates[i]={object+4,pose};
     }

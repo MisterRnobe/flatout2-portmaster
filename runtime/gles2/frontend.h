@@ -27,11 +27,21 @@ class Frontend {
     struct Program {
         GLuint name = 0;
         GLint matrix, offset, mode, alpha, flip, spriteTint;
+#ifdef FO2_SHADER_STAGES
+        int stage=0;
+        GLint sunDir=-1, ambient=-1, sun=-1;
+#endif
         int lastMode = -1;
         std::array<float,16> lastClip{};
         bool clipValid = false;
-    } plainProgram, testedProgram;
+    } plainProgram, testedProgram, simpleProgram;
+    Program surfaceProgram, cutoutProgram, terrainProgram, leafProgram;
+    Program maskedGeneric, maskedLeaf;
     float anisotropy = 1;
+#ifdef FO2_DISCARD_SPLIT
+    Program uncheckedGeneric, uncheckedCutout, uncheckedLeaf;
+    Program& discardVariant(Program&,bool,bool);
+#endif
     bool use(Program&);
     void setTransform(Program&, int, const float*);
     struct DriverSavings {

@@ -1,3 +1,5 @@
+#include "../host/scene_repeat.h"
+#include "../host/frame_pipeline.h"
 // Single producer and ordered worker. The registry, staging arenas and
 // publication cursors are private to this translation unit. Frontends call
 // the queue directly and cannot retain registry entries across retirement.

@@ -1,9 +1,17 @@
+#include "../host/scene_repeat.h"
 #include "sky.h"
 #include "frontend.h"
+#include "blend_mask.h"
+#include "raster_probe.h"
+#include "backend_probe.h"
 #include "../render/dxt_decode.h"
 #include "../scene/prepared_geometry.h"
 #include <cstdio>
 #include <string>
+
+#ifdef FO2_BAKED_REPLAY
+#include "baked_gl.h"
+#endif
 
 namespace fo2render::gles2 {
 GLuint compile(GLenum stage, const char* source) {
@@ -43,6 +51,78 @@ void main() {
     coords.yw = mix(coords.yw,1.0-coords.yw,flip);
 }
 )";
+// World meshes have no pixel offset, UV flip or vertex tint. Use separate
+// vec2 varyings so both terrain reads use unmodified interpolated UVs.
+constexpr char worldVertex[] = R"(
+attribute vec3 position;
+attribute vec2 uv;
+uniform vec4 clip[4];
+varying mediump vec2 baseUV;
+#ifdef STAGE_LIGHT
+attribute vec4 color;
+uniform vec4 sunDir,ambient,sun;
+varying mediump vec4 shade;
+#endif
+#ifdef DETAIL
+attribute vec2 maskUV;
+varying mediump vec2 detailUV;
+#endif
+void main() {
+    vec4 p = vec4(position,1.0);
+    vec4 q = vec4(dot(p,clip[0]),dot(p,clip[1]),dot(p,clip[2]),dot(p,clip[3]));
+    q.z = 2.0*q.z - q.w;
+    gl_Position = q;
+    baseUV = uv;
+#ifdef STAGE_LIGHT
+    float diffuse = max(dot(color.xyz,sunDir.xyz),0.0);
+    shade = vec4(clamp(ambient.rgb+sun.rgb*diffuse,0.0,1.4),
+                 0.65*clamp((q.w-45.0)/180.0,0.0,1.0));
+#endif
+#ifdef DETAIL
+    detailUV = maskUV;
+#endif
+}
+)";
+constexpr char worldFragment[] = R"(
+precision mediump float;
+uniform sampler2D atlas;
+varying mediump vec2 baseUV;
+#ifdef STAGE_LIGHT
+varying mediump vec4 shade;
+#endif
+#ifdef DETAIL
+uniform sampler2D mask;
+varying mediump vec2 detailUV;
+#endif
+void main() {
+    vec4 c = texture2D(atlas,baseUV);
+#ifdef CUTOUT
+    if (c.a < 0.5) discard;
+#endif
+#ifdef DETAIL
+    c = vec4(c.rgb*texture2D(mask,detailUV).rgb,1.0);
+#endif
+#ifdef STAGE_LIGHT
+    c.rgb=mix(c.rgb*shade.rgb,vec3(0.72,0.79,0.84),shade.a);
+#endif
+    gl_FragColor = c;
+}
+)";
+constexpr char leafFragment[] = R"(
+precision mediump float;
+varying mediump vec4 tint;
+varying mediump vec4 coords;
+uniform sampler2D atlas;
+void main() {
+    vec4 c = texture2D(atlas,coords.xy)*tint;
+#ifdef BLENDED_MASK
+    c *= step(0.5,c.a);
+#else
+    if (c.a < 0.5) discard;
+#endif
+    gl_FragColor = c;
+}
+)";
 constexpr char fragment[] = R"(
 precision mediump float;
 varying mediump vec4 tint;
@@ -68,7 +148,13 @@ void main() {
     float ref = floor(alphaTest.y*255.0+0.5);
     if (op == 1.0 || (op == 2.0 && a >= ref) || (op == 3.0 && a != ref) ||
         (op == 4.0 && a > ref) || (op == 5.0 && a <= ref) ||
-        (op == 6.0 && a == ref) || (op == 7.0 && a < ref)) discard;
+        (op == 6.0 && a == ref) || (op == 7.0 && a < ref)) {
+#ifdef BLENDED_MASK
+        c = vec4(0.0);
+#else
+        discard;
+#endif
+    }
 #endif
     gl_FragColor = c;
 }
@@ -87,7 +173,15 @@ bool raster(const Draw& draw) {
     const GLint height = draw.color->height;
     glViewport(v[0],height-v[1]-v[3],v[2],v[3]);
     glDepthRangef(v[4],v[5]);
-    if (r.scissorOn) {
+    if (RasterProbe::active && RasterProbe::active->pixel) {
+        const GLint x=draw.color->width/2,y=height/2;
+        const auto* s=r.scissor;
+        const int top=height-1-y;
+        const bool inside=!r.scissorOn || (x>=GLint(s[0]) && x-GLint(s[0])<GLint(s[2]) &&
+            top>=GLint(s[1]) && top-GLint(s[1])<GLint(s[3]));
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x,y,inside?1:0,inside?1:0);
+    } else if (r.scissorOn) {
         const auto* s = r.scissor;
         glEnable(GL_SCISSOR_TEST);
         glScissor(s[0],height-GLint(s[1])-GLint(s[3]),s[2],s[3]);
@@ -104,6 +198,10 @@ bool raster(const Draw& draw) {
         glCullFace(r.cull == CullMode::Back ? GL_BACK : GL_FRONT);
     }
     glColorMask(r.colorMask&1,(r.colorMask>>1)&1,(r.colorMask>>2)&1,(r.colorMask>>3)&1);
+#ifdef FO2_SHADER_STAGES
+    if (BackendProbe::stage==BackendProbe::Single || BackendProbe::stage==BackendProbe::NoBlend) glDisable(GL_BLEND);
+    else
+#endif
     if (r.blendOn) {
         constexpr GLenum factors[] = {GL_ZERO,GL_ONE,GL_SRC_COLOR,GL_ONE_MINUS_SRC_COLOR,
             GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_DST_ALPHA,GL_ONE_MINUS_DST_ALPHA,
@@ -123,17 +221,99 @@ bool raster(const Draw& draw) {
 Frontend::~Frontend() {
     glDeleteProgram(plainProgram.name);
     glDeleteProgram(testedProgram.name);
+    glDeleteProgram(simpleProgram.name);
+    glDeleteProgram(surfaceProgram.name);
+    glDeleteProgram(cutoutProgram.name);
+    glDeleteProgram(terrainProgram.name);
+    glDeleteProgram(leafProgram.name);
+    glDeleteProgram(maskedGeneric.name);
+    glDeleteProgram(maskedLeaf.name);
+#ifdef FO2_DISCARD_SPLIT
+    glDeleteProgram(uncheckedGeneric.name);
+    glDeleteProgram(uncheckedCutout.name);
+    glDeleteProgram(uncheckedLeaf.name);
+#endif
 }
 
+#ifdef FO2_DISCARD_SPLIT
+// Keep both programs alive. A single recorded frame can mix the two.
+Frontend::Program& Frontend::discardVariant(Program& p,bool screen,bool plant) {
+    using B=BackendProbe;
+    const auto group=screen ? B::HUDDiscard : plant ? B::PlantDiscard : B::OtherDiscard;
+    if (B::stage!=group && B::stage!=B::NoTest) return p;
+    if (&p==&testedProgram) return uncheckedGeneric;
+    if (&p==&cutoutProgram) return uncheckedCutout;
+    if (&p==&leafProgram) return uncheckedLeaf;
+    return p;
+}
+#endif
+
 bool Frontend::use(Program& shader) {
+#ifdef FO2_SHADER_STAGES
+    if (shader.stage!=BackendProbe::stage) {
+        glDeleteProgram(shader.name);
+        shader=Program{};
+        shader.stage=BackendProbe::stage;
+    }
+#endif
     auto& program = shader.name;
     if (program) {
         glUseProgram(program);
         return true;
     }
-    const bool tested = &shader == &testedProgram;
-    const std::string source = tested ? std::string("#define ALPHA_TEST 1\n") + fragment : fragment;
-    const GLuint vs = compile(GL_VERTEX_SHADER,vertex);
+    auto* layout=&shader;
+#ifdef FO2_DISCARD_SPLIT
+    if (layout==&uncheckedGeneric) layout=&testedProgram;
+    if (layout==&uncheckedCutout) layout=&cutoutProgram;
+    if (layout==&uncheckedLeaf) layout=&leafProgram;
+#endif
+    const bool tested = layout == &testedProgram || layout == &maskedGeneric;
+    // With no varying inputs the linker also removes unused vertex outputs.
+    std::string source = layout==&simpleProgram ?
+        "precision mediump float; void main(){ gl_FragColor=vec4(0.5,0.5,0.5,1.0); }" : tested ? std::string("#define ALPHA_TEST 1\n") + fragment : fragment;
+    std::string vsSource=vertex;
+    if (layout==&surfaceProgram || layout==&cutoutProgram || layout==&terrainProgram) {
+        const std::string defs=layout==&terrainProgram ? "#define DETAIL 1\n" :
+                               layout==&cutoutProgram ? "#define CUTOUT 1\n" : "";
+        vsSource=defs+worldVertex;
+        source=defs+worldFragment;
+    } else if (layout==&leafProgram || layout==&maskedLeaf) source=leafFragment;
+    if (layout==&maskedGeneric || layout==&maskedLeaf)
+        source="#define BLENDED_MASK 1\n"+source;
+#ifdef FO2_SHADER_STAGES
+#ifdef FO2_EFFECT_SPLIT
+#ifdef FO2_DISCARD_SPLIT
+    if (layout!=&shader) {
+#else
+    if (BackendProbe::stage==BackendProbe::NoTest) {
+#endif
+        // Keep texture, tint and blending intact in every fragment program.
+        for (auto pos=source.find("discard;");pos!=std::string::npos;pos=source.find("discard;"))
+            source.replace(pos,8,"{}");
+    }
+#endif
+    if (BackendProbe::stage==BackendProbe::Single) {
+        // Keep vertex tint and geometry but remove alpha testing and mask reads.
+        if (layout==&leafProgram || layout==&testedProgram || layout==&plainProgram)
+            source=R"(precision mediump float;
+                varying mediump vec4 tint;
+                varying mediump vec4 coords;
+                uniform sampler2D atlas;
+                uniform int mode;
+                void main() {
+                    vec4 c=tint;
+                    if (mode!=0) c*=texture2D(atlas,coords.xy);
+                    gl_FragColor=vec4(c.rgb,1.0);
+                })";
+        if (layout==&cutoutProgram) source=worldFragment;
+    }
+    if (BackendProbe::lit() && (layout==&surfaceProgram || layout==&cutoutProgram ||
+                                layout==&terrainProgram)) {
+        vsSource="#define STAGE_LIGHT 1\n"+vsSource;
+        source="#define STAGE_LIGHT 1\n"+source;
+    }
+#endif
+    const GLuint vs = compile(GL_VERTEX_SHADER,vsSource.c_str());
     const GLuint fs = compile(GL_FRAGMENT_SHADER,source.c_str());
     if (vs && fs) {
         program = glCreateProgram();
@@ -159,6 +339,11 @@ bool Frontend::use(Program& shader) {
         return false;
     }
     glUseProgram(program);
+#ifdef FO2_SHADER_STAGES
+    shader.sunDir=glGetUniformLocation(program,"sunDir");
+    shader.ambient=glGetUniformLocation(program,"ambient");
+    shader.sun=glGetUniformLocation(program,"sun");
+#endif
     shader.spriteTint = glGetUniformLocation(program,"spriteTint");
     const auto* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     if (ext && std::strstr(ext,"GL_EXT_texture_filter_anisotropic")) {
@@ -340,7 +525,7 @@ static fo2scene::Matrix clipRows(const fo2scene::Submission& scene, const fo2sce
 // to the presentation program leaves them intact.
 void Frontend::setTransform(Program& shader, int kind, const float* rows) {
     if (kind != shader.lastMode) {
-        glUniform1i(shader.mode,kind);
+        if (shader.mode>=0) glUniform1i(shader.mode,kind);
         shader.lastMode = kind;
     } else ++skipped.uniforms;
     const auto bytes = shader.lastClip.size()*sizeof(float);
@@ -437,7 +622,12 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
     if (packet.pass.scissorOn) {
         const auto& s = packet.pass.scissor;
         glEnable(GL_SCISSOR_TEST);
-        glScissor(s.left,int(vp.height)-s.bottom,std::max(0,s.right-s.left),std::max(0,s.bottom-s.top));
+        if (RasterProbe::active && RasterProbe::active->pixel) {
+            const GLint x=state.color->width/2,y=state.color->height/2;
+            const int top=int(vp.height)-1-y;
+            const bool inside=x>=s.left && x<s.right && top>=s.top && top<s.bottom;
+            glScissor(x,y,inside?1:0,inside?1:0);
+        } else glScissor(s.left,int(vp.height)-s.bottom,std::max(0,s.right-s.left),std::max(0,s.bottom-s.top));
     }
     if (!skyDrawn && onscreen && scene.raceVisible.value_or(false) &&
         vp.width==state.color->width && vp.height==state.color->height) {
@@ -455,11 +645,12 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
             std::copy_n(scene.camera.begin()+12,3,world.begin()+12);
             auto rows=clipRows(scene,world);
             std::copy_n(rows.begin()+12,4,rows.begin()+8); // far plane
-            if (!use(plainProgram)) return false;
-            glUniform4f(plainProgram.spriteTint,1,1,1,1);
-            setTransform(plainProgram,1,rows.data());
-            glUniform2f(plainProgram.offset,0,0);
-            glUniform2f(plainProgram.flip,0,0);
+            auto& sky=BackendProbe::simple() ? simpleProgram : plainProgram;
+            if (!use(sky)) return false;
+            glUniform4f(sky.spriteTint,1,1,1,1);
+            setTransform(sky,1,rows.data());
+            glUniform2f(sky.offset,0,0);
+            glUniform2f(sky.flip,0,0);
             glDepthMask(GL_FALSE);
             glDisableVertexAttribArray(1);
             glVertexAttrib4f(1,1,1,1,1);
@@ -473,16 +664,15 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
             ++serial;
             for (unsigned i=0;i<5;++i) {
                 state.textures[0]=faces[i];
-                if (bind(state,0,limits,0)) glDrawArrays(GL_TRIANGLE_STRIP,4*i,4);
+                if (bind(state,0,limits,0)) {
+                    if (RasterProbe::issue()) glDrawArrays(GL_TRIANGLE_STRIP,4*i,4);
+                }
             }
             glDepthMask(GL_TRUE);
         }
     }
     const auto& material = scene.material;
     const bool tested = material.tree || material.cutout;
-    auto& shader = tested ? testedProgram : plainProgram;
-    if (!use(shader)) return false;
-    glUniform4f(shader.spriteTint,1,1,1,1);
     state.textures[0] = scene.images.base;
     state.samplers[0].address[0] = state.samplers[0].address[1] = AddressMode::Repeat;
     state.samplers[0].mipEnabled = true;
@@ -496,11 +686,47 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
     state.samplers[1] = state.samplers[0];
     state.samplers[1].address[0]=state.samplers[1].address[1]=AddressMode::Repeat;
     state.samplers[1].maxAnisotropy=anisotropy;
+#ifdef FO2_SHADER_STAGES
+    if (BackendProbe::stage>=BackendProbe::Single && BackendProbe::stage<=BackendProbe::Light)
+        state.textures[1].reset();
+#endif
     const bool terrain = textured && state.textures[1] && bind(state,1,limits,0);
-    glUniform2f(shader.offset,0,0);
-    glUniform2f(shader.flip,0,0);
-    // alphaTest.y is normalized. Match Metal's cutoff at half opacity.
-    if (tested) glUniform2f(shader.alpha,7.f,128.f/255.f);
+    // Mixed UV layouts still need per-item mode switches in the generic shader.
+    const auto uniformUVs = [&] {
+        // The FIFO visibility pass already checked the first UV set. A detail
+        // texture also needs a second set, which that pass does not check.
+        if (packet.prepared && !terrain) return packet.prepared->textured;
+        return std::all_of(scene.items.begin(),scene.items.end(),[&](const auto& item) {
+            const auto& m=item.mesh;
+            return fo2scene::PreparedGeometry::validUV(m) && (!terrain || m.uvOffset+16<=m.stride);
+        });
+    };
+    const bool specialized = BackendProbe::specialized() && textured && !(terrain && tested) && uniformUVs();
+    auto& worldShader = specialized ? (terrain ? terrainProgram : tested ? cutoutProgram : surfaceProgram) :
+                   BackendProbe::simple() ? simpleProgram : (tested ? testedProgram : plainProgram);
+#ifdef FO2_DISCARD_SPLIT
+    auto& shader=discardVariant(worldShader,false,material.tree);
+#else
+    auto& shader=worldShader;
+#endif
+    if (!use(shader)) return false;
+#ifdef FO2_SHADER_STAGES
+    const bool light=shader.sunDir>=0;
+    const auto& env=scene.lighting;
+    const bool directional=light && env.valid && !material.unlit && !scene.images.detail;
+    if (light) {
+        const auto& a=env.ambient;
+        const auto& l=env.sun;
+        glUniform4f(shader.ambient,directional?a[0]:1.f,directional?a[1]:1.f,directional?a[2]:1.f,1.f);
+        glUniform4f(shader.sun,directional?l[0]:0.f,directional?l[1]:0.f,directional?l[2]:0.f,1.f);
+    }
+#endif
+    if (!specialized) {
+        glUniform4f(shader.spriteTint,1,1,1,1);
+        glUniform2f(shader.offset,0,0);
+        glUniform2f(shader.flip,0,0);
+        if (tested) glUniform2f(shader.alpha,7.f,128.f/255.f);
+    }
     glDisableVertexAttribArray(1);
     glVertexAttrib4f(1,1,1,1,1);
     glDisableVertexAttribArray(3);
@@ -516,16 +742,16 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
     for (size_t i=0; i<scene.items.size(); ++i) {
         if (packet.prepared && i<packet.prepared->hidden.size() && packet.prepared->hidden[i]) continue;
         const auto& item = scene.items[i];
-        if (!item.validRanges()) return false;
         const auto& m = item.mesh;
         const auto count = item.count();
         const bool cached = bindStatic(GL_ARRAY_BUFFER,boundVertex,item.vertex);
         const bool direct = cached && item.first() >= m.minimum &&
                             bindStatic(GL_ELEMENT_ARRAY_BUFFER,boundIndex,item.index);
-        const uintptr_t base = cached ? uintptr_t(item.first() - (direct ? m.minimum : 0))*m.stride : 0;
+        uintptr_t base = cached ? uintptr_t(item.first() - (direct ? m.minimum : 0))*m.stride : 0;
         if (direct) {
-            if (!item.valid()) return false;
+            if (!item.validForDraw()) return false;
         } else {
+            if (!item.validRanges()) return false;
             const auto* src = item.indices().data()+size_t(m.start)*2;
             rebased.resize(count);
             for (unsigned j=0; j<count; ++j) {
@@ -540,23 +766,55 @@ bool Frontend::meshes(const MeshPacket& packet, const RenderLimits& limits, bool
             if ((!cached && !vertices.upload(GL_ARRAY_BUFFER,item.vertices().data()+size_t(item.first())*m.stride,
                                  size_t(m.vertices)*m.stride,true)) ||
                 !indices.upload(GL_ELEMENT_ARRAY_BUFFER,rebased.data(),size_t(count)*2,true)) return false;
+            if (!cached) base=vertices.offset();
         }
+#ifdef FO2_SHADER_STAGES
+        if (terrain) ++BackendProbe::detailDraws;
+        if (light) {
+            ++BackendProbe::fogged;
+            if (directional) ++BackendProbe::directLight;
+            // Float3 normal at byte 12 for UV offsets >=24, as in scene_live.inc.
+            // Baked terrain keeps its own irradiance. Other layouts use world up.
+            if (directional && m.uvOffset>=24 && m.stride>=24) {
+                glEnableVertexAttribArray(1);
+                glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+12));
+                auto axis=[&](int k) {
+                    return m.world[k]*env.toSun[0]+m.world[k+1]*env.toSun[1]+m.world[k+2]*env.toSun[2];
+                };
+                glUniform4f(shader.sunDir,axis(0),axis(4),axis(8),0.f);
+            } else {
+                glDisableVertexAttribArray(1);
+                glVertexAttrib4f(1,0.f,1.f,0.f,0.f);
+                glUniform4f(shader.sunDir,0.f,directional?env.toSun[1]:0.f,0.f,0.f);
+            }
+        }
+#endif
         attribute(0,true,positionEnabled);
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base));
-        const bool uv = textured && fo2scene::PreparedGeometry::validUV(m);
+        const bool uv = specialized || (textured && fo2scene::PreparedGeometry::validUV(m));
         attribute(2,uv,uvEnabled);
         if (uv) {
             glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset));
         }
-        const bool tiled = terrain && uv && m.uvOffset+16 <= m.stride;
+        const bool tiled = terrain && (specialized || (uv && m.uvOffset+16 <= m.stride));
         attribute(3,tiled,maskEnabled);
         if (tiled) {
             glVertexAttribPointer(3,2,GL_FLOAT,GL_FALSE,m.stride,reinterpret_cast<const void*>(base+m.uvOffset+8));
         }
         const auto transform = clipRows(scene,m.world);
         setTransform(shader,tiled ? 4 : uv ? 1 : 0,transform.data());
-        glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,
-                       reinterpret_cast<const void*>(direct ? uintptr_t(m.start)*2 : 0));
+        if (fo2host::repeat::enabled()) {
+            auto& stats=fo2host::repeat::render();
+            if (direct) ++stats.direct;
+            else ++stats.stream;
+        }
+#ifdef FO2_EFFECT_SPLIT
+        if (auto* f=BakedFrame::recording)
+            f->classify(tested,false,material.tree,false,false,
+                        material.tree && BackendProbe::stage==BackendProbe::NoPlants);
+#endif
+        if (RasterProbe::issue()) glDrawElements(m.strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES,count,GL_UNSIGNED_SHORT,
+                       reinterpret_cast<const void*>(direct ? uintptr_t(m.start)*2 : indices.offset()));
     }
     glDisableVertexAttribArray(3);
     glDisableVertexAttribArray(0);
@@ -576,7 +834,31 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
     }
     const float op = draw.effects[0] ? draw.effects[1] : 0;
     const bool tested = op >= 1 && op <= 7;
-    auto& shader = tested ? testedProgram : plainProgram;
+    const bool leaf=BackendProbe::specialized() && draw.streamKind==Draw::StreamKind::Sprites &&
+                    kind==1 && op==7 && std::abs(draw.effects[2]*255.f-128.f)<0.49f;
+    auto& spriteShader = leaf ? leafProgram : BackendProbe::simple() ? simpleProgram :
+                   (tested ? testedProgram : plainProgram);
+#ifdef FO2_EFFECT_SPLIT
+    const bool screen=std::abs(clip[12])+std::abs(clip[13])+std::abs(clip[14])<1e-6f;
+#endif
+#ifdef FO2_MASK_SPLIT
+    using B=BackendProbe;
+    const bool eligible=tested && canBlendMask(draw.raster,bool(draw.depth));
+    const bool useMask=eligible && (B::stage==B::MaskBoth ||
+        B::stage==(screen ? B::MaskHUD : B::MaskWorld));
+    if (auto* f=BakedFrame::recording) {
+        if (eligible) ++(screen ? f->maskHUD : f->maskWorld);
+        if (useMask) ++f->masked;
+    }
+    auto& shader=useMask ? (leaf ? maskedLeaf : maskedGeneric) : spriteShader;
+#elif defined(FO2_DISCARD_SPLIT)
+    auto& shader=discardVariant(spriteShader,screen,leaf);
+#elif defined(FO2_BAKED_REPLAY)
+    auto& shader=spriteShader; // Preserve historical replay baselines.
+#else
+    const bool useMask=tested && !BackendProbe::simple() && canBlendMask(draw.raster,bool(draw.depth));
+    auto& shader=useMask ? (leaf ? maskedLeaf : maskedGeneric) : spriteShader;
+#endif
     if (!use(shader)) return false;
     ++serial;
     glUniform2f(shader.flip, sampled[0] ? 1.f : 0.f, sampled[1] ? 1.f : 0.f);
@@ -590,7 +872,7 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
     glUniform4fv(shader.spriteTint,1,params.tint);
     setTransform(shader,kind,clip);
     glUniform2f(shader.offset,draw.effects[20],draw.effects[21]);
-    if (tested) glUniform2f(shader.alpha,op,draw.effects[2]);
+    if (tested && !leaf) glUniform2f(shader.alpha,op,draw.effects[2]);
 
     // Rebase the referenced window to 16 bits even for 32-bit source indices.
     // GLES2 has neither core uint indices nor a base-vertex draw.
@@ -624,7 +906,7 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
         !vertices.upload(GL_ARRAY_BUFFER,data.data()+draw.offsets[0]+first*stride,count*stride,true)) return false;
     auto attribute = [&](GLuint index, GLint n, GLenum type, uintptr_t start) {
         glEnableVertexAttribArray(index);
-        glVertexAttribPointer(index,n,type,type == GL_UNSIGNED_BYTE,stride,reinterpret_cast<const void*>(start));
+        glVertexAttribPointer(index,n,type,type == GL_UNSIGNED_BYTE,stride,reinterpret_cast<const void*>(vertices.offset()+start));
     };
     attribute(0,3,GL_FLOAT,0);
     const bool plain=kind==1 && stride==20;
@@ -633,8 +915,35 @@ bool Frontend::draw(const Draw& draw, fo2scene::FrontendPass pass, const float* 
     if (kind) attribute(2,2,GL_FLOAT,kind == 2 || plain ? 12 : 16);
     if (kind == 2) attribute(3,2,GL_FLOAT,20);
     const auto topology = draw.primitive == Primitive::Triangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
-    if (draw.indices) glDrawElements(topology,draw.count,GL_UNSIGNED_SHORT,nullptr);
-    else glDrawArrays(topology,0,draw.count);
+#ifdef FO2_EFFECT_SPLIT
+    // See validateSprite and the guest particleStrip predicate. Use the
+    // projection row because several overlays retain depth testing.
+
+    // Also include soft indexed sprite batches. Alpha-tested indexed
+    // geometry includes track decals, poles and vegetation.
+    const bool strip=!draw.indices && topology==GL_TRIANGLE_STRIP && draw.count>=4;
+    const bool soft=!tested && draw.indices && topology==GL_TRIANGLES &&
+                    draw.count%6==0 && draw.streamKind==Draw::StreamKind::Sprites;
+    const bool particle=!screen && !leaf && stride==24 && draw.raster.blendOn &&
+        !draw.raster.depthWrite && (strip || soft);
+    if (BackendProbe::stage==BackendProbe::StockGLES && BakedFrame::recording &&
+        !screen && draw.raster.blendOn)
+        std::fprintf(stderr,"[SPRITE] strip=%d indexed=%d stride=%u count=%u test=%d depth=%d particle=%d tex=%ux%u\n",
+            topology==GL_TRIANGLE_STRIP,!!draw.indices,unsigned(stride),draw.count,tested,
+            draw.raster.depthWrite,particle,draw.textures[0]?draw.textures[0]->width:0,
+            draw.textures[0]?draw.textures[0]->height:0);
+    if (particle && !BackendProbe::active) ++BackendProbe::particles;
+    if (auto* f=BakedFrame::recording) {
+        using B=BackendProbe;
+        f->classify(tested,draw.raster.blendOn,leaf,screen,particle,
+            (B::stage==B::NoPlants && leaf) || (B::stage==B::NoHUD && screen) ||
+            (B::stage==B::NoParticles && particle));
+    }
+#endif
+    if (RasterProbe::issue()) {
+        if (draw.indices) glDrawElements(topology,draw.count,GL_UNSIGNED_SHORT,reinterpret_cast<const void*>(indices.offset()));
+        else glDrawArrays(topology,0,draw.count);
+    }
     for (unsigned i=0; i<4; ++i) glDisableVertexAttribArray(i);
     return glGetError() == GL_NO_ERROR;
 }

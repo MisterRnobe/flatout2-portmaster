@@ -329,16 +329,57 @@ inline uint32_t uvOffset(uint32_t fvf,uint32_t stride) {
 
 // 5AD450 uses wrappers for resident buffers and CPU bytes for streaming
 // and pending deformations. Copy only the latter while their owner is live.
+#ifdef FO2_GLES2
+// Lifetime is one synchronous packet build under the guest lock. Never
+// cache mutable vertex/index payloads or retain guest pointers.
+struct GroupHeaders {
+    template<size_t N> struct Last {
+        uint32_t address=0;
+        uint32_t words[N];
+        template<class Read>
+        bool get(Read read,uint32_t at,void* out) {
+            if (!at) return false;
+            if (at!=address) {
+                address=0;
+                if (!read(at,words,sizeof words)) return false;
+                address=at;
+            } else if (fo2host::pipeline::enabled()) {
+                ++fo2host::pipeline::local().headerHits;
+                static thread_local unsigned verified=0;
+                if (verified<256) {
+                    if (!read(at,out,sizeof words) || std::memcmp(words,out,sizeof words)) return false;
+                    if (++verified==256) std::fprintf(stderr,"[MESH CHECK] words=%zu verified=256\n",N);
+                }
+            }
+            std::memcpy(out,words,sizeof words);
+            return true;
+        }
+    };
+    Last<13> mesh;
+    Last<10> vertex;
+    Last<1> index;
+};
+#endif
 struct MeshReuse {
     fo2scene::Streams* streams;
     const void* (*view)(uint32_t,size_t);
     fo2scene::Snapshot vertex{},index{};
     size_t matched=0;
+#ifdef FO2_GLES2
+    GroupHeaders* headers=nullptr;
+#endif
 };
 template<class Read> bool readMesh(Read read,const fo2scene::Instance& item,
                                    uint32_t id,fo2scene::Mesh& mesh,size_t budget,MeshReuse* reuse=nullptr) {
     uint32_t h[13];
-    if (!item.object || item.object>UINT32_MAX-51 || !read(item.object,h,sizeof h)) return false;
+    if (!item.object || item.object>UINT32_MAX-51) return false;
+#ifdef FO2_GLES2
+    auto* headers=reuse ? reuse->headers : nullptr;
+    if (headers) {
+        if (!headers->mesh.get(read,item.object,h)) return false;
+    } else
+#endif
+    if (!read(item.object,h,sizeof h)) return false;
     const uint32_t vertices=h[6]&65535, triangles=h[6]>>16, indices=h[7]&65535;
     const bool strip=h[5]==5;
     if ((!strip && h[5]!=4) || !vertices || !triangles || h[4]<12 || h[4]>256 ||
@@ -372,13 +413,68 @@ template<class Read> bool readMesh(Read read,const fo2scene::Instance& item,
         mesh.base=0;
     } else {
         uint32_t v[10];
-        if (h[9]>UINT32_MAX-39 || !read(h[9],v,sizeof v) || !v[9] || v[7]!=mesh.stride) return false;
+        if (h[9]>UINT32_MAX-39) return false;
+#ifdef FO2_GLES2
+        if (headers) {
+            if (!headers->vertex.get(read,h[9],v)) return false;
+        } else
+#endif
+        if (!read(h[9],v,sizeof v)) return false;
+        if (!v[9] || v[7]!=mesh.stride) return false;
         mesh.vb=v[9];
     }
     if (!h[10]) {
         if (!copy(h[12],indices*2,mesh.updatedIndices,true)) return false;
         mesh.start=0;
-    } else if (h[10]>UINT32_MAX-31 || !read(h[10]+28,&mesh.ib,4) || !mesh.ib) return false;
+    } else {
+        if (h[10]>UINT32_MAX-31) return false;
+#ifdef FO2_GLES2
+        if (headers) {
+            if (!headers->index.get(read,h[10]+28,&mesh.ib)) return false;
+        } else
+#endif
+        if (!read(h[10]+28,&mesh.ib,4)) return false;
+        if (!mesh.ib) return false;
+    }
     return true;
 }
+
+#ifdef FO2_GLES2
+// A group is built synchronously without guest writes. Only remember
+// resident, unposed meshes: streamed draws must still pay their byte budget.
+struct GroupMeshes {
+    struct Slot { uint32_t object=0,offset=0; };
+    Slot slots[16]{};
+    Slot& slot(uint32_t object) { return slots[(object>>2)&15]; }
+    void remember(uint32_t object,const fo2scene::Packet& packet) {
+        const auto& item=packet.items.back();
+        if (item.mesh.vb && item.mesh.ib && item.vertex && item.index &&
+            !item.vertex->dynamic && !item.index->dynamic)
+            slot(object)={object,uint32_t(packet.items.size()-1)};
+    }
+    bool append(fo2scene::Packet& packet,const fo2scene::Instance& instance,uint32_t id) {
+        auto s=slot(instance.object);
+        if (!instance.object || s.object!=instance.object) return false;
+        const auto& src=packet.items[s.offset];
+        fo2scene::Item dst{src.mesh,src.vertex,src.index};
+        dst.mesh.instance=id;
+        dst.mesh.world=instance.world;
+        packet.items.push_back(std::move(dst));
+        return true;
+    }
+    template<class Read>
+    static bool check(Read read,const fo2scene::Instance& instance,uint32_t id,const fo2scene::Item& got) {
+        fo2scene::Item ref{};
+        if (!readMesh(read,instance,id,ref.mesh,0)) return false;
+        ref.bindBuffers();
+        const auto& a=ref.mesh;
+        const auto& b=got.mesh;
+        return ref.valid() && ref.vertex==got.vertex && ref.index==got.index &&
+            a.vertices==b.vertices && a.triangles==b.triangles && a.stride==b.stride &&
+            a.base==b.base && a.minimum==b.minimum && a.start==b.start && a.strip==b.strip &&
+            a.vb==b.vb && a.ib==b.ib && a.uvOffset==b.uvOffset && a.instance==b.instance &&
+            a.world==b.world;
+    }
+};
+#endif
 }

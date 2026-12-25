@@ -7,6 +7,32 @@
 #include <string_view>
 #include <stdexcept>
 namespace fo2test {
+// Appended in memory only for the iPad Forest benchmark. Use the existing
+// profile callback so car unlocks are available before starting the event.
+#ifdef FO2_GLES2
+inline constexpr char forestBoot[]=R"lua(
+if CommandLine and ProfileLoad and Levels and Levels[1] and Levels[1].StagePath=="data/Tracks/Forest/Forest1/A/" then
+    CommandLine["-profilenr"]="1"
+    local loadProfile=ProfileLoad
+    ProfileLoad=function(slot,onLoaded,onFailed)
+        ProfileLoad=loadProfile
+        return loadProfile(slot,function()
+            local cars=CarlistAllUnlocked()
+            if not cars or not cars[1] or not cars[1].index then
+                LOG("FO2_FOREST: no unlocked car")
+                return onLoaded()
+            end
+            GameFlow.ClearRace()
+            db.GameFlow.PreRace.Mode=GM_SINGLE_RACE
+            db.GameFlow.PreRace.Car=cars[1].index
+            db.GameFlow.PreRace.CarSkin=1
+            db.GameFlow.PreRace.Level=1
+            Event:PostEvent(event(EVENT_RACE_BEGIN))
+        end,onFailed)
+    end
+end
+)lua";
+#endif
 class SceneScript {
   std::string front_,grid_;uint32_t buffer_=0;size_t offset_=0;unsigned kind_=0;
   bool frontDone_=false,gridDone_=false;uint64_t originalHash_=0,gridHash_=0;

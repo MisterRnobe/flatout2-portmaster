@@ -22,6 +22,10 @@ extern "C" uint32_t fo2_exchange_material(uint32_t key) {
     sceneGroupProgram=static_cast<fo2scene::GroupProgram>(key);
     return previous;
 }
+static thread_local bool sceneSubmitted=false;
+#ifdef FO2_OBSERVE_AB
+#include "ipad4_scene_ab.inc"
+#endif
 static const void* viewSceneGuest(uint32_t a,size_t n) {
 #ifdef FO2_GLES2
     if (!a || !memory || !n) return nullptr;
@@ -31,11 +35,22 @@ static const void* viewSceneGuest(uint32_t a,size_t n) {
 #else
     if (!a || !memory || !n || n-1>UINT32_MAX-a || !memory->readable(a,n)) return nullptr;
 #endif
-    return ptr(a,n);
+    auto data=ptr(a,n);
+#ifdef FO2_OBSERVE_AB
+    if (sceneab::rec.file && sceneab::rec.depth) sceneab::rec.event(4,a,data,n);
+    if (sceneab::recording) sceneab::recording->add(a,data,n);
+#endif
+    return data;
 }
 static bool readSceneGuest(uint32_t a, void* dst, size_t n) {
     auto* data=viewSceneGuest(a,n);
-    if (!data) return false;
+    if (!data) {
+#ifdef FO2_OBSERVE_AB
+        if (sceneab::recording) sceneab::recording->valid=false;
+        if (sceneab::rec.file && sceneab::rec.depth) sceneab::rec.event(7,a,&n,sizeof n);
+#endif
+        return false;
+    }
     std::memcpy(dst,data,n);
     return true;
 }
@@ -241,14 +256,30 @@ extern "C" int fo2_tree_pass(uint32_t queues,uint32_t slot,uint32_t material) {
     return 0;
 #endif
 }
-static thread_local bool sceneSubmitted=false;
+
 extern "C" int fo2_scene_submitted() { return sceneSubmitted; }
 static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
+#ifdef FO2_STREAM_COST
+    if (va==0x004C9DC0u) fo2streamcost::boundary(*memory,fo2RaceSceneVisible());
+#endif
+#ifdef FO2_SIMULATION_ONLY
+    ++simObserve;
+#endif
+    FO2_PIPE_SCOPE(Observe);
+#ifdef FO2_GLES2
+    auto* repeatStats=fo2host::repeat::enabled() ? &fo2host::repeat::game() : nullptr;
+#endif
     const auto material=group.entries ? group.entries->material : g_eax;
+#ifdef FO2_OBSERVE_AB
+    if (va==0x004C9DC0u) sceneab::report();
+    sceneab::Call traceCall(va,group,material);
+#endif
     struct Capture {
         fo2scene::Frame frame;
         fo2guest::Track track;
+#ifndef FO2_GLES2
         fo2guest::EnvironmentCache environments;
+#endif
         fo2scene::ShadowChecks shadowChecks;
         fo2scene::GatherStats gather;
         uint64_t gatherNs=0,gatherCount=0;
@@ -337,7 +368,13 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             group.entries ? material : 0u,group.entries!=nullptr,startedGroup};
     try {
         if (va==0x004C9DC0u) {
-            if (!c.queues) c.track={};
+            FO2_PIPE_SCOPE(Setup);
+            if (!c.queues) {
+                c.track={};
+#ifdef FO2_GLES2
+                if (repeatStats) repeatStats->invalidate();
+#endif
+            }
             if (c.queues) ++c.number;
             if (trackAudit.primary.produced && c.queues && c.number%120==0 &&
                 (audit || std::getenv("FO2_SCENE_STATS"))) {
@@ -427,6 +464,9 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 audit->paused=fo2PauseMenuOpen();
             }
             if (fo2scene::live() && c.queues) {
+#ifdef FO2_GLES2
+                fo2host::repeat::Timer trackTime(repeatStats ? &repeatStats->track : nullptr);
+#endif
 #if defined(FO2_PACKED_ASSETS)
                 c.track.prepare(read,context,&fo2content::assets(),fo2content::verify());
 #else
@@ -440,6 +480,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             }
 #if defined(NFS_R36S)
         } else if (va==0x00557140u) {
+            FO2_PIPE_SCOPE(Drivers);
             visit.slot=17; visit.material=material;
             static const bool drivers=[] {
                 auto flag=std::getenv("FO2_SCENE_DRIVERS"),normals=std::getenv("FO2_SCENE_NORMALS");
@@ -477,6 +518,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 [](uint32_t a,size_t n){return memory->writable(a,n);},fo2QueueScene,
                 [](uint32_t a,uint32_t v){write32(a,v);},c.queues,material,packet,c.remaining,group);
         } else if (va==0x00555A60u || va==0x00555B60u) {
+            FO2_PIPE_SCOPE(Trees);
             const uint32_t slot=g_ecx,q=c.queues;
             visit.slot=slot; if (audit) visit.material=arg(4);
             if (!fo2scene::live() || !q || g_eax!=q ||
@@ -514,7 +556,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             size_t batches=packet.items.size()-draws;
             visit.reason="enqueue";
             if (!draws) visit.culled=true;
-            else if (!fo2QueueScene(std::move(packet))) return;
+            else {
+                FO2_PIPE_SCOPE(Enqueue);
+                if (!fo2QueueScene(std::move(packet))) return;
+            }
             const auto queued=native ? uint32_t(native->size()) : (range[1]-range[0])/16;
             sceneSubmitted=true;
             if (native) {
@@ -529,12 +574,20 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 std::fprintf(stderr,"[FO2 TREES] slot=%u queued=%u draws=%zu extra=%zu batches=%zu\n",slot,queued,draws,extra,batches);
 #endif
         } else if (sort) {
+            FO2_PIPE_SCOPE(Sorting);
             const bool two=va==0x00554380u,depth=va==0x00554670u;
             const auto q=(two || depth) ? g_esi : arg(4);
             if (trackAudit.primary.owned && q && q==c.queues && !nodeMirror.counted) {
                 if (!visibility.prepared ||
                     !trackAudit.produce(read,c.context,g_fpu_cw,c.track,nodeMirror,visibility.camera.projection))
                     throw GuestStop("Native primary queue assembly failed");
+#ifdef FO2_OBSERVE_AB
+                if (sceneab::rec.file) {
+                    sceneab::rec.event(10,c.context,c.frame.camera.data(),64);
+                    sceneab::rec.event(11,c.camera,visibility.camera.projection.data(),64);
+                    for (unsigned j=0;j<20;++j) sceneab::rec.bucket(j,trackAudit.primary.records[j]);
+                }
+#endif
                 if (audit && audit->active && audit->traceProjectors) auditProjectors(*audit);
                 // Collect before the first sort consumes any native records.
                 if (fo2_rt_scene_enabled && offcameraFrame.context==c.context &&
@@ -557,6 +610,7 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 });
 #endif
         } else if ((va==0x00557060u || va==0x00557320u) && c.queues && (group.entries || arg(4)==c.queues) && material) {
+            FO2_PIPE_SCOPE(Groups);
             const bool twoPass=va==0x00557320u;
             visit.material=material; visit.reason="list";
             if (!group.entries) {
@@ -611,12 +665,19 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
             }
             if (twoPass) return;
             if (direct || snapshot) {
+                FO2_PIPE_SCOPE(Packets);
                 fo2scene::Packet packet;
                 static const bool normals=[] {
                     auto mode=std::getenv("FO2_SCENE_NORMALS");
                     return mode && !std::strcmp(mode,"1");
                 }();
                 if (direct && !normals) {
+#ifdef FO2_GLES2
+                    fo2host::repeat::Timer materialTime(repeatStats ? &repeatStats->material : nullptr);
+#endif
+#ifdef FO2_OBSERVE_AB
+                    sceneab::material(material,c.slot,c.lighting.valid,packet.material,viewSceneGuest,[&] {
+#endif
                     static const bool terrain=[] {
                         auto mode=std::getenv("FO2_SCENE_TERRAIN");
                         return !mode || std::strcmp(mode,"0");
@@ -645,11 +706,18 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                         }
                     } else if (terrain && (packet.material.detail=fo2guest::terrainDetail(read,material)))
                         packet.material.baseColor=fo2guest::baseColor(read,material);
+#ifndef FO2_GLES2
+                    // Only the HDR material finish uses the name-based environment
+                    // class. Keep texture selection and vehicle routing above intact.
                     if (packet.material.baseColor && !packet.material.surface.layered && !packet.material.puddle &&
                         packet.material.part==fo2scene::VehiclePart::None) {
                         packet.material.surface.environment=fo2guest::environmentMaterial(read,material,packet.material.detail!=0,
                             fo2render::materialReuseEnabled() ? &c.environments : nullptr);
                     }
+#endif
+#ifdef FO2_OBSERVE_AB
+                    });
+#endif
                     visit.reason="material";
                     direct=packet.material.baseColor!=0;
                     if (!direct && !snapshot) {
@@ -686,48 +754,120 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
                 const bool trackMaterial=direct && !normals && c.slot==1 && read(material+140,&shader,4);
                 const bool rim=trackMaterial && shader==9;
                 packet.material.unlit=trackMaterial && shader==40;
-                packet.items.reserve(group.count);
-                for (auto i=group.first;i<c.frame.instances.size();++i) {
-                    const auto& instance=c.frame.instances[i];
-                    if (direct && packet.material.part!=fo2scene::VehiclePart::None && !instance.transformKey)
-                        return; // Only the rigid, transformed vehicle layout is understood.
-                    if (direct && !snapshot && instance.world==fo2scene::identity) {
-                        auto found=c.track.lookup.find(instance.object);
-                        if (found!=c.track.lookup.end()) {
-                            const auto& fixed=c.track.meshes[found->second];
-                            if (!fixed.tree && fixed.material==material) {
-                                if (c.track.select(packet.camera,p).visible[found->second])
-                                    packet.items.push_back(fixed.item);
-                                continue;
+                {
+                    FO2_PIPE_SCOPE(Meshes);
+#ifdef FO2_STREAM_COST
+                    fo2streamcost::local().slot=c.slot;
+#endif
+                    packet.items.reserve(group.count);
+#ifdef FO2_GLES2
+                    fo2guest::GroupHeaders headers;
+                    fo2guest::GroupMeshes repeated;
+                    const bool cacheHeaders=group.count>1 && (!fo2host::pipeline::enabled() ||
+                        fo2host::pipeline::local().meshReuse());
+#endif
+                    for (auto i=group.first;i<c.frame.instances.size();++i) {
+                        const auto& instance=c.frame.instances[i];
+                        if (direct && packet.material.part!=fo2scene::VehiclePart::None && !instance.transformKey)
+                            return; // Only the rigid, transformed vehicle layout is understood.
+                        if (direct && !snapshot && instance.world==fo2scene::identity) {
+                            auto found=c.track.lookup.find(instance.object);
+                            if (found!=c.track.lookup.end()) {
+                                const auto& fixed=c.track.meshes[found->second];
+                                if (!fixed.tree && fixed.material==material) {
+                                    const bool visible=c.track.select(packet.camera,p).visible[found->second];
+#ifdef FO2_GLES2
+                                    if (repeatStats) {
+                                        ++repeatStats->hits;
+                                        repeatStats->hidden+=!visible;
+                                    }
+#endif
+                                    if (visible)
+                                        packet.items.push_back(fixed.item);
+                                    continue;
+                                }
                             }
                         }
-                    }
-                    fo2scene::Mesh mesh;
-                    fo2guest::MeshReuse reuse{direct ? &c.streams : nullptr,viewSceneGuest};
-                    if (!fo2guest::readMesh(read,c.frame.instances[i],i,mesh,c.remaining,&reuse)) {
-                        if (direct) ++c.meshFailed;
-                        return;
-                    }
-                    if (direct && packet.material.detail && !fo2guest::terrainLayout(mesh)) {
-                        ++c.meshFailed;
-                        direct=false;
-                        if (!snapshot) return;
-                    }
-                    c.remaining-=reuse.matched+mesh.updatedVertices.size()+mesh.updatedIndices.size();
-                    if (!packet.add(std::move(mesh),direct?&c.streams:nullptr,c.frame.instances[i].object,
-                                    std::move(reuse.vertex),std::move(reuse.index))) {
-                        if (direct) { ++c.packetFailed; visit.reason="packet"; }
-                        return;
-                    }
-                    if (fo2scene::isSpring(packet.material.part) &&
-                        !fo2guest::poseSpring(read,instance.object,packet.items.back(),packet.material.part,c.remaining)) {
-                        ++c.meshFailed;
-                        return;
-                    }
-                    if (instance.transformKey || packet.material.surface.layered || rim) {
-                        auto& item=packet.items.back();
-                        item.motionKey=(uint64_t(instance.object)<<32)|instance.transformKey;
-                        item.rim=rim;
+#ifdef FO2_GLES2
+                        const bool canRepeat=cacheHeaders && direct && !snapshot &&
+                            !fo2scene::isSpring(packet.material.part);
+                        if (canRepeat && repeated.append(packet,instance,i)) {
+                            if (fo2host::pipeline::enabled()) {
+                                ++fo2host::pipeline::local().meshHits;
+                                static thread_local unsigned verified=0;
+                                if (verified<512) {
+                                    if (!repeated.check(read,instance,i,packet.items.back()))
+                                        throw GuestStop("Resident mesh reuse mismatch");
+                                    if (++verified==512) std::fprintf(stderr,"[MESH CHECK] resident verified=512\n");
+                                }
+                            }
+                        } else
+#endif
+                        {
+#ifdef FO2_OBSERVE_AB
+                            const bool resident=direct && !snapshot && !fo2scene::isSpring(packet.material.part) &&
+                                sceneab::delta();
+                            if (sceneab::rec.file) {
+                                uint32_t meta[]={i,instance.transformKey,material,c.slot};
+                                sceneab::rec.event(12,instance.object,meta,sizeof meta);
+                                sceneab::rec.event(13,instance.object,instance.world.data(),64);
+                            }
+                            if (resident && sceneab::reuse(viewSceneGuest,instance,i,packet)) {
+                                if (canRepeat) repeated.remember(instance.object,packet);
+                            } else {
+#endif
+                            fo2scene::Mesh mesh;
+                            fo2guest::MeshReuse reuse{direct ? &c.streams : nullptr,viewSceneGuest};
+#ifdef FO2_GLES2
+                            if (cacheHeaders) reuse.headers=&headers;
+                            const auto landStart=repeatStats && packet.material.detail ?
+                                fo2host::repeat::now() : 0;
+#endif
+                            if (!fo2guest::readMesh(read,c.frame.instances[i],i,mesh,c.remaining,&reuse)) {
+                                if (direct) ++c.meshFailed;
+                                return;
+                            }
+                            if (direct && packet.material.detail && !fo2guest::terrainLayout(mesh)) {
+                                ++c.meshFailed;
+                                direct=false;
+                                if (!snapshot) return;
+                            }
+                            c.remaining-=reuse.matched+mesh.updatedVertices.size()+mesh.updatedIndices.size();
+                            if (!packet.add(std::move(mesh),direct?&c.streams:nullptr,c.frame.instances[i].object,
+                                            std::move(reuse.vertex),std::move(reuse.index))) {
+                                if (direct) { ++c.packetFailed; visit.reason="packet"; }
+                                return;
+                            }
+                            if (fo2scene::isSpring(packet.material.part) &&
+                                !fo2guest::poseSpring(read,instance.object,packet.items.back(),packet.material.part,c.remaining)) {
+                                ++c.meshFailed;
+                                return;
+                            }
+#ifdef FO2_GLES2
+#ifdef FO2_OBSERVE_AB
+                            if (resident) sceneab::remember(viewSceneGuest,instance.object,packet.items.back());
+                            if (sceneab::rec.file) sceneab::captureItem(instance.object,packet.items.back());
+#endif
+                            if (landStart) repeatStats->landTime+=fo2host::repeat::now()-landStart;
+                            if (repeatStats) {
+                                const uint32_t offset=instance.object-c.track.base;
+                                const bool candidate=direct && !snapshot && !instance.transformKey &&
+                                    instance.world==fo2scene::identity && c.track.owner &&
+                                    instance.object>=c.track.base && offset%52==0 && offset/52<c.track.count;
+                                repeatStats->rebuilt(offset,material,packet.material.detail!=0,
+                                                     candidate,packet.items.back());
+                            }
+                            if (canRepeat) repeated.remember(instance.object,packet);
+#ifdef FO2_OBSERVE_AB
+                            }
+#endif
+#endif
+                        }
+                        if (instance.transformKey || packet.material.surface.layered || rim) {
+                            auto& item=packet.items.back();
+                            item.motionKey=(uint64_t(instance.object)<<32)|instance.transformKey;
+                            item.rim=rim;
+                        }
                     }
                 }
                 if (direct && packet.material.puddle) {
@@ -801,7 +941,10 @@ static void observeScene(uint32_t va,fo2guest::SceneGroup group) {
 #endif
                     const auto unlitDraws=packet.material.unlit ? packet.items.size() : 0;
                     visit.reason="enqueue";
-                    sceneSubmitted=fo2QueueScene(std::move(packet));
+                    {
+                        FO2_PIPE_SCOPE(Enqueue);
+                        sceneSubmitted=fo2QueueScene(std::move(packet));
+                    }
                     if (sceneSubmitted && unlitDraws && c.number<=3 && std::getenv("FO2_SCENE_STATS"))
                         std::fprintf(stderr,"[FO2 SCENE] unlit_draws=%zu\n",unlitDraws);
                     if (sceneSubmitted) {

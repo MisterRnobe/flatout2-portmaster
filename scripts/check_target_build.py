@@ -241,7 +241,12 @@ def audit(target, directory):
                        '_fo2_video_decode_frame', '_ff_vp3_decoder', 'backendSubmit', '_g_mem_base'):
             if symbol not in symbols:
                 raise ValueError(f'Missing iPad player symbol {symbol}')
-        video = root.parent / 'video'
+        # Both iPad CPU variants link the same armv7 VP3 archive.
+        cache = (root / 'CMakeCache.txt').read_text()
+        install, = re.findall(r'^VIDEO:PATH=(.+)$', cache, re.M)
+        video = Path(install).parent
+        if Path(install).name != 'install':
+            raise ValueError('Unexpected VP3 install directory')
         archives = [root / 'libfo2_guest.a', root / 'sdl/libSDL2.a', root / 'sdl/libSDL2main.a',
                     video / 'install/lib/libavcodec.a', video / 'install/lib/libavutil.a']
         for archive in archives:

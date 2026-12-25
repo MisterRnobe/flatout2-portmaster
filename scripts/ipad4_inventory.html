@@ -1,0 +1,58 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlatOut 2 · Карта движка</title>
+<style>
+*{box-sizing:border-box}body{margin:3vw auto;padding:0 3vw;max-width:1450px;background:#f3f5f7;color:#152e43;font:15px/1.45 system-ui}
+h1{font-size:clamp(26px,4vw,46px);margin:0}h2{font-size:19px;margin:12px 0}
+section{padding:16px;background:white;border-radius:12px;overflow:auto;margin:14px 0}
+a,button,b{color:#006e68}button,select,input{font:inherit;background:white;border:1px solid #becdd6;border-radius:6px;padding:6px;margin:3px}
+button{cursor:pointer}button:disabled{opacity:.4}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}
+td,th{padding:6px;text-align:right;border-bottom:1px solid #e6eaef}td:first-child,th:first-child,.left{text-align:left}
+tr:hover{background:#eef6fa}small{color:#476075}article{display:grid;grid-template-columns:1fr 1.15fr;gap:14px}
+meter{width:100%;height:14px;accent-color:#008b84}nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+@media(max-width:900px){article{display:block}}code{white-space:nowrap}
+</style>
+<small>FLATOUT 2　 /　 IPAD 4　 /　 FOREST 1</small><h1>Карта движка</h1>
+<p id="overview"></p>
+<nav>Профиль <select id="mode" aria-label="Профиль"></select><span id="counts"></span></nav>
+<article><section><h2>Ветки игрового потока</h2><div id="branches"></div>
+<p>Каждая выборка учитывается один раз. В ветки входят вложенные вызовы, включая нативный код.</p>
+<small>Доля активных выборок в исторических профилях. По ней нельзя предсказать выигрыш FPS от переноса.</small></section>
+<section><h2>Подсистемы</h2><div id="summary"></div>
+<small>«Внутри» показывает вес выборок, где функция подсистемы была последним распознанным адресом библиотеки. В скобках указано число гипотез среди активных адресов.</small></section></article>
+<section><details><summary>Частые конечные символы вне таблицы вызовов</summary><pre id="other"></pre><small>Включает нативные функции и нераспознанные адреса. Прочерк означает отсутствие символа библиотеки.</small></details></section>
+<section><h2>Реестр функций</h2>
+<nav><input id="search" placeholder="Адрес, имя Rust, группа графа" size="28">
+<select id="group" aria-label="Подсистема"><option value="">Все подсистемы</option></select>
+<select id="scope" aria-label="Охват"><option value="all">Все адреса</option><option value="seen">Есть в профиле</option><option value="todo">В профиле без Rust</option><option value="rust">Стенд Rust</option><option value="guess">Гипотезы</option><option value="removed">Заменены вне Rust</option></select>
+<select id="sort" aria-label="Сортировка"><option value="inner">По весу внутри</option><option value="inc">С вложенными</option><option value="shared">Rust вне 00570040</option><option value="sites">По размеру кода</option><option value="address">По адресу</option></select></nav>
+<div id="list"></div><button id="prev">←</button><span id="range"></span><button id="next">→</button>
+<p><small>«Стек» учитывает всех потомков. Столбец нельзя суммировать. «Вне» учитывает адреса Rust вне 00570040. «x86» считает позиции инструкций в исходном коде. Группы графа обозначены минимальным адресом, возможная подсистема отмечена вопросом.</small></p>
+<nav>CSV <a href="functions.csv">Адреса и связи</a><a href="groups.csv">Подсистемы</a><a href="profiles.csv">Профили</a><a href="sessions.csv">Сессии</a><a href="other.csv">Остальные символы</a><a href="runtime.csv">Исходники runtime</a></nav></section>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id), val=id=>el(id).value;
+const rows=data.rows.map(r=>Object.fromEntries(data.fields.map((k,i)=>[k,r[i]])));
+const table=(heads,body)=>'<table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+body.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+const active=rows.filter(r=>!r.retired), rust=rows.filter(r=>r.module);
+el('overview').innerHTML='В таблице вызовов <b>'+active.length+'</b> адресов. На стенде Rust реализована логика <b>'+rust.length+'</b> из них ('+(100*rust.length/active.length).toFixed(3)+'%). В основном плеере Rust пока отключён.';
+for(const k in data.samples)el('mode').add(new Option(({latest:'Полная гонка · 1797949772-21315',cpu:'Без GPU · 1797941132-15058',all:'Все режимы вместе'})[k],k));
+for(const g of data.stats.map(s=>s.group).sort())el('group').add(new Option(g,g));
+let page=0;
+function render(){
+ const k=val('mode'),s=data.samples[k],inc=k+'_inc',inner=k+'_inner',shared=k+'_shared';
+ el('other').textContent=s.symbols.map(([name,n])=>n+'  '+name).join('\n');
+ el('counts').textContent=s.total+' активных выборок · '+rows.filter(r=>r[inc]).length+' адресов в стеках · '+s.other+' выборок без конечного sub_*';
+ el('branches').innerHTML=table(['Участок','Вес','Доля'],Object.entries(s.branches).sort((a,b)=>b[1]-a[1]).map(([g,n])=>[g+'<br><meter max="'+s.total+'" value="'+n+'"></meter>',n,(100*n/s.total).toFixed(1)+'%']));
+ el('summary').innerHTML=table(['Подсистема','Адреса','Rust','Внутри'],data.stats.slice().sort((a,b)=>b[inner]-a[inner]).map(g=>[g.group,g.active+(g.hypotheses?' ('+g.hypotheses+')':''),g.rust,g[inner]]));
+ const q=val('search').trim().toLowerCase().replace(/^(sub_|0x)/,''),order=val('sort'),by=['inc','inner','shared'].includes(order)?k+'_'+order:order;
+ const hits=rows.filter(r=>(!val('group')||r.group===val('group'))&&(!q||[r.address,r.function,r.module,r.cluster].some(v=>v.toLowerCase().includes(q)))&&
+ ({all:true,seen:r[inc],todo:r[inc]&&!r.module,rust:r.module,guess:r.source.startsWith('Гипотеза'),removed:r.retired})[val('scope')]);
+ if(by!=='address')hits.sort((a,b)=>b[by]-a[by]||b[inc]-a[inc]);
+ const start=page*40;
+ el('list').innerHTML=table(['Адрес','Подсистема и основание','Rust на стенде','Стек','Внутри','Вне','x86','Группа графа'],hits.slice(start,start+40).map(r=>['<code>'+r.address+'</code>',r.group+'<br><small>'+r.source+'</small>',r.module?'<b>'+r.function+'</b>':'—',r[inc],r[inner],r[shared],r.sites,r.cluster+(r.hint?'<br>'+r.hint+'?':'')]));
+ el('range').textContent=hits.length?(start+1)+'–'+Math.min(start+40,hits.length)+' из '+hits.length:'Нет совпадений';
+ el('prev').disabled=!page;el('next').disabled=start+40>=hits.length;
+}
+for(const id of ['search','group','mode','scope','sort'])el(id).oninput=()=>{page=0;render()};
+el('prev').onclick=()=>{page--;render()};el('next').onclick=()=>{page++;render()};render();
+</script></html>

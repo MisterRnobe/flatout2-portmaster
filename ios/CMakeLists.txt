@@ -70,9 +70,16 @@ endforeach()
 set(MODEL_SCRIPT "${ROOT}/scripts/model_calls.py")
 set(MODEL_INPUT "${GEN}/recomp_0023.c")
 set(MODEL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/observed/recomp_0023.c")
+set(MODEL_GENERATOR "${MODEL_SCRIPT}")
+set(MODEL_DEPS "${MODEL_SCRIPT}")
+if(FO2_GLES2_PRESENTATION_SOURCES)
+  set(MODEL_GENERATOR "${ROOT}/scripts/ipad4_quad.py")
+  list(APPEND MODEL_DEPS "${MODEL_GENERATOR}" "${ROOT}/scripts/ipad4_effect6.py")
+  set_source_files_properties("${MODEL_OUTPUT}" PROPERTIES INCLUDE_DIRECTORIES "${RT}/guest")
+endif()
 add_custom_command(OUTPUT "${MODEL_OUTPUT}"
-  COMMAND "${Python3_EXECUTABLE}" "${MODEL_SCRIPT}" "${MODEL_INPUT}" "${MODEL_OUTPUT}"
-  DEPENDS "${MODEL_SCRIPT}" "${MODEL_INPUT}"
+  COMMAND "${Python3_EXECUTABLE}" "${MODEL_GENERATOR}" "${MODEL_INPUT}" "${MODEL_OUTPUT}"
+  DEPENDS ${MODEL_DEPS} "${MODEL_INPUT}"
   VERBATIM)
 list(REMOVE_ITEM GUEST "${MODEL_INPUT}")
 list(APPEND GUEST "${MODEL_OUTPUT}")
@@ -86,6 +93,19 @@ add_custom_command(OUTPUT "${MATERIAL_OUTPUT}"
 list(REMOVE_ITEM GUEST "${MATERIAL_INPUT}")
 list(APPEND GUEST "${MATERIAL_OUTPUT}")
 if(FO2_GLES2_PRESENTATION_SOURCES)
+  foreach(UNIT recomp_0001.c recomp_0021.c)
+    set(WHEEL_INPUT "${GEN}/${UNIT}")
+    set(WHEEL_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/collision/${UNIT}")
+    set(WHEEL_SCRIPT "${ROOT}/scripts/ipad4_wheel_lift.py")
+    add_custom_command(OUTPUT "${WHEEL_OUTPUT}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/collision"
+      COMMAND "${Python3_EXECUTABLE}" "${WHEEL_SCRIPT}" "${WHEEL_INPUT}" "${WHEEL_OUTPUT}"
+      DEPENDS "${WHEEL_SCRIPT}" "${WHEEL_INPUT}"
+      VERBATIM)
+    set_source_files_properties("${WHEEL_OUTPUT}" PROPERTIES COMPILE_OPTIONS "-include;${RT}/guest/wheel_audit.h")
+    list(REMOVE_ITEM GUEST "${WHEEL_INPUT}")
+    list(APPEND GUEST "${WHEEL_OUTPUT}")
+  endforeach()
   set(CLIP_INPUT "${GEN}/recomp_0022.c")
   set(CLIP_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/collision/recomp_0022.c")
   set(CLIP_SCRIPT "${ROOT}/scripts/ipad4_clip.py")
@@ -124,6 +144,9 @@ foreach(SOURCE IN LISTS GUEST)
   else()
     set_source_files_properties("${SOURCE}" PROPERTIES COMPILE_DEFINITIONS NFS_X87_LW)
   endif()
+  if(FO2_SDL_GLES AND NAME MATCHES "^recomp_(0006|0010|0022|0023)[.]c$")
+    set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_OPTIONS "-include" "${RT}/guest/ipad4_pipeline.h")
+  endif()
   if(NAME STREQUAL "recomp_0023.c" OR NAME STREQUAL "recomp_0024.c")
     set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS FO2_SPRITE_BATCHES=1)
   endif()
@@ -137,6 +160,15 @@ add_executable(FlatOut2 MACOSX_BUNDLE
     "${RT}/guest/guest_runtime.cpp" "${RT}/guest/command_stream.cpp" "${RT}/render/command_consumer.cpp"
     "${RT}/native/port_native.c" "${RT}/native/fo2_video.c"
     ${FO2_BACKEND_SOURCES})
+option(FO2_IPAD4_SWIFT "Target the A6X Swift CPU for iPad 4 only (requires armv7s hardware)" OFF)
+if(FO2_IPAD4_SWIFT)
+  if(NOT FO2_SDL_GLES OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "armv7")
+    message(FATAL_ERROR "FO2_IPAD4_SWIFT requires the armv7 GLES2 player")
+  endif()
+  # Keep the armv7 ABI for the existing launcher, SDL and VP3 archives.
+  target_compile_options(fo2_guest PRIVATE -mcpu=swift)
+  target_compile_options(FlatOut2 PRIVATE -mcpu=swift)
+endif()
 set_target_properties(FlatOut2 PROPERTIES XCODE_ATTRIBUTE_LD_GENERATE_MAP_FILE YES
     XCODE_ATTRIBUTE_LD_MAP_FILE_PATH "$(TARGET_BUILD_DIR)/FlatOut2.map")
 target_compile_definitions(FlatOut2 PRIVATE ${COMMON_DEFINES}

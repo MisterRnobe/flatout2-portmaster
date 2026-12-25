@@ -1,4 +1,6 @@
 #pragma once
+#include "../host/frame_pipeline.h"
+#include "../host/scene_repeat.h"
 #include "track_bindings.h"
 #include "scene_records.h"
 #include "../scene/track_selection.h"
@@ -35,8 +37,10 @@ struct Track {
     // The table and spatial index are immutable until prepare replaces this
     // Track. Auxiliary passes may supply a different projection mid-frame.
     const fo2scene::TrackSelection& select(const fo2scene::Matrix& camera,const fo2scene::Matrix& projection) {
-        if (selection.visible.size()!=meshes.size() || selection.camera!=camera || selection.projection!=projection)
+        if (selection.visible.size()!=meshes.size() || selection.camera!=camera || selection.projection!=projection) {
+            FO2_PIPE_SCOPE(Selection);
             selection.select(meshes,shadowTree,camera,projection);
+        }
         return selection;
     }
     std::vector<uint32_t> submitted;
@@ -61,6 +65,13 @@ struct Track {
             *this={}; return;
         }
         if (owner==track && base==h[3] && count==length && current()) return;
+#ifdef FO2_GLES2
+        if (fo2host::repeat::enabled()) {
+            auto& profile=fo2host::repeat::game();
+            ++profile.builds;
+            profile.invalidate();
+        }
+#endif
         *this={};
         owner=track; base=h[3]; count=length;
         using Clock=std::chrono::steady_clock;

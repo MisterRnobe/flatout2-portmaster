@@ -44,6 +44,7 @@ def main():
     parser.add_argument('--effects-compiler', type=Path, default=ROOT / 'work/production/fo2-effects')
     parser.add_argument('--bundle-id', default='com.misterrnobe.flatout2.ipad4')
     parser.add_argument('--jobs', type=int, default=5)
+    parser.add_argument('--swift', action='store_true', help='Tune game code for A6X, requires armv7s hardware')
     args = parser.parse_args()
     dev = args.developer_dir.resolve(strict=True)
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
@@ -52,6 +53,8 @@ def main():
     assets = [game / name for name in game_files(game)]
     ios = ROOT / 'work/ios'
     out = ios / 'ipad4'
+    if args.swift:
+        out = out / 'swift'
     build = out / 'player'
     build.mkdir(parents=True, exist_ok=True)
     revision = subprocess.check_output(['git', '-C', ios / 'SDL', 'rev-parse', 'HEAD'], text=True).strip()
@@ -78,6 +81,7 @@ def main():
     video = build_video('iphoneos', args.jobs, ipad4=True)
     with (out / 'player-config.log').open('w') as log:
         run(['cmake', '-S', 'ios', '-B', build, '-G', 'Ninja', '-DCMAKE_SYSTEM_NAME=iOS',
+             '-DFO2_IPAD4_SWIFT=' + ('ON' if args.swift else 'OFF'),
              '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OSX_ARCHITECTURES=armv7',
              '-DCMAKE_OSX_DEPLOYMENT_TARGET=10.0', f'-DCMAKE_OSX_SYSROOT={sdk}',
              *(f'-DCMAKE_{lang}_COMPILER={tools / compiler}' for lang, compiler in

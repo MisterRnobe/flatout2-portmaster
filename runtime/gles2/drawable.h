@@ -34,6 +34,7 @@ public:
     virtual void resetGeometryCache(unsigned) {}
     virtual CacheSample cacheSample() const { return {}; }
     virtual bool present() = 0;
+    virtual void finishReplay(bool) {}
     virtual void drain() = 0;
     virtual uint32_t frameBuffer() const = 0;
     virtual const RenderLimits& limits() const = 0;

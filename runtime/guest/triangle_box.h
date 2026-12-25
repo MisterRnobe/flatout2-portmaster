@@ -15,21 +15,29 @@ static int fo2ClipTriangle(Fo2Polygon* result, const void* triangle,
     memcpy(m,transform,sizeof m);
     memcpy(h,halfSize,sizeof h);
     Fo2Point tmp[10], *in=result->vertices, *out=tmp;
-    unsigned common=63, any=0;
-    for (unsigned i=0;i<3;i++) {
-        const float* p=src+(i==0 ? 0 : i==1 ? 8 : 4);
-        unsigned mask=0;
-        for (unsigned j=0;j<3;j++) {
+    unsigned any=0;
+    int rejected=0;
+    for (unsigned j=0;j<3;j++) {
+        if (!isfinite(h[j]) || h[j]<0) return -1;
+        for (unsigned i=0;i<3;i++) {
+            const float* p=src+(i==0 ? 0 : i==1 ? 8 : 4);
             float x=((p[0]*m[j]+p[1]*m[j+4])+p[2]*m[j+8])+m[j+12];
-            if (!isfinite(x) || !isfinite(h[j]) || h[j]<0) return -1;
             in[i].v[j]=x;
-            if (x>h[j]) mask|=1u<<j;
-            if (x< -h[j]) mask|=8u<<j;
         }
-        any|=mask;
-        common&=mask;
+        float a=in[0].v[j],b=in[1].v[j],c=in[2].v[j],t=h[j];
+        // A whole slab inside needs no mask bits. After a separating
+        // axis still validate the other coordinates for the lifted fallback.
+        if (fabsf(a)<=t && fabsf(b)<=t && fabsf(c)<=t) continue;
+        if (!isfinite(a) || !isfinite(b) || !isfinite(c)) return -1;
+        if (rejected) continue;
+        if ((a>t && b>t && c>t) || (a< -t && b< -t && c< -t)) {
+            rejected=1;
+            continue;
+        }
+        if (a>t || b>t || c>t) any|=1u<<j;
+        if (a< -t || b< -t || c< -t) any|=8u<<j;
     }
-    if (common) return 0;
+    if (rejected) return 0;
     memcpy(result->original,in,sizeof result->original);
     // Plane of the triangle against the support radius of the box.
     float u[3],v[3],n[3];

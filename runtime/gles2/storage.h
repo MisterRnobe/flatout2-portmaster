@@ -9,11 +9,13 @@ namespace fo2render::gles2 {
 // Create, update and release these objects on the ordered render consumer.
 class BufferStorage {
     GLuint name_ = 0;
+    size_t offset_ = 0;
 public:
     BufferStorage() = default;
     BufferStorage(const BufferStorage&) = delete;
     BufferStorage& operator=(const BufferStorage&) = delete;
     ~BufferStorage();
+    size_t offset() const { return offset_; }
     bool upload(GLenum target, const void* data, size_t bytes, bool streamed);
     GLuint name() const { return name_; }
 };

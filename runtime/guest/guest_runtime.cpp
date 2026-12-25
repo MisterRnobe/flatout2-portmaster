@@ -1,3 +1,5 @@
+#include "../host/scene_repeat.h"
+#include "../host/frame_pipeline.h"
 #if defined(__APPLE__)
 #include <execinfo.h>
 #include <mach-o/dyld.h>
@@ -54,6 +56,33 @@ extern "C" void nfsInstallCrashHandler();
 #include "guest_runtime.h"
 #include "android_resolution.h"
 #include "guest_memory.h"
+#ifdef FO2_GLES2
+#include "../gles2/cpu_race.h"
+#ifdef FO2_SIMULATION_ONLY
+static thread_local unsigned simPilot=0,simAI=0,simObserve=0,simPresent=0;
+#endif
+extern "C" unsigned fo2PipelineEnter(unsigned va) {
+    using namespace fo2host::pipeline;
+    if (!enabled()) return 0;
+    Phase phase;
+    switch (va) {
+        case 0x478fc0: phase=Update; break;
+        case 0x479200: phase=Frame; break;
+        case 0x477ec0: phase=Hud; break;
+        case 0x4c9dc0: phase=World; break;
+        case 0x56c850: phase=Physics; ++local().steps; break;
+        case 0x5692b0: phase=Collision; break;
+        case 0x58eff0: phase=Effects; break;
+        case 0x595000: phase=Quads; break;
+        default: return 0;
+    }
+    return 1+local().change(phase,now());
+}
+extern "C" void fo2PipelineLeave(unsigned saved) {
+    using namespace fo2host::pipeline;
+    local().change(Phase(saved-1),now());
+}
+#endif
 #include "guest_heap.h"
 #include "runtime_log.h"
 #include "frame_pacer.h"
@@ -712,13 +741,21 @@ static void finishGuestPresent(Fo2FrameResult result){
 #if defined(NFS_R36S)
         static unsigned appliedLimit=0;static auto nextFrame=std::chrono::steady_clock::now();
         unsigned cap=frameLimit.load(std::memory_order_relaxed);
+#ifdef FO2_GLES2
+        static const bool isolateRender=std::getenv("FO2_ISOLATE_RENDER")!=nullptr;
+        if (isolateRender) fo2render::gles2::noteRaceProducer();
+        if (fo2render::gles2::raceUncapped.load()) {
+            fo2render::gles2::noteRaceProducer();
+            cap=0;
+        }
+#endif
         auto now=std::chrono::steady_clock::now();
         if(cap!=appliedLimit){appliedLimit=cap;nextFrame=now;}
         // Next deadline one period after the previous one, but never in the past: a frame that ran late
         // starts the next period now. (It used to reset only after falling 200 ms behind and then sleep a
         // whole period: at 5 fps that slept 33 ms every other frame.)
         if(cap){nextFrame=std::max(nextFrame+std::chrono::nanoseconds(1000000000ull/cap),now);
-            if(nextFrame>now){std::this_thread::sleep_until(nextFrame);if(nfsIsGameThread())nfsWaitAdd(9,std::chrono::duration_cast<std::chrono::nanoseconds>(nextFrame-now).count());}}
+            if(nextFrame>now){FO2_PIPE_SCOPE(Pace);std::this_thread::sleep_until(nextFrame);if(nfsIsGameThread())nfsWaitAdd(9,std::chrono::duration_cast<std::chrono::nanoseconds>(nextFrame-now).count());}}
 #else
         static FramePacer pacer;
         auto now=std::chrono::steady_clock::now();
@@ -1931,6 +1968,19 @@ bool fo2TestLevelInjected(){return waterLevelInjectedReady.load(std::memory_orde
 static void fo2TestLevelRead(){
     const uint32_t count=g_eax,buffer=g_esi;
     if(count>512)return;
+#ifdef FO2_GLES2
+    static const bool forest=std::getenv("FO2_DIRECT_FOREST")!=nullptr;
+    if(forest){
+        static fo2test::SceneScript script(fo2test::forestBoot);
+        auto chunk=script.read(buffer,std::string_view(count?static_cast<const char*>(ptr(buffer,count)):"",count));
+        if(!chunk.empty()){
+            std::memcpy(ptr(buffer,chunk.size()),chunk.data(),chunk.size());
+            g_eax=chunk.size();
+            if(script.injected()) std::puts("[FO2 FOREST] main.bed callback installed");
+        }
+        return;
+    }
+#endif
     if(fo2SceneMode()||fo2StuntSceneMode()){
       fo2SceneLoad();
       auto& script=fo2StuntSceneMode()?fo2StuntFrontend():*fo2SceneScript;
@@ -2353,6 +2403,9 @@ static void fo2EngineSoundGuard(){
 // Never changes game memory or promotes collision candidates to render water.
 #include "offcamera_car_runtime.inc"
 #include "scene_capture.inc"
+#ifdef FO2_SIMULATION_ONLY
+#include "ipad4_simulation.inc"
+#endif
 static std::atomic<uint32_t> physicalWaterAsset{0};
 extern "C" uint32_t fo2WaterPhysicalAsset(){return physicalWaterAsset.load(std::memory_order_acquire);}
 static void fo2WaterSemanticTrace(){
@@ -2745,6 +2798,10 @@ static void macCrashRecord(int sig, siginfo_t* info, const ucontext_t* uc){
 }
 #endif
 static void nfsCrashHandler(int sig,siginfo_t* info,void* context){
+#ifdef FO2_STREAM_COST
+    if ((sig==SIGBUS || sig==SIGSEGV) && info &&
+        fo2streamcost::fault(reinterpret_cast<uintptr_t>(info->si_addr))) return;
+#endif
 #ifdef __APPLE__
     macCrashRecord(sig,info,static_cast<const ucontext_t*>(context));
 #endif
@@ -2899,6 +2956,9 @@ extern "C" int fo2_frame_reset(uint32_t settings) {
 }
 
 extern "C" Fo2FrameResult fo2_frame_present() {
+#ifdef FO2_SIMULATION_ONLY
+    ++simPresent;
+#endif
     const auto start=std::chrono::steady_clock::now();
     guestFrameLog();
     qpcStreak=0;
@@ -3249,4 +3309,13 @@ extern "C" recomp_func_t recomp_lookup_cacheable(uint32_t va){
     return nullptr;
 }
 #endif
+#endif
+
+#ifdef FO2_RUST_PHYSICS
+extern "C" unsigned fo2RustBytes() {
+    return memory && guestThreadId == 1 ? memory->size : 0;
+}
+extern "C" int fo2RustRegion(unsigned va, unsigned len, int write) {
+    return write ? memory->writable(va,len) : memory->sceneReadable(va,len);
+}
 #endif

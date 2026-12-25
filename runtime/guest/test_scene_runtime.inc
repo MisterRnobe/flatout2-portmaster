@@ -93,6 +93,12 @@ static void traceLocalPilot(uint32_t player) {
 #endif
 static bool fo2SceneParkAi(uint32_t player){
 #ifdef FO2_IOS
+#ifdef FO2_SIMULATION_ONLY
+    if (player) {
+        if (read32(player+0x36c)==1) ++simPilot;
+        else ++simAI;
+    }
+#endif
     traceLocalPilot(player);
 #endif
     const bool enabled=fo2SceneAiSelfTest||(fo2SceneMode()&&fo2SceneParkRequested&&fo2SceneScript&&fo2SceneScript->injected());

@@ -10,7 +10,7 @@ cat > "$out/OpenGLES/ES2/gl.h" <<'HEADER'
 #include "SDL_opengles2_gl2platform.h"
 #include "SDL_opengles2_gl2.h"
 HEADER
-c++ -std=c++17 -I"$out" -Iwork/ios/SDL/include -I. -Iruntime/gles2 \
+c++ -DFO2_GLES2 -std=c++17 -I"$out" -Iwork/ios/SDL/include -I. -Iruntime/gles2 \
     tests/gles_terrain_check.cpp runtime/gles2/frontend.cpp runtime/gles2/storage.cpp \
     -L"$ANGLE_LIB" -lEGL -lGLESv2 -o "$out/check"
 DYLD_LIBRARY_PATH="$ANGLE_LIB" "$out/check"

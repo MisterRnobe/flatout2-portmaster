@@ -1,12 +1,15 @@
 #pragma once
 #include "frame.h"
+#if defined(FO2_GLES2) && defined(__ARM_NEON)
+#include "box4.h"
+#endif
 #include <cmath>
 #include <cstring>
 
 namespace fo2scene {
 // Camera frustum in the same column-major convention as nativeVS.
 // Reject only boxes wholly outside one clip plane, including Metal z in [0,w].
-inline bool visibleBox(const Bounds& b,const Matrix& camera,
+inline bool visibleBoxScalar(const Bounds& b,const Matrix& camera,
                        const Matrix& p) {
     unsigned outside=63;
     for (unsigned corner=0;corner<8;++corner) {
@@ -21,6 +24,14 @@ inline bool visibleBox(const Bounds& b,const Matrix& camera,
         if (!outside) return true;
     }
     return false;
+}
+
+inline bool visibleBox(const Bounds& b,const Matrix& camera,const Matrix& p) {
+#if defined(FO2_GLES2) && defined(__ARM_NEON)
+    return visibleBox4(b,camera,p);
+#else
+    return visibleBoxScalar(b,camera,p);
+#endif
 }
 
 // A static surface has an authored box independent of its resident mesh.

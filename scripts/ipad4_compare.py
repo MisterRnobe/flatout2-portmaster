@@ -14,9 +14,10 @@ def frame(path):
     return w, h, 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
 
 
-def compare(reference, device, caption, before=False):
+def compare(reference, device, caption, before=False, paired=False):
     w, h, ref = frame(reference)
     x, y, test = frame(device)
+    note = '' if paired else 'Кадры из отдельных заездов совмещены по центру и высоте без растяжения. Боковые поля более широкого кадра скрыты.'
     aspect = min(w/h,x/y)
     left = 'iPad 4 · До' if before else 'Metal · Mac'
     right = 'iPad 4 · После' if before else 'GLES2 · iPad 4'
@@ -39,7 +40,7 @@ p{{color:#c3cdd8;line-height:1.55}}
 <input type="range" min="0" max="100" step="0.1" value="50" aria-label="Граница сравнения"
  oninput="document.querySelector('main').style.setProperty('--cut',this.value+'%')">
 <p>{html.escape(caption)}</p>
-<p>Передвиньте ползунок для сравнения. Кадры из отдельных заездов совмещены по центру и высоте без растяжения. Боковые поля более широкого кадра скрыты.</p>
+<p>Передвиньте ползунок для сравнения. {note}</p>
 </html>"""
 
 

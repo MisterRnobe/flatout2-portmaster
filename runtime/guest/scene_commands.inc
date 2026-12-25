@@ -49,6 +49,13 @@ bool fo2QueueScene(fo2scene::Packet&& packet) {
     }
     submission->raceVisible=gate.raceVisible;
     if (submission->images.base && submission->lighting.valid) gate.scheduled=true;
+#ifdef FO2_GLES2
+    if (fo2host::repeat::enabled()) {
+        auto& profile=fo2host::repeat::game();
+        ++profile.packets;
+        profile.items+=submission->items.size();
+    }
+#endif
     groups.push_back({std::move(*submission),&gate,std::move(pass)});
     rt::Cmd command{};
     command.op=rt::OpScene;

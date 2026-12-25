@@ -305,6 +305,10 @@ struct PackedGroup : PackedBinding {
 };
 }
 static bool submitNativeGroup(const fo2scene::Frame& frame,uint32_t q,bool twoPass,bool& started,uint32_t* cursor,const char*& failure) {
+    FO2_PIPE_SCOPE(NativeGroup);
+#ifdef FO2_GLES2
+    if (fo2host::repeat::enabled()) ++fo2host::repeat::game().groups;
+#endif
     failure="disabled";
     if (!directStateEnabled() || !effectEvalMode() || !graphicsShortcutsEnabled()) return false;
     static thread_local PackedGroup group;
@@ -411,13 +415,24 @@ static void submitBillboards(fo2guest::PrimaryQueueAudit::TreeInput& tree,uint32
         uint32_t base;
         group.upload(ring,false,quads.data(),bytes,mesh.stride,0x142,mesh.stream,base);
         mesh.range={1,0,0,n*2,int32_t(base),0,n*4};
-        for (const auto& pass:passes) {
+        auto submitPass=[&](const fo2scene::BillboardPass& pass) {
             group.depth(pass.depth);
             group.begin(material,pass.blend,pass.threshold,pass.flags);
             group.pass(0);
             group.draw(0,{});
             group.end();
-        }
+        };
+#ifdef FO2_GLES2
+        // One depth-writing cutout instead of resubmitting the same geometry
+        // to blend soft edges. Preserve coverage down to half opacity.
+        if (fo2render::gles2::singlePassFoliage.load(std::memory_order_relaxed)) {
+            auto solid=passes.front();
+            solid.threshold=128;
+            submitPass(solid);
+            fo2render::gles2::savedFoliageQuads.fetch_add(n,std::memory_order_relaxed);
+        } else
+#endif
+        for (const auto& pass:passes) submitPass(pass);
         tree.submitted+=records;
         if (auto* audit=fo2guest::sceneAudit(); audit && audit->active) {
             auto& counters=audit->dependencies;

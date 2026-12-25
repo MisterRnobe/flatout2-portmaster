@@ -1,6 +1,9 @@
+#ifdef FO2_RUST_PHYSICS
+extern "C" int fo2RustMode;
+#endif
 #import <UIKit/UIKit.h>
 #ifdef FO2_GLES2
-extern "C" int fo2ClipMode;
+extern "C" int fo2WheelLiftFace, fo2WheelMode, fo2ClipMode, fo2DecodeMode, fo2TreeMode, fo2ReaderMode, fo2QuadMode, fo2Effect6Mode;
 #endif
 #import <AVFoundation/AVFoundation.h>
 #import <GameController/GameController.h>
@@ -773,12 +776,106 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
                 std::ifstream input(request);
                 std::string preset;
                 noOverlays = std::getline(input,preset) && preset == "no-overlays";
+#ifdef FO2_RUST_PHYSICS
+                fo2RustMode = preset == "physics-rcheck" ? 1 : preset == "physics-rbase" ? 2 :
+                              preset == "physics-rust" ? 3 : 0;
+                if (fo2RustMode) {
+                    fprintf(stderr, "[FO2 RUST] preset=%s\n",preset.c_str());
+                    preset = "physics-safe";
+                }
+#endif
+                if (preset == "physics-base" || preset == "physics-safe" || preset == "physics-native" ||
+                    preset == "physics-check" || preset == "physics-contacts") {
+                    const bool check = preset == "physics-check";
+                    fo2WheelLiftFace = preset == "physics-safe";
+                    const bool fast = fo2WheelLiftFace || preset == "physics-native" || preset == "physics-contacts";
+                    fo2TreeMode = fo2ReaderMode = fast;
+                    fo2DecodeMode = check ? 1 : fast ? 2 : 0;
+                    fo2ClipMode = check ? 3 : fast ? 4 : 0;
+                    fo2WheelMode = check ? 1 : (fo2WheelLiftFace || preset == "physics-native") ? 2 : 0;
+                    std::printf("[FO2 PHYSICS] preset=%s tree=%d readers=%d decode=%d contact=%d wheels=%d\n",
+                                preset.c_str(),fo2TreeMode,fo2ReaderMode,fo2DecodeMode,fo2ClipMode,fo2WheelMode);
+                    preset = "pipeline";
+                }
+                if (preset == "tree-native" || preset == "readers-native" || preset == "tree-readers") {
+                    fo2TreeMode = preset != "readers-native";
+                    fo2ReaderMode = preset != "tree-native";
+                    std::printf("[FO2 IOS] collision preset=%s\n",preset.c_str());
+                    preset = "pipeline";
+                }
+                if (preset == "decode-check" || preset == "decode-native") {
+                    fo2DecodeMode = preset == "decode-check" ? 1 : 2;
+                    std::printf("[FO2 IOS] collision preset=%s\n",preset.c_str());
+                    preset = "pipeline";
+                }
                 if (preset == "clip-check") fo2ClipMode=1;
                 if (preset == "clip-native") fo2ClipMode=2;
                 if (preset == "contact-check") fo2ClipMode=3;
                 if (preset == "contact-native") fo2ClipMode=4;
                 if (fo2ClipMode) std::printf("[FO2 IOS] collision preset=%s\n",preset.c_str());
+                if (preset == "quad-check") fo2QuadMode=1;
+                if (preset == "quad-lifted") fo2QuadMode=0;
+                const bool quadProfile = preset == "quad-check" || preset == "quad-native" || preset == "quad-lifted";
+                if (quadProfile) std::printf("[FO2 IOS] quad preset=%s mode=%d\n",preset.c_str(),fo2QuadMode);
+                if (preset == "effect6-check") fo2Effect6Mode=1;
+                if (preset == "effect6-lifted") fo2Effect6Mode=0;
+                const bool effectProfile = preset == "effect6-check" || preset == "effect6-native" || preset == "effect6-lifted";
+                if (effectProfile) std::printf("[FO2 IOS] effect6 preset=%s mode=%d\n",preset.c_str(),fo2Effect6Mode);
+                if (preset == "driver-ab") {
+                    setenv("FO2_DRIVER_AB","1",1);
+                    preset = "pipeline";
+                }
+                if (preset == "mesh-ab") {
+                    setenv("FO2_MESH_AB","1",1);
+                    preset = "pipeline";
+                }
+                if (preset == "surface-ab") {
+                    setenv("FO2_SURFACE_AB","1",1);
+                    preset = "pipeline";
+                }
+                if (preset == "scene-repeat") {
+                    setenv("FO2_SCENE_REPEAT","1",1);
+                    preset = "pipeline";
+                }
+                if (preset == "pipeline") setenv("FO2_PIPELINE","1",1);
+                const bool renderedProfile = preset == "pipeline" || preset == "gles-profile" || quadProfile || effectProfile;
+                if (preset == "box-profile") setenv("FO2_BOX_PROFILE","1",1);
+                if (preset == "no-gpu-first") setenv("FO2_CPU_FIRST","1",1);
+                if (preset == "cpu-profile") setenv("FO2_CPU_PROFILE","1",1);
+                if (renderedProfile) setenv("FO2_GLES_PROFILE","1",1);
+                if (renderedProfile || preset == "cpu-profile" || preset == "no-gpu" || preset == "no-gpu-first") setenv("FO2_CPU_RACE","1",1);
                 if (preset == "scene-cpu") setenv("FO2_SCENE_READ_PROFILE","1",1);
+                if (preset == "foliage-ab" || preset == "foliage-first") {
+                    if (preset == "foliage-first") setenv("FO2_CPU_FIRST","1",1);
+                    setenv("FO2_FOLIAGE_AB","1",1);
+                    setenv("FO2_CPU_RACE","1",1);
+                }
+                if (preset == "shader-ab" || preset == "shader-first") {
+                    setenv("FO2_SHADER_AB","1",1);
+                    preset = preset == "shader-first" ? "stream-first" : "stream-ab";
+                }
+                if (preset == "stream-ab" || preset == "stream-first") {
+                    if (preset == "stream-first") setenv("FO2_CPU_FIRST","1",1);
+                    setenv("FO2_STREAM_AB","1",1);
+                    setenv("FO2_CPU_RACE","1",1);
+                    preset = "backend-ab";
+                }
+                if (preset == "backend-ab") {
+                    setenv("FO2_BACKEND_AB","1",1);
+                    preset = "isolate";
+                }
+                if (preset == "draw-ab") {
+                    setenv("FO2_DRAW_AB","1",1);
+                    preset = "raster-ab";
+                }
+                if (preset == "raster-ab") {
+                    setenv("FO2_RASTER_AB","1",1);
+                    preset = "isolate";
+                }
+                if (preset == "isolate") {
+                    setenv("FO2_ISOLATE_RENDER","1",1);
+                    preset = "replay";
+                }
                 if (preset == "cache-ab") setenv("FO2_GLES_CACHE_AB","1",1);
                 if (preset == "replay" || preset == "cache-ab") setenv("FO2_GLES_REPLAY","1",1);
             }
@@ -788,6 +885,16 @@ extern "C" int SDL_main(int argc,char** argv) { @autoreleasepool { try {
             runID = stamp.UTF8String;
             std::printf("[FO2 IOS] one-shot %s 960x540 30 FPS autopilot=%d\n",mode.c_str(),int(autopilot));
         }
+    }
+    if (std::getenv("FO2_IPAD4_FOREST_BOOT") && (mode.empty() || mode=="race")) {
+        if (mode.empty()) {
+            mode="race";
+            autopilot=true;
+            runID=stamp.UTF8String;
+        }
+        setenv("FO2_VIDEOS","0",1);
+        setenv("FO2_DIRECT_FOREST","1",1);
+        std::puts("[FO2 FOREST] isolated profile 1, level 1, videos off");
     }
     if (!noOverlays) showLauncher();
     startMemoryLog();

@@ -1,8 +1,11 @@
+#include "../host/scene_repeat.h"
+#include "../host/frame_pipeline.h"
 #include "../host/ios_host.h"
 #include "../host/frame_stats.h"
 #include <chrono>
 #include "drawable.h"
 #include "frontend.h"
+#include "backend_probe.h"
 #include "../render/host_window.h"
 #include "../render/presentation_fit.h"
 #include <SDL.h>
@@ -34,6 +37,10 @@
 }
 - (uint64_t)pixelSize { return _pixelSize.load(); }
 @end
+
+#ifdef FO2_BAKED_REPLAY
+#include "baked_gl.h"
+#endif
 
 namespace fo2render::gles2 {
 struct WindowView {
@@ -140,10 +147,16 @@ struct Frame {
 struct CurrentContext {
     EAGLContext* previous = [EAGLContext currentContext];
     explicit CurrentContext(EAGLContext* context) {
+        auto* stats=fo2host::repeat::enabled() ? &fo2host::repeat::render() : nullptr;
+        if (stats) { ++stats->contexts; stats->switches+=context!=previous; }
+        fo2host::repeat::Timer timing(stats ? &stats->context : nullptr);
         if (![EAGLContext setCurrentContext:context])
             throw std::runtime_error("Cannot activate GLES2 context");
     }
-    ~CurrentContext() { [EAGLContext setCurrentContext:previous]; }
+    ~CurrentContext() {
+        fo2host::repeat::Timer timing(fo2host::repeat::enabled() ? &fo2host::repeat::render().context : nullptr);
+        [EAGLContext setCurrentContext:previous];
+    }
 };
 
 class EAGLDrawable final : public Drawable {
@@ -309,6 +322,11 @@ public:
             glClearDepthf(depth);
         }
 
+#ifdef FO2_REPLAY_LIMITS
+        // Clip in original coordinates. bakeRect scales the scissor once.
+        if (savedFull && surface==frame_.get() && BakedFrame::recording)
+            surface=savedFull.get();
+#endif
         const auto right = std::min(uint64_t(viewport.x) + viewport.width, uint64_t(surface->width));
         const auto bottom = std::min(uint64_t(viewport.y) + viewport.height, uint64_t(surface->height));
         if (right <= viewport.x || bottom <= viewport.y) return true;
@@ -338,6 +356,8 @@ public:
     }
 
     bool drawMeshes(bool offscreen, const MeshPacket& packet) override {
+        FO2_PIPE_SCOPE(Mesh);
+        if (fo2host::repeat::enabled()) ++fo2host::repeat::render().batches;
         CurrentContext current(context_);
         if (!frontend_) frontend_ = std::make_unique<Frontend>();
         Frame* surface = attachment(offscreen ? packet.pass.color : nullptr);
@@ -347,6 +367,7 @@ public:
     }
 
     bool drawFrontend(bool offscreen, const Draw& draw, fo2scene::FrontendPass pass, const float* clip) override {
+        FO2_PIPE_SCOPE(Front);
         CurrentContext current(context_);
         if (!frontend_) frontend_ = std::make_unique<Frontend>();
         Frame* surface = attachment(offscreen ? draw.color : nullptr);
@@ -395,9 +416,56 @@ public:
         return {s.uploads,s.evicted,s.uploaded,frontend_->residentGeometry()};
     }
 
+#ifdef FO2_BAKED_REPLAY
+    std::unique_ptr<Frame> savedFull;
+    void clearHoles() {
+        CurrentContext current(context_);
+        glBindFramebuffer(GL_FRAMEBUFFER,frame_->fbo);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glClearColor(0,0,0,1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    bool half(bool enable) {
+        CurrentContext current(context_);
+        if (enable) {
+            if (savedFull) return false;
+            auto small=makeFrame(frame_->width/2,frame_->height/2,true);
+            if (!small) return false;
+            std::fprintf(stderr,"[LIMIT] target=%ux%u half=%ux%u\n",frame_->width,frame_->height,small->width,small->height);
+            savedFull=std::move(frame_);
+            frame_=std::move(small);
+        } else if (savedFull) frame_=std::move(savedFull);
+        glBindFramebuffer(GL_FRAMEBUFFER,frame_->fbo);
+        return glGetError()==GL_NO_ERROR;
+    }
+    bool submit(const BakedFrame& f) {
+        CurrentContext current(context_);
+        for (auto& call:f.calls) call();
+        return glGetError()==GL_NO_ERROR;
+    }
+#endif
+    void finishReplay(bool release) override {
+        CurrentContext current(context_);
+        glFinish();
+        if (release && BackendProbe::active) {
+            for (auto& s:BackendProbe::active->stream) {
+                if (s.name) glDeleteBuffers(1,&s.name);
+                s.name=0;
+            }
+        }
+    }
+
     bool present() override {
         CurrentContext current(context_);
         if (frontend_) frontend_->endFrame();
+        if (auto* probe=BackendProbe::active) {
+            if (probe->mode==BackendProbe::Offscreen) {
+                glFlush();
+                return glGetError()==GL_NO_ERROR;
+            }
+            ++probe->shows;
+        }
         // Capture only the game framebuffer, before letterboxing and UIKit overlays.
         if (takeScreenshotRequest()) @autoreleasepool {
             Bytes pixels;
@@ -443,7 +511,7 @@ public:
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             glDisableVertexAttribArray(0);
             glBindRenderbuffer(GL_RENDERBUFFER, windowColor_);
-            shown = [context_ presentRenderbuffer:GL_RENDERBUFFER];
+            { FO2_PIPE_SCOPE(Swap); shown = [context_ presentRenderbuffer:GL_RENDERBUFFER]; }
             if (!shown) drawableSize_ = 0;
             else if (view_->fps) updateFPS();
         }
@@ -453,6 +521,17 @@ public:
 };
 }
 
+#ifdef FO2_BAKED_REPLAY
+void clearThin(Drawable& d) {
+    static_cast<EAGLDrawable&>(d).clearHoles();
+}
+bool halfTarget(Drawable& d,bool enable) {
+    return static_cast<EAGLDrawable&>(d).half(enable);
+}
+bool submitBaked(Drawable& d,const BakedFrame& f) {
+    return static_cast<EAGLDrawable&>(d).submit(f);
+}
+#endif
 std::unique_ptr<Drawable> openDrawable(const WindowViewPtr& view, const Presentation& request) {
     if (!view) return {};
     auto* context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];

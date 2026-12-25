@@ -1,3 +1,5 @@
+#include "../host/scene_repeat.h"
+#include "../host/frame_pipeline.h"
 #include "command_consumer.h"
 #include "geometry_window.h"
 #include "group_execution.h"
@@ -103,7 +105,16 @@ void Consumer::exec(const Cmd& c,const fo2scene::PreparedGeometry* prepared){
             materialChecks={};
             meshChecks=0;
         }
-        c.context->presentQueuedFrame();
+        {
+            FO2_PIPE_SCOPE(Present);
+            c.context->presentQueuedFrame();
+        }
+#ifdef FO2_GLES2
+        if (fo2host::repeat::enabled())
+            fo2host::repeat::render().end(presentsDone.load(std::memory_order_relaxed)+1);
+        if (fo2host::pipeline::enabled())
+            fo2host::pipeline::local().end(presentsDone.load(std::memory_order_relaxed)+1,true);
+#endif
         // A non-strict target mismatch must not disable later frames.
         fo2scene::unavailable.store(false);
         finishPresent();
@@ -223,6 +234,7 @@ void Consumer::run(void (*onFailure)(const char*)){
             std::unique_lock<std::mutex> l(wakeMutex);sleeping.store(true,std::memory_order_seq_cst);
             if(t==head.load(std::memory_order_seq_cst)){
                 const auto t0=std::chrono::steady_clock::now();
+                FO2_PIPE_SCOPE(Idle);
                 wakeCv.wait_for(l,std::chrono::milliseconds(1));
                 nfsWaitAdd(4,std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-t0).count());
             }
@@ -238,6 +250,7 @@ void Consumer::run(void (*onFailure)(const char*)){
         uint32_t consumed=1;
         try {
             if (c.op==OpScene && c.detail==MeshScene) {
+                FO2_PIPE_SCOPE(Geometry);
                 const auto n=GeometryWindow::span(queue,queueSize-1,t,published);
                 auto source=[&](uint32_t i)->const Cmd& { return queue[(t+i)&(queueSize-1)]; };
                 const bool plan=n>=4 && !c.rayOnly && (sort || audit);

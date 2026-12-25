@@ -8,12 +8,40 @@ case "${1:-}" in
     --no-overlays) preset=no-overlays ;;
     --contact-check) preset=contact-check ;;
     --contact-native) preset=contact-native ;;
+    --physics-rcheck|--physics-rbase|--physics-rust|--physics-safe|--physics-base|--physics-check|--physics-contacts|--physics-native|--tree-native|--readers-native|--tree-readers) preset=${1#--} ;;
+    --decode-check) preset=decode-check ;;
+    --decode-native) preset=decode-native ;;
     --clip-check) preset=clip-check ;;
     --clip-native) preset=clip-native ;;
+    --effect6-check) preset=effect6-check ;;
+    --effect6-native) preset=effect6-native ;;
+    --effect6-lifted) preset=effect6-lifted ;;
+    --quad-check) preset=quad-check ;;
+    --quad-lifted) preset=quad-lifted ;;
+    --quad-native) preset=quad-native ;;
+    --box-profile) preset=box-profile ;;
+    --driver-ab) preset=driver-ab ;;
+    --mesh-ab) preset=mesh-ab ;;
+    --surface-ab) preset=surface-ab ;;
+    --scene-repeat|--pipeline) preset=${1#--} ;;
+    --gles-profile) preset=gles-profile ;;
+    --cpu-profile) preset=cpu-profile ;;
+    --no-gpu-first) preset=no-gpu-first ;;
+    --no-gpu) preset=no-gpu ;;
     --scene-cpu) preset=scene-cpu ;;
     --cache-ab) preset=cache-ab ;;
+    --foliage-ab) preset=foliage-ab ;;
+    --foliage-first) preset=foliage-first ;;
+    --shader-ab) preset=shader-ab ;;
+    --shader-first) preset=shader-first ;;
+    --stream-ab) preset=stream-ab ;;
+    --stream-first) preset=stream-first ;;
+    --backend-ab) preset=backend-ab ;;
+    --draw-ab) preset=draw-ab ;;
+    --raster-ab) preset=raster-ab ;;
+    --isolate) preset=isolate ;;
     --replay) preset=replay ;;
-    *) echo "Expected --contact-check, --contact-native, --clip-check, --clip-native, --scene-cpu, --cache-ab, --replay, --no-overlays or no option" >&2; exit 2 ;;
+    *) echo "Expected --physics-rcheck, --physics-rbase, --physics-rust, --physics-safe, --physics-base, --physics-check, --physics-contacts, --physics-native, --tree-native, --readers-native, --tree-readers, --decode-check, --decode-native, --shader-ab, --shader-first, --foliage-ab, --foliage-first, --stream-ab, --stream-first, --backend-ab, --draw-ab, --raster-ab, --isolate, --driver-ab, --mesh-ab, --surface-ab, --scene-repeat, --pipeline, --effect6-check, --effect6-native, --effect6-lifted, --quad-check, --quad-lifted, --quad-native, --gles-profile, --box-profile, --cpu-profile, --no-gpu-first, --no-gpu, --contact-check, --contact-native, --clip-check, --clip-native, --scene-cpu, --cache-ab, --replay, --no-overlays or no option" >&2; exit 2 ;;
 esac
 test -x /Applications/FO2GLES.app/FlatOut2
 if ps -A -o comm | grep -q '^/Applications/FO2GLES.app/FlatOut2$'; then

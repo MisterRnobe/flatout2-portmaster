@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
     }
     fo2test::RaceScenario autoScenario(scenarioName=="auto-race",!testLevel.empty(),sceneMode||stuntScene
 #ifdef FO2_GLES2
-        ,18,true
+        || std::getenv("FO2_DIRECT_FOREST")!=nullptr,18,true
 #elif defined(FO2_IOS)
         ,14
 #endif

@@ -121,6 +121,24 @@ int main(void) {
     float bad[12]={NAN},identity[16]={0},box[3]={1,1,1};
     Fo2Polygon invalid;
     assert(fo2ClipTriangle(&invalid,bad,identity,box)==-1);
+    identity[0]=identity[5]=identity[10]=identity[15]=1;
+    for(unsigned j=0;j<3;j++) for(int sign=-1;sign<=1;sign+=2) {
+        float t[12]={0};
+        for(int k=0;k<3;k++) t[4*k+j]=sign*2;
+        assert(fo2ClipTriangle(&invalid,t,identity,box)==0);
+        // A vertex on the plane still belongs to the box.
+        t[j]=sign;
+        assert(fo2ClipTriangle(&invalid,t,identity,box)>0);
+        t[j]=sign*2;
+        if(j<2) {
+            identity[14]=NAN;
+            assert(fo2ClipTriangle(&invalid,t,identity,box)==-1);
+            identity[14]=0;
+            box[2]=-1;
+            assert(fo2ClipTriangle(&invalid,t,identity,box)==-1);
+            box[2]=1;
+        }
+    }
     for(int i=0;i<100000;i++) {
         float t[12],m[16]={0},h[3]={1,1,1};
         m[0]=m[5]=m[10]=m[15]=1;
@@ -140,6 +158,13 @@ int main(void) {
             Fo2Contact ref={0},got={0};
             int r=runContact(0,&ref,t,m,h,world,object,i%8,detailed);
             int g=runContact(4,&got,t,m,h,world,object,i%8,detailed);
+#ifdef FO2_RUST_CONTACT
+            Fo2Contact combined,guard;
+            memset(&guard,0xa5,sizeof guard);
+            combined=guard;
+            int status=fo2_triangle_box_contact(&combined,t,m,world,h,object,123,i%8,detailed);
+            assert(status==r && !memcmp(&combined,r?&ref:&guard,sizeof combined));
+#endif
             if(r!=g || (r && memcmp(&ref,&got,56))) {
                 if(failures++<5) {
                     printf("case %d detailed=%u lifted=%d native=%d",i,detailed,r,g);
@@ -161,8 +186,17 @@ int main(void) {
 '''
 with tempfile.TemporaryDirectory(dir=root/'work') as temp:
     exe = Path(temp)/'clip'
+    objects = []
+    if '--rust' in sys.argv:
+        obj = Path(temp)/'contact.o'
+        subprocess.run(['rustc','+nightly','--edition=2021','-O','--crate-type=lib','--emit=obj',
+                        root/'runtime/guest/rust/contact.rs','-o',obj], check=True)
+        objects = ['-DFO2_RUST_CONTACT','-x','none',obj]
+        code = code.replace('#include "triangle_contact.h"', '#include "rust/contact.h"')
+        code = code.replace('fo2ClipTriangle(', 'fo2_clip_triangle_to_box(')
+        code = code.replace('fo2FinishContact(', 'fo2_compute_triangle_contact(')
     subprocess.run(['cc','-x','c','-std=gnu11','-O2','-fno-strict-aliasing','-ffp-contract=off',
                     '-Iwork/ios/include','-Iruntime/sdk/include/recomp32','-Iruntime/guest',
-                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-','-o',exe],
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-',*objects,'-o',exe],
                    cwd=root, input=code, text=True, check=True)
     subprocess.run([exe],check=True)

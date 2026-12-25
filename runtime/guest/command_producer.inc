@@ -276,7 +276,7 @@ void drain(){
     groupBarrier();
     uint32_t target=head.load(std::memory_order_relaxed);
     wake();
-    waitDone([&]{return tail.load(std::memory_order_acquire)==target;},1);
+    { FO2_PIPE_SCOPE(Sync); waitDone([&]{return tail.load(std::memory_order_acquire)==target;},1); }
     reclaimMips();
     // Long loading sequences can drain the arena without presenting.
     materialPages[arenaIndex].reset();
@@ -306,7 +306,7 @@ void submitFunction(std::function<void()> fn,bool invalidate){
     if(invalidate)forgetShadow();
     SyncSlot slot;slot.fn=std::move(fn);
     Cmd c{};c.op=OpFunction;c.sync=&slot;push(c,true);
-    waitDone([&]{return slot.done.load(std::memory_order_acquire);});
+    { FO2_PIPE_SCOPE(Sync); waitDone([&]{return slot.done.load(std::memory_order_acquire);}); }
     if(slot.error)std::rethrow_exception(slot.error);
 }
 
@@ -1369,7 +1369,11 @@ void queuePresent() {
     ++frameStats.presented;
     Cmd c{};c.op=OpPresent;c.context=commandContext;
     fo2host::noteGameThread();
-    uint64_t frame=presentsQueued.fetch_add(1)+1;push(c,true);
+    uint64_t frame=presentsQueued.fetch_add(1)+1;
+#ifdef FO2_GLES2
+    if (fo2host::pipeline::enabled()) fo2host::pipeline::local().queued=fo2host::pipeline::now();
+#endif
+    push(c,true);
     if (auditPasses) {
         frameMemory.sample(arenas[arenaIndex].used,arenas[arenaIndex^1].used);
         const auto& groups=sceneGroups[arenaIndex];
@@ -1452,7 +1456,14 @@ void queuePresent() {
         std::fprintf(stderr," (async buffer creates %llu, releases %llu, texture creates %llu so far)\n",(unsigned long long)statAsyncCreates,(unsigned long long)statAsyncReleases,(unsigned long long)statAsyncTextureCreates);}
     // At most one frame in flight: wait for the previous Present, then reuse its arena.
     // The wait releases the guest machine so the game's other threads (sound) can run meanwhile.
-    waitWithoutGuestMachine([&]{waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
+    {
+        FO2_PIPE_SCOPE(Fence);
+        waitWithoutGuestMachine([&]{waitDone([&]{return presentsDone.load(std::memory_order_acquire)+1>=frame;},50,0);});
+    }
+#ifdef FO2_GLES2
+    if (fo2host::repeat::enabled()) fo2host::repeat::game().end(frame);
+    if (fo2host::pipeline::enabled()) fo2host::pipeline::local().end(frame,false);
+#endif
     reclaimMips();
     arenaIndex^=1;arenas[arenaIndex].used=0;
     materialPages[arenaIndex].reset();
