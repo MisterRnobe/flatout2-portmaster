@@ -322,14 +322,16 @@ fn separating_axes(a: &Hull, b: &Hull, edges: &mut u32) -> Option<Axis> {
     let mut threshold = best * 0.99;
     let mut local = [0.; 3];
     let mut length = 1.;
-    for i in 0..3 {
-        let u = (i + 1) % 3;
-        let v = (i + 2) % 3;
-        let x = if i == 0 { 1 } else { 0 };
-        let y = if i == 2 { 1 } else { 2 };
-        for j in 0..3 {
-            let l = if j == 0 { 1 } else { 0 };
-            let h = if j == 2 { 1 } else { 2 };
+    // The axis indices are compile-time constants, including the cases
+    // whose projected half-extents have a different addition order.
+    macro_rules! cross_axis {
+        ($i:literal, $j:literal $(, $next_threshold:ident)?) => {{
+            let i: usize = $i;
+            let j: usize = $j;
+            let u = (i + 1) % 3;
+            let v = (i + 2) % 3;
+            let (x, y) = sides(i);
+            let (l, h) = sides(j);
             let d = r[j][u] * p[v] - r[j][v] * p[u];
             let ax = a.half[x] * abs[j][y];
             let ay = a.half[y] * abs[j][x];
@@ -347,7 +349,7 @@ fn separating_axes(a: &Hull, b: &Hull, edges: &mut u32) -> Option<Axis> {
             let len = core::f32::math::sqrt(r[j][u] * r[j][u] + r[j][v] * r[j][v]);
             if len > 1e-19 && threshold * len < gap {
                 best = gap / len;
-                threshold = best;
+                $($next_threshold = best;)?
                 length = len;
                 code = 8 + i * 4 + j;
                 flip = d < 0.;
@@ -355,8 +357,18 @@ fn separating_axes(a: &Hull, b: &Hull, edges: &mut u32) -> Option<Axis> {
                 local[u] = -r[j][v];
                 local[v] = r[j][u];
             }
-        }
+        }};
     }
+    cross_axis!(0, 0, threshold);
+    cross_axis!(0, 1, threshold);
+    cross_axis!(0, 2, threshold);
+    cross_axis!(1, 0, threshold);
+    cross_axis!(1, 1, threshold);
+    cross_axis!(1, 2, threshold);
+    cross_axis!(2, 0, threshold);
+    cross_axis!(2, 1, threshold);
+    // The final axis has no successor that needs the updated threshold.
+    cross_axis!(2, 2);
     // The final axis can fall through instead of taking the backward jump.
     *edges += if code < 6 {
         2

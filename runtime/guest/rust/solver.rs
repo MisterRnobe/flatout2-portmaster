@@ -3,9 +3,10 @@
 #![feature(core_intrinsics)]
 #![cfg_attr(
     all(target_arch = "arm", target_feature = "neon"),
-    feature(portable_simd)
+    feature(portable_simd, stdarch_arm_neon_intrinsics)
 )]
 #![allow(internal_features)]
+use core::mem::MaybeUninit;
 #[cfg(all(target_arch = "arm", target_feature = "neon"))]
 use core::simd::f32x4;
 type V = [f32; 3];
@@ -365,7 +366,9 @@ impl Row {
 // Rows are stored per body. Only the lower triangle is read by the native
 // LCP. Materialize the mirrored, padded guest layout only for audit or C.
 struct ContactSystem<const N: usize> {
-    rows: [[Row; N]; 2],
+    // contact_jacobian initializes slot zero and any slot with a body.
+    // A missing second body leaves its slot unread.
+    rows: [MaybeUninit<[Row; N]>; 2],
     matrix: [V; 3],
     rhs: V,
     bias: f32,
@@ -376,7 +379,7 @@ impl<const N: usize> ContactSystem<N> {
     #[inline(never)]
     unsafe fn publish(&self, a: Arena, s: u32, two_bodies: bool) {
         for (side, rows) in self.rows.iter().take(1 + two_bodies as usize).enumerate() {
-            for (i, row) in rows.iter().enumerate() {
+            for (i, row) in rows.assume_init_ref().iter().enumerate() {
                 a.set(s + 32 * (side * N + i) as u32, *row);
             }
         }
@@ -400,6 +403,51 @@ impl<const N: usize> ContactSystem<N> {
         }
     }
 }
+// 0056F2D0. Each output is a pair of padded XYZ vectors.
+#[cfg(all(target_arch = "arm", target_feature = "neon"))]
+#[inline(never)]
+unsafe fn write_jacobian_rows<const N: usize>(
+    rows: &mut MaybeUninit<[Row; N]>,
+    point: *const u8,
+    position: *const u8,
+    directions: &[[f32; 4]; 3],
+    sign: u32,
+) {
+    const { assert!(N == 1 || N == 3) };
+    const _: () = assert!(size_of::<Row>() == 32);
+    // Both positions have four readable words. The fourth is replaced before
+    // the cross product. Directions also repeat X in lane 3 for the rotates.
+    // Each store initializes one complete Row, including both padding words.
+    core::arch::asm!(
+        "vld1.32 {{d0-d1}}, [{point}]",
+        "vld1.32 {{d2-d3}}, [{pos}]",
+        "vsub.f32 q0,q0,q1",
+        // Pack the contact arm as [x,y,z,x], then rotate to yzx and zxy.
+        "vdup.32 d2,d0[0]",
+        "vtrn.32 d1,d2",
+        "vext.32 q1,q0,q0,#1",
+        "vext.32 q0,q0,q1,#2",
+        "vdup.32 q5,{sign}",
+        ".rept {count}",
+        "vld1.32 {{d4-d5}}, [{dirs}]!",
+        "veor q2,q2,q5",
+        "vext.32 q4,q2,q2,#1",
+        "vext.32 q3,q2,q4,#2",
+        // ARMv7 VMLS rounds its product separately from the subtraction.
+        "vmul.f32 q3,q1,q3",
+        "vmls.f32 q3,q0,q4",
+        "vmov.32 d5[1], {zero}",
+        "vmov.32 d7[1], {zero}",
+        "vst1.32 {{d4-d7}}, [{rows}]!",
+        ".endr",
+        point = in(reg) point, pos = in(reg) position,
+        dirs = inout(reg) directions.as_ptr() => _, rows = inout(reg) rows.as_mut_ptr() => _,
+        count = const N, sign = in(reg) sign, zero = in(reg) 0u32,
+        out("q0") _, out("q1") _, out("q2") _, out("q3") _, out("q4") _, out("q5") _,
+        options(nostack, preserves_flags),
+    );
+}
+
 // 0056F2D0
 unsafe fn contact_jacobian<const N: usize>(
     a: Arena,
@@ -410,7 +458,6 @@ unsafe fn contact_jacobian<const N: usize>(
 ) {
     let n = N;
     let p = a.u(j + 0x38);
-    let point = a.v(p);
     let normal = a.v(p + 12);
     let flags = a.u(j + 8);
     let [t, u] = if n == 3 {
@@ -418,27 +465,53 @@ unsafe fn contact_jacobian<const N: usize>(
     } else {
         [[0.; 3]; 2]
     };
+    #[cfg(all(target_arch = "arm", target_feature = "neon"))]
+    let directions = [normal, t, u].map(|[x, y, z]| [x, y, z, x]);
+    #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
+    let point = a.v(p);
     let mut speed = 0.;
     for (side, b) in bodies.into_iter().enumerate() {
         if b == 0 {
+            if side == 0 {
+                // Preserve the zero rows for the guest fallback when the
+                // original loop stops before constructing either body.
+                let zero = [Row::new([0.; 3], [0.; 3]); N];
+                sys.rows = [MaybeUninit::new(zero); 2];
+            }
             break;
         }
-        let pos = a.v(b + 48);
-        let arm = core::array::from_fn(|i| point[i] - pos[i]);
-        for (i, d) in [normal, t, u].into_iter().enumerate().take(n) {
-            let d = if side == 0 { d } else { d.map(|x| -x) };
-            let spin = cross(arm, d);
-            sys.rows[side][i] = Row::new(d, spin);
-            if i == 0 && flags & 2 != 0 {
-                let w = a.v(b + 0xe0);
-                let v = a.v(b + 0xd0);
-                let x = spin[2] * w[2] + spin[1] * w[1] + v[2] * d[2] + v[1] * d[1];
-                speed += if side == 0 {
-                    x + spin[0] * w[0] + v[0] * d[0]
-                } else {
-                    x + v[0] * d[0] + spin[0] * w[0]
-                };
-            }
+        let rows = &mut sys.rows[side];
+        #[cfg(all(target_arch = "arm", target_feature = "neon"))]
+        write_jacobian_rows(
+            rows,
+            a.0.add(p as usize),
+            a.0.add((b + 48) as usize),
+            &directions,
+            (side as u32) << 31,
+        );
+        #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
+        {
+            let pos = a.v(b + 48);
+            let arm = core::array::from_fn(|i| point[i] - pos[i]);
+            let directions = [normal, t, u];
+            rows.write(core::array::from_fn(|i| {
+                let d = directions[i];
+                let d = if side == 0 { d } else { d.map(|x| -x) };
+                Row::new(d, cross(arm, d))
+            }));
+        }
+        if flags & 2 != 0 {
+            let rows = rows.assume_init_ref();
+            let d = rows[0].linear;
+            let spin = rows[0].angular;
+            let w = a.v(b + 0xe0);
+            let v = a.v(b + 0xd0);
+            let x = spin[2] * w[2] + spin[1] * w[1] + v[2] * d[2] + v[1] * d[1];
+            speed += if side == 0 {
+                x + spin[0] * w[0] + v[0] * d[0]
+            } else {
+                x + v[0] * d[0] + spin[0] * w[0]
+            };
         }
     }
     let mut c = a.f(p + 48).clamp(0., 0.5) * (a.f(world + 0x2073c) * a.f(world + 0x20728));
@@ -466,7 +539,6 @@ fn weighted_jacobian(row: Row, im: f32, m: Matrix) -> Row {
 #[inline(never)]
 fn friction_matrix(rows: &[Row; 3], out: &mut [V; 3], im: f32, m: &Matrix, scale: f32, add: bool) {
     const _: () = assert!(size_of::<Row>() == 32);
-    let mut result = [[0f32; 3]; 3];
     // SAFETY: three consecutive 32-byte rows, three 16-byte matrix rows
     // and exactly nine 4-byte outputs. No stronger alignment is assumed.
     unsafe {
@@ -524,33 +596,48 @@ fn friction_matrix(rows: &[Row; 3], out: &mut [V; 3], im: f32, m: &Matrix, scale
             "vmla.f32 q11,q7,d3[0]",
             "vmla.f32 q12,q7,d7[0]",
             "vmla.f32 q13,q7,d11[0]",
-            // Store only the first three lanes per column.
+            "cmp {add}, #0",
+            "bne 2f",
+            // First body: store all three columns directly.
             "vst1.32 {{d22}}, [{dst}]!",
             "vst1.32 {{d23[0]}}, [{dst}]!",
             "vst1.32 {{d24}}, [{dst}]!",
             "vst1.32 {{d25[0]}}, [{dst}]!",
             "vst1.32 {{d26}}, [{dst}]!",
             "vst1.32 {{d27[0]}}, [{dst}]",
+            "b 3f",
+            "2:",
+            // Second body: update only the lower triangle. The diagonal
+            // aliases in the guest, so compute (term + old) + term there.
+            "vld1.32 {{d0[]}}, [{dst}]",
+            "vadd.f32 d0,d22,d0",
+            "vadd.f32 d0,d0,d22",
+            "vst1.32 {{d0[0]}}, [{dst}]!",
+            "add {dst}, {dst}, #8",
+            "vmov.i64 d4, #0xffffffff00000000",
+            "vld1.32 {{d0}}, [{dst}]",
+            "vadd.f32 d0,d24,d0",
+            "vadd.f32 d1,d0,d24",
+            "vbit d0,d1,d4",
+            "vst1.32 {{d0}}, [{dst}]!",
+            "add {dst}, {dst}, #4",
+            "vld1.32 {{d0}}, [{dst}]",
+            "vadd.f32 d0,d26,d0",
+            "vst1.32 {{d0}}, [{dst}]!",
+            "vld1.32 {{d0[]}}, [{dst}]",
+            "vadd.f32 d0,d27,d0",
+            "vadd.f32 d0,d0,d27",
+            "vst1.32 {{d0[0]}}, [{dst}]",
+            "3:",
             r=inout(reg) rows.as_ptr()=>_,m=inout(reg) m.as_ptr()=>_,
             im=in(reg) im.to_bits(),scale=in(reg) scale.to_bits(),
-            dst=inout(reg) result.as_mut_ptr()=>_,
+            dst=inout(reg) out.as_mut_ptr()=>_, add=in(reg) add as u32,
             out("q0") _,out("q1") _,out("q2") _,out("q3") _,
             out("q4") _,out("q5") _,out("q6") _,out("q7") _,
             out("q8") _,out("q9") _,out("q10") _,out("q11") _,
             out("q12") _,out("q13") _,out("q14") _,out("q15") _,
-            options(nostack,preserves_flags),
+            options(nostack),
         );
-    }
-    if add {
-        for k in 0..3 {
-            for i in 0..=k {
-                let t = result[k][i];
-                let v = t + out[k][i];
-                out[k][i] = if i == k { v + t } else { v };
-            }
-        }
-    } else {
-        *out = result;
     }
 }
 
@@ -584,23 +671,93 @@ fn constraint_matrix<const N: usize>(
         }
     }
 }
+#[cfg(all(target_arch = "arm", target_feature = "neon"))]
+#[inline(always)]
+fn subtract_friction_velocity(rows: &[Row; 3], rhs: &mut V, v: f32x4, w: f32x4) {
+    const _: () = assert!(size_of::<Row>() == 32);
+    // SAFETY: the three rows are padded to eight words each. The two
+    // accesses to rhs cover exactly its three words.
+    unsafe {
+        let v: core::arch::arm::float32x4_t = core::mem::transmute(v);
+        let w: core::arch::arm::float32x4_t = core::mem::transmute(w);
+        core::arch::asm!(
+            "vld1.32 {{d4-d7}}, [{rows}]!",
+            "vld1.32 {{d8-d11}}, [{rows}]!",
+            "vld1.32 {{d12-d15}}, [{rows}]",
+            "veor q9,q9,q9",
+            "vld1.32 {{d18}}, [{rhs}]",
+            "vld1.32 {{d19[0]}}, [{last}]",
+            // Transpose the linear rows into X, Y, Z columns across contacts.
+            "veor q8,q8,q8",
+            "vtrn.32 q2,q4",
+            "vtrn.32 q6,q8",
+            "vswp d5,d12",
+            "vswp d9,d16",
+            // ARMv7 VMLS rounds the product before subtracting it.
+            "vmls.f32 q9,q2,d0[0]",
+            "vmls.f32 q9,q4,d0[1]",
+            "vmls.f32 q9,q6,d1[0]",
+            // Then subtract the angular terms in the same XYZ order.
+            "veor q8,q8,q8",
+            "vtrn.32 q3,q5",
+            "vtrn.32 q7,q8",
+            "vswp d7,d14",
+            "vswp d11,d16",
+            "vmls.f32 q9,q3,d2[0]",
+            "vmls.f32 q9,q5,d2[1]",
+            "vmls.f32 q9,q7,d3[0]",
+            "vst1.32 {{d18}}, [{rhs}]",
+            "vst1.32 {{d19[0]}}, [{last}]",
+            rows = inout(reg) rows.as_ptr() => _,
+            rhs = in(reg) rhs.as_mut_ptr(), last = in(reg) rhs.as_mut_ptr().add(2),
+            in("q0") v, in("q1") w,
+            out("q2") _, out("q3") _, out("q4") _, out("q5") _,
+            out("q6") _, out("q7") _, out("q8") _, out("q9") _,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
 // 00572420 / 005725B0
+#[inline(never)]
 unsafe fn subtract_velocity<const N: usize>(
     a: Arena,
     b: u32,
-    inv: Matrix,
+    inv: &Matrix,
     rows: &[Row; N],
     rhs: &mut V,
     rate: f32,
 ) {
-    let mut v = a.v(b + 0xd0);
-    let mut w = a.v(b + 0xe0);
-    let force = a.v(b + 0xf0);
-    let delta = mul(inv, a.v(b + 0x100));
-    for i in 0..3 {
-        v[i] = v[i] * rate + force[i] * a.f(b + 0xdc);
-        w[i] = w[i] * rate + delta[i];
-    }
+    #[cfg(all(target_arch = "arm", target_feature = "neon"))]
+    let (v, w) = {
+        // All four-word loads stay inside the body. Only XYZ is consumed.
+        let read = |offset| f32x4::from_array(a.get(b + offset));
+        let rate = f32x4::splat(rate);
+        let im = f32x4::splat(a.f(b + 0xdc));
+        let v = read(0xd0) * rate + read(0xf0) * im;
+        let [x, y, z] = a.v(b + 0x100);
+        let column = |i| f32x4::from_array([inv[0][i], inv[1][i], inv[2][i], 0.]);
+        let delta = (column(0) * f32x4::splat(x) + column(1) * f32x4::splat(y))
+            + column(2) * f32x4::splat(z);
+        let w = read(0xe0) * rate + delta;
+        if let Ok(three) = rows.as_slice().try_into() {
+            subtract_friction_velocity(three, rhs, v, w);
+            return;
+        }
+        ([v[0], v[1], v[2]], [w[0], w[1], w[2]])
+    };
+    #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
+    let (v, w) = {
+        let mut v = a.v(b + 0xd0);
+        let mut w = a.v(b + 0xe0);
+        let force = a.v(b + 0xf0);
+        let delta = mul(*inv, a.v(b + 0x100));
+        for i in 0..3 {
+            v[i] = v[i] * rate + force[i] * a.f(b + 0xdc);
+            w[i] = w[i] * rate + delta[i];
+        }
+        (v, w)
+    };
     for i in 0..N {
         rhs[i] = rows[i].subtract(rhs[i], Row::new(v, w));
     }
@@ -660,7 +817,7 @@ unsafe fn solve_contact<const N: usize>(
     let s = sp - 32 - 0xd0 - 0x5a0;
     let rate = a.f(world + 0x20728);
     let mut sys = ContactSystem::<N> {
-        rows: [[Row::new([0.; 3], [0.; 3]); N]; 2],
+        rows: [MaybeUninit::uninit(); 2],
         matrix: [[0.; 3]; 3],
         rhs: [0.; 3],
         bias: 0.,
@@ -682,18 +839,18 @@ unsafe fn solve_contact<const N: usize>(
         if b == 0 {
             break;
         }
-        let rows = &sys.rows[side as usize];
+        let rows = sys.rows[side as usize].assume_init_ref();
         let inv: Matrix = inverse_at(matrices, a, sp, a.u(b + 0xec));
         let k = scale(side);
         constraint_matrix(rows, &mut sys.matrix, a.f(b + 0xdc) * k, &inv, k, side != 0);
-        subtract_velocity(a, b, inv, rows, &mut sys.rhs, rate);
+        subtract_velocity(a, b, &inv, rows, &mut sys.rhs, rate);
         edges += 4 * n + n * (n + 1) / 2;
     }
     for i in 0..N {
         sys.matrix[i][i] += sys.softness[i] * rate;
     }
     let result = if native != 0 {
-        solve_contact_lcp(&sys.matrix, &sys.rhs, sys.friction, n)
+        solve_contact_lcp::<N>(&sys.matrix, &sys.rhs, sys.friction)
     } else {
         None
     };
@@ -718,7 +875,7 @@ unsafe fn solve_contact<const N: usize>(
             apply_contact_force(
                 a,
                 b,
-                &sys.rows[side],
+                sys.rows[side].assume_init_ref(),
                 lambda,
                 scale(side as u32),
                 a.f(world + 0x20724),
@@ -772,12 +929,12 @@ fn extend_factor(a10: f32, inv: f32, a11: f32) -> (f32, f32) {
 }
 
 #[inline(never)]
-fn solve_contact_lcp(mat: &[V; 3], rhs: &V, friction: f32, n: u32) -> Option<Solution> {
+fn solve_contact_lcp<const N: usize>(mat: &[V; 3], rhs: &V, friction: f32) -> Option<Solution> {
     // Initial permutation, main loop and scatter. The friction bounds
     // are scaled exactly once, using the initial normal impulse.
     // Three n-row loops, n*(n-1)/2 products, and for friction
     // n copies and n-1 bound updates. Charge pivot loops separately.
-    let mut edges = if n == 1 { 3 } else { 17 };
+    let mut edges = if N == 1 { 3 } else { 17 };
     let residual = 0f32 - rhs[0];
     if residual >= 0. {
         return Some(Solution::inactive(edges));
@@ -788,7 +945,7 @@ fn solve_contact_lcp(mat: &[V; 3], rhs: &V, friction: f32, n: u32) -> Option<Sol
         return None;
     }
     edges += 1;
-    if n == 1 {
+    if N == 1 {
         return Some(Solution {
             x: [x0, 0., 0.],
             edges,
@@ -857,9 +1014,9 @@ fn solve_contact_lcp(mat: &[V; 3], rhs: &V, friction: f32, n: u32) -> Option<Sol
         if hit {
             step = distance
         }
-        let delta = dx0 * a10 + dir * a21;
         let mut pivot = false;
         if bound {
+            let delta = dx0 * a10 + dir * a21;
             // 00573C90. Returning the first tangent to the free set restores
             // the same two-row factor computed by extend_factor.
             if (upper && delta > 0. && step * delta > -remaining)
@@ -886,13 +1043,10 @@ fn solve_contact_lcp(mat: &[V; 3], rhs: &V, friction: f32, n: u32) -> Option<Sol
         edges += 5 + bound as u32;
         x0 += step * dx0;
         x2 += step * dir;
-        w2 += step * dw;
-        if bound {
-            remaining += step * delta;
-        } else {
-            x1 += step * dx1;
-        }
         if !pivot {
+            if !bound {
+                x1 += step * dx1;
+            }
             if hit {
                 x2 = dir * limit
             }
@@ -901,11 +1055,13 @@ fn solve_contact_lcp(mat: &[V; 3], rhs: &V, friction: f32, n: u32) -> Option<Sol
                 edges,
             });
         }
+        // A pivot replaces the first tangent state and reuses the second residual.
         if bound {
             remaining = 0.;
         } else {
             x1 = if upper { limit } else { -limit };
         }
+        w2 += step * dw;
         bound = !bound;
         edges += 2;
     }

@@ -4,7 +4,7 @@
 #![feature(core_float_math)]
 #![cfg_attr(
     all(target_arch = "arm", target_feature = "neon"),
-    feature(portable_simd)
+    feature(portable_simd, stdarch_arm_neon_intrinsics)
 )]
 
 use core::f32::math::sqrt;
@@ -46,6 +46,25 @@ fn cross(a: Point, b: Point) -> Point {
 }
 fn face_normal([a, b, c]: Triangle) -> Point {
     cross(sub(b, a), sub(c, a))
+}
+
+#[cfg(all(target_arch = "arm", target_feature = "neon"))]
+#[inline(always)]
+fn all_lanes(mask: core::simd::mask32x4) -> bool {
+    let result: u32;
+    unsafe {
+        // A mask lane is zero or all ones. Reduce in NEON and transfer only
+        // the final predicate, without packing the four lanes into a bitmask.
+        let lanes: core::arch::arm::int32x4_t = core::mem::transmute(mask.to_simd());
+        core::arch::asm!(
+            "vpmin.u32 {pair}, {lanes:e}, {lanes:f}",
+            "vpmin.u32 {pair}, {pair}, {pair}",
+            "vmov.32 {result}, {pair}[0]",
+            lanes = in(qreg) lanes, pair = out(dreg) _, result = out(reg) result,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    result != 0
 }
 #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
 #[inline(always)]
@@ -105,36 +124,77 @@ fn outside_mask(p: Point, half: Point) -> u8 {
     mask
 }
 
+#[cfg(all(target_arch = "arm", target_feature = "neon"))]
+#[inline(always)]
+fn mask_bytes(mask: core::simd::mask32x4) -> u32 {
+    let result: u32;
+    unsafe {
+        let lanes: core::arch::arm::int32x4_t = core::mem::transmute(mask.to_simd());
+        // The four lane bytes end up in the low word. The upper half of the
+        // temporary after the first narrowing does not contribute to it.
+        core::arch::asm!(
+            "vmovn.i32 {packed:e}, {lanes}",
+            "vmovn.i16 {packed:e}, {packed}",
+            "vmov.32 {result}, {packed:e}[0]",
+            lanes = in(qreg) lanes, packed = out(qreg) _, result = out(reg) result,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    result
+}
+
 // A skipped plane must not rotate the polygon. For visited planes emit
 // the intersection first, then the second endpoint if it is inside.
 fn clip_plane<const UPPER: bool>(
     input: &[Point],
     output: &mut [Point; 10],
     axis: usize,
-
     limit: f32,
 ) -> Option<usize> {
     let outside = |v: f32| if UPPER { v > limit } else { v < limit };
     let mut used = 0;
-    let (first, rest) = input.split_first()?;
-    let mut a = *first;
-    for &b in rest.iter().chain(core::iter::once(first)) {
-        let start = *a.get(axis)?;
-        let end = *b.get(axis)?;
-        if outside(start) != outside(end) {
+    let first = input.first()?;
+    let mut a = first;
+    let mut start = *first.get(axis)?;
+    let mut start_outside = outside(start);
+    for i in 1..=input.len() {
+        // The last iteration closes the polygon without changing its winding.
+        let b = input.get(i).unwrap_or(first);
+        let end = b[axis];
+        let end_outside = outside(end);
+        if start_outside != end_outside {
             let t = (limit - start) / (end - start);
-            let hit: Point = core::array::from_fn(|i| (b[i] - a[i]) * t + a[i]);
-            if !hit.into_iter().all(f32::is_finite) {
-                return None;
-            }
+            #[cfg(all(target_arch = "arm", target_feature = "neon"))]
+            let hit = {
+                use core::simd::{f32x4, num::SimdFloat};
+                let vector = |[x, y, z]: Point| f32x4::from_array([x, y, z, 0.]);
+                let (a, b) = (vector(*a), vector(*b));
+                let hit = (b - a) * f32x4::splat(t) + a;
+                // The padding lane is zero for finite t. A non-finite t
+                // also makes the XYZ results non-finite.
+                if !all_lanes(hit.is_finite()) {
+                    return None;
+                }
+                [hit[0], hit[1], hit[2]]
+            };
+            #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
+            let hit = {
+                let hit: Point = core::array::from_fn(|i| (b[i] - a[i]) * t + a[i]);
+                if !hit.into_iter().all(f32::is_finite) {
+                    return None;
+                }
+                hit
+            };
             *output.get_mut(used)? = hit;
             used += 1;
         }
-        if !outside(end) {
-            *output.get_mut(used)? = b;
+        if !end_outside {
+            *output.get_mut(used)? = *b;
             used += 1;
         }
         a = b;
+        start = end;
+        start_outside = end_outside;
     }
     Some(used)
 }
@@ -198,22 +258,22 @@ fn clip_triangle_to_box(
         let vec = |[x, y, z]: Point| f32x4::from_array([x, y, z, 0.]);
         let h = vec(half);
         let [a, b, c] = [vec(p[0]), vec(p[1]), vec(p[2])];
-        if !(h.simd_ge(f32x4::splat(0.))
+        let valid = h.simd_ge(f32x4::splat(0.))
             & h.is_finite()
             & a.is_finite()
             & b.is_finite()
-            & c.is_finite())
-        .all()
-        {
+            & c.is_finite();
+        if !all_lanes(valid) {
             return None;
         }
         // A bit shared by all vertices rejects the triangle. Otherwise the
         // union identifies the clipping planes, upper XYZ then lower XYZ.
         let mut mask = 0u8;
-        if !(a.abs().simd_le(h) & b.abs().simd_le(h) & c.abs().simd_le(h)).all() {
+        let inside = a.abs().simd_le(h) & b.abs().simd_le(h) & c.abs().simd_le(h);
+        if !all_lanes(inside) {
             let (u, v, w) = (a.simd_gt(h), b.simd_gt(h), c.simd_gt(h));
             let (l, m, n) = (a.simd_lt(-h), b.simd_lt(-h), c.simd_lt(-h));
-            if ((u & v & w) | (l & m & n)).any() {
+            if !all_lanes(!((u & v & w) | (l & m & n))) {
                 return Some(0);
             }
             mask = (u | v | w).to_bitmask() as u8 | (((l | m | n).to_bitmask() as u8) << 3);
@@ -341,10 +401,19 @@ fn penetration_depth(p: Triangle, half: Point, skip: u32) -> Option<f32> {
             core::array::from_fn(|j| f32x4::from_array([p[0][j], p[1][j], p[2][j], p[0][j]]));
         let next = rows.map(rotate);
         let last = rows.map(|x| simd_swizzle!(x, [2, 3, 1, 0]));
+        // One flag bit in each of the first three bytes, in AB, BC, CA order.
+        const EDGE_BITS: u32 = 0x0001_0101;
+        let skip_bytes = (skip & 1) | ((skip & 2) << 7) | ((skip & 4) << 14);
         let project = |j: usize, k: usize, mut depth: f32| -> Option<f32> {
             let x = next[k] - rows[k];
             let y = rows[j] - next[j];
             let len2 = y * y + x * x;
+            // An ordered comparison leaves unordered lengths on the checked
+            // normalization path.
+            let disabled = mask_bytes(len2.simd_le(f32x4::splat(0.00002))) | skip_bytes;
+            if disabled & EDGE_BITS == EDGE_BITS {
+                return Some(depth);
+            }
             let radius = y.abs() * f32x4::splat(half[k]) + x.abs() * f32x4::splat(half[j]);
             let u = x * next[j] + y * next[k];
             let v = y * last[k] + x * last[j];
@@ -353,23 +422,23 @@ fn penetration_depth(p: Triangle, half: Point, skip: u32) -> Option<f32> {
             let a = hi - (-radius);
             let b = radius - lo;
             let numerator = a.simd_lt(b).select(a, b);
-            // Keep the original edge order, thresholds and scalar sqrt/division.
+            // Keep the original edge order and scalar sqrt/division.
             #[inline(always)]
             fn test_edge<const I: usize>(
-                skip: u32,
+                disabled: u32,
                 len2: f32x4,
                 numerator: f32x4,
                 depth: f32,
             ) -> Option<f32> {
-                if skip & (1 << I) != 0 || len2[I] <= 0.00002 {
+                if disabled & (1 << (8 * I)) != 0 {
                     return Some(depth);
                 }
                 let d = numerator[I] / sqrt(len2[I]);
                 d.is_finite().then_some(lesser(d, depth))
             }
-            depth = test_edge::<0>(skip, len2, numerator, depth)?;
-            depth = test_edge::<1>(skip, len2, numerator, depth)?;
-            depth = test_edge::<2>(skip, len2, numerator, depth)?;
+            depth = test_edge::<0>(disabled, len2, numerator, depth)?;
+            depth = test_edge::<1>(disabled, len2, numerator, depth)?;
+            depth = test_edge::<2>(disabled, len2, numerator, depth)?;
             Some(depth)
         };
         depth = project(1, 2, depth)?;
